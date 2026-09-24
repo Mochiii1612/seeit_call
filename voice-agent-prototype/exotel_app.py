@@ -1,0 +1,1210 @@
+"""Exotel Voicebot (AgentStream) endpoint: phone calls in, the voice agent out.
+
+    ./deploy.sh setup | push | env | status | logs | url    on the VPS (82.112.234.56)
+
+    venv/bin/python exotel_app.py --mode agent        # or run it by hand, on 127.0.0.1:8080
+
+Exotel's Voicebot applet opens a websocket per call to
+wss://82.112.234.56/exotel/stream/<EXOTEL_STREAM_SECRET>, where Caddy terminates TLS and
+proxies to this process. Anything without the secret (path, ?token= or Basic auth) is
+refused with a 401 before any audio is processed.
+
+Modes:
+  agent       the real pipeline: Sarvam STT (8 kHz, language guard) -> exit-intent check
+              -> Groq with per-call memory -> sanitizer -> Cartesia at 8 kHz -> Exotel
+  transcribe  STT only, for measuring end-of-speech behaviour over a real phone line
+  loopback    plays the caller's own words back; proves audio flows both ways
+
+Nothing is resampled on the live path: Exotel, Sarvam and Cartesia all run at 8 kHz.
+
+Every call leaves recordings/exotel/<time>_<call_sid>_{in,out}.wav and, in logs/, a
+per-turn latency breakdown and a call summary (chunk sizes, arrival gaps, timestamp
+continuity, playback confirmations).
+"""
+
+import argparse
+import asyncio
+import json
+import logging
+import os
+import time
+import wave
+from collections import Counter, deque
+from functools import lru_cache
+from contextlib import aclosing, asynccontextmanager, suppress
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+import uvicorn
+from fastapi import FastAPI, Request, Response, WebSocket
+
+from voice_agent import exotel
+from voice_agent.config import configured_tts_backend, load_exotel_settings, load_settings
+from voice_agent.conversation import Conversation
+from voice_agent.exit_intent import detect_exit_intent
+from voice_agent.facts import HONESTY, claim_kind, default_store
+from voice_agent.goodbye import FALLBACK_LANGUAGE, clips_voice, load_goodbye, pick_language, voice_dir
+from voice_agent.ops import bus, mount_ops
+from voice_agent.language import LanguageTracker, base_language, script_of, voice_language
+from voice_agent.llm import SYSTEM_PROMPT, GroqLLM
+from voice_agent.resample import resample_pcm
+from voice_agent.sanitize import ReplyFilter
+
+HOST = "127.0.0.1"
+DEFAULT_PORT = 8080
+STREAM_PATH = "/exotel/stream"
+RESOLVE_PATH = "/exotel/resolve"
+
+ROOT = Path(__file__).parent
+RECORDINGS_DIR = ROOT / "recordings" / "exotel"
+PROMPT_RATE = 24000
+PROMPTS = {
+    "loopback": (
+        ROOT / "voice_agent" / "assets" / "phone_test_prompt.wav",
+        "This is the Trana test line. Say something, then pause, and I'll play it back to you.",
+    ),
+    "agent": (
+        ROOT / "voice_agent" / "assets" / "phone_greeting.wav",
+        "Hello, this is Trana. How can I help you today?",
+    ),
+    "transcribe": (
+        ROOT / "voice_agent" / "assets" / "phone_pause_prompt.wav",
+        "This is the Trana test line. Say one sentence, but pause in the middle for about one "
+        "second before you finish it. I will listen, but I will not say anything back.",
+    ),
+}
+# A caller who says nothing otherwise hears silence until they give up: the greeting plays,
+# then nothing at all. The agent speaks up instead, twice, and then ends the call politely.
+NUDGE = (ROOT / "voice_agent" / "assets" / "phone_nudge.wav",
+         "Are you there? Tell me how I can help.")
+NUDGE_AFTER_S = 8.0  # of silence, measured from when the agent stopped speaking
+# Phrases that mark a guard having done its job, for the ops dashboard. The refusals come
+# from the capability rule in the system prompt, the others from voice_agent/facts.py.
+REFUSALS = ("not able to do that", "नहीं कर सकत", "చేయలేను", "என்னால் முடியாது")
+NO_FACT = ("don't have that information", "do not have that information", "जानकारी नहीं है",
+           "సమాచారం లేదు", "தகவல் இல்லை")
+NUDGES_BEFORE_GOODBYE = 2
+
+# Same end-of-speech wait as the local pipeline (main.py), so the phone result is comparable.
+SILENCE_DURATION_MS = 700
+
+# A phone caller cannot skim. The first agent-mode test produced replies of 13.6 s and
+# 21.8 s, which nobody sits through on a call, so the phone gets a stricter brief and a
+# tighter cap than the desk pipeline. The sanitizer still trims to a whole sentence if the
+# cap is hit, so a lower cap cannot cut a word in half.
+PHONE_STYLE = (
+    "\n\nYou are speaking on a phone call. Keep every reply to one or two short sentences, "
+    "under about 30 words. Never read out a list. If there is more to say, say one useful "
+    "thing and ask whether they want the detail. Only your first two sentences are spoken to "
+    "the caller and anything after them is cut off, so put the answer first."
+    # On the first real call it introduced itself as "ChatGPT, made by OpenAI".
+    "\n\nYour name is Trana. You are Trana's AI voice assistant. If asked your name, who "
+    "made you or who is behind you, say you are Trana's AI assistant. Never call yourself "
+    "ChatGPT. Always be honest that you are an AI if asked."
+)
+PHONE_MAX_TOKENS = 300
+# Reply length. A real call on 20 Sep averaged 12.6 s per reply and reached 20 s, with the
+# length rule only in the system prompt. Two fixes, measured on that call's questions:
+#   * reply_reminder() goes last in every request, right before the answer, where the
+#     model heeds it: median reply 125 -> 75 characters (~9 s -> ~5 s), longest 192 -> 98.
+#   * the reply cleaner stops at the end of a sentence once there are two sentences or ~90
+#     characters (~6 s of Bulbul speech), as a backstop. It never cuts a sentence in half.
+LANGUAGE_NAMES = {"en": "English", "hi": "Hindi", "te": "Telugu", "ta": "Tamil"}
+
+
+def reply_reminder(language: str) -> str:
+    """The last thing the model reads before it answers, so it lands on both rules.
+
+    Naming the language matters more than it looks. The pipeline already decides which
+    language to answer in (voice_agent/language.py) and tells the TTS, but the model was
+    only ever shown the transcript, and it drifted: on real calls 11 of 54 Telugu turns
+    (20%) were answered in English, and in a probe 5 of 8 English questions came back in
+    Hindi, word for word from the Hindi example in the honesty rule. Naming the language
+    removes the guess.
+    """
+    name = LANGUAGE_NAMES.get(language, "the caller's language")
+    script = f", in the {name} script" if language in ("hi", "te", "ta") else ""
+    return (f"The caller is speaking {name}. Reply in {name}{script}, keeping the English words "
+            f"people normally mix in. Never answer in another language. ONE short spoken "
+            f"sentence of at most 15 words. Add a short question only if it truly helps. No lists.")
+PHONE_MAX_SENTENCES = 2
+PHONE_SOFT_MAX_CHARS = 90
+
+FRAME_MS = 20
+END_SILENCE_MS = 700  # same end-of-speech wait as the local pipeline
+MIN_SPEECH_MS = 300
+MAX_CAPTURE_MS = 8000
+PREROLL_MS = 300
+KEEP_TRAILING_MS = 200
+MIN_SPEECH_RMS = 250.0  # floor; the live threshold also rises with background noise
+NOISE_MULTIPLIER = 3.0
+
+SEND_LEAD_S = 0.2  # send this far ahead of real time so Exotel's buffer never runs dry
+MARK_GRACE_S = 2.0  # if a mark never comes back, resume listening this long after playback
+# After answering Exotel's lookup, its media server normally connects within a second. On
+# 19 Sep three calls in a row got the lookup answer and never connected, and nothing on this
+# side showed it. If no stream arrives this long after a lookup, say so loudly.
+LOOKUP_CONNECT_WINDOW_S = 8.0
+MISSED_BEFORE_ADVICE = 2  # dropped calls in a row before the log spells out the remedy
+
+LISTEN_FALLBACK_S = 8.0  # if nothing counts as speech for this long, echo anyway (once)
+FALLBACK_ECHO_MS = 3000
+LEVEL_LOG_EVERY_S = 2.0
+
+log = logging.getLogger("exotel")
+
+
+def rms(pcm: bytes) -> float:
+    x = np.frombuffer(pcm, dtype="<i2").astype(np.float64)
+    return float(np.sqrt(np.mean(x * x))) if x.size else 0.0
+
+
+class UtteranceDetector:
+    """Energy-based "said something, then paused", for the loopback test only.
+
+    The real pipeline will use Sarvam's server-side VAD, as the local one does.
+    """
+
+    def __init__(self, sample_rate: int) -> None:
+        self.frame_bytes = sample_rate * 2 * FRAME_MS // 1000
+        self._noise: deque[float] = deque(maxlen=2000 // FRAME_MS)
+        self._recent: deque[bytes] = deque(maxlen=FALLBACK_ECHO_MS // FRAME_MS)
+        self.peak_rms = 0.0
+        self.reset()
+
+    def reset(self) -> None:
+        self._carry = bytearray()
+        self._preroll: deque[bytes] = deque(maxlen=PREROLL_MS // FRAME_MS)
+        self._speech = bytearray()
+        self.in_speech = False
+        self._voiced_ms = 0
+        self._silent_ms = 0
+
+    @property
+    def threshold(self) -> float:
+        if len(self._noise) < 10:
+            return MIN_SPEECH_RMS
+        return max(MIN_SPEECH_RMS, NOISE_MULTIPLIER * float(np.percentile(self._noise, 20)))
+
+    def recent(self) -> bytes:
+        return b"".join(self._recent)
+
+    def feed(self, pcm: bytes) -> bytes | None:
+        self._carry.extend(pcm)
+        max_bytes = MAX_CAPTURE_MS // FRAME_MS * self.frame_bytes
+
+        while len(self._carry) >= self.frame_bytes:
+            frame = bytes(self._carry[: self.frame_bytes])
+            del self._carry[: self.frame_bytes]
+            self._recent.append(frame)
+
+            level = rms(frame)
+            self.peak_rms = max(self.peak_rms, level)
+            loud = level > self.threshold
+
+            if not self.in_speech:
+                self._preroll.append(frame)
+                if loud:
+                    self.in_speech = True
+                    self._speech = bytearray(b"".join(self._preroll))
+                    self._voiced_ms, self._silent_ms = FRAME_MS, 0
+                else:
+                    self._noise.append(level)
+                continue
+
+            self._speech.extend(frame)
+            if loud:
+                self._voiced_ms += FRAME_MS
+                self._silent_ms = 0
+            else:
+                self._silent_ms += FRAME_MS
+
+            if self._silent_ms >= END_SILENCE_MS or len(self._speech) >= max_bytes:
+                captured, voiced, silent = bytes(self._speech), self._voiced_ms, self._silent_ms
+                self.in_speech = False
+                self._speech = bytearray()
+                self._preroll.clear()
+                if voiced >= MIN_SPEECH_MS:
+                    cut = max(0, silent - KEEP_TRAILING_MS) // FRAME_MS * self.frame_bytes
+                    return captured[: len(captured) - cut] if cut else captured
+        return None
+
+
+@lru_cache(maxsize=8)
+def goodbye_at(language: str, sample_rate: int) -> bytes | None:
+    """The cached goodbye, converted once per (language, rate) and kept.
+
+    The clips are stored at 24 kHz for the local speaker; a phone line wants 8 kHz. The
+    conversion happens here, not in the exit path, so hanging up stays instant.
+    """
+    pcm = load_goodbye(language, 24000)
+    return resample_pcm(pcm, 24000, sample_rate) if pcm else None
+
+
+class LoopbackCall:
+    """One call. In "loopback" mode it echoes the caller; in "transcribe" mode it sends the
+    caller's audio to Sarvam and only logs what comes back, so end-of-speech behaviour can
+    be measured over a real phone line without an LLM or TTS in the way."""
+
+    def __init__(self, ws: WebSocket, prompt: bytes, mode: str = "loopback", nudge: bytes = b"") -> None:
+        self.ws = ws
+        self._prompt_24k = prompt
+        self._nudge_24k = nudge
+        self._nudges = 0
+        self.mode = mode
+        self.t0 = time.monotonic()
+        self._stt_queue: asyncio.Queue[bytes | None] = asyncio.Queue()
+        self.finals: list[tuple[float, str, str]] = []
+        self.languages = LanguageTracker()
+        self.errors: list[str] = []
+        self.first_audio_out: float | None = None
+        # agent mode only
+        self.conversation = Conversation()
+        self.llm: GroqLLM | None = None
+        self.tts = None
+        self._turn_task: asyncio.Task | None = None
+        self._turns: dict[str, dict] = {}   # playback name -> what that turn measured
+        self._turn_count = 0
+        self._last_speech_end: float | None = None
+        self._hang_up_after: str | None = None
+        self.exit_checks: list[str] = []
+        self.speech_spans: list[tuple[float, float]] = []
+        self._speech_started: float | None = None
+        self._last_partial_log = 0.0
+        self.stt_error: str | None = None
+
+        self.info: exotel.StreamStart | None = None
+        self.state = "connecting"  # connecting -> playing <-> listening
+        self.detector: UtteranceDetector | None = None
+
+        self.inbound = bytearray()
+        self.outbound = bytearray()
+        self.in_events = 0
+        self.in_peak_rms = 0.0
+        self.in_sizes: Counter[int] = Counter()
+        self.first_media_at: float | None = None
+        self.last_media_at: float | None = None
+        # (gap seconds, call time, Exotel's chunk number, Exotel's audio timestamp ms)
+        self.gaps: list[tuple[float, float, str, str]] = []
+        self.last_stamp: int | None = None
+        self.stamp_jumps = 0
+        self.out_chunks = 0
+        self.chunk_bytes = 0
+
+        self.playbacks: list[tuple[str, float]] = []
+        self.marks_sent: dict[str, tuple[float, float]] = {}  # name -> (sent at, playback ends at)
+        self.marks_back: dict[str, float] = {}
+        self.dtmf: list[str] = []
+        self.unknown: Counter[str] = Counter()
+        self.stop_reason = "websocket closed without a stop event"
+
+        self.call_id = ""
+        self._stt_language = ""
+        self._awaiting_mark: str | None = None
+        self._listening_since = 0.0
+        self._fallback_used = False
+        self._echoes = 0
+        self._next_level_log = LEVEL_LOG_EVERY_S
+        self._queue: asyncio.Queue[tuple[str, bytes]] = asyncio.Queue()
+        self._tasks: list[asyncio.Task] = []
+
+    # ------------------------------------------------------------------ helpers
+
+    def now(self) -> float:
+        return time.monotonic() - self.t0
+
+    def say(self, text: str) -> None:
+        log.info("[%6.2f s] %s", self.now(), text)
+
+    def spawn(self, coro, label: str) -> asyncio.Task:
+        """Start a background task that reports its own failure.
+
+        A bare create_task swallows exceptions until garbage collection. That hid an
+        AttributeError in the hang-up path here, which looked exactly like the exit check
+        never running.
+        """
+        task = asyncio.create_task(coro)
+
+        def done(finished: asyncio.Task) -> None:
+            if finished.cancelled():
+                return
+            if exc := finished.exception():
+                self.errors.append(f"{label}: {type(exc).__name__}: {exc}")
+                self.say(f"ERROR in {label}: {type(exc).__name__}: {exc}")
+                log.exception("task %s failed", label, exc_info=exc)
+
+        task.add_done_callback(done)
+        self._tasks.append(task)
+        return task
+
+    @property
+    def rate(self) -> int:
+        return self.info.sample_rate if self.info else exotel.DEFAULT_SAMPLE_RATE
+
+    def seconds(self, pcm_bytes: int) -> float:
+        return pcm_bytes / 2 / self.rate
+
+    # ------------------------------------------------------------- receive loop
+
+    async def run(self) -> None:
+        try:
+            while True:
+                message = await self.ws.receive()
+                if message["type"] == "websocket.disconnect":
+                    self.say(f"websocket closed (code {message.get('code')})")
+                    return
+                raw = message.get("text")
+                if raw is None:
+                    self.say(f"binary frame of {len(message.get('bytes') or b'')} bytes ignored")
+                    continue
+                try:
+                    event = json.loads(raw)
+                except json.JSONDecodeError:
+                    self.say(f"non-JSON frame ignored: {raw[:80]!r}")
+                    continue
+                if await self.dispatch(event):
+                    return
+        finally:
+            await self.finish()
+
+    async def dispatch(self, event: dict) -> bool:
+        kind = event.get("event")
+        if kind == "connected":
+            self.say("Exotel: connected")
+        elif kind == "start":
+            await self.on_start(event)
+        elif kind == "media":
+            self.on_media(event)
+        elif kind == "mark":
+            self.on_mark(event)
+        elif kind == "dtmf":
+            digit = (event.get("dtmf") or {}).get("digit")
+            self.dtmf.append(str(digit))
+            self.say(f"Exotel: DTMF digit {digit!r}")
+        elif kind == "stop":
+            self.stop_reason = (event.get("stop") or {}).get("reason") or "stop (no reason given)"
+            self.say(f"Exotel: stop, reason={self.stop_reason!r}")
+            return True
+        else:
+            if not self.unknown[str(kind)]:
+                self.say(f"unrecognised event {kind!r}, keys {sorted(event)}")
+            self.unknown[str(kind)] += 1
+        return False
+
+    async def on_start(self, event: dict) -> None:
+        self.info = exotel.parse_start(event)
+        i = self.info
+        self.say(
+            f"Exotel: start  call_sid={i.call_sid} from={i.from_number} to={i.to_number} "
+            f"stream_sid={i.stream_sid}"
+        )
+        media_format = (event.get("start") or {}).get("media_format")
+        self.say(f"        media_format={media_format}  custom_parameters={i.custom_parameters}")
+        if i.sample_rate != exotel.DEFAULT_SAMPLE_RATE:
+            self.say(f"        note: stream is {i.sample_rate} Hz, not the 8000 Hz default")
+
+        self.call_id = i.call_sid or i.stream_sid or f"call-{int(time.time())}"
+        bus.call_started(self.call_id, source=f"phone ({self.mode})",
+                         caller=i.from_number, callee=i.to_number)
+        self.detector = UtteranceDetector(i.sample_rate)
+        self.chunk_bytes = exotel.chunk_bytes_for(i.sample_rate)
+        self.spawn(self._send_loop(), "sender")
+        if self.mode in ("transcribe", "agent"):
+            self.spawn(self._transcribe_loop(), "stt")
+        if self.mode == "agent":
+            from voice_agent.tts_backend import make_tts
+
+            settings = load_settings()
+            self.facts = default_store()
+            self.llm = GroqLLM(settings.groq_api_key, max_tokens=PHONE_MAX_TOKENS)
+            self.conversation = Conversation(system_prompt=SYSTEM_PROMPT + PHONE_STYLE)
+            # The TTS (Cartesia, or Sarvam Bulbul if TTS_BACKEND=sarvam) synthesizes at the
+            # line's own rate, so nothing is resampled on the way out either: 8 kHz in from
+            # Exotel, 8 kHz to Sarvam STT, 8 kHz back out.
+            self.tts = make_tts(settings, sample_rate=i.sample_rate)
+            await self.tts.__aenter__()
+            self.say(f"pipeline: Sarvam -> Groq {self.llm.model} -> {self.tts.label} @ {i.sample_rate} Hz")
+
+        prompt = resample_pcm(self._prompt_24k, PROMPT_RATE, i.sample_rate)
+        self.play("prompt", prompt)
+        if self.mode == "agent" and self._nudge_24k:
+            self.spawn(self.watch_silence(), "silence watchdog")
+
+    def on_media(self, event: dict) -> None:
+        if self.info is None:
+            if not self.in_events:
+                self.say("media arrived before start; ignoring until start")
+            self.in_events += 1
+            return
+
+        pcm = exotel.decode_media(event)
+        arrived = self.now()
+        media = event.get("media") or {}
+        if self.first_media_at is None:
+            self.first_media_at = arrived
+            self.say(f"first inbound audio: {len(pcm)} bytes, chunk={media.get('chunk')!r}, "
+                     f"timestamp={media.get('timestamp')!r}")
+        else:
+            self.gaps.append((arrived - self.last_media_at, arrived,
+                              str(media.get("chunk")), str(media.get("timestamp"))))
+        self.last_media_at = arrived
+
+        # Exotel stamps each chunk with its position in the call's audio. If those stay
+        # contiguous across a delivery gap, nothing was lost and something merely buffered;
+        # if they jump, audio really went missing.
+        try:
+            stamp = int(media.get("timestamp"))
+        except (TypeError, ValueError):
+            stamp = None
+        if stamp is not None:
+            expected = len(pcm) // 2 * 1000 // self.rate
+            if self.last_stamp is not None and abs(stamp - self.last_stamp - expected) > 1:
+                self.stamp_jumps += 1
+            self.last_stamp = stamp
+
+        self.in_events += 1
+        self.in_sizes[len(pcm)] += 1
+        self.in_peak_rms = max(self.in_peak_rms, rms(pcm))
+        self.inbound.extend(pcm)
+
+        if self.mode in ("transcribe", "agent"):
+            # While our own prompt is playing, feed Sarvam silence instead of the line. The
+            # caller's handset leaks our audio back (measured on the first real call), and
+            # transcribing our own prompt as if the caller said it would poison the test.
+            # Silence rather than nothing, so the STT stream does not idle out.
+            self._stt_queue.put_nowait(pcm if self.state == "listening" else bytes(len(pcm)))
+            return
+
+        if self.state != "listening":
+            return
+
+        utterance = self.detector.feed(pcm)
+        if arrived >= self._next_level_log:
+            self._next_level_log = arrived + LEVEL_LOG_EVERY_S
+            self.say(f"   level: peak RMS {self.detector.peak_rms:6.0f}, threshold {self.detector.threshold:5.0f}"
+                     f"{'  (speech)' if self.detector.in_speech else ''}")
+
+        if utterance:
+            self._echoes += 1
+            self.say(f"heard {self.seconds(len(utterance)):.2f} s of speech -> playing it back")
+            self.play(f"echo-{self._echoes}", utterance)
+        elif (not self._fallback_used and not self.detector.in_speech
+              and arrived - self._listening_since > LISTEN_FALLBACK_S):
+            self._fallback_used = True
+            self._echoes += 1
+            self.say(f"nothing crossed the speech threshold in {LISTEN_FALLBACK_S:.0f} s "
+                     f"(peak RMS {self.detector.peak_rms:.0f}, threshold {self.detector.threshold:.0f}); "
+                     f"playing back the last {FALLBACK_ECHO_MS / 1000:.0f} s anyway, once")
+            self.play(f"echo-{self._echoes}-fallback", self.detector.recent())
+
+    async def watch_silence(self) -> None:
+        """Speak up when the caller has gone quiet, rather than leaving dead air."""
+        while True:
+            await asyncio.sleep(0.5)
+            busy = (self.state != "listening" or self._speech_started is not None
+                    or (self._turn_task is not None and not self._turn_task.done()))
+            if busy:
+                continue
+            quiet_for = self.now() - max(self._listening_since, self._last_speech_end or 0.0)
+            if quiet_for < NUDGE_AFTER_S:
+                continue
+            if self._nudges < NUDGES_BEFORE_GOODBYE:
+                self._nudges += 1
+                self.say(f"nobody has said anything for {quiet_for:.0f} s -> asking if the caller "
+                         f"is there ({self._nudges} of {NUDGES_BEFORE_GOODBYE})")
+                self.play(f"nudge-{self._nudges}", resample_pcm(self._nudge_24k, PROMPT_RATE, self.rate))
+                continue
+            clip = goodbye_at(FALLBACK_LANGUAGE, self.rate)
+            self.say(f"still nothing after {self._nudges} nudges -> "
+                     + ("saying goodbye and ending the call" if clip else "ending the call"))
+            if clip is None:
+                await self.close_stream()
+            else:
+                self._hang_up_after = "goodbye"
+                self.play("goodbye", clip)
+            return
+
+    def on_mark(self, event: dict) -> None:
+        name = (event.get("mark") or {}).get("name")
+        sent = self.marks_sent.get(name)
+        now = self.now()
+        self.marks_back[name] = now
+        if sent:
+            sent_at, ends_at = sent
+            self.say(f"Exotel: mark {name!r} back {now - sent_at:.2f} s after sending it "
+                     f"({now - ends_at:+.2f} s vs. when playback should have finished)")
+        else:
+            self.say(f"Exotel: mark {name!r} (not one we sent)")
+        if name == self._awaiting_mark:
+            if self.mode == "agent":
+                self.finish_turn(name)
+            if self._hang_up_after == name:
+                self.spawn(self.close_stream(), "close")
+                return
+            self.listen()
+
+    # ---------------------------------------------------------------- playback
+
+    def play(self, name: str, pcm: bytes) -> None:
+        async def once():
+            yield pcm
+
+        self.play_stream(name, once())
+
+    def play_stream(self, name: str, source) -> None:
+        """Queue audio that may still be being generated, so the caller hears the first
+        words while the rest is still coming back from Cartesia."""
+        self.state = "playing"
+        self._awaiting_mark = name
+        self._queue.put_nowait((name, source))
+
+    def listen(self) -> None:
+        self.state = "listening"
+        self._awaiting_mark = None
+        self.detector.reset()
+        self._listening_since = self.now()
+        self.say("listening: say something, then pause")
+
+    async def _send_loop(self) -> None:
+        loop = asyncio.get_running_loop()
+        sid = self.info.stream_sid
+        while True:
+            name, source = await self._queue.get()
+            chunker = exotel.OutboundChunker(self.rate)
+            per_chunk = self.seconds(chunker.chunk_bytes)
+            began: float | None = None
+            sent = 0
+
+            async def send(chunk: bytes) -> None:
+                nonlocal began, sent
+                if began is None:
+                    began = loop.time()
+                    self.first_audio_out = self.now()
+                # Stay a little ahead of real time; if Cartesia is slower than real time
+                # there is nothing to wait for and the chunk goes straight out.
+                delay = began + sent * per_chunk - SEND_LEAD_S - loop.time()
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                await self.ws.send_text(exotel.media_message(sid, chunk))
+                self.outbound.extend(chunk)
+                self.out_chunks += 1
+                sent += 1
+
+            try:
+                async with aclosing(source):
+                    async for pcm in source:
+                        for chunk in chunker.feed(pcm):
+                            await send(chunk)
+                if tail := chunker.flush():
+                    await send(tail)
+            except Exception as exc:  # noqa: BLE001 - one bad reply must not drop the call
+                self.say(f"ERROR while producing {name!r}: {type(exc).__name__}: {exc}")
+                self.errors.append(f"{name}: {type(exc).__name__}: {exc}")
+
+            await self.ws.send_text(exotel.mark_message(sid, name))
+            duration = sent * per_chunk
+            remaining = max(0.0, (began or loop.time()) + duration - loop.time())
+            self.marks_sent[name] = (self.now(), self.now() + remaining)
+            self.playbacks.append((name, duration))
+            self.say(f"sent {name!r}: {duration:.2f} s in {sent} x {chunker.chunk_bytes}-byte chunks, then mark")
+            self.spawn(self._mark_fallback(name, remaining + MARK_GRACE_S), f"mark-fallback {name}")
+
+    async def _mark_fallback(self, name: str, after: float) -> None:
+        await asyncio.sleep(after)
+        if self._awaiting_mark == name:
+            self.say(f"no mark back for {name!r} within {after:.1f} s; carrying on anyway")
+            if self.mode == "agent":
+                self.finish_turn(name)
+            if self._hang_up_after == name:
+                await self.close_stream()
+                return
+            self.listen()
+
+    # --------------------------------------------------------------------- stt
+
+    async def _transcribe_loop(self) -> None:
+        """Stream the caller's audio to Sarvam at the phone's own 8 kHz. No conversion:
+        Sarvam accepts 8 kHz, and upsampling a phone line invents nothing."""
+        from voice_agent.stt import SarvamSTT
+
+        settings = load_settings()
+        stt = SarvamSTT(settings.sarvam_api_key, sample_rate=self.rate,
+                        silence_duration_ms=SILENCE_DURATION_MS)
+        self.say(f"STT: Sarvam {stt.model}, {self.rate} Hz, silence_duration_ms={SILENCE_DURATION_MS}")
+
+        async def audio():
+            while True:
+                chunk = await self._stt_queue.get()
+                if chunk is None:
+                    return
+                yield chunk
+
+        try:
+            async for event in stt.stream(audio()):
+                self.on_stt_event(event)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # a dead STT must not kill the call we are measuring
+            self.stt_error = f"{type(exc).__name__}: {exc}"
+            self.say(f"STT ERROR: {self.stt_error}")
+
+    def on_stt_event(self, event) -> None:
+        now = self.now()
+        if event.kind == "speech_start":
+            self._speech_started = now
+            self.say("STT: speech started (Sarvam VAD)")
+        elif event.kind == "speech_end":
+            began = self._speech_started if self._speech_started is not None else now
+            self.speech_spans.append((began, now))
+            self._speech_started = None
+            self._last_speech_end = now
+            self.say(f"STT: end of speech after {now - began:.2f} s of speech (Sarvam VAD)")
+        elif event.kind == "final":
+            gap = f", {now - self.finals[-1][0]:.2f} s after the previous one" if self.finals else ""
+            settled = self.languages.observe(event.language, event.text)
+            self.finals.append((now, event.text, event.language or ""))
+            label = f"{event.language}"
+            if base_language(event.language) != settled:
+                label += f" -> answering in {settled}"
+            self.say(f"STT FINAL #{len(self.finals)} [{label}]{gap}: {event.text!r}")
+            self._stt_language = event.language or ""
+            self._nudges = 0  # the caller is there after all
+            if self.mode == "agent":
+                self.start_turn(event.text, settled, now)
+        elif event.kind == "partial" and now - self._last_partial_log > 1.0:
+            self._last_partial_log = now
+            self.say(f"STT partial: {event.text!r}")
+
+    # ------------------------------------------------------------------- agent
+
+    def start_turn(self, transcript: str, language: str, at: float) -> None:
+        """One caller utterance -> one spoken reply. Runs as its own task so the websocket
+        keeps reading while Groq and Cartesia work."""
+        transcript = transcript.strip()
+        if not transcript:
+            return
+        if self.state != "listening":
+            self.say(f"   (heard while the agent was speaking, ignored): {transcript!r}")
+            return
+        if self._turn_task and not self._turn_task.done():
+            self.say(f"   (a turn is already running, ignored): {transcript!r}")
+            return
+        self._turn_task = self.spawn(self.run_turn(transcript, language, at), f"turn {self._turn_count + 1}")
+
+    async def run_turn(self, transcript: str, language: str, at: float) -> None:
+        self._turn_count += 1
+        name = f"reply-{self._turn_count}"
+        marks = {"transcript": at, "speech_end": self._last_speech_end}
+
+        # The exit check runs here, before any LLM call: hanging up is decided by code,
+        # not by asking the model whether the caller meant goodbye.
+        match = detect_exit_intent(transcript)
+        verdict = (f"matched {match.phrase!r} ({match.tier}, {match.language or 'any language'})" if match
+                   else "no end-call phrase -> continuing to LLM")
+        self.exit_checks.append(verdict)
+        self.say(f"exit-intent check (runs before the LLM): {verdict}")
+        bus.turn_started(self.call_id, self._turn_count, transcript=transcript,
+                         stt_language=self._stt_language, language=language,
+                         guards=[f"exit intent {verdict}"] if match else [])
+        if match:
+            bus.turn_update(self.call_id, self._turn_count, reply="(cached goodbye clip)", no_llm=True)
+            await self.hang_up(transcript, match, language)
+            return
+
+        # What the agent is allowed to state as fact for this question, and the rule that it
+        # must admit a gap rather than invent one (voice_agent/facts.py).
+        hits = self.facts.given(transcript)
+        matched = [h for h in hits if h.score]
+        self.say(f"facts: {len(hits)} given to the model, {len(matched)} of "
+                 f"{len(self.facts.facts)} matched by keyword"
+                 + (": " + ", ".join(f"{h.fact.topic} ({h.score:g})" for h in matched) if matched else ""))
+        bus.turn_update(self.call_id, self._turn_count, facts=[h.as_dict() for h in hits])
+
+        # The reminder goes on this request only; it is not part of the call's memory.
+        messages = self.conversation.messages(transcript) + [
+            {"role": "system", "content": self.facts.prompt(hits)},
+            {"role": "system", "content": HONESTY},
+            {"role": "system", "content": reply_reminder(language)},
+        ]
+        self.say(f"LLM request: {self.conversation.turns} earlier turns of this call in context "
+                 f"(~{self.conversation.history_tokens} tokens)")
+
+        reply_filter = ReplyFilter(max_tokens=self.llm.max_tokens, max_sentences=PHONE_MAX_SENTENCES,
+                                   soft_max_chars=PHONE_SOFT_MAX_CHARS)
+        raw: list[str] = []
+        spoken: list[str] = []
+
+        async def reply_text():
+            async with aclosing(self.llm.stream_reply(messages)) as deltas:
+                async for delta in deltas:
+                    if not raw:
+                        marks["llm_first"] = self.now()
+                    raw.append(delta)
+                    if ready := reply_filter.feed(delta):
+                        spoken.append(ready)
+                        yield ready
+                    if reply_filter.capped:
+                        break  # closing the stream stops Groq generating what will not be spoken
+            truncated = self.llm.last_finish_reason == "length"
+            if tail := reply_filter.finish(truncated=truncated):
+                spoken.append(tail)
+                yield tail
+            marks["llm_done"] = self.now()
+            said, whole = "".join(spoken).strip(), "".join(raw).strip()
+            self.say(f"LLM reply (raw): {whole!r}")
+            if reply_filter.capped:
+                cut = reply_filter.cut_text.strip()
+                self.say(f"reply reached the length limit ({PHONE_MAX_SENTENCES} sentences or "
+                         f"{PHONE_SOFT_MAX_CHARS} characters) and the LLM was stopped there"
+                         + (f"; not spoken: {cut!r}" if cut else ""))
+            if reply_filter.dropped_reasoning:
+                self.say(f"LEAKED REASONING cut out, not spoken: {reply_filter.dropped_reasoning!r}")
+            if said != whole:
+                note = "hit the token cap, trimmed to the last complete sentence; " if truncated else ""
+                self.say(f"text actually sent to TTS (cleaned): {note}{said!r}")
+            used = self.facts.used(hits, said, transcript)
+            if hits:
+                self.say(f"facts used in the reply: {', '.join(used) if used else 'none'}")
+            bus.turn_update(self.call_id, self._turn_count, reply=said, raw=whole, used=used,
+                            guards=self.guards(said, reply_filter, truncated, hits, used, language,
+                                               self.facts.undecidable(hits, said, transcript)))
+
+        async def audio():
+            # Wait for the first words before choosing the voice's language: if the model
+            # answered in another language (usually because the caller asked it to), speak
+            # that one rather than reading Tamil text with a Telugu voice.
+            text = reply_text()
+            first = await anext(text, None)
+            speak_in = language if first is None else voice_language(first, language)
+            if speak_in != language:
+                self.say(f"TTS: the reply is in {speak_in}, not {language}; speaking it as {speak_in}")
+                marks["spoken_language"] = speak_in
+
+            async def whole():
+                if first is not None:
+                    yield first
+                    async for piece in text:
+                        yield piece
+
+            async with aclosing(self.tts.synthesize_stream(whole(), language=speak_in)) as chunks:
+                async for chunk in chunks:
+                    if "tts_first" not in marks:
+                        marks["tts_first"] = self.now()
+                    yield chunk
+            if removed := getattr(self.tts, "last_silence_removed_ms", 0):
+                self.say(f"TTS: cut {removed} ms of dead air and over-long pauses from {name}")
+
+        marks["name"] = name
+        marks["transcript_text"] = transcript
+        marks["spoken"] = spoken
+        self._turns[name] = marks
+        self.first_audio_out = None
+        self.play_stream(name, audio())
+
+    def guards(self, said: str, reply_filter, truncated: bool, hits, used, language: str = "",
+               undecidable: bool = False) -> list[str]:
+        """Which checks fired on this reply, in the words the dashboard shows."""
+        guards = []
+        spoken_in = script_of(said)
+        if language and said.strip() and spoken_in != language:
+            guards.append(f"language drift: answered in {spoken_in}, not {language}")
+        if reply_filter.dropped_reasoning:
+            guards.append("sanitizer: cut leaked reasoning")
+        if reply_filter.stripped_markdown:
+            guards.append("sanitizer: stripped markdown")
+        if reply_filter.capped:
+            guards.append(f"length cap: stopped at {PHONE_MAX_SENTENCES} sentences")
+        if truncated:
+            guards.append("token cap: trimmed to a whole sentence")
+        low = said.lower()
+        if any(p in low for p in REFUSALS):
+            guards.append("capability refusal")
+        if any(p in low for p in NO_FACT):
+            guards.append("said it doesn't have that fact")
+        elif kind := claim_kind(said, used, undecidable):
+            # The ones to search the history by: something stated as true with no fact behind
+            # it, whether it is a price or "there are no beaches in Hyderabad".
+            guards.append(kind if not undecidable
+                          else f"{kind} ({script_of(said)} reply, facts in another script)")
+        elif undecidable:
+            # Honest about the blind spot rather than accusing the reply of inventing things.
+            guards.append(f"cannot tell which fact was used ({script_of(said)} reply, English facts)")
+        elif hits and not used:
+            guards.append("facts given but none used")
+        return guards
+
+    def finish_turn(self, name: str) -> None:
+        """Called when Exotel confirms the reply finished playing."""
+        marks = self._turns.pop(name, None)
+        if not marks:
+            return
+        said = "".join(marks["spoken"]).strip()
+        if said:
+            self.conversation.record(marks["transcript_text"], said)
+        first_out = self.first_audio_out
+        rows = []
+        if marks.get("speech_end") is not None:
+            rows.append((f"waiting for end of speech (Sarvam VAD, {SILENCE_DURATION_MS} ms)", None))
+            rows.append(("STT: end of speech -> final transcript",
+                         marks["transcript"] - marks["speech_end"]))
+        if "llm_first" in marks:
+            rows.append(("LLM: transcript -> first token", marks["llm_first"] - marks["transcript"]))
+        if "tts_first" in marks and "llm_first" in marks:
+            rows.append(("TTS: first token -> first audio", marks["tts_first"] - marks["llm_first"]))
+        if first_out is not None and "tts_first" in marks:
+            rows.append(("first audio chunk -> sent to Exotel", first_out - marks["tts_first"]))
+        timings = {label: seconds * 1000 for label, seconds in rows if seconds is not None}
+        bus.turn_update(self.call_id, int(name.rsplit("-", 1)[-1]) if name[-1].isdigit() else 0,
+                        timings={"stt_ms": timings.get("STT: end of speech -> final transcript"),
+                                 "llm_first_ms": timings.get("LLM: transcript -> first token"),
+                                 "tts_first_ms": timings.get("TTS: first token -> first audio"),
+                                 "total_ms": sum(timings.values()) if timings else None},
+)
+        lines = [f"turn {name} latency"]
+        for label, seconds in rows:
+            lines.append(f"    {label:<48s}{'' if seconds is None else f'{seconds * 1000:6.0f} ms'}")
+        if first_out is not None and marks.get("speech_end") is not None:
+            # Sarvam reports end of speech only after SILENCE_DURATION_MS of quiet, so the
+            # caller actually stopped that much earlier. An earlier version of this line
+            # measured from the VAD event and called it "caller stopped", understating the
+            # real wait by ~0.7-0.9 s (checked against the recording on the first call).
+            after_vad = first_out - marks["speech_end"]
+            estimated = after_vad + SILENCE_DURATION_MS / 1000
+            lines.append(f"    {'-' * 54}")
+            lines.append(f"    {'Sarvam end-of-speech -> reply audio on the wire':<48s}{after_vad * 1000:6.0f} ms")
+            lines.append(f"    {'caller went quiet -> reply audio (est., +VAD wait)':<48s}{estimated * 1000:6.0f} ms"
+                         f"  (+ Exotel and the phone network)")
+        self.say("\n".join(lines))
+
+    async def hang_up(self, transcript: str, match, language: str) -> None:
+        """Play a cached goodbye in the caller's language, then close the stream."""
+        clip_language = pick_language(language, match.language)
+        clip = goodbye_at(clip_language, self.rate)
+        if clip is None and clip_language != FALLBACK_LANGUAGE:
+            # e.g. the Cartesia voice has no Tamil clip yet: a goodbye in English beats silence
+            self.say(f"no {clip_language!r} goodbye clip for this voice; playing the English one")
+            clip_language, clip = FALLBACK_LANGUAGE, goodbye_at(FALLBACK_LANGUAGE, self.rate)
+        if clip is None:
+            self.say(f"no goodbye clip for {clip_language!r}; closing without one")
+            await self.close_stream()
+            return
+        self.say(f"caller asked to end the call -> playing the cached {clip_language} goodbye "
+                 f"({len(clip) / 2 / self.rate:.2f} s), no LLM or TTS in this path")
+        self._hang_up_after = "goodbye"
+        self.play("goodbye", clip)
+
+    async def close_stream(self) -> None:
+        self.say("closing the stream; Exotel will end the call")
+        with suppress(Exception):
+            await self.ws.close()
+
+    # ---------------------------------------------------------------- teardown
+
+    async def finish(self) -> None:
+        if self.call_id:
+            bus.call_ended(self.call_id, self.stop_reason)
+        self._stt_queue.put_nowait(None)
+        if self._turn_task and not self._turn_task.done():
+            self._turn_task.cancel()
+        if self.llm is not None:
+            with suppress(Exception):
+                await self.llm.aclose()
+        if self.tts is not None:
+            with suppress(Exception):
+                await self.tts.__aexit__(None, None, None)
+        for task in self._tasks:
+            task.cancel()
+        for task in self._tasks:
+            with suppress(asyncio.CancelledError, Exception):
+                await task
+        self.write_recordings()
+        self.summarize()
+
+    def write_recordings(self) -> None:
+        if not (self.inbound or self.outbound):
+            return
+        RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
+        stem = f"{datetime.now():%Y%m%d-%H%M%S}_{self.info.call_sid if self.info else 'unknown'}"
+        for suffix, pcm in (("in", self.inbound), ("out", self.outbound)):
+            path = RECORDINGS_DIR / f"{stem}_{suffix}.wav"
+            with wave.open(str(path), "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(self.rate)
+                w.writeframes(bytes(pcm))
+            self.say(f"wrote {path.relative_to(ROOT)} ({self.seconds(len(pcm)):.1f} s)")
+
+    def gap_report(self) -> str:
+        """Delivery jitter: how late each media event was compared with the one before."""
+        if not self.gaps:
+            return "none"
+        sizes = np.array([gap for gap, *_ in self.gaps]) * 1000
+        worst = sorted(self.gaps, reverse=True)[:3]
+        detail = ", ".join(f"{gap * 1000:.0f} ms at {at:.1f} s (chunk {chunk})" for gap, at, chunk, _ in worst)
+        return (f"p50 {np.percentile(sizes, 50):.0f} / p90 {np.percentile(sizes, 90):.0f} / "
+                f"p99 {np.percentile(sizes, 99):.0f} / max {sizes.max():.0f} ms; "
+                f"{int((sizes > 100).sum())} over 100 ms. Worst: {detail}")
+
+    def summarize(self) -> None:
+        lines = [f"call summary: {self.now():.1f} s, stop reason {self.stop_reason!r}"]
+        if self.info:
+            lines.append(f"  call      {self.info.call_sid}  {self.info.from_number} -> {self.info.to_number}  "
+                         f"@ {self.info.sample_rate} Hz")
+        if self.in_events and self.first_media_at is not None:
+            audio_s = self.seconds(len(self.inbound))
+            wall_s = max(1e-6, self.last_media_at - self.first_media_at)
+            sizes = ", ".join(f"{size} B x{count}" for size, count in self.in_sizes.most_common(4))
+            lines += [
+                f"  inbound   {self.in_events} media events, {audio_s:.1f} s of audio over {wall_s:.1f} s "
+                f"of wall clock ({audio_s / wall_s:.2f}x real time)",
+                f"            chunk sizes: {sizes}",
+                f"            arrival gaps: {self.gap_report()}",
+                f"            audio timeline: {self.stamp_jumps} discontinuities in Exotel's "
+                f"chunk timestamps ({'no audio lost' if not self.stamp_jumps else 'AUDIO MISSING'})",
+                f"            peak chunk RMS {self.in_peak_rms:.0f} (whole call), "
+                f"speech threshold {self.detector.threshold:.0f}",
+            ]
+        else:
+            lines.append("  inbound   NO AUDIO RECEIVED")
+        if self.playbacks:
+            plays = ", ".join(f"{name} {seconds:.1f} s" for name, seconds in self.playbacks)
+            lines.append(f"  outbound  {self.out_chunks} chunks of {self.chunk_bytes} B: {plays}")
+        else:
+            lines.append("  outbound  NOTHING SENT")
+        lines.append(f"  marks     {len(self.marks_sent)} sent, "
+                     f"{sum(1 for name in self.marks_sent if name in self.marks_back)} came back")
+        if self.mode == "transcribe":
+            if self.stt_error:
+                lines.append(f"  stt       FAILED: {self.stt_error}")
+            lines.append(f"  stt       {len(self.finals)} final transcript(s), "
+                         f"{len(self.speech_spans)} speech span(s) per Sarvam's VAD")
+            for n, (at, text, language) in enumerate(self.finals, 1):
+                lines.append(f"      #{n} at {at:6.2f} s [{language}] {text!r}")
+            if self.mode == "agent":
+                lines.append(f"  memory    {self.conversation.turns} exchange(s) kept "
+                             f"(~{self.conversation.history_tokens} tokens)"
+                             + (f", {self.conversation.dropped} dropped" if self.conversation.dropped else ""))
+                lines.append(f"  exit      {len(self.exit_checks)} check(s) before any LLM call: "
+                             + "; ".join(self.exit_checks[-3:]))
+            if self.errors:
+                lines.append(f"  ERRORS    {len(self.errors)}: " + "; ".join(self.errors[:3]))
+            if self.languages.ignored:
+                lines.append(f"  language  settled on {self.languages.language!r}; "
+                             f"{len(self.languages.ignored)} label(s) overruled: "
+                             + ", ".join(f"{code} on {text[:24]!r}" for code, text in self.languages.ignored[:5]))
+        if self.dtmf:
+            lines.append(f"  dtmf      {' '.join(self.dtmf)}")
+        if self.unknown:
+            lines.append(f"  unknown   {dict(self.unknown)}")
+        log.info("\n".join(lines))
+
+
+# ---------------------------------------------------------------------- prompt
+
+
+def load_or_make_clip(default_path: Path, text: str) -> bytes:
+    """A fixed line in the configured TTS voice, synthesized once and cached, like the
+    goodbye clips (and next to them: voice_agent/assets/, or assets/sarvam/ for Bulbul).
+
+    If the TTS is unavailable, a two-tone chime stands in, so the test still proves that
+    audio reaches the caller.
+    """
+    path = voice_dir(configured_tts_backend()) / default_path.name
+    if path.exists():
+        with wave.open(str(path), "rb") as w:
+            if (w.getnchannels(), w.getsampwidth(), w.getframerate()) == (1, 2, PROMPT_RATE):
+                log.info("prompt: %s (%.1f s)", path.relative_to(ROOT), w.getnframes() / PROMPT_RATE)
+                return w.readframes(w.getnframes())
+        log.warning("%s is not 16-bit mono %d Hz; regenerating", path.name, PROMPT_RATE)
+
+    try:
+        pcm = asyncio.run(_synthesize_prompt(text))
+    except Exception as exc:  # the test must not depend on Cartesia being up
+        log.warning("could not synthesize the prompt (%s); using a chime instead", exc)
+        t = np.arange(int(PROMPT_RATE * 0.25)) / PROMPT_RATE
+        envelope = np.minimum(1, np.minimum(t, t[::-1]) * 40)
+        beep = lambda f: np.rint(9000 * envelope * np.sin(2 * np.pi * f * t)).astype("<i2").tobytes()
+        return beep(660) + bytes(2 * PROMPT_RATE // 10) + beep(880)
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(PROMPT_RATE)
+        w.writeframes(pcm)
+    log.info("synthesized and cached %s (%.1f s)", path.relative_to(ROOT), len(pcm) / 2 / PROMPT_RATE)
+    return pcm
+
+
+async def _synthesize_prompt(text: str) -> bytes:
+    from voice_agent.goodbye import _trim_silence
+    from voice_agent.tts_backend import make_tts
+
+    async with make_tts(load_settings(), sample_rate=PROMPT_RATE) as tts:
+        pcm = b"".join([chunk async for chunk in tts.synthesize(text, language="en")])
+    return _trim_silence(pcm, PROMPT_RATE)
+
+
+# ------------------------------------------------------------------------- app
+
+
+def caller_of(ws: WebSocket) -> str:
+    """Who is connecting. Behind the tunnel, ws.client is Cloudflare, not the caller."""
+    direct = f"{ws.client.host}:{ws.client.port}" if ws.client else "?"
+    forwarded = ws.headers.get("cf-connecting-ip") or ws.headers.get("x-forwarded-for")
+    return f"{forwarded} via {direct}" if forwarded else direct
+
+
+def build_app(mode: str = "loopback") -> FastAPI:
+    state: dict = {"last_stream_at": 0.0, "missed": 0}
+    watchers: set[asyncio.Task] = set()  # keeps the lookup watchers alive until they finish
+
+    async def expect_stream(call_sid: str, asked_at: float) -> None:
+        await asyncio.sleep(LOOKUP_CONNECT_WINDOW_S)
+        if state["last_stream_at"] >= asked_at:
+            return
+        state["missed"] += 1
+        log.warning("MISSED CALL %s: Exotel was given the stream address %.0f s ago but never "
+                    "connected, so the caller heard the call drop. The failure is between Exotel "
+                    "and this server, not in the agent: a packet capture on 20 Sep showed nothing "
+                    "at all arriving from their media servers (103.251.70.x).",
+                    call_sid or "?", LOOKUP_CONNECT_WINDOW_S)
+        if state["missed"] >= MISSED_BEFORE_ADVICE:
+            log.error("%d calls in a row have been dropped this way. This is what fixed it on 20 Sep: "
+                      "open the flow in Exotel, re-paste the same URL into the Voicebot applet "
+                      "(./deploy.sh url) and save it. Exotel's media servers then connect again.",
+                      state["missed"])
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        settings = load_exotel_settings()
+        # Either credential opens the socket: the Exotel API token (their documented
+        # wss://key:token@host form) or a secret used only for this endpoint.
+        accepted = [settings.api_token]
+        if settings.stream_secret:
+            accepted.append(settings.stream_secret)
+        state["accepted"] = accepted
+        state["prompt"] = await asyncio.to_thread(load_or_make_clip, *PROMPTS[mode])
+        state["nudge"] = await asyncio.to_thread(load_or_make_clip, *NUDGE) if mode == "agent" else b""
+        from voice_agent.tts_backend import make_tts
+
+        speaking, recorded = make_tts(load_settings()).label, clips_voice()
+        if recorded != speaking:
+            log.warning("VOICE MISMATCH: replies use %s, but the greeting and goodbye clips were "
+                        "recorded with %s. Run generate_goodbyes.py so the whole call is one voice.",
+                        speaking, recorded or "an unrecorded voice")
+        log.info("auth: %d credential(s) accepted, via Basic auth or ?token=", len(accepted))
+        yield
+
+    app = FastAPI(lifespan=lifespan)
+    mount_ops(app)  # the internal dashboard: /ops (not reachable from the internet, see README)
+
+    @app.get("/health")
+    async def health() -> dict:
+        return {"ok": True, "stream_path": STREAM_PATH}
+
+    async def handle(ws: WebSocket, path_token: str = "") -> None:
+        reason = exotel.rejection_reason(
+            ws.headers.get("authorization", ""),
+            ws.query_params.get("token", "") or path_token,
+            state["accepted"],
+        )
+        if reason:
+            token = ws.query_params.get("token", "") or path_token
+            log.warning("REJECTED websocket from %s to host %s: %s  (token: %s)  (user-agent %r)",
+                        caller_of(ws), ws.headers.get("host"), reason,
+                        exotel.describe_token(token, state["accepted"]), ws.headers.get("user-agent"))
+            await ws.send_denial_response(
+                Response(status_code=401, content=f"unauthorized: {reason}\n",
+                         headers={"WWW-Authenticate": 'Basic realm="trana-agentstream"'})
+            )
+            return
+
+        method = ("Basic auth" if ws.headers.get("authorization")
+                  else "?token" if ws.query_params.get("token") else "secret in the path")
+        query = {k: ("<redacted>" if k == "token" else v) for k, v in ws.query_params.items()}
+        path = f"{STREAM_PATH}/<secret>" if path_token else ws.url.path  # the path can hold the secret
+        log.info("incoming websocket %s from %s  authenticated by %s  query=%s  user-agent=%r",
+                 path, caller_of(ws), method, query, ws.headers.get("user-agent"))
+
+        state["last_stream_at"] = time.monotonic()
+        state["missed"] = 0
+        await ws.accept()
+        await LoopbackCall(ws, state["prompt"], mode, state["nudge"]).run()
+        with suppress(Exception):
+            await ws.close()
+
+    # Three ways to present the secret, because Exotel's handling of the applet URL is not
+    # something we control: Basic auth from wss://user:secret@host/..., ?token=, or the
+    # secret as the last path segment. All three are checked the same way.
+    @app.websocket(STREAM_PATH)
+    async def exotel_stream(ws: WebSocket) -> None:
+        await handle(ws)
+
+    @app.websocket(STREAM_PATH + "/{path_token}")
+    async def exotel_stream_with_token(ws: WebSocket, path_token: str) -> None:
+        await handle(ws, path_token)
+
+    # Exotel's "dynamic endpoint" mode: the applet holds an https URL, and Exotel GETs it
+    # before each call to ask which wss URL to connect to. That GET is plain HTTP, so it
+    # shows whether Exotel can reach this host at all, separately from the websocket.
+    @app.get(RESOLVE_PATH + "/{path_token}")
+    async def resolve(path_token: str, request: Request) -> Response:
+        who = request.headers.get("cf-connecting-ip") or (request.client.host if request.client else "?")
+        details = {k: v for k, v in request.query_params.items() if k != "token"}
+        reason = exotel.rejection_reason("", path_token, state["accepted"])
+        if reason:
+            log.warning("REJECTED dynamic-endpoint lookup from %s to host %s: %s  (token: %s)  %s",
+                        who, request.headers.get("host"), reason,
+                        exotel.describe_token(path_token, state["accepted"]), details)
+            return Response(status_code=401, content="unauthorized\n")
+        # Normally the host Exotel asked for. STREAM_HOST overrides it, for when Exotel's media
+        # servers cannot reach that name: on 20 Sep five calls in a row were dropped after this
+        # lookup succeeded, with no websocket ever arriving. An IP needs no DNS on their side.
+        host = (os.getenv("EXOTEL_STREAM_HOST") or "").strip() or request.headers.get("host", "")
+        url = f"wss://{host}{STREAM_PATH}/{path_token}"
+        log.info("dynamic endpoint: Exotel asked where to connect, from %s (user-agent %r)  %s -> "
+                 "wss://%s%s/<secret>", who, request.headers.get("user-agent"), details, host, STREAM_PATH)
+        task = asyncio.create_task(expect_stream(request.query_params.get("CallSid", ""), time.monotonic()))
+        watchers.add(task)
+        task.add_done_callback(watchers.discard)
+        return Response(content=json.dumps({"url": url}), media_type="application/json")
+
+    # Anything else is logged before it is refused. Without this, a websocket to a wrong
+    # path was rejected silently by the router, and "Exotel never connected" looked the
+    # same as "Exotel connected somewhere we were not listening".
+    @app.websocket("/{anything:path}")
+    async def unexpected_websocket(ws: WebSocket, anything: str) -> None:
+        shown = "/" + anything
+        if len(anything) > 24:
+            shown = "/" + anything[:24] + "..."
+        log.warning("REJECTED websocket to unexpected path %s from %s  (user-agent %r)",
+                    shown, caller_of(ws), ws.headers.get("user-agent"))
+        await ws.send_denial_response(Response(status_code=404, content="no such stream\n"))
+
+    @app.api_route("/{anything:path}", methods=["GET", "POST", "HEAD"])
+    async def unexpected_http(anything: str, request: Request) -> Response:
+        log.warning("plain HTTP %s /%s from %s (user-agent %r) - expected a websocket",
+                    request.method, anything[:40], request.headers.get("cf-connecting-ip") or request.client,
+                    request.headers.get("user-agent"))
+        return Response(status_code=404, content="this endpoint only accepts websockets\n")
+
+    return app
+
+
+def run() -> None:
+    parser = argparse.ArgumentParser(description="Exotel Voicebot test server.")
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument("--mode", choices=sorted(PROMPTS), default="loopback",
+                        help="loopback: play the caller's words back. "
+                             "transcribe: send the caller's audio to Sarvam and log what it hears.")
+    args = parser.parse_args()
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s.%(msecs)03d %(message)s", datefmt="%H:%M:%S")
+    log.info("Exotel %s test: ws://%s:%d%s", args.mode, HOST, args.port, STREAM_PATH)
+    uvicorn.run(build_app(args.mode), host=HOST, port=args.port, log_level="warning")
+
+
+if __name__ == "__main__":
+    run()

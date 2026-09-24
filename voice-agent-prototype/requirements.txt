@@ -1,0 +1,16 @@
+# Audio I/O (mic capture + speaker playback). On Linux needs PortAudio: sudo apt install libportaudio2
+sounddevice==0.5.6
+numpy==2.5.3
+
+# Streaming connections to Sarvam STT and Cartesia TTS
+websockets==17.1
+
+# LLM
+groq==1.7.0
+
+# Loads API keys from .env
+python-dotenv==1.2.3
+
+# Local web UI (web_app.py)
+fastapi==0.141.1
+uvicorn==0.53.0
