@@ -981,18 +981,18 @@ class LoopbackCall:
                          f"{len(self.speech_spans)} speech span(s) per Sarvam's VAD")
             for n, (at, text, language) in enumerate(self.finals, 1):
                 lines.append(f"      #{n} at {at:6.2f} s [{language}] {text!r}")
-            if self.mode == "agent":
-                lines.append(f"  memory    {self.conversation.turns} exchange(s) kept "
-                             f"(~{self.conversation.history_tokens} tokens)"
-                             + (f", {self.conversation.dropped} dropped" if self.conversation.dropped else ""))
-                lines.append(f"  exit      {len(self.exit_checks)} check(s) before any LLM call: "
-                             + "; ".join(self.exit_checks[-3:]))
-            if self.errors:
-                lines.append(f"  ERRORS    {len(self.errors)}: " + "; ".join(self.errors[:3]))
-            if self.languages.ignored:
-                lines.append(f"  language  settled on {self.languages.language!r}; "
-                             f"{len(self.languages.ignored)} label(s) overruled: "
-                             + ", ".join(f"{code} on {text[:24]!r}" for code, text in self.languages.ignored[:5]))
+        if self.mode == "agent":
+            lines.append(f"  memory    {self.conversation.turns} exchange(s) kept "
+                         f"(~{self.conversation.history_tokens} tokens)"
+                         + (f", {self.conversation.dropped} dropped" if self.conversation.dropped else ""))
+            lines.append(f"  exit      {len(self.exit_checks)} check(s) before any LLM call: "
+                         + "; ".join(self.exit_checks[-3:]))
+        if self.errors:
+            lines.append(f"  ERRORS    {len(self.errors)}: " + "; ".join(self.errors[:3]))
+        if self.languages.ignored:
+            lines.append(f"  language  settled on {self.languages.language!r}; "
+                         f"{len(self.languages.ignored)} label(s) overruled: "
+                         + ", ".join(f"{code} on {text[:24]!r}" for code, text in self.languages.ignored[:5]))
         if self.dtmf:
             lines.append(f"  dtmf      {' '.join(self.dtmf)}")
         if self.unknown:
