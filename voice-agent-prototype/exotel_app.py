@@ -1057,7 +1057,7 @@ def caller_of(ws: WebSocket) -> str:
 
 
 def build_app(mode: str = "loopback") -> FastAPI:
-    state: dict = {"last_stream_at": 0.0, "missed": 0}
+    state: dict = {"last_stream_at": 0.0, "missed": 0, "live": 0}
     watchers: set[asyncio.Task] = set()  # keeps the lookup watchers alive until they finish
 
     async def expect_stream(call_sid: str, asked_at: float) -> None:
@@ -1104,6 +1104,12 @@ def build_app(mode: str = "loopback") -> FastAPI:
     async def health() -> dict:
         return {"ok": True, "stream_path": STREAM_PATH}
 
+    # Calls in progress, for ./deploy.sh: a restart drops every one of them, so it waits for
+    # zero. Under /ops so Caddy keeps it off the internet, like the rest of the dashboard.
+    @app.get("/ops/live", include_in_schema=False)
+    async def live_calls() -> dict:
+        return {"active_calls": state["live"]}
+
     async def handle(ws: WebSocket, path_token: str = "") -> None:
         reason = exotel.rejection_reason(
             ws.headers.get("authorization", ""),
@@ -1131,7 +1137,11 @@ def build_app(mode: str = "loopback") -> FastAPI:
         state["last_stream_at"] = time.monotonic()
         state["missed"] = 0
         await ws.accept()
-        await LoopbackCall(ws, state["prompt"], mode, state["nudge"]).run()
+        state["live"] += 1
+        try:
+            await LoopbackCall(ws, state["prompt"], mode, state["nudge"]).run()
+        finally:
+            state["live"] -= 1
         with suppress(Exception):
             await ws.close()
 
