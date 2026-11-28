@@ -59,5 +59,8 @@ www.nexavoice.tech {
 # 82-112-234-56.sslip.io -> 82.112.234.56. Remove once the applet uses nexavoice.tech.
 82-112-234-56.sslip.io {
 	import access_log
+	handle /ops* {
+		respond "not available here; see the README" 404
+	}
 	reverse_proxy 127.0.0.1:8080
 }
