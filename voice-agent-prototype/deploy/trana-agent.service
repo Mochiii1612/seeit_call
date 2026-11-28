@@ -1,0 +1,44 @@
+# The phone agent on the VPS. Same process as the local user service
+# (exotel_app.py --mode agent on 127.0.0.1:8080); Caddy puts wss:// in front of it.
+#
+# Differences from local, all deliberate:
+#   * a system service, so it starts at boot, with nobody logged in
+#   * runs as the unprivileged "trana" user, which can read the code and .env but can only
+#     write to recordings/
+#   * logs go to the journal (rotated automatically): journalctl -u trana-agent -f
+
+[Unit]
+Description=Trana phone agent (Exotel AgentStream endpoint on 127.0.0.1:8080)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=trana
+Group=trana
+WorkingDirectory=/opt/trana/app
+ExecStart=/opt/trana/app/venv/bin/python -u exotel_app.py --mode agent --port 8080
+Restart=always
+RestartSec=3
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+# Hardening: the process holds API keys and faces the internet (through Caddy).
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ReadWritePaths=/opt/trana/app/recordings
+# The fact store the ops dashboard edits (voice_agent/facts.py). It sits outside the code
+# directory so ./deploy.sh push never overwrites what was edited on the server.
+Environment=FACTS_PATH=/opt/trana/data/facts.json
+# The ops history (voice_agent/ops_store.py), likewise outside the code directory.
+Environment=OPS_DB=/opt/trana/data/calls.db
+ReadWritePaths=/opt/trana/data
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+
+# Stub lead capture — replaced by a real database later.
+server/data/
+
+*.log
+npm-debug.log*
+.DS_Store
+.vscode/
+.idea/

@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trana ops</title>
+<style>
+  :root {
+    --bg: #11140f; --panel: #181c15; --raised: #1f251c; --line: #2b332a;
+    --ink: #e6ece2; --muted: #96a291; --faint: #6c7768;
+    --caller: #7fb6ff; --agent: #9ad6a0; --fact: #e0b25a; --unused: #6c7768;
+    --warn: #e8894a; --ok: #6fbf73;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f4f6f1; --panel: #ffffff; --raised: #f7f9f5; --line: #dfe5da;
+      --ink: #1b211a; --muted: #5b675a; --faint: #8a948a;
+      --caller: #1f5fa8; --agent: #2c7a3f; --fact: #8a6112; --unused: #8a948a;
+      --warn: #a8500f; --ok: #2c7a3f;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 var(--sans); }
+  header { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap;
+           padding: 14px 20px; border-bottom: 1px solid var(--line); background: var(--panel);
+           position: sticky; top: 0; z-index: 5; }
+  h1 { font-size: 16px; margin: 0; letter-spacing: .01em; }
+  .sub { color: var(--muted); font-size: 13px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); display: inline-block; }
+  .dot.live { background: var(--ok); }
+  .wrap { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 18px; padding: 18px 20px 60px; align-items: start; }
+  @media (max-width: 960px) { .wrap { grid-template-columns: minmax(0, 1fr); } }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .09em; color: var(--muted);
+       margin: 0 0 10px; font-weight: 600; }
+  .call { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 14px; overflow: hidden; }
+  .call > summary { cursor: pointer; padding: 12px 14px; display: flex; gap: 12px; flex-wrap: wrap;
+                    align-items: baseline; font-weight: 600; list-style: none; }
+  .call > summary::-webkit-details-marker { display: none; }
+  .call[open] > summary { border-bottom: 1px solid var(--line); }
+  .badge { font: 500 11px/1 var(--mono); padding: 4px 6px; border-radius: 4px; background: var(--raised);
+           color: var(--muted); border: 1px solid var(--line); }
+  .badge.live { color: var(--ok); border-color: var(--ok); }
+  .turn { padding: 12px 14px; border-bottom: 1px solid var(--line); display: grid; gap: 8px; }
+  .turn:last-child { border-bottom: 0; }
+  .line { display: grid; grid-template-columns: 62px minmax(0, 1fr); gap: 10px; align-items: start; }
+  .who { font: 500 11px/1.6 var(--mono); color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+  .caller .text { color: var(--caller); }
+  .agent .text { color: var(--agent); }
+  .text { white-space: pre-wrap; word-break: break-word; }
+  .meta { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; font: 500 11px/1 var(--mono); }
+  .pill { padding: 4px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+  .pill.lang { color: var(--ink); }
+  .pill.time { color: var(--muted); }
+  .pill.guard { color: var(--warn); border-color: var(--warn); }
+  .pill.guard.ok { color: var(--ok); border-color: var(--ok); }
+  .facts { display: grid; gap: 6px; }
+  .fact { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 10px; padding: 7px 9px;
+          border-radius: 8px; background: var(--raised); border: 1px solid var(--line); }
+  .fact .tag { font: 500 10px/1.6 var(--mono); text-transform: uppercase; letter-spacing: .05em; }
+  .fact.used { border-color: var(--fact); }
+  .fact.used .tag { color: var(--fact); }
+  .fact.unused .tag { color: var(--unused); }
+  .fact .topic { font-weight: 600; }
+  .fact .body { color: var(--muted); }
+  .fact .matched { color: var(--faint); font: 400 11px/1.5 var(--mono); }
+  .none { color: var(--faint); font-style: italic; }
+  aside { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+  form { display: grid; gap: 8px; margin-bottom: 14px; }
+  input, textarea, button { font: inherit; color: var(--ink); background: var(--raised);
+                            border: 1px solid var(--line); border-radius: 7px; padding: 8px 9px; }
+  textarea { min-height: 62px; resize: vertical; }
+  button { cursor: pointer; font-weight: 600; }
+  button.primary { background: var(--agent); color: var(--bg); border-color: transparent; }
+  .row { display: flex; gap: 8px; }
+  .row > * { flex: 1; }
+  .storefact { border-top: 1px solid var(--line); padding: 9px 0; display: grid; gap: 4px; }
+  .storefact .top { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+  .storefact .kw { color: var(--faint); font: 400 11px/1.5 var(--mono); }
+  .linkish { background: none; border: 0; color: var(--muted); padding: 2px 4px; text-decoration: underline; cursor: pointer; }
+  .empty { color: var(--faint); padding: 20px; text-align: center; }
+  .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+  .filters input[type="text"], .filters #q { flex: 1 1 220px; }
+  .filters input, .filters select, .filters button { padding: 7px 9px; }
+  .check { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
+  .check input { width: 15px; height: 15px; }
+  .hit { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); margin-bottom: 8px; }
+  .hit > summary { cursor: pointer; padding: 10px 12px; display: flex; gap: 10px; flex-wrap: wrap;
+                   align-items: baseline; list-style: none; }
+  .hit > summary::-webkit-details-marker { display: none; }
+  .hit .risk { color: var(--warn); border-color: var(--warn); }
+  .hit .export { margin-left: auto; color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Trana ops</h1>
+  <span class="sub"><span class="dot" id="dot"></span> <span id="status">connecting…</span></span>
+  <span class="sub" id="who"></span>
+</header>
+
+<div class="wrap">
+  <main>
+    <h2>Live and recent</h2>
+    <div id="calls"><div class="empty">No calls yet. Make a call and it appears here, turn by turn.</div></div>
+
+    <h2 style="margin-top:26px">History</h2>
+    <form id="filters" class="filters">
+      <input id="q" placeholder="Search what was said">
+      <input id="from" type="date" title="from date">
+      <input id="to" type="date" title="to date">
+      <select id="lang"><option value="">any language</option></select>
+      <select id="guard" title="only calls where this check fired">
+        <option value="">any flag</option>
+        <option value="claim">any unsourced or unverified claim</option>
+        <option value="unsourced claim">unsourced claim</option>
+        <option value="unverified claim">unverified claim (other script)</option>
+        <option value="language drift">language drift</option>
+        <option value="said it doesn't have that fact">said it doesn't know</option>
+        <option value="facts given but none used">facts given, none used</option>
+        <option value="exit intent">exit intent</option>
+        <option value="length cap">length cap</option>
+        <option value="sanitizer">sanitizer fired</option>
+        <option value="capability refusal">capability refusal</option>
+      </select>
+      <button class="primary" type="submit">Search</button>
+      <button type="button" id="clear">Clear</button>
+    </form>
+    <div id="history"><div class="empty">loading stored calls…</div></div>
+  </main>
+
+  <aside>
+    <h2>Facts the agent may state</h2>
+    <form id="factform">
+      <input type="hidden" id="fid">
+      <input id="topic" placeholder="Topic, e.g. opening hours" required>
+      <textarea id="text" placeholder="The sentence the agent may say, e.g. The office is open ten to seven." required></textarea>
+      <input id="keywords" placeholder="Keywords, comma separated (any language)">
+      <div class="row">
+        <button class="primary" type="submit">Save fact</button>
+        <button type="button" id="reset">Clear</button>
+      </div>
+    </form>
+    <form id="tryform">
+      <div class="row">
+        <input id="question" placeholder="Try a question against the store">
+        <button type="submit">Match</button>
+      </div>
+      <div id="tryout" class="facts"></div>
+    </form>
+    <div id="store"></div>
+  </aside>
+</div>
+
+<script>
+const calls = new Map();
+const el = (id) => document.getElementById(id);
+const esc = (s) => (s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const clock = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
+function timings(t) {
+  const order = [["stt_ms", "STT"], ["llm_first_ms", "LLM"], ["tts_first_ms", "TTS"], ["total_ms", "total"]];
+  return order.filter(([k]) => t.timings && t.timings[k] != null)
+    .map(([k, label]) => `<span class="pill time">${label} ${Math.round(t.timings[k])} ms</span>`).join("");
+}
+
+function factRow(f, used) {
+  const cls = used ? "used" : "unused";
+  const matched = f.matched && f.matched.length ? `matched: ${f.matched.join(", ")}` : "no keyword matched";
+  return `<div class="fact ${cls}">
+      <div class="tag">${used ? "used" : "not used"}</div>
+      <div><div class="topic">${esc(f.topic)}</div>
+        <div class="body">${esc(f.text)}</div>
+        <div class="matched">${esc(matched)} · score ${f.score ?? "—"} · ${esc(f.id)}</div></div>
+    </div>`;
+}
+
+function turnBlock(t) {
+  const guards = (t.guards || []).map((g) =>
+    `<span class="pill guard ${/^(no |none)/i.test(g) ? "ok" : ""}">${esc(g)}</span>`).join("");
+  const facts = t.no_llm
+    ? `<div class="none">hang-up path: no LLM call and no fact lookup, the goodbye is a cached clip</div>`
+    : (t.facts || []).length
+      ? `<div class="facts">${t.facts.map((f) => factRow(f, (t.used || []).includes(f.id))).join("")}</div>`
+      : `<div class="none">no fact matched this question — the agent must say it doesn't know</div>`;
+  return `<div class="turn">
+    <div class="meta">
+      <span class="pill">turn ${t.n}</span>
+      <span class="pill lang">${esc(t.stt_language || "?")}${t.language && t.language !== t.stt_language ? " → " + esc(t.language) : ""}</span>
+      ${timings(t)}${guards}
+    </div>
+    <div class="line caller"><div class="who">caller</div><div class="text">${esc(t.transcript)}</div></div>
+    ${t.reply ? `<div class="line agent"><div class="who">agent</div><div class="text">${esc(t.reply)}</div></div>` : ""}
+    ${facts}
+  </div>`;
+}
+
+function render() {
+  const list = [...calls.values()].sort((a, b) => b.started - a.started);
+  const box = el("calls");
+  if (!list.length) return;
+  box.innerHTML = list.map((c, i) => {
+    const live = !c.ended;
+    const secs = ((c.ended || Date.now() / 1000) - c.started).toFixed(0);
+    return `<details class="call" ${i === 0 ? "open" : ""}>
+      <summary>
+        <span>${esc(c.caller || c.source)} → ${esc(c.callee || "agent")}</span>
+        <span class="badge ${live ? "live" : ""}">${live ? "live" : secs + " s"}</span>
+        <span class="badge">${clock(c.started)}</span>
+        <span class="badge">${(c.turns || []).length} turns</span>
+        <span class="badge">${esc(c.source)}</span>
+      </summary>
+      ${(c.turns || []).map(turnBlock).join("") || '<div class="empty">waiting for the first thing the caller says…</div>'}
+    </details>`;
+  }).join("");
+}
+
+function storeRow(f) {
+  return `<div class="storefact">
+    <div class="top"><strong>${esc(f.topic)}</strong>
+      <span><button class="linkish" data-edit="${esc(f.id)}">edit</button><button class="linkish" data-del="${esc(f.id)}">delete</button></span></div>
+    <div>${esc(f.text)}</div>
+    ${f.keywords && f.keywords.length ? `<div class="kw">${esc(f.keywords.join(", "))}</div>` : ""}
+  </div>`;
+}
+
+let facts = [];
+function renderStore() {
+  el("store").innerHTML = `<h2>Stored facts (${facts.length})</h2>` + facts.map(storeRow).join("");
+  el("store").querySelectorAll("[data-edit]").forEach((b) => b.onclick = () => {
+    const f = facts.find((x) => x.id === b.dataset.edit);
+    el("fid").value = f.id; el("topic").value = f.topic; el("text").value = f.text;
+    el("keywords").value = (f.keywords || []).join(", ");
+    el("topic").focus();
+  });
+  el("store").querySelectorAll("[data-del]").forEach((b) => b.onclick = async () => {
+    if (!confirm("Delete this fact? The agent will no longer be able to state it.")) return;
+    const r = await fetch("/ops/facts", { method: "POST", headers: { "content-type": "application/json" },
+                                          body: JSON.stringify({ delete: b.dataset.del }) });
+    ({ facts } = await r.json()); renderStore();
+  });
+}
+
+el("factform").onsubmit = async (e) => {
+  e.preventDefault();
+  const body = { id: el("fid").value, topic: el("topic").value, text: el("text").value, keywords: el("keywords").value };
+  const r = await fetch("/ops/facts", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  ({ facts } = await r.json());
+  e.target.reset(); el("fid").value = ""; renderStore();
+};
+el("reset").onclick = () => { el("factform").reset(); el("fid").value = ""; };
+
+el("tryform").onsubmit = async (e) => {
+  e.preventDefault();
+  const r = await fetch("/ops/test", { method: "POST", headers: { "content-type": "application/json" },
+                                       body: JSON.stringify({ question: el("question").value }) });
+  const data = await r.json();
+  el("tryout").innerHTML = data.facts.length
+    ? data.facts.map((f) => factRow(f, false)).join("")
+    : `<div class="none">nothing matched — the agent would say it doesn't have that information</div>`;
+};
+
+function summaryRow(c) {
+  const when = new Date(c.started * 1000).toLocaleString([], { day: "2-digit", month: "short",
+    hour: "2-digit", minute: "2-digit" });
+  const secs = c.ended ? `${Math.round(c.ended - c.started)} s` : "live";
+  return `<details class="hit" data-id="${esc(c.id)}">
+    <summary>
+      <strong>${esc(c.caller || c.source)}</strong>
+      <span class="badge">${when}</span>
+      <span class="badge">${secs}</span>
+      <span class="badge">${c.turns} turns</span>
+      ${c.languages ? `<span class="badge">${esc(c.languages)}</span>` : ""}
+      ${c.risk ? '<span class="badge risk">unsourced claim</span>' : ""}
+      <a class="export" href="/ops/call/${encodeURIComponent(c.id)}/export" download>export JSON</a>
+    </summary>
+    <div class="detail"><div class="empty">loading…</div></div>
+  </details>`;
+}
+
+async function search(e) {
+  if (e) e.preventDefault();
+  const p = new URLSearchParams();
+  if (el("q").value.trim()) p.set("q", el("q").value.trim());
+  if (el("from").value) p.set("since", Date.parse(el("from").value) / 1000);
+  if (el("to").value) p.set("until", (Date.parse(el("to").value) + 86399000) / 1000);
+  if (el("lang").value) p.set("language", el("lang").value);
+  if (el("guard").value) p.set("guard", el("guard").value);
+  const r = await fetch("/ops/calls?" + p.toString());
+  const { calls: found } = await r.json();
+  el("history").innerHTML = found.length
+    ? found.map(summaryRow).join("")
+    : `<div class="empty">no calls match</div>`;
+  el("history").querySelectorAll(".hit").forEach((d) => d.addEventListener("toggle", async () => {
+    if (!d.open || d.dataset.loaded) return;
+    d.dataset.loaded = "1";
+    const call = await (await fetch("/ops/call/" + encodeURIComponent(d.dataset.id))).json();
+    d.querySelector(".detail").innerHTML = (call.turns || []).map(turnBlock).join("")
+      || `<div class="empty">no turns recorded</div>`;
+  }));
+}
+
+async function load() {
+  const r = await fetch("/ops/state");
+  const data = await r.json();
+  facts = data.facts; renderStore();
+  const langs = data.languages || [];
+  el("lang").innerHTML = '<option value="">any language</option>'
+    + langs.map((l) => `<option value="${esc(l)}">${esc(l)}</option>`).join("");
+  el("who").textContent = data.employee ? `facts for ${data.employee}` : "";
+  (data.calls || []).forEach((c) => calls.set(c.id, c));
+  render();
+}
+
+function listen() {
+  const src = new EventSource("/ops/stream");
+  src.onopen = () => { el("dot").classList.add("live"); el("status").textContent = "live"; };
+  src.onerror = () => { el("dot").classList.remove("live"); el("status").textContent = "reconnecting…"; };
+  src.onmessage = (e) => {
+    const msg = JSON.parse(e.data);
+    if (msg.call) { calls.set(msg.call.id, msg.call); render(); }
+  };
+}
+
+// ?live=0 loads the calls once and does not open the event stream, for a screenshot or
+// when you just want a snapshot of what happened.
+const wantLive = !/(\?|&)live=0\b/.test(location.search);
+el("filters").onsubmit = search;
+el("clear").onclick = () => { el("filters").reset(); search(); };
+load().then(() => {
+  search();  // the newest stored calls, before any filter is typed
+  if (wantLive) listen(); else el("status").textContent = "snapshot";
+});
+if (wantLive) setInterval(render, 1000);  // keeps the "live" duration honest
+</script>
+</body>
+</html>

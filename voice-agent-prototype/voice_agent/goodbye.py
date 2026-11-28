@@ -1,0 +1,124 @@
+"""Cached goodbye clips, played when the caller hangs up.
+
+The exit path must stay instant and free, so it never calls Groq or the TTS. The
+clips are synthesized once, ahead of time, by generate_goodbyes.py, in the agent's own
+voice. Hanging up is then just playing PCM that is already in memory.
+
+Each TTS backend has its own set, so a call never switches voice at the goodbye:
+voice_agent/assets/ for Cartesia, voice_agent/assets/sarvam/ for Bulbul. The set in use
+follows TTS_BACKEND. Rerun generate_goodbyes.py after changing a voice or GOODBYES, or the
+goodbye will be spoken in the old voice or say the old words. It writes voice.json next to
+the clips, naming the voice that recorded them, so the agent can warn at startup when the
+configured voice (speaker, pace, pauses) no longer matches.
+"""
+
+import json
+import logging
+import wave
+from functools import lru_cache
+from pathlib import Path
+
+import numpy as np
+
+from voice_agent.config import configured_tts_backend
+
+logger = logging.getLogger(__name__)
+
+ASSET_DIR = Path(__file__).parent / "assets"
+
+GOODBYES = {
+    "en": "Okay, goodbye! Have a great day.",
+    "hi": "ठीक है, अलविदा! आपका दिन शुभ हो।",
+    "te": "సరే, బై! మీ రోజు బాగుండాలి.",
+    "ta": "சரி, பை! உங்க நாள் நல்லா இருக்கட்டும்.",
+}
+FALLBACK_LANGUAGE = "en"
+
+
+def voice_dir(voice: str) -> Path:
+    """Where `voice`'s cached clips live: the greeting and the goodbyes."""
+    return ASSET_DIR if voice == "cartesia" else ASSET_DIR / voice
+
+
+def stamp_clips(voice: str, label: str) -> None:
+    """Record which TTS voice (its label) recorded `voice`'s clips."""
+    (voice_dir(voice) / "voice.json").write_text(json.dumps({"label": label}) + "\n")
+
+
+def clips_voice(voice: str | None = None) -> str | None:
+    """The label of the TTS voice that recorded the clips, or None if unknown."""
+    try:
+        return json.loads((voice_dir(voice or configured_tts_backend()) / "voice.json").read_text())["label"]
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def clip_path(language: str, voice: str | None = None) -> Path:
+    return voice_dir(voice or configured_tts_backend()) / f"goodbye_{language}.wav"
+
+
+def pick_language(stt_language: str | None, phrase_language: str | None) -> str:
+    """Choose which goodbye to play.
+
+    Sarvam's detected language wins when it is Hindi or Telugu. Otherwise the language
+    of the matched hang-up phrase decides, because romanized "band karo" is often
+    detected as en-IN, and short utterances are sometimes misdetected as a neighbouring
+    language (mr-IN and ta-IN both showed up in live testing). English is the fallback.
+    """
+    detected = (stt_language or "").split("-")[0]
+    if detected in GOODBYES and detected != FALLBACK_LANGUAGE:
+        return detected
+    if phrase_language in GOODBYES:
+        return phrase_language
+    return FALLBACK_LANGUAGE
+
+
+@lru_cache(maxsize=None)
+def load_goodbye(language: str, sample_rate: int, voice: str | None = None) -> bytes | None:
+    """16-bit mono PCM for `language`'s goodbye in `voice` (default: TTS_BACKEND's), or None
+    if there is no usable clip.
+
+    Never raises: a missing or mismatched clip must not stop the call from ending.
+    """
+    path = clip_path(language, voice)
+    try:
+        with wave.open(str(path), "rb") as w:
+            fmt = (w.getnchannels(), w.getsampwidth(), w.getframerate())
+            if fmt != (1, 2, sample_rate):
+                logger.warning(
+                    "Goodbye clip %s is %s (channels, bytes/sample, Hz), speaker needs (1, 2, %d); "
+                    "rerun generate_goodbyes.py", path, fmt, sample_rate,
+                )
+                return None
+            return w.readframes(w.getnframes())
+    except (OSError, EOFError, wave.Error) as e:
+        logger.warning("Goodbye clip %s unavailable (%s); run generate_goodbyes.py", path, e)
+        return None
+
+
+def preload_goodbyes(sample_rate: int) -> list[str]:
+    """Load every clip into memory now, so hanging up touches neither network nor disk.
+
+    Returns the languages that have no usable clip.
+    """
+    return [language for language in GOODBYES if load_goodbye(language, sample_rate) is None]
+
+
+def _trim_silence(pcm: bytes, sample_rate: int, threshold: int = 300, pad_ms: int = 40) -> bytes:
+    """Cut leading and trailing near-silence, so the goodbye starts and ends promptly."""
+    samples = np.frombuffer(pcm, dtype=np.int16)
+    loud = np.flatnonzero(np.abs(samples) > threshold)
+    if loud.size == 0:
+        return pcm
+    pad = sample_rate * pad_ms // 1000
+    start, end = max(0, loud[0] - pad), min(samples.size, loud[-1] + pad)
+    return samples[start:end].tobytes()
+
+
+def write_clip(path: Path, pcm: bytes, sample_rate: int) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sample_rate)
+        w.writeframes(pcm)

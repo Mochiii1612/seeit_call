@@ -1,0 +1,19 @@
+# Secrets: never commit
+.env
+.env.*
+!.env.example
+
+# Environments, caches, build output
+venv/
+__pycache__/
+node_modules/
+dist/
+
+# Real caller audio, call logs and call records
+recordings/
+logs/
+**/data/calls.db*
+
+# Audio dumps, except the cached clips the agent plays (greeting, goodbye, nudge)
+*.wav
+!voice-agent-prototype/voice_agent/assets/**/*.wav

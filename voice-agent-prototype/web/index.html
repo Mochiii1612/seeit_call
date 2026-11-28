@@ -1,0 +1,573 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voice Agent</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --surface: #ffffff;
+    --surface-2: #eef0f3;
+    --border: #dde1e6;
+    --text: #1c2025;
+    --muted: #5f6873;
+    --accent: #2f5bd3;
+    --accent-text: #ffffff;
+    --green: #1d8a4e;
+    --amber: #b36b00;
+    --red: #c23a3a;
+    --indigo: #5b4bc4;
+    --teal: #0f7c86;
+    --mono: ui-monospace, "SFMono-Regular", "DejaVu Sans Mono", Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #131519;
+      --surface: #1b1e23;
+      --surface-2: #252930;
+      --border: #30353d;
+      --text: #e6e8eb;
+      --muted: #9aa3ad;
+      --accent: #5b82ee;
+      --accent-text: #ffffff;
+      --green: #43b97a;
+      --amber: #e0a23a;
+      --red: #e66a6a;
+      --indigo: #9486f0;
+      --teal: #3fb3bd;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 15px/1.55 system-ui, -apple-system, "Segoe UI", "Noto Sans", "Noto Sans Devanagari",
+          "Noto Sans Telugu", sans-serif;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* ---- header ---- */
+  header {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    flex-wrap: wrap;
+    padding: 12px 20px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+  }
+  .title { margin-right: auto; min-width: 0; }
+  .title h1 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: -0.01em; }
+  .title p { margin: 0; font-size: 12.5px; color: var(--muted); }
+  .status {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 12px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    font-size: 13px;
+    font-weight: 550;
+    white-space: nowrap;
+  }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: none; }
+  .status[data-tone="green"] .dot { background: var(--green); }
+  .status[data-tone="amber"] .dot { background: var(--amber); }
+  .status[data-tone="red"] .dot { background: var(--red); }
+  .status[data-tone="indigo"] .dot { background: var(--indigo); }
+  .status[data-tone="teal"] .dot { background: var(--teal); }
+  .status[data-pulse] .dot { animation: pulse 1.4s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: 0.35; transform: scale(0.8); } }
+  .timer { font-variant-numeric: tabular-nums; color: var(--muted); font-weight: 450; }
+  .controls { display: flex; gap: 8px; }
+  button {
+    font: inherit;
+    font-weight: 600;
+    padding: 8px 18px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    cursor: pointer;
+  }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  #start { background: var(--accent); color: var(--accent-text); }
+  #stop { background: var(--surface); color: var(--red); border-color: var(--border); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  /* ---- layout ---- */
+  main {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 380px;
+  }
+  @media (max-width: 900px) {
+    main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
+  }
+
+  /* ---- conversation ---- */
+  #thread {
+    overflow-y: auto;
+    padding: 20px max(16px, calc((100% - 760px) / 2));
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .empty {
+    margin: auto;
+    max-width: 420px;
+    text-align: center;
+    color: var(--muted);
+  }
+  .empty strong { display: block; color: var(--text); font-size: 16px; margin-bottom: 4px; }
+  .msg { display: flex; flex-direction: column; max-width: 78%; }
+  .msg.user { align-self: flex-end; align-items: flex-end; }
+  .msg.agent { align-self: flex-start; align-items: flex-start; }
+  .who { font-size: 11.5px; color: var(--muted); margin: 0 4px 2px; }
+  .bubble {
+    padding: 9px 14px;
+    border-radius: 16px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+  }
+  .user .bubble { background: var(--accent); color: var(--accent-text); border-bottom-right-radius: 5px; }
+  .agent .bubble {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-bottom-left-radius: 5px;
+  }
+  .streaming .text::after {
+    content: "";
+    display: inline-block;
+    width: 7px;
+    height: 1em;
+    margin-left: 2px;
+    vertical-align: -2px;
+    background: var(--muted);
+    animation: blink 1s steps(2) infinite;
+  }
+  @keyframes blink { 50% { opacity: 0; } }
+  .typing { display: inline-flex; gap: 4px; padding: 4px 0; }
+  .typing span {
+    width: 6px; height: 6px; border-radius: 50%; background: var(--muted);
+    animation: pulse 1.2s ease-in-out infinite;
+  }
+  .typing span:nth-child(2) { animation-delay: 0.15s; }
+  .typing span:nth-child(3) { animation-delay: 0.3s; }
+  .meta { font-size: 12px; color: var(--muted); margin: 3px 4px 0; }
+  .meta b { color: var(--text); font-weight: 600; }
+  .note { font-size: 12px; color: var(--amber); margin: 3px 4px 0; }
+  details.raw { font-size: 12px; color: var(--muted); margin: 3px 4px 0; max-width: 100%; }
+  details.raw summary { cursor: pointer; }
+  details.raw pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font: 12px/1.5 var(--mono);
+    background: var(--surface-2);
+    padding: 8px 10px;
+    border-radius: 8px;
+    margin: 4px 0 0;
+  }
+  .system {
+    align-self: center;
+    font-size: 12.5px;
+    color: var(--muted);
+    text-align: center;
+    padding: 2px 10px;
+  }
+  .system.error { color: var(--red); }
+  .divider {
+    align-self: stretch;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 12px;
+    color: var(--muted);
+    margin: 8px 0;
+  }
+  .divider::before, .divider::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+
+  /* ---- pipeline log ---- */
+  aside {
+    border-left: 1px solid var(--border);
+    background: var(--surface);
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  @media (max-width: 900px) { aside { border-left: 0; border-top: 1px solid var(--border); } }
+  .panel-head {
+    all: unset;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 16px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    border-bottom: 1px solid var(--border);
+  }
+  .panel-head::before { content: "▾"; width: 10px; }
+  .panel-head[aria-expanded="false"]::before { content: "▸"; }
+  .panel-head:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  #log {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: 10px 16px 16px;
+    font: 11.5px/1.55 var(--mono);
+    color: var(--muted);
+  }
+  @media (max-width: 900px) { #log { flex: none; height: 240px; } }
+  .log-line { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .log-line .t { color: var(--text); }
+  .log-line.turn { color: var(--text); font-weight: 600; margin-top: 8px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="title">
+    <h1>Voice Agent</h1>
+    <p>Sarvam STT → Groq → Cartesia · audio plays through this computer's mic and speaker</p>
+  </div>
+  <div class="status" id="status" data-tone="red" role="status" aria-live="polite">
+    <span class="dot"></span><span id="status-text">Connecting to server…</span>
+    <span class="timer" id="timer" hidden></span>
+  </div>
+  <div class="controls">
+    <button id="start" disabled>Start</button>
+    <button id="stop" disabled>Stop</button>
+  </div>
+</header>
+
+<main>
+  <section id="thread" aria-label="Conversation">
+    <div class="empty" id="empty">
+      <strong>Press Start and talk</strong>
+      Speak Hindi, Telugu or English, mixed however you like. Say “cut the call” or press
+      Stop to hang up. This page shows what the pipeline hears and says; the audio itself
+      stays on this computer.
+    </div>
+  </section>
+  <aside aria-label="Pipeline log">
+    <button class="panel-head" id="log-toggle" aria-expanded="true" aria-controls="log">Pipeline log</button>
+    <div id="log"></div>
+  </aside>
+</main>
+
+<script>
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const thread = $("thread"), log = $("log");
+const emptyState = $("empty");
+const startBtn = $("start"), stopBtn = $("stop");
+
+let ws = null, retries = 0, connected = false;
+let state = "idle";
+let turn = 0;
+let agent = null;       // the agent bubble currently being streamed
+let lastAgent = null;   // most recent finished agent bubble, for its latency line
+let callStartedAt = null, timerId = null;
+
+function setLogOpen(open) {
+  $("log-toggle").setAttribute("aria-expanded", String(open));
+  log.hidden = !open;
+}
+$("log-toggle").onclick = () => setLogOpen(log.hidden);
+if (matchMedia("(max-width: 900px)").matches) setLogOpen(false);
+
+// ---- connection -----------------------------------------------------------
+
+function connect() {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  ws = new WebSocket(`${proto}://${location.host}/ws`);
+  ws.onopen = () => { connected = true; retries = 0; };
+  ws.onmessage = (e) => handle(JSON.parse(e.data));
+  ws.onclose = () => {
+    connected = false;
+    setStatus("Disconnected from server — retrying…", "red");
+    updateButtons();
+    setTimeout(connect, Math.min(5000, 500 * 2 ** retries++));
+  };
+}
+
+function send(action) {
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ action }));
+}
+
+startBtn.onclick = () => send("start");
+stopBtn.onclick = () => send("stop");
+
+// ---- events from the pipeline -----------------------------------------------
+
+function handle(ev) {
+  switch (ev.type) {
+    case "hello":        // sent on (re)connect, followed by the current call's events
+      resetView();
+      setState(ev.state);
+      if (ev.state === "idle") setStatus("Idle", "grey");
+      break;
+    case "state":
+      setState(ev.state);
+      break;
+    case "call_started":
+      turn = 0;
+      emptyState.remove();
+      addDivider(`Call started · ${new Date(ev.at).toLocaleTimeString()}`);
+      startTimer(ev.at);
+      break;
+    case "turn_started":
+      turn = ev.turn;
+      logLine(`Turn ${ev.turn}`, "turn");
+      setStatus("Opening mic…", "amber");
+      break;
+    case "stage":
+      onStage(ev);
+      break;
+    case "user":
+      addUser(ev.text, ev.language);
+      break;
+    case "agent_start":
+      startAgent();
+      break;
+    case "agent_delta":
+      appendAgent(ev.text);
+      break;
+    case "agent_done":
+      finishAgent(ev);
+      break;
+    case "latency":
+      addLatency(ev);
+      break;
+    case "hangup":
+      // The Stop goodbye runs on its own timeline, so its log times restart at 0.
+      if (ev.reason === "button") logLine("Stop pressed", "turn");
+      addSystem(ev.reason === "button"
+        ? "You pressed Stop"
+        : `You said “${ev.phrase}” — hanging up`);
+      setStatus("Hanging up", "amber");
+      break;
+    case "goodbye":
+      addSystem(ev.played
+        ? `Agent says goodbye (${languageName(ev.language)}, cached clip)`
+        : `No cached ${languageName(ev.language)} goodbye clip — hanging up without one`);
+      break;
+    case "error":
+      addSystem(`Error: ${ev.message}`, "error");
+      break;
+    case "call_ended":
+      if (agent) finishAgent(null);
+      emptyState.remove();
+      addDivider(`Call ended · ${endReason(ev.reason)}`);
+      stopTimer();
+      setStatus(ev.reason === "error" ? "Call failed" : "Idle", ev.reason === "error" ? "red" : "grey");
+      break;
+  }
+}
+
+function onStage(ev) {
+  // Replies can run to many lines; the bubble already shows them in full.
+  let detail = (ev.detail || "").replace(/\s+/g, " ").trim();
+  if (detail.length > 140) detail = detail.slice(0, 140) + "…";
+  logLine(`+${String(ev.t_ms).padStart(6)} ms  ${ev.stage}${detail ? ": " + detail : ""}`);
+  switch (ev.key) {
+    case "mic_open":      setStatus("Listening", "green", true); break;
+    case "speech_start":  setStatus("Hearing you", "green"); break;
+    case "transcript":    setStatus("Thinking", "indigo", true); break;
+    case "playing":       setStatus("Speaking", "teal", true); break;
+    case "playback_done": setStatus("Reply finished", "grey"); break;
+    case "goodbye":       setStatus("Saying goodbye", "amber", true); break;
+  }
+}
+
+// ---- conversation view ------------------------------------------------------
+
+function resetView() {
+  thread.replaceChildren(emptyState);
+  log.replaceChildren();
+  agent = lastAgent = null;
+  stopTimer();
+}
+
+function addUser(text, language) {
+  const el = message("user", `You${language ? " · " + language : ""}`);
+  el.bubble.textContent = text;
+}
+
+function startAgent() {
+  if (agent) finishAgent(null);
+  const el = message("agent", "Agent");
+  el.root.classList.add("streaming");
+  const typing = document.createElement("span");
+  typing.className = "typing";
+  typing.innerHTML = "<span></span><span></span><span></span>";
+  const text = document.createElement("span");
+  text.className = "text";
+  el.bubble.append(typing, text);
+  agent = { ...el, typing, text, buffer: "" };
+}
+
+function appendAgent(chunk) {
+  if (!agent) startAgent();
+  agent.typing.remove();
+  agent.buffer += chunk;
+  agent.text.textContent = agent.buffer.replace(/\s+/g, " ").trimStart();
+  scrollDown();
+}
+
+function finishAgent(ev) {
+  if (!agent) return;
+  agent.typing.remove();
+  agent.root.classList.remove("streaming");
+  if (ev) {
+    agent.text.textContent = ev.spoken || "(no reply)";
+    if (ev.truncated) {
+      note(agent.root, "Reached the token limit — the unfinished sentence was not spoken.");
+    }
+    if (ev.raw && ev.raw !== ev.spoken) {
+      const d = document.createElement("details");
+      d.className = "raw";
+      const s = document.createElement("summary");
+      s.textContent = "Cleaned before speaking — show what the model wrote";
+      const pre = document.createElement("pre");
+      pre.textContent = ev.raw;
+      d.append(s, pre);
+      agent.root.append(d);
+    }
+  } else if (!agent.buffer) {
+    agent.text.textContent = "(interrupted)";
+  }
+  lastAgent = agent;
+  agent = null;
+  scrollDown();
+}
+
+function addLatency(ev) {
+  if (!lastAgent) return;
+  const ms = (v) => (v == null ? "n/a" : `${v} ms`);
+  const [wait, stt, llm, tts] = ev.rows.map((r) => r[1]);
+  const meta = document.createElement("div");
+  meta.className = "meta";
+  const v2v = ev.voice_to_voice_ms == null ? "n/a" : `${(ev.voice_to_voice_ms / 1000).toFixed(2)} s`;
+  meta.append("Voice-to-voice ");
+  const b = document.createElement("b");
+  b.textContent = v2v;
+  meta.append(b, ` · wait ${ms(wait)} · STT ${ms(stt)} · LLM ${ms(llm)} · TTS ${ms(tts)}`);
+  if (ev.history_turns != null) {
+    const tokens = ev.prompt_tokens == null ? "" : `, ${ev.prompt_tokens.toLocaleString()} prompt tokens`;
+    meta.append(` · memory: ${ev.history_turns} earlier ${ev.history_turns === 1 ? "turn" : "turns"}${tokens}`);
+  }
+  meta.title = ev.rows.map(([label, v]) => `${label}: ${ms(v)}`).join("\n")
+    + `\nplus ~${ev.output_latency_ms} ms audio device latency`;
+  lastAgent.root.append(meta);
+  scrollDown();
+}
+
+function message(kind, who) {
+  emptyState.remove();
+  const root = document.createElement("div");
+  root.className = `msg ${kind}`;
+  const label = document.createElement("div");
+  label.className = "who";
+  label.textContent = who;
+  const bubble = document.createElement("div");
+  bubble.className = "bubble";
+  root.append(label, bubble);
+  thread.append(root);
+  scrollDown();
+  return { root, bubble };
+}
+
+function note(parent, text) {
+  const n = document.createElement("div");
+  n.className = "note";
+  n.textContent = text;
+  parent.append(n);
+}
+
+function addSystem(text, cls = "") {
+  const el = document.createElement("div");
+  el.className = `system ${cls}`;
+  el.textContent = text;
+  thread.append(el);
+  scrollDown();
+}
+
+function addDivider(text) {
+  const el = document.createElement("div");
+  el.className = "divider";
+  el.textContent = text;
+  thread.append(el);
+  scrollDown();
+}
+
+function logLine(text, cls = "") {
+  const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+  const el = document.createElement("div");
+  el.className = `log-line ${cls}`;
+  el.textContent = text;
+  log.append(el);
+  while (log.childElementCount > 1500) log.firstElementChild.remove();
+  if (atBottom) log.scrollTop = log.scrollHeight;
+}
+
+function scrollDown() {
+  thread.scrollTop = thread.scrollHeight;
+}
+
+// ---- status, buttons, timer -------------------------------------------------
+
+function setState(s) {
+  state = s;
+  updateButtons();
+}
+
+function updateButtons() {
+  startBtn.disabled = !connected || state !== "idle";
+  stopBtn.disabled = !connected || state !== "running";
+}
+
+function setStatus(text, tone, pulse = false) {
+  const el = $("status");
+  el.dataset.tone = tone;
+  if (pulse) el.dataset.pulse = ""; else delete el.dataset.pulse;
+  $("status-text").textContent = text;
+}
+
+function startTimer(at) {
+  stopTimer();
+  callStartedAt = at || Date.now();
+  const t = $("timer");
+  t.hidden = false;
+  const tick = () => {
+    const s = Math.floor((Date.now() - callStartedAt) / 1000);
+    t.textContent = `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+  };
+  tick();
+  timerId = setInterval(tick, 1000);
+}
+
+function stopTimer() {
+  clearInterval(timerId);
+  timerId = null;
+  $("timer").hidden = true;
+}
+
+function languageName(code) {
+  return { en: "English", hi: "Hindi", te: "Telugu" }[code] || code;
+}
+
+function endReason(reason) {
+  return { voice: "you said a hang-up phrase", button: "Stop button", error: "error",
+           shutdown: "server stopped" }[reason] || reason;
+}
+
+connect();
+</script>
+</body>
+</html>
