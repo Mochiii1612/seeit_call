@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 
 from dotenv import load_dotenv
 
-REQUIRED_KEYS = ("SARVAM_API_KEY", "GROQ_API_KEY", "CARTESIA_API_KEY")
+REQUIRED_KEYS = ("SARVAM_API_KEY", "GROQ_API_KEY")  # plus CARTESIA_API_KEY when TTS_BACKEND=cartesia
 TTS_BACKENDS = ("cartesia", "sarvam")
 
 
@@ -33,17 +33,18 @@ def configured_tts_backend() -> str:
 
 def load_settings() -> Settings:
     load_dotenv()
-    missing = [k for k in REQUIRED_KEYS if not os.getenv(k)]
+    backend = configured_tts_backend()
+    required = REQUIRED_KEYS + (("CARTESIA_API_KEY",) if backend == "cartesia" else ())
+    missing = [k for k in required if not os.getenv(k)]
     if missing:
         raise RuntimeError(
             f"Missing required environment variables: {', '.join(missing)}. "
             "Copy .env.example to .env and fill them in."
         )
-    backend = configured_tts_backend()
     return Settings(
         sarvam_api_key=os.environ["SARVAM_API_KEY"],
         groq_api_key=os.environ["GROQ_API_KEY"],
-        cartesia_api_key=os.environ["CARTESIA_API_KEY"],
+        cartesia_api_key=os.getenv("CARTESIA_API_KEY", ""),
         tts_backend=backend,
         sarvam_tts_speaker=(os.getenv("SARVAM_TTS_SPEAKER") or "priya").strip().lower(),
         sarvam_tts_pace=_number("SARVAM_TTS_PACE", 1.0),
