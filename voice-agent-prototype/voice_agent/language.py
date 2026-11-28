@@ -40,7 +40,7 @@ def script_of(text: str) -> str:
     return "en"
 
 
-def voice_language(first_text: str, planned: str) -> str:
+def voice_language(first_text: str, planned: str, supported: tuple[str, ...] = SUPPORTED) -> str:
     """Which language the TTS should speak, given the first words of the reply.
 
     The pipeline picks the answer language from what the caller said, but the model
@@ -50,7 +50,7 @@ def voice_language(first_text: str, planned: str) -> str:
     Indic script is, Latin is not, because a Telugu reply often starts with an English word.
     """
     found = script_of(first_text)
-    return found if found != "en" and found in SUPPORTED and found != planned else planned
+    return found if found != "en" and found in supported and found != planned else planned
 
 
 def base_language(code: str | None) -> str:
@@ -61,8 +61,9 @@ def base_language(code: str | None) -> str:
 class LanguageTracker:
     """Per call. Holds the language the conversation has settled into."""
 
-    def __init__(self, default: str = "en") -> None:
+    def __init__(self, default: str = "en", supported: tuple[str, ...] = SUPPORTED) -> None:
         self.default = default
+        self.supported = tuple(supported)  # the agent's languages; any other label is ignored
         self.current: str | None = None
         self.ignored: list[tuple[str, str]] = []  # (rejected label, the text it came with)
 
@@ -74,7 +75,7 @@ class LanguageTracker:
         """Take Sarvam's label for one turn; return the language to actually use."""
         base = base_language(detected)
 
-        if base not in SUPPORTED:
+        if base not in self.supported:
             if base:
                 self.ignored.append((base, text))
             return self.language

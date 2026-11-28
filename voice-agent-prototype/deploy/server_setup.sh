@@ -55,7 +55,7 @@ step "unit tests, on this machine's Python"
 install -d -o trana -g trana -m 750 /opt/trana/data
 [ -f /opt/trana/data/facts.json ] || install -o trana -g trana -m 640 "$APP/data/facts.json" /opt/trana/data/facts.json
 
-for t in test_exit_intent test_language test_resample test_sanitize test_conversation test_silence test_tts_sarvam test_facts test_ops_store; do
+for t in test_exit_intent test_language test_resample test_sanitize test_conversation test_silence test_tts_sarvam test_facts test_ops_store test_employee; do
   if venv/bin/python "$t.py" >/tmp/"$t".out 2>&1; then echo "  ok    $t"; else echo "  FAIL  $t"; tail -20 /tmp/"$t".out; exit 1; fi
 done
 

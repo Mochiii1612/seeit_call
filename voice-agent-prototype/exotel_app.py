@@ -40,16 +40,19 @@ import uvicorn
 from fastapi import FastAPI, Request, Response, WebSocket
 
 from voice_agent import exotel
-from voice_agent.config import configured_tts_backend, load_exotel_settings, load_settings
+from voice_agent.config import load_exotel_settings, load_settings
 from voice_agent.conversation import Conversation
+from voice_agent.employee import (GREETING_CLIP, GREETING_TEXT, NUDGE_CLIP, NUDGE_TEXT, EmployeeConfig,
+                                  default_employee)
 from voice_agent.exit_intent import detect_exit_intent
-from voice_agent.facts import HONESTY, claim_kind, default_store
-from voice_agent.goodbye import FALLBACK_LANGUAGE, clips_voice, load_goodbye, pick_language, voice_dir
+from voice_agent.facts import HONESTY, claim_kind
+from voice_agent.goodbye import FALLBACK_LANGUAGE, clips_voice, load_goodbye, pick_language
 from voice_agent.ops import bus, mount_ops
 from voice_agent.language import LanguageTracker, base_language, script_of, voice_language
-from voice_agent.llm import SYSTEM_PROMPT, GroqLLM
+from voice_agent.llm import GroqLLM
 from voice_agent.resample import resample_pcm
 from voice_agent.sanitize import ReplyFilter
+from voice_agent.tts_backend import VoiceConfig
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8080
@@ -64,20 +67,16 @@ PROMPTS = {
         ROOT / "voice_agent" / "assets" / "phone_test_prompt.wav",
         "This is the Trana test line. Say something, then pause, and I'll play it back to you.",
     ),
-    "agent": (
-        ROOT / "voice_agent" / "assets" / "phone_greeting.wav",
-        "Hello, this is Trana. How can I help you today?",
-    ),
+    "agent": (ROOT / "voice_agent" / "assets" / GREETING_CLIP, GREETING_TEXT),
     "transcribe": (
         ROOT / "voice_agent" / "assets" / "phone_pause_prompt.wav",
         "This is the Trana test line. Say one sentence, but pause in the middle for about one "
         "second before you finish it. I will listen, but I will not say anything back.",
     ),
 }
-# A caller who says nothing otherwise hears silence until they give up: the greeting plays,
-# then nothing at all. The agent speaks up instead, twice, and then ends the call politely.
-NUDGE = (ROOT / "voice_agent" / "assets" / "phone_nudge.wav",
-         "Are you there? Tell me how I can help.")
+# In agent mode the greeting and nudge come from the call's employee (voice_agent/employee.py).
+# PROMPTS["agent"] and NUDGE name the same lines for generate_goodbyes.py and --mode.
+NUDGE = (ROOT / "voice_agent" / "assets" / NUDGE_CLIP, NUDGE_TEXT)
 NUDGE_AFTER_S = 8.0  # of silence, measured from when the agent stopped speaking
 # Phrases that mark a guard having done its job, for the ops dashboard. The refusals come
 # from the capability rule in the system prompt, the others from voice_agent/facts.py.
@@ -89,20 +88,8 @@ NUDGES_BEFORE_GOODBYE = 2
 # Same end-of-speech wait as the local pipeline (main.py), so the phone result is comparable.
 SILENCE_DURATION_MS = 700
 
-# A phone caller cannot skim. The first agent-mode test produced replies of 13.6 s and
-# 21.8 s, which nobody sits through on a call, so the phone gets a stricter brief and a
-# tighter cap than the desk pipeline. The sanitizer still trims to a whole sentence if the
-# cap is hit, so a lower cap cannot cut a word in half.
-PHONE_STYLE = (
-    "\n\nYou are speaking on a phone call. Keep every reply to one or two short sentences, "
-    "under about 30 words. Never read out a list. If there is more to say, say one useful "
-    "thing and ask whether they want the detail. Only your first two sentences are spoken to "
-    "the caller and anything after them is cut off, so put the answer first."
-    # On the first real call it introduced itself as "ChatGPT, made by OpenAI".
-    "\n\nYour name is Trana. You are Trana's AI voice assistant. If asked your name, who "
-    "made you or who is behind you, say you are Trana's AI assistant. Never call yourself "
-    "ChatGPT. Always be honest that you are an AI if asked."
-)
+# The phone brief that keeps replies short is part of each employee's system prompt
+# (PHONE_STYLE in voice_agent/employee.py); the token cap below backs it up.
 PHONE_MAX_TOKENS = 300
 # Reply length. A real call on 20 Sep averaged 12.6 s per reply and reached 20 s, with the
 # length rule only in the system prompt. Two fixes, measured on that call's questions:
@@ -232,13 +219,14 @@ class UtteranceDetector:
 
 
 @lru_cache(maxsize=8)
-def goodbye_at(language: str, sample_rate: int) -> bytes | None:
-    """The cached goodbye, converted once per (language, rate) and kept.
+def goodbye_at(language: str, sample_rate: int, voice: str) -> bytes | None:
+    """The cached goodbye in `voice`'s clips ("cartesia" or "sarvam"), converted once per
+    (language, rate, voice) and kept.
 
     The clips are stored at 24 kHz for the local speaker; a phone line wants 8 kHz. The
     conversion happens here, not in the exit path, so hanging up stays instant.
     """
-    pcm = load_goodbye(language, 24000)
+    pcm = load_goodbye(language, 24000, voice)
     return resample_pcm(pcm, 24000, sample_rate) if pcm else None
 
 
@@ -247,8 +235,10 @@ class LoopbackCall:
     caller's audio to Sarvam and only logs what comes back, so end-of-speech behaviour can
     be measured over a real phone line without an LLM or TTS in the way."""
 
-    def __init__(self, ws: WebSocket, prompt: bytes, mode: str = "loopback", nudge: bytes = b"") -> None:
+    def __init__(self, ws: WebSocket, prompt: bytes, mode: str = "loopback", nudge: bytes = b"", *,
+                 employee: EmployeeConfig) -> None:
         self.ws = ws
+        self.employee = employee  # who answers this call: prompt, voice, languages, facts
         self._prompt_24k = prompt
         self._nudge_24k = nudge
         self._nudges = 0
@@ -256,7 +246,7 @@ class LoopbackCall:
         self.t0 = time.monotonic()
         self._stt_queue: asyncio.Queue[bytes | None] = asyncio.Queue()
         self.finals: list[tuple[float, str, str]] = []
-        self.languages = LanguageTracker()
+        self.languages = LanguageTracker(supported=employee.languages)
         self.errors: list[str] = []
         self.first_audio_out: float | None = None
         # agent mode only
@@ -415,14 +405,14 @@ class LoopbackCall:
         if self.mode == "agent":
             from voice_agent.tts_backend import make_tts
 
-            settings = load_settings()
-            self.facts = default_store()
+            settings = load_settings()  # API keys only; everything else is the employee's
+            self.facts = self.employee.facts
             self.llm = GroqLLM(settings.groq_api_key, max_tokens=PHONE_MAX_TOKENS)
-            self.conversation = Conversation(system_prompt=SYSTEM_PROMPT + PHONE_STYLE)
-            # The TTS (Cartesia, or Sarvam Bulbul if TTS_BACKEND=sarvam) synthesizes at the
-            # line's own rate, so nothing is resampled on the way out either: 8 kHz in from
-            # Exotel, 8 kHz to Sarvam STT, 8 kHz back out.
-            self.tts = make_tts(settings, sample_rate=i.sample_rate)
+            self.conversation = Conversation(system_prompt=self.employee.system_prompt)
+            # The employee's TTS (Cartesia, or Sarvam Bulbul) synthesizes at the line's own
+            # rate, so nothing is resampled on the way out either: 8 kHz in from Exotel, 8 kHz
+            # to Sarvam STT, 8 kHz back out.
+            self.tts = make_tts(settings, sample_rate=i.sample_rate, voice=self.employee.voice)
             await self.tts.__aenter__()
             self.say(f"pipeline: Sarvam -> Groq {self.llm.model} -> {self.tts.label} @ {i.sample_rate} Hz")
 
@@ -515,7 +505,7 @@ class LoopbackCall:
                          f"is there ({self._nudges} of {NUDGES_BEFORE_GOODBYE})")
                 self.play(f"nudge-{self._nudges}", resample_pcm(self._nudge_24k, PROMPT_RATE, self.rate))
                 continue
-            clip = goodbye_at(FALLBACK_LANGUAGE, self.rate)
+            clip = goodbye_at(FALLBACK_LANGUAGE, self.rate, self.employee.voice.backend)
             self.say(f"still nothing after {self._nudges} nudges -> "
                      + ("saying goodbye and ending the call" if clip else "ending the call"))
             if clip is None:
@@ -776,7 +766,8 @@ class LoopbackCall:
             # that one rather than reading Tamil text with a Telugu voice.
             text = reply_text()
             first = await anext(text, None)
-            speak_in = language if first is None else voice_language(first, language)
+            speak_in = language if first is None else voice_language(first, language,
+                                                                     self.employee.languages)
             if speak_in != language:
                 self.say(f"TTS: the reply is in {speak_in}, not {language}; speaking it as {speak_in}")
                 marks["spoken_language"] = speak_in
@@ -880,11 +871,12 @@ class LoopbackCall:
     async def hang_up(self, transcript: str, match, language: str) -> None:
         """Play a cached goodbye in the caller's language, then close the stream."""
         clip_language = pick_language(language, match.language)
-        clip = goodbye_at(clip_language, self.rate)
+        voice = self.employee.voice.backend
+        clip = goodbye_at(clip_language, self.rate, voice)
         if clip is None and clip_language != FALLBACK_LANGUAGE:
             # e.g. the Cartesia voice has no Tamil clip yet: a goodbye in English beats silence
             self.say(f"no {clip_language!r} goodbye clip for this voice; playing the English one")
-            clip_language, clip = FALLBACK_LANGUAGE, goodbye_at(FALLBACK_LANGUAGE, self.rate)
+            clip_language, clip = FALLBACK_LANGUAGE, goodbye_at(FALLBACK_LANGUAGE, self.rate, voice)
         if clip is None:
             self.say(f"no goodbye clip for {clip_language!r}; closing without one")
             await self.close_stream()
@@ -1003,14 +995,13 @@ class LoopbackCall:
 # ---------------------------------------------------------------------- prompt
 
 
-def load_or_make_clip(default_path: Path, text: str) -> bytes:
-    """A fixed line in the configured TTS voice, synthesized once and cached, like the
-    goodbye clips (and next to them: voice_agent/assets/, or assets/sarvam/ for Bulbul).
+def load_or_make_clip(path: Path, text: str, voice: VoiceConfig) -> bytes:
+    """A fixed line in `voice`, synthesized once and cached at `path`, like the goodbye clips
+    (and next to them: voice_agent/assets/, or assets/sarvam/ for Bulbul).
 
     If the TTS is unavailable, a two-tone chime stands in, so the test still proves that
     audio reaches the caller.
     """
-    path = voice_dir(configured_tts_backend()) / default_path.name
     if path.exists():
         with wave.open(str(path), "rb") as w:
             if (w.getnchannels(), w.getsampwidth(), w.getframerate()) == (1, 2, PROMPT_RATE):
@@ -1019,7 +1010,7 @@ def load_or_make_clip(default_path: Path, text: str) -> bytes:
         log.warning("%s is not 16-bit mono %d Hz; regenerating", path.name, PROMPT_RATE)
 
     try:
-        pcm = asyncio.run(_synthesize_prompt(text))
+        pcm = asyncio.run(_synthesize_prompt(text, voice))
     except Exception as exc:  # the test must not depend on Cartesia being up
         log.warning("could not synthesize the prompt (%s); using a chime instead", exc)
         t = np.arange(int(PROMPT_RATE * 0.25)) / PROMPT_RATE
@@ -1037,11 +1028,11 @@ def load_or_make_clip(default_path: Path, text: str) -> bytes:
     return pcm
 
 
-async def _synthesize_prompt(text: str) -> bytes:
+async def _synthesize_prompt(text: str, voice: VoiceConfig) -> bytes:
     from voice_agent.goodbye import _trim_silence
     from voice_agent.tts_backend import make_tts
 
-    async with make_tts(load_settings(), sample_rate=PROMPT_RATE) as tts:
+    async with make_tts(load_settings(), sample_rate=PROMPT_RATE, voice=voice) as tts:
         pcm = b"".join([chunk async for chunk in tts.synthesize(text, language="en")])
     return _trim_silence(pcm, PROMPT_RATE)
 
@@ -1085,11 +1076,21 @@ def build_app(mode: str = "loopback") -> FastAPI:
         if settings.stream_secret:
             accepted.append(settings.stream_secret)
         state["accepted"] = accepted
-        state["prompt"] = await asyncio.to_thread(load_or_make_clip, *PROMPTS[mode])
-        state["nudge"] = await asyncio.to_thread(load_or_make_clip, *NUDGE) if mode == "agent" else b""
+        # Who answers. One employee for every call today; routing by the dialled number will
+        # pick one per call instead.
+        settings = load_settings()
+        employee = state["employee"] = default_employee(settings)
+        voice = employee.voice
+        if mode == "agent":
+            prompt_clip, prompt_text = employee.greeting_clip, employee.greeting_text
+        else:  # the test lines, in the same voice's clip folder
+            prompt_clip, prompt_text = employee.clip_dir / PROMPTS[mode][0].name, PROMPTS[mode][1]
+        state["prompt"] = await asyncio.to_thread(load_or_make_clip, prompt_clip, prompt_text, voice)
+        state["nudge"] = (await asyncio.to_thread(load_or_make_clip, employee.nudge_clip, employee.nudge_text, voice)
+                          if mode == "agent" else b"")
         from voice_agent.tts_backend import make_tts
 
-        speaking, recorded = make_tts(load_settings()).label, clips_voice()
+        speaking, recorded = make_tts(settings, voice=voice).label, clips_voice(voice.backend)
         if recorded != speaking:
             log.warning("VOICE MISMATCH: replies use %s, but the greeting and goodbye clips were "
                         "recorded with %s. Run generate_goodbyes.py so the whole call is one voice.",
@@ -1139,7 +1140,7 @@ def build_app(mode: str = "loopback") -> FastAPI:
         await ws.accept()
         state["live"] += 1
         try:
-            await LoopbackCall(ws, state["prompt"], mode, state["nudge"]).run()
+            await LoopbackCall(ws, state["prompt"], mode, state["nudge"], employee=state["employee"]).run()
         finally:
             state["live"] -= 1
         with suppress(Exception):
