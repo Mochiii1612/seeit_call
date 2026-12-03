@@ -3,6 +3,7 @@
 #
 # Exotel's applet URL:  https://nexavoice.tech/exotel/resolve/<EXOTEL_STREAM_SECRET>
 # (./deploy.sh url prints it with the secret filled in)
+# Vobiz's answer URL:   https://nexavoice.tech/vobiz/answer/<VOBIZ_STREAM_SECRET>
 
 # Every request Caddy sees, including ones that never reach the agent (a failed websocket
 # upgrade, a TLS-level problem). The secret is masked out of the URL before it is written.
@@ -14,7 +15,7 @@
 		}
 		format filter {
 			fields {
-				request>uri regexp "(/exotel/(?:stream|resolve)/)[^/?]+|(token=)[^&]+" "${1}${2}<secret>"
+				request>uri regexp "(/(?:exotel/(?:stream|resolve)|vobiz/(?:answer|stream))/)[^/?]+|(token=)[^&]+" "${1}${2}<secret>"
 				request>headers>Authorization delete
 			}
 		}
