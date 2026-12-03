@@ -92,3 +92,15 @@ def load_exotel_settings() -> ExotelSettings:
         phone_number=os.getenv("EXOTEL_PHONE_NUMBER", ""),
         stream_secret=os.getenv("EXOTEL_STREAM_SECRET", ""),
     )
+
+
+@dataclass(frozen=True)
+class VobizSettings:
+    stream_secret: str = field(default="", repr=False)
+
+
+def load_vobiz_settings() -> VobizSettings:
+    """Optional, so an Exotel-only setup needs nothing new. Without VOBIZ_STREAM_SECRET the
+    Vobiz answer URL and stream refuse every request."""
+    load_dotenv()
+    return VobizSettings(stream_secret=(os.getenv("VOBIZ_STREAM_SECRET") or "").strip())

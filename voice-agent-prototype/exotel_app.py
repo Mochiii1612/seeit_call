@@ -17,7 +17,11 @@ Modes:
 
 Nothing is resampled on the live path: Exotel, Sarvam and Cartesia all run at 8 kHz.
 
-Every call leaves recordings/exotel/<time>_<call_sid>_{in,out}.wav and, in logs/, a
+Vobiz calls arrive the same way through a second provider: its answer webhook
+(/vobiz/answer/<VOBIZ_STREAM_SECRET>) is answered with XML that opens a stream to
+/vobiz/stream/<secret>. The call logic below talks to both through voice_agent/telephony.py.
+
+Every call leaves recordings/<exotel|vobiz>/<time>_<call id>_{in,out}.wav and, in logs/, a
 per-turn latency breakdown and a call summary (chunk sizes, arrival gaps, timestamp
 continuity, playback confirmations).
 """
@@ -27,6 +31,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 import wave
 from collections import Counter, deque
@@ -34,13 +39,14 @@ from functools import lru_cache
 from contextlib import aclosing, asynccontextmanager, suppress
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import parse_qsl
 
 import numpy as np
 import uvicorn
 from fastapi import FastAPI, Request, Response, WebSocket
 
-from voice_agent import exotel
-from voice_agent.config import load_exotel_settings, load_settings
+from voice_agent import exotel, telephony, vobiz
+from voice_agent.config import load_exotel_settings, load_settings, load_vobiz_settings
 from voice_agent.conversation import Conversation
 from voice_agent.employee import (GREETING_CLIP, GREETING_TEXT, NUDGE_CLIP, NUDGE_TEXT, EmployeeConfig,
                                   default_employee)
@@ -58,9 +64,14 @@ HOST = "127.0.0.1"
 DEFAULT_PORT = 8080
 STREAM_PATH = "/exotel/stream"
 RESOLVE_PATH = "/exotel/resolve"
+# Vobiz: its answer webhook gets XML pointing at the stream (voice_agent/vobiz.py). Both
+# paths end in VOBIZ_STREAM_SECRET.
+VOBIZ_ANSWER_PATH = "/vobiz/answer"
+VOBIZ_STREAM_PATH = "/vobiz/stream"
+SECRET_IN_PATH = re.compile(r"^((?:exotel/(?:stream|resolve)|vobiz/(?:answer|stream))/)[^/?]+")
 
 ROOT = Path(__file__).parent
-RECORDINGS_DIR = ROOT / "recordings" / "exotel"
+RECORDINGS_ROOT = ROOT / "recordings"  # one folder per provider: recordings/exotel/, recordings/vobiz/
 PROMPT_RATE = 24000
 PROMPTS = {
     "loopback": (
@@ -236,8 +247,9 @@ class LoopbackCall:
     be measured over a real phone line without an LLM or TTS in the way."""
 
     def __init__(self, ws: WebSocket, prompt: bytes, mode: str = "loopback", nudge: bytes = b"", *,
-                 employee: EmployeeConfig) -> None:
+                 employee: EmployeeConfig, telephony: telephony.Telephony) -> None:
         self.ws = ws
+        self.telephony = telephony  # Exotel or Vobiz: all wire JSON goes through it
         self.employee = employee  # who answers this call: prompt, voice, languages, facts
         self._prompt_24k = prompt
         self._nudge_24k = nudge
@@ -264,7 +276,7 @@ class LoopbackCall:
         self._last_partial_log = 0.0
         self.stt_error: str | None = None
 
-        self.info: exotel.StreamStart | None = None
+        self.info: telephony.CallStarted | None = None
         self.state = "connecting"  # connecting -> playing <-> listening
         self.detector: UtteranceDetector | None = None
 
@@ -358,47 +370,45 @@ class LoopbackCall:
         finally:
             await self.finish()
 
-    async def dispatch(self, event: dict) -> bool:
-        kind = event.get("event")
-        if kind == "connected":
-            self.say("Exotel: connected")
-        elif kind == "start":
+    async def dispatch(self, message: dict) -> bool:
+        """One inbound frame. True when the provider has ended the stream."""
+        event = self.telephony.parse(message)
+        label = self.telephony.label
+        if isinstance(event, telephony.CallStarted):
             await self.on_start(event)
-        elif kind == "media":
+        elif isinstance(event, telephony.Audio):
             self.on_media(event)
-        elif kind == "mark":
-            self.on_mark(event)
-        elif kind == "dtmf":
-            digit = (event.get("dtmf") or {}).get("digit")
-            self.dtmf.append(str(digit))
-            self.say(f"Exotel: DTMF digit {digit!r}")
-        elif kind == "stop":
-            self.stop_reason = (event.get("stop") or {}).get("reason") or "stop (no reason given)"
-            self.say(f"Exotel: stop, reason={self.stop_reason!r}")
+        elif isinstance(event, telephony.PlaybackDone):
+            self.on_mark(event.name)
+        elif isinstance(event, telephony.Digit):
+            self.dtmf.append(event.digit)
+            self.say(f"{label}: DTMF digit {event.digit!r}")
+        elif isinstance(event, telephony.Stopped):
+            self.stop_reason = event.reason
+            self.say(f"{label}: stop, reason={self.stop_reason!r}")
             return True
+        elif isinstance(event, telephony.Note):
+            self.say(f"{label}: {event.text}")
+            if event.problem:
+                self.errors.append(f"{label}: {event.text}")
         else:
-            if not self.unknown[str(kind)]:
-                self.say(f"unrecognised event {kind!r}, keys {sorted(event)}")
-            self.unknown[str(kind)] += 1
+            if not self.unknown[event.kind]:
+                self.say(f"unrecognised event {event.kind!r}, keys {list(event.keys)}")
+            self.unknown[event.kind] += 1
         return False
 
-    async def on_start(self, event: dict) -> None:
-        self.info = exotel.parse_start(event)
-        i = self.info
-        self.say(
-            f"Exotel: start  call_sid={i.call_sid} from={i.from_number} to={i.to_number} "
-            f"stream_sid={i.stream_sid}"
-        )
-        media_format = (event.get("start") or {}).get("media_format")
-        self.say(f"        media_format={media_format}  custom_parameters={i.custom_parameters}")
-        if i.sample_rate != exotel.DEFAULT_SAMPLE_RATE:
-            self.say(f"        note: stream is {i.sample_rate} Hz, not the 8000 Hz default")
+    async def on_start(self, started: telephony.CallStarted) -> None:
+        self.info = i = started
+        self.say(f"{self.telephony.label}: start  {i.summary}")
+        for line in i.details:
+            self.say(line)
 
-        self.call_id = i.call_sid or i.stream_sid or f"call-{int(time.time())}"
-        bus.call_started(self.call_id, source=f"phone ({self.mode})",
+        self.call_id = i.call_id or i.stream_id or f"call-{int(time.time())}"
+        # callee is the dialled number: what routing to a business will key on.
+        bus.call_started(self.call_id, source=f"{self.telephony.source} ({self.mode})",
                          caller=i.from_number, callee=i.to_number)
         self.detector = UtteranceDetector(i.sample_rate)
-        self.chunk_bytes = exotel.chunk_bytes_for(i.sample_rate)
+        self.chunk_bytes = self.telephony.chunker(i.sample_rate).chunk_bytes
         self.spawn(self._send_loop(), "sender")
         if self.mode in ("transcribe", "agent"):
             self.spawn(self._transcribe_loop(), "stt")
@@ -421,30 +431,29 @@ class LoopbackCall:
         if self.mode == "agent" and self._nudge_24k:
             self.spawn(self.watch_silence(), "silence watchdog")
 
-    def on_media(self, event: dict) -> None:
+    def on_media(self, audio: telephony.Audio) -> None:
         if self.info is None:
             if not self.in_events:
                 self.say("media arrived before start; ignoring until start")
             self.in_events += 1
             return
 
-        pcm = exotel.decode_media(event)
+        pcm = audio.pcm
         arrived = self.now()
-        media = event.get("media") or {}
         if self.first_media_at is None:
             self.first_media_at = arrived
-            self.say(f"first inbound audio: {len(pcm)} bytes, chunk={media.get('chunk')!r}, "
-                     f"timestamp={media.get('timestamp')!r}")
+            self.say(f"first inbound audio: {len(pcm)} bytes, chunk={audio.chunk!r}, "
+                     f"timestamp={audio.timestamp!r}")
         else:
             self.gaps.append((arrived - self.last_media_at, arrived,
-                              str(media.get("chunk")), str(media.get("timestamp"))))
+                              str(audio.chunk), str(audio.timestamp)))
         self.last_media_at = arrived
 
-        # Exotel stamps each chunk with its position in the call's audio. If those stay
-        # contiguous across a delivery gap, nothing was lost and something merely buffered;
-        # if they jump, audio really went missing.
+        # Exotel and Vobiz both stamp each chunk with its position in the call's audio, in ms.
+        # If those stay contiguous across a delivery gap, nothing was lost and something
+        # merely buffered; if they jump, audio really went missing.
         try:
-            stamp = int(media.get("timestamp"))
+            stamp = int(audio.timestamp)
         except (TypeError, ValueError):
             stamp = None
         if stamp is not None:
@@ -515,17 +524,18 @@ class LoopbackCall:
                 self.play("goodbye", clip)
             return
 
-    def on_mark(self, event: dict) -> None:
-        name = (event.get("mark") or {}).get("name")
+    def on_mark(self, name: str) -> None:
+        """Exotel echoed a mark, or Vobiz reported a checkpoint played (playedStream)."""
         sent = self.marks_sent.get(name)
         now = self.now()
         self.marks_back[name] = now
+        label, word = self.telephony.label, self.telephony.marker_word
         if sent:
             sent_at, ends_at = sent
-            self.say(f"Exotel: mark {name!r} back {now - sent_at:.2f} s after sending it "
+            self.say(f"{label}: {word} {name!r} back {now - sent_at:.2f} s after sending it "
                      f"({now - ends_at:+.2f} s vs. when playback should have finished)")
         else:
-            self.say(f"Exotel: mark {name!r} (not one we sent)")
+            self.say(f"{label}: {word} {name!r} (not one we sent)")
         if name == self._awaiting_mark:
             if self.mode == "agent":
                 self.finish_turn(name)
@@ -558,10 +568,9 @@ class LoopbackCall:
 
     async def _send_loop(self) -> None:
         loop = asyncio.get_running_loop()
-        sid = self.info.stream_sid
         while True:
             name, source = await self._queue.get()
-            chunker = exotel.OutboundChunker(self.rate)
+            chunker = self.telephony.chunker(self.rate)
             per_chunk = self.seconds(chunker.chunk_bytes)
             began: float | None = None
             sent = 0
@@ -576,7 +585,7 @@ class LoopbackCall:
                 delay = began + sent * per_chunk - SEND_LEAD_S - loop.time()
                 if delay > 0:
                     await asyncio.sleep(delay)
-                await self.ws.send_text(exotel.media_message(sid, chunk))
+                await self.ws.send_text(self.telephony.play_audio(chunk))
                 self.outbound.extend(chunk)
                 self.out_chunks += 1
                 sent += 1
@@ -592,12 +601,13 @@ class LoopbackCall:
                 self.say(f"ERROR while producing {name!r}: {type(exc).__name__}: {exc}")
                 self.errors.append(f"{name}: {type(exc).__name__}: {exc}")
 
-            await self.ws.send_text(exotel.mark_message(sid, name))
+            await self.ws.send_text(self.telephony.playback_marker(name))
             duration = sent * per_chunk
             remaining = max(0.0, (began or loop.time()) + duration - loop.time())
             self.marks_sent[name] = (self.now(), self.now() + remaining)
             self.playbacks.append((name, duration))
-            self.say(f"sent {name!r}: {duration:.2f} s in {sent} x {chunker.chunk_bytes}-byte chunks, then mark")
+            self.say(f"sent {name!r}: {duration:.2f} s in {sent} x {chunker.chunk_bytes}-byte chunks, "
+                     f"then {self.telephony.marker_word}")
             self.spawn(self._mark_fallback(name, remaining + MARK_GRACE_S), f"mark-fallback {name}")
 
     async def _mark_fallback(self, name: str, after: float) -> None:
@@ -844,7 +854,7 @@ class LoopbackCall:
         if "tts_first" in marks and "llm_first" in marks:
             rows.append(("TTS: first token -> first audio", marks["tts_first"] - marks["llm_first"]))
         if first_out is not None and "tts_first" in marks:
-            rows.append(("first audio chunk -> sent to Exotel", first_out - marks["tts_first"]))
+            rows.append((f"first audio chunk -> sent to {self.telephony.label}", first_out - marks["tts_first"]))
         timings = {label: seconds * 1000 for label, seconds in rows if seconds is not None}
         bus.turn_update(self.call_id, int(name.rsplit("-", 1)[-1]) if name[-1].isdigit() else 0,
                         timings={"stt_ms": timings.get("STT: end of speech -> final transcript"),
@@ -865,7 +875,7 @@ class LoopbackCall:
             lines.append(f"    {'-' * 54}")
             lines.append(f"    {'Sarvam end-of-speech -> reply audio on the wire':<48s}{after_vad * 1000:6.0f} ms")
             lines.append(f"    {'caller went quiet -> reply audio (est., +VAD wait)':<48s}{estimated * 1000:6.0f} ms"
-                         f"  (+ Exotel and the phone network)")
+                         f"  (+ {self.telephony.label} and the phone network)")
         self.say("\n".join(lines))
 
     async def hang_up(self, transcript: str, match, language: str) -> None:
@@ -887,7 +897,10 @@ class LoopbackCall:
         self.play("goodbye", clip)
 
     async def close_stream(self) -> None:
-        self.say("closing the stream; Exotel will end the call")
+        self.say(f"closing the stream; {self.telephony.label} will end the call")
+        for message in self.telephony.hang_up():  # Vobiz: "stop"; Exotel: nothing
+            with suppress(Exception):
+                await self.ws.send_text(message)
         with suppress(Exception):
             await self.ws.close()
 
@@ -916,10 +929,11 @@ class LoopbackCall:
     def write_recordings(self) -> None:
         if not (self.inbound or self.outbound):
             return
-        RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
-        stem = f"{datetime.now():%Y%m%d-%H%M%S}_{self.info.call_sid if self.info else 'unknown'}"
+        folder = RECORDINGS_ROOT / self.telephony.name
+        folder.mkdir(parents=True, exist_ok=True)
+        stem = f"{datetime.now():%Y%m%d-%H%M%S}_{self.info.call_id if self.info else 'unknown'}"
         for suffix, pcm in (("in", self.inbound), ("out", self.outbound)):
-            path = RECORDINGS_DIR / f"{stem}_{suffix}.wav"
+            path = folder / f"{stem}_{suffix}.wav"
             with wave.open(str(path), "wb") as w:
                 w.setnchannels(1)
                 w.setsampwidth(2)
@@ -941,7 +955,7 @@ class LoopbackCall:
     def summarize(self) -> None:
         lines = [f"call summary: {self.now():.1f} s, stop reason {self.stop_reason!r}"]
         if self.info:
-            lines.append(f"  call      {self.info.call_sid}  {self.info.from_number} -> {self.info.to_number}  "
+            lines.append(f"  call      {self.info.call_id}  {self.info.from_number} -> {self.info.to_number}  "
                          f"@ {self.info.sample_rate} Hz")
         if self.in_events and self.first_media_at is not None:
             audio_s = self.seconds(len(self.inbound))
@@ -952,7 +966,7 @@ class LoopbackCall:
                 f"of wall clock ({audio_s / wall_s:.2f}x real time)",
                 f"            chunk sizes: {sizes}",
                 f"            arrival gaps: {self.gap_report()}",
-                f"            audio timeline: {self.stamp_jumps} discontinuities in Exotel's "
+                f"            audio timeline: {self.stamp_jumps} discontinuities in {self.telephony.label}'s "
                 f"chunk timestamps ({'no audio lost' if not self.stamp_jumps else 'AUDIO MISSING'})",
                 f"            peak chunk RMS {self.in_peak_rms:.0f} (whole call), "
                 f"speech threshold {self.detector.threshold:.0f}",
@@ -1076,6 +1090,8 @@ def build_app(mode: str = "loopback") -> FastAPI:
         if settings.stream_secret:
             accepted.append(settings.stream_secret)
         state["accepted"] = accepted
+        state["vobiz_secret"] = load_vobiz_settings().stream_secret
+        state["vobiz_pending"] = vobiz.PendingCalls()  # answer-webhook details until the stream connects
         # Who answers. One employee for every call today; routing by the dialled number will
         # pick one per call instead.
         settings = load_settings()
@@ -1096,6 +1112,8 @@ def build_app(mode: str = "loopback") -> FastAPI:
                         "recorded with %s. Run generate_goodbyes.py so the whole call is one voice.",
                         speaking, recorded or "an unrecorded voice")
         log.info("auth: %d credential(s) accepted, via Basic auth or ?token=", len(accepted))
+        log.info("vobiz: %s", f"answer URL {VOBIZ_ANSWER_PATH}/<secret> enabled" if state["vobiz_secret"]
+                 else "off (no VOBIZ_STREAM_SECRET); its endpoints refuse everything")
         yield
 
     app = FastAPI(lifespan=lifespan)
@@ -1137,10 +1155,15 @@ def build_app(mode: str = "loopback") -> FastAPI:
 
         state["last_stream_at"] = time.monotonic()
         state["missed"] = 0
+        await run_call(ws, telephony.ExotelTelephony())
+
+    async def run_call(ws: WebSocket, provider: telephony.Telephony) -> None:
+        """An authenticated call, whichever provider it came through."""
         await ws.accept()
         state["live"] += 1
         try:
-            await LoopbackCall(ws, state["prompt"], mode, state["nudge"], employee=state["employee"]).run()
+            await LoopbackCall(ws, state["prompt"], mode, state["nudge"], employee=state["employee"],
+                               telephony=provider).run()
         finally:
             state["live"] -= 1
         with suppress(Exception):
@@ -1182,6 +1205,53 @@ def build_app(mode: str = "loopback") -> FastAPI:
         task.add_done_callback(watchers.discard)
         return Response(content=json.dumps({"url": url}), media_type="application/json")
 
+    # Vobiz. Its answer URL (the application's, or answer_url on an outbound call) gets a
+    # form with CallUUID, From, To, Direction; the XML reply opens the stream for the call.
+    # The secret is the last path segment of both, compared in constant time.
+    def vobiz_refusal(token: str) -> str | None:
+        if not state["vobiz_secret"]:
+            return "VOBIZ_STREAM_SECRET is not set"
+        return None if vobiz.secret_matches(token, state["vobiz_secret"]) else "secret in the path did not match"
+
+    @app.api_route(VOBIZ_ANSWER_PATH + "/{path_token}", methods=["GET", "POST"])
+    async def vobiz_answer(path_token: str, request: Request) -> Response:
+        who = request.client.host if request.client else "?"
+        if reason := vobiz_refusal(path_token):
+            log.warning("REJECTED Vobiz answer webhook from %s to host %s: %s  (token: %s)",
+                        who, request.headers.get("host"), reason,
+                        exotel.describe_token(path_token, [state["vobiz_secret"]]))
+            return Response(status_code=401, content="unauthorized\n")
+        # Form-encoded per Vobiz's docs, read here without python-multipart. A GET (if the
+        # answer method is set to GET) carries the same fields in the query string.
+        fields = dict(request.query_params)
+        if request.method == "POST":
+            fields.update(parse_qsl((await request.body()).decode("utf-8", "replace"), keep_blank_values=True))
+        try:
+            call = vobiz.parse_call_request(fields)
+        except vobiz.VobizProtocolError as exc:
+            log.warning("Vobiz answer webhook from %s refused: %s", who, exc)
+            return Response(status_code=400, content="no CallUUID\n")
+        state["vobiz_pending"].add(call)
+        host = request.headers.get("host", "")
+        log.info("Vobiz answer webhook from %s: %s call %s from %s to %s -> wss://%s%s/<secret>?call=%s",
+                 who, call.direction or "?", call.call_uuid, call.from_number, call.to_number,
+                 host, VOBIZ_STREAM_PATH, call.call_uuid)
+        url = vobiz.stream_url(host, VOBIZ_STREAM_PATH, state["vobiz_secret"], call.call_uuid)
+        return Response(content=vobiz.answer_xml(url), media_type="application/xml")
+
+    @app.websocket(VOBIZ_STREAM_PATH + "/{path_token}")
+    async def vobiz_stream(ws: WebSocket, path_token: str) -> None:
+        if reason := vobiz_refusal(path_token):
+            log.warning("REJECTED Vobiz websocket from %s to host %s: %s  (token: %s)  (user-agent %r)",
+                        caller_of(ws), ws.headers.get("host"), reason,
+                        exotel.describe_token(path_token, [state["vobiz_secret"]]), ws.headers.get("user-agent"))
+            await ws.send_denial_response(Response(status_code=401, content="unauthorized\n"))
+            return
+        call_uuid = ws.query_params.get("call", "")
+        log.info("incoming Vobiz websocket %s/<secret>?call=%s from %s  user-agent=%r",
+                 VOBIZ_STREAM_PATH, call_uuid, caller_of(ws), ws.headers.get("user-agent"))
+        await run_call(ws, telephony.VobizTelephony(state["vobiz_pending"], call_uuid))
+
     # Anything else is logged before it is refused. Without this, a websocket to a wrong
     # path was rejected silently by the router, and "Exotel never connected" looked the
     # same as "Exotel connected somewhere we were not listening".
@@ -1196,8 +1266,10 @@ def build_app(mode: str = "loopback") -> FastAPI:
 
     @app.api_route("/{anything:path}", methods=["GET", "POST", "HEAD"])
     async def unexpected_http(anything: str, request: Request) -> Response:
+        # A stream URL fetched over plain HTTP lands here with the secret in it: mask it.
+        shown = SECRET_IN_PATH.sub(r"\1<secret>", anything)[:40]
         log.warning("plain HTTP %s /%s from %s (user-agent %r) - expected a websocket",
-                    request.method, anything[:40], request.headers.get("cf-connecting-ip") or request.client,
+                    request.method, shown, request.headers.get("cf-connecting-ip") or request.client,
                     request.headers.get("user-agent"))
         return Response(status_code=404, content="this endpoint only accepts websockets\n")
 
