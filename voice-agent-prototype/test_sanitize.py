@@ -98,6 +98,7 @@ def main() -> None:
 
     reasoning_leaks()
     sentence_limit()
+    repeats()
 
     print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")
     sys.exit(1 if failures else 0)
@@ -255,6 +256,38 @@ def sentence_limit() -> None:
     leak = LEAKS[0][1]
     got = stream(leak, ReplyFilter(max_tokens=300, max_sentences=2), truncated=False)
     check("with a reasoning leak, still only the answer", got == LEAKS[0][2], repr(got))
+
+
+# Verbatim reply-2 of the Vobiz call on 3 Dec ("Okay. Can you speak in Tamil?"): the same
+# sentence twice, glued. It was spoken twice; 5 of 10 replays of the turn did the same.
+DOUBLED = "I\u2019m not able to do that yet.I\u2019m not able to do that yet."
+
+
+def repeats() -> None:
+    print("\na sentence the reply already said is not spoken again")
+    once = "I\u2019m not able to do that yet."
+    for reply, expected, note in [
+        (DOUBLED, once, "the 3 Dec reply, glued"),
+        ("I'm not able to do that yet. I\u2019m NOT able to do that yet!", "I'm not able to do that yet.",
+         "with a space, other apostrophe, case and stop"),
+        (once + "I\u2019m not able to do that yet. Is there something else?", once, "and what follows the repeat"),
+        ("Yes, it has parking. Yes, it has parking near the metro.",
+         "Yes, it has parking. Yes, it has parking near the metro.", "same start, different sentence: kept"),
+        ("Okay. Okay. The flat is ready.", "Okay. Okay. The flat is ready.", "a short repeat is not a restart"),
+        ("ஆம், நான் தமிழ் பேசலாம்.ஆம், நான் தமிழ் பேசலாம்.", "ஆம், நான் தமிழ் பேசலாம்.", "Tamil, glued"),
+    ]:
+        for chunk in (1, 2, 3, 5, 8, len(reply)):
+            filt = ReplyFilter(max_tokens=300, max_sentences=2, soft_max_chars=90)
+            got = stream(reply, filt, truncated=False, chunk=chunk)
+            if chunk == 1 or got != expected:
+                check(f"{note:<46} fed {chunk:>2} at a time", got == expected, repr(got))
+    filt = ReplyFilter(max_tokens=300)
+    stream(DOUBLED, filt, truncated=False)
+    check("the repeat is reported for the log, apart from leaked reasoning",
+          filt.dropped_repeat == once and not filt.dropped_reasoning, repr(filt.dropped_repeat))
+    filt = ReplyFilter(max_tokens=300)
+    first = filt.feed("I\u2019m ") + filt.feed("not ")
+    check("the first sentence still streams word by word", first.strip() == "I\u2019m not", repr(first))
 
 
 if __name__ == "__main__":

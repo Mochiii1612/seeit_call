@@ -8,7 +8,9 @@ Three guarantees, all enforced in code rather than asked for in the prompt:
 2. Nothing half-formed is ever spoken. When generation stops because it hit the
    token cap, the trailing partial sentence is dropped instead of voiced.
 3. The model's internal reasoning is never spoken. gpt-oss sometimes writes a note to
-   itself into the reply (see _REASONING below); it is cut out before release.
+   itself into the reply (see _REASONING below); it is cut out before release. Nor is a
+   sentence the reply has already said: gpt-oss sometimes says its answer twice, glued
+   ("I'm not able to do that yet.I'm not able to do that yet."), and the caller heard both.
 4. Optionally, the reply stops at the end of a sentence once it has `max_sentences`
    sentences or `soft_max_chars` characters. On the phone the model ignored "one or two
    short sentences" (replies of 12-20 s on a real call on 20 Sep), and those replies were
@@ -180,6 +182,12 @@ class _ReasoningScreen:
     is the note and then the answer restarted, and the caller has heard it once. On a
     leak at the very start, the note is skipped up to the next glued seam and the answer
     after it goes through.
+
+    A sentence that repeats one already passed is dropped with everything after it, for the
+    same reason: the model has restarted its answer. Seen on a real Vobiz call on 3 Dec, and
+    in 5 of 10 replays of that turn. A sentence that so far matches the start of an earlier
+    one is held until it ends; after the first sentence ReplyFilter holds whole sentences
+    anyway, so this costs no audio time.
     """
 
     def __init__(self) -> None:
@@ -189,15 +197,18 @@ class _ReasoningScreen:
         self._mode = "normal"  # "normal", "skip" (inside a leading note) or "stopped"
         self._after_seam = False  # the head of _raw follows a suspicious glued seam
         self._recent = ""  # the last few characters passed, to judge a seam
+        self._sentence = ""  # the part of the current sentence already passed
+        self._said: set[str] = set()  # sentences passed so far, as _sentence_key
         self.dropped: list[str] = []
+        self.repeated: list[str] = []  # a repeated sentence and what followed it, for the log
 
     def feed(self, text: str, final: bool = False) -> str:
         """Take more reply text; return the part that is cleared to be spoken."""
         self._raw += text
         out = []
         while self._raw:
-            if self._mode == "stopped":
-                self.dropped.append(self._raw)
+            if self._mode in ("stopped", "repeated"):
+                (self.repeated if self._mode == "repeated" else self.dropped).append(self._raw)
                 self._raw = ""
             elif self._mode == "skip":
                 seam = _GLUED_BOUNDARY.search(self._raw)
@@ -215,6 +226,9 @@ class _ReasoningScreen:
                 if verdict == "reasoning":
                     self._mode = "stopped" if self._passed_any else "skip"
                     continue
+                if verdict == "repeat":
+                    self._mode = "repeated"
+                    continue
                 end = _BOUNDARY.search(self._raw)
                 if end is None:
                     # The sentence is still arriving and the rest of it is cleared. A trailing
@@ -222,10 +236,14 @@ class _ReasoningScreen:
                     # a new sentence (possibly a glued-on note, "?User wants") starts after it.
                     cut = len(self._raw) if final else len(self._raw.rstrip(_TERMINATORS + _CLOSERS))
                     self._pass(out, self._raw[:cut])
+                    self._sentence += self._raw[:cut]
                     self._raw, self._in_sentence = self._raw[cut:], True
                     break
                 glued = not end.group().strip(_TERMINATORS + _CLOSERS)
                 before = self._recent + self._raw[: end.start()]
+                if key := _sentence_key(self._sentence + self._raw[: end.start()]):
+                    self._said.add(key)
+                self._sentence = ""
                 self._pass(out, self._raw[: end.end()])
                 self._raw, self._in_sentence = self._raw[end.end():], False
                 self._after_seam = glued and _suspicious_seam(before)
@@ -249,7 +267,24 @@ class _ReasoningScreen:
         if not sentence or _could_be_reasoning(sentence):
             if not final and len(sentence) < _DECIDE_CHARS and _BOUNDARY.search(self._raw) is None:
                 return "wait"
-        return "ordinary"
+        return self._repeat_verdict(final)
+
+    def _repeat_verdict(self, final: bool) -> str:
+        """"repeat" if the sentence starting here was already said, "wait" while it may be."""
+        said = [s for s in self._said if len(s.split()) >= MIN_SENTENCE_WORDS]
+        if not said:
+            return "ordinary"
+        end = _BOUNDARY.search(self._raw)
+        head = _sentence_key(self._raw[: end.start()] if end else self._raw)
+        if end or final:
+            return "repeat" if head in said else "ordinary"
+        return "wait" if any(s.startswith(head) for s in said) else "ordinary"
+
+
+def _sentence_key(text: str) -> str:
+    """A sentence as compared for repeats: case, spacing, apostrophe and hyphen styles ignored."""
+    text = text.translate(str.maketrans({"’": "'", "‘": "'", "‑": "-", "“": '"', "”": '"'}))
+    return " ".join(text.strip(_DECORATION + _TERMINATORS + _CLOSERS).lower().split())
 
 
 # A "." after one of these does not end a sentence ("N. T. Rama Rao", "Dr. Reddy", "Rs. 30").
@@ -319,6 +354,11 @@ class ReplyFilter:
     def dropped_reasoning(self) -> str:
         """Leaked reasoning (and anything after it) that was cut out, for the log."""
         return "".join(self._screen.dropped)
+
+    @property
+    def dropped_repeat(self) -> str:
+        """A sentence the reply had already said, and anything after it, cut out, for the log."""
+        return "".join(self._screen.repeated)
 
     @property
     def in_guard_zone(self) -> bool:

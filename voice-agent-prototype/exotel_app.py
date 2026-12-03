@@ -111,7 +111,7 @@ PHONE_MAX_TOKENS = 300
 LANGUAGE_NAMES = {"en": "English", "hi": "Hindi", "te": "Telugu", "ta": "Tamil"}
 
 
-def reply_reminder(language: str) -> str:
+def reply_reminder(language: str, languages: tuple[str, ...] = tuple(LANGUAGE_NAMES)) -> str:
     """The last thing the model reads before it answers, so it lands on both rules.
 
     Naming the language matters more than it looks. The pipeline already decides which
@@ -120,12 +120,21 @@ def reply_reminder(language: str) -> str:
     (20%) were answered in English, and in a probe 5 of 8 English questions came back in
     Hindi, word for word from the Hindi example in the honesty rule. Naming the language
     removes the guess.
+
+    A caller who asks for another of the agent's languages gets it. The rule used to be
+    "never answer in another language", and on a real Vobiz call on 3 Dec "Can you speak
+    in Tamil?" got "I'm not able to do that yet." (10 of 10 replays refused). The voice
+    already follows the reply's script (voice_language), so a Tamil reply is spoken in Tamil.
     """
     name = LANGUAGE_NAMES.get(language, "the caller's language")
     script = f", in the {name} script" if language in ("hi", "te", "ta") else ""
+    offered = [LANGUAGE_NAMES[code] for code in languages if code in LANGUAGE_NAMES]
+    can_speak = ", ".join(offered[:-1]) + f" and {offered[-1]}" if len(offered) > 1 else "".join(offered)
     return (f"The caller is speaking {name}. Reply in {name}{script}, keeping the English words "
-            f"people normally mix in. Never answer in another language. ONE short spoken "
-            f"sentence of at most 15 words. Add a short question only if it truly helps. No lists.")
+            f"people normally mix in. Do not switch language on your own. You can speak "
+            f"{can_speak}: if the caller asks you to speak one of them, reply in that language, "
+            f"in its own script. ONE short spoken sentence of at most 15 words. Add a short "
+            f"question only if it truly helps. No lists.")
 PHONE_MAX_SENTENCES = 2
 PHONE_SOFT_MAX_CHARS = 90
 
@@ -725,7 +734,7 @@ class LoopbackCall:
         messages = self.conversation.messages(transcript) + [
             {"role": "system", "content": self.facts.prompt(hits)},
             {"role": "system", "content": HONESTY},
-            {"role": "system", "content": reply_reminder(language)},
+            {"role": "system", "content": reply_reminder(language, self.employee.languages)},
         ]
         self.say(f"LLM request: {self.conversation.turns} earlier turns of this call in context "
                  f"(~{self.conversation.history_tokens} tokens)")
@@ -760,6 +769,8 @@ class LoopbackCall:
                          + (f"; not spoken: {cut!r}" if cut else ""))
             if reply_filter.dropped_reasoning:
                 self.say(f"LEAKED REASONING cut out, not spoken: {reply_filter.dropped_reasoning!r}")
+            if reply_filter.dropped_repeat:
+                self.say(f"REPEATED SENTENCE cut out, not spoken: {reply_filter.dropped_repeat!r}")
             if said != whole:
                 note = "hit the token cap, trimmed to the last complete sentence; " if truncated else ""
                 self.say(f"text actually sent to TTS (cleaned): {note}{said!r}")
@@ -812,6 +823,8 @@ class LoopbackCall:
             guards.append(f"language drift: answered in {spoken_in}, not {language}")
         if reply_filter.dropped_reasoning:
             guards.append("sanitizer: cut leaked reasoning")
+        if reply_filter.dropped_repeat:
+            guards.append("sanitizer: cut a repeated sentence")
         if reply_filter.stripped_markdown:
             guards.append("sanitizer: stripped markdown")
         if reply_filter.capped:

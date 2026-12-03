@@ -7,13 +7,18 @@ times produced the correct en-IN every time, so it is intermittent rather than a
 of short audio, and no parameter switches it off: a context hint changed nothing, and
 pinning language_code gives up code-mixing, which is the product.
 
-So it is handled here instead, with two rules:
+So it is handled here instead, with three rules:
 
   * A language outside the ones we support is ignored. The agent has no Bengali goodbye
     and no Bengali hang-up phrases, so acting on that label can only make things worse.
   * A short utterance cannot change the language of the call. "Okay." is not evidence
     that the caller switched to Bengali; it is barely evidence of anything. Longer
     utterances can switch freely, because a caller really does change language mid-call.
+  * A Hindi, Telugu or Tamil label needs that script in the text. Sarvam writes those
+    languages' words in their own script and English words in Latin, so the text shows
+    what was said. On a Vobiz call on 3 Dec, "Okay Okay आप Okay cut the call." came back
+    hi-IN, one Hindi word among six English, and an English caller got the Hindi goodbye.
+    At least a third of the words must be in the label's script for it to move the call.
 
 The language of a turn decides the TTS voice and the goodbye clip, so a wrong label is
 audible: the agent answers in a language the caller does not speak.
@@ -23,6 +28,7 @@ audible: the agent answers in a language the caller does not speak.
 # "call cut" was played the Telugu goodbye, because "ta" was not on this list.
 SUPPORTED = ("en", "hi", "te", "ta")
 MIN_WORDS_TO_SWITCH = 3
+MIN_SCRIPT_SHARE = 1 / 3  # of a turn's words, in the labelled language's own script
 
 
 SCRIPTS = (("hi", "\u0900", "\u097f"), ("te", "\u0c00", "\u0c7f"), ("ta", "\u0b80", "\u0bff"))
@@ -38,6 +44,12 @@ def script_of(text: str) -> str:
         if any(low <= c <= high for c in text):
             return code
     return "en"
+
+
+def script_share(text: str, language: str) -> float:
+    """The share of `text`'s words written in `language`'s script (0 for no words)."""
+    words = [w for w in text.split() if any(c.isalpha() for c in w)]
+    return sum(script_of(w) == language for w in words) / len(words) if words else 0.0
 
 
 def voice_language(first_text: str, planned: str, supported: tuple[str, ...] = SUPPORTED) -> str:
@@ -78,6 +90,11 @@ class LanguageTracker:
         if base not in self.supported:
             if base:
                 self.ignored.append((base, text))
+            return self.language
+
+        native = any(code == base for code, _, _ in SCRIPTS)
+        if native and base != self.language and script_share(text, base) < MIN_SCRIPT_SHARE:
+            self.ignored.append((base, text))
             return self.language
 
         if self.current is None:  # nothing to contradict yet, so believe it
