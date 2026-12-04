@@ -416,9 +416,19 @@ class LoopbackCall:
     # ------------------------------------------------------------- receive loop
 
     async def run(self) -> None:
+        limit = self.telephony.start_timeout_s
         try:
             while True:
-                message = await self.ws.receive()
+                if limit is None or self.info is not None:
+                    message = await self.ws.receive()
+                else:
+                    # Counted from the connection, so other frames before "start" do not extend it.
+                    try:
+                        message = await asyncio.wait_for(self.ws.receive(), max(0.0, limit - self.now()))
+                    except TimeoutError:
+                        self.stop_reason = f"no start within {limit:g} s"
+                        self.say(f"{self.telephony.label} sent no start within {limit:g} s; closing the socket")
+                        return  # the caller of run() closes it, and the call stops counting as live
                 if message["type"] == "websocket.disconnect":
                     self.say(f"websocket closed (code {message.get('code')})")
                     return

@@ -21,6 +21,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -356,6 +357,41 @@ async def call_logic() -> None:
     finally:
         exotel_app.MARK_GRACE_S = old_grace
 
+    print("a socket that never sends start (the stuck call of 4 Dec)")
+    check("Vobiz gets 15 s to send it", telephony.VobizTelephony.start_timeout_s == 15.0)
+    check("Exotel is unchanged: no limit", telephony.ExotelTelephony.start_timeout_s is None)
+    old_limit = telephony.VobizTelephony.start_timeout_s
+    telephony.VobizTelephony.start_timeout_s = 0.3
+    try:
+        call = make_call(FakeSocket(), telephony.VobizTelephony(vobiz.PendingCalls(), "CALL-12"))
+        runner = asyncio.create_task(call.run())
+        done, _ = await asyncio.wait({runner}, timeout=3.0)
+        check("a silent socket: the call ends by itself", bool(done))
+        check("and says why", call.stop_reason == "no start within 0.3 s", call.stop_reason)
+        runner.cancel()
+
+        ws = FakeSocket()
+        call = make_call(ws, telephony.VobizTelephony(vobiz.PendingCalls(), "CALL-13"))
+        runner = asyncio.create_task(call.run())
+        for _ in range(60):
+            if runner.done():
+                break
+            ws.push({"event": "something else"})
+            await asyncio.sleep(0.05)
+        check("other frames before start do not extend the limit", runner.done())
+        runner.cancel()
+
+        ws = FakeSocket()
+        call = make_call(ws, telephony.VobizTelephony(vobiz.PendingCalls(), "CALL-14"))
+        runner = asyncio.create_task(call.run())
+        ws.push(v_start(call_id="CALL-14", stream_id="STREAM-14"))
+        await asyncio.sleep(0.8)
+        check("once start has arrived the limit no longer applies", not runner.done())
+        ws.disconnect()
+        await asyncio.wait_for(runner, 5)
+    finally:
+        telephony.VobizTelephony.start_timeout_s = old_limit
+
     print("an Exotel call through the same code")
     ws = FakeSocket()
     call = make_call(ws, telephony.ExotelTelephony())
@@ -426,6 +462,29 @@ def app() -> None:
             exotel_app.ROOT = root
         record = bus.calls.get("CALL-20") or {}
         check("the dialled number from the webhook is on the call record", record.get("callee") == "918000000002")
+
+        def live_calls_become(count: int) -> bool:
+            deadline = time.monotonic() + 3.0
+            while client.get("/ops/live").json()["active_calls"] != count:
+                if time.monotonic() > deadline:
+                    return False
+                time.sleep(0.01)
+            return True
+
+        old_limit = telephony.VobizTelephony.start_timeout_s
+        telephony.VobizTelephony.start_timeout_s = 0.5
+        exotel_app.ROOT = TMP
+        try:
+            check("no call is live", live_calls_become(0))
+            with client.websocket_connect(f"/vobiz/stream/{SECRET}?call=CALL-22") as ws:
+                check("a stream that sends nothing counts as live at first", live_calls_become(1))
+                closed = live_calls_become(0)
+                check("and stops counting once the limit passes", closed)
+                if closed:  # receiving would block for ever if the socket were still open
+                    check("with the socket closed from our side", ws.receive()["type"] == "websocket.close")
+        finally:
+            telephony.VobizTelephony.start_timeout_s = old_limit
+            exotel_app.ROOT = root
 
 
 def main() -> None:

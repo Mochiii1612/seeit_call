@@ -82,6 +82,7 @@ class Telephony(Protocol):
     label: str  # "Exotel" / "Vobiz", in log lines
     source: str  # the ops dashboard's source column ("phone" for Exotel, as before)
     marker_word: str  # what the provider calls a playback marker, for the log
+    start_timeout_s: float | None  # close a socket that has sent no "start" by then; None: wait
 
     def parse(self, message: dict) -> InboundEvent:
         """One inbound JSON frame as a neutral event. Raises ValueError if it is malformed."""
@@ -109,6 +110,7 @@ class ExotelTelephony:
     """Exotel's Voicebot applet. Behaviour and log lines exactly as before the interface."""
 
     name, label, source, marker_word = "exotel", "Exotel", "phone", "mark"
+    start_timeout_s = None
 
     def __init__(self) -> None:
         self.stream_sid = ""
@@ -194,6 +196,10 @@ class VobizTelephony:
     """
 
     name, label, source, marker_word = "vobiz", "Vobiz", "vobiz", "checkpoint"
+    # On 4 Dec a Vobiz socket opened, sent nothing and was never closed, although Vobiz reported
+    # the call over 12 s later. It counted as a live call until the next restart. Real calls
+    # send "start" within milliseconds.
+    start_timeout_s = 15.0
 
     def __init__(self, pending: vobiz.PendingCalls, url_call_id: str = "") -> None:
         self.pending = pending
