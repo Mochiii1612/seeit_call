@@ -51,10 +51,11 @@ from voice_agent.conversation import Conversation
 from voice_agent.employee import (GREETING_CLIP, GREETING_TEXT, NUDGE_CLIP, NUDGE_TEXT, EmployeeConfig,
                                   default_employee)
 from voice_agent.exit_intent import detect_exit_intent
-from voice_agent.facts import HONESTY, claim_kind
+from voice_agent.facts import claim_kind, honesty
 from voice_agent.goodbye import FALLBACK_LANGUAGE, clips_voice, load_goodbye, pick_language
 from voice_agent.ops import bus, mount_ops
-from voice_agent.language import LanguageTracker, base_language, script_of, voice_language
+from voice_agent.language import SCRIPTS, LanguageTracker, base_language, script_of, voice_language
+from voice_agent.style import LANGUAGE_NAMES, NUDGE_TEXTS, english_fallbacks, language_note
 from voice_agent.llm import GroqLLM
 from voice_agent.resample import resample_pcm
 from voice_agent.sanitize import ReplyFilter
@@ -91,9 +92,10 @@ NUDGE = (ROOT / "voice_agent" / "assets" / NUDGE_CLIP, NUDGE_TEXT)
 NUDGE_AFTER_S = 8.0  # of silence, measured from when the agent stopped speaking
 # Phrases that mark a guard having done its job, for the ops dashboard. The refusals come
 # from the capability rule in the system prompt, the others from voice_agent/facts.py.
-REFUSALS = ("not able to do that", "नहीं कर सकत", "చేయలేను", "என்னால் முடியாது")
+REFUSALS = ("not able to do that", "नहीं कर सकत", "చేయలేను", "என்னால் முடியாது", "பண்ண முடியாது",
+            "ಮಾಡೋಕೆ ಆಗಲ್ಲ", "ചെയ്യാൻ പറ്റില്ല")
 NO_FACT = ("don't have that information", "do not have that information", "जानकारी नहीं है",
-           "సమాచారం లేదు", "தகவல் இல்லை")
+           "సమాచారం లేదు", "தகவல் இல்லை", "information இல்ல", "ನನ್ನ ಹತ್ರ ಇಲ್ಲ", "എന്റെ കയ്യിൽ ഇല്ല")
 NUDGES_BEFORE_GOODBYE = 2
 
 # Same end-of-speech wait as the local pipeline (main.py), so the phone result is comparable.
@@ -108,7 +110,6 @@ PHONE_MAX_TOKENS = 300
 #     model heeds it: median reply 125 -> 75 characters (~9 s -> ~5 s), longest 192 -> 98.
 #   * the reply cleaner stops at the end of a sentence once there are two sentences or ~90
 #     characters (~6 s of Bulbul speech), as a backstop. It never cuts a sentence in half.
-LANGUAGE_NAMES = {"en": "English", "hi": "Hindi", "te": "Telugu", "ta": "Tamil"}
 
 
 def reply_reminder(language: str, languages: tuple[str, ...] = tuple(LANGUAGE_NAMES)) -> str:
@@ -127,16 +128,25 @@ def reply_reminder(language: str, languages: tuple[str, ...] = tuple(LANGUAGE_NA
     already follows the reply's script (voice_language), so a Tamil reply is spoken in Tamil.
     """
     name = LANGUAGE_NAMES.get(language, "the caller's language")
-    script = f", in the {name} script" if language in ("hi", "te", "ta") else ""
+    script = f", in the {name} script" if language in {code for code, _, _ in SCRIPTS} else ""
     offered = [LANGUAGE_NAMES[code] for code in languages if code in LANGUAGE_NAMES]
     can_speak = ", ".join(offered[:-1]) + f" and {offered[-1]}" if len(offered) > 1 else "".join(offered)
     return (f"The caller is speaking {name}. Reply in {name}{script}, keeping the English words "
             f"people normally mix in. Do not switch language on your own. You can speak "
             f"{can_speak}: if the caller asks you to speak one of them, reply in that language, "
-            f"in its own script. ONE short spoken sentence of at most 15 words. Add a short "
-            f"question only if it truly helps. No lists.")
+            f"in its own script. 1-2 short spoken sentences, about 20 words in total, with at "
+            f"most one question. No lists.")
+
 PHONE_MAX_SENTENCES = 2
 PHONE_SOFT_MAX_CHARS = 90
+
+
+def turn_instructions(store, hits, language: str, languages: tuple[str, ...]) -> list[dict]:
+    """The system messages that go after the caller's words, on this request only: the facts,
+    the honesty rule, how to sound in the caller's language, and the reminder, read last."""
+    notes = (store.prompt(hits), honesty(language), language_note(language),
+             reply_reminder(language, languages))
+    return [{"role": "system", "content": note} for note in notes if note]
 
 FRAME_MS = 20
 END_SILENCE_MS = 700  # same end-of-speech wait as the local pipeline
@@ -256,12 +266,14 @@ class LoopbackCall:
     be measured over a real phone line without an LLM or TTS in the way."""
 
     def __init__(self, ws: WebSocket, prompt: bytes, mode: str = "loopback", nudge: bytes = b"", *,
-                 employee: EmployeeConfig, telephony: telephony.Telephony) -> None:
+                 employee: EmployeeConfig, telephony: telephony.Telephony,
+                 nudges: dict[str, bytes] | None = None) -> None:
         self.ws = ws
         self.telephony = telephony  # Exotel or Vobiz: all wire JSON goes through it
         self.employee = employee  # who answers this call: prompt, voice, languages, facts
         self._prompt_24k = prompt
-        self._nudge_24k = nudge
+        self._nudge_24k = nudge  # English, and the stand-in for a language with no clip
+        self._nudges_24k = nudges or {}  # language -> the nudge in it
         self._nudges = 0
         self.mode = mode
         self.t0 = time.monotonic()
@@ -521,9 +533,12 @@ class LoopbackCall:
                 self._nudges += 1
                 self.say(f"nobody has said anything for {quiet_for:.0f} s -> asking if the caller "
                          f"is there ({self._nudges} of {NUDGES_BEFORE_GOODBYE})")
-                self.play(f"nudge-{self._nudges}", resample_pcm(self._nudge_24k, PROMPT_RATE, self.rate))
+                nudge = self._nudges_24k.get(self.languages.language, self._nudge_24k)
+                self.play(f"nudge-{self._nudges}", resample_pcm(nudge, PROMPT_RATE, self.rate))
                 continue
-            clip = goodbye_at(FALLBACK_LANGUAGE, self.rate, self.employee.voice.backend)
+            voice = self.employee.voice.backend
+            clip = (goodbye_at(self.languages.language, self.rate, voice)
+                    or goodbye_at(FALLBACK_LANGUAGE, self.rate, voice))
             self.say(f"still nothing after {self._nudges} nudges -> "
                      + ("saying goodbye and ending the call" if clip else "ending the call"))
             if clip is None:
@@ -730,17 +745,15 @@ class LoopbackCall:
                  + (": " + ", ".join(f"{h.fact.topic} ({h.score:g})" for h in matched) if matched else ""))
         bus.turn_update(self.call_id, self._turn_count, facts=[h.as_dict() for h in hits])
 
-        # The reminder goes on this request only; it is not part of the call's memory.
-        messages = self.conversation.messages(transcript) + [
-            {"role": "system", "content": self.facts.prompt(hits)},
-            {"role": "system", "content": HONESTY},
-            {"role": "system", "content": reply_reminder(language, self.employee.languages)},
-        ]
+        # These go on this request only; they are not part of the call's memory.
+        messages = self.conversation.messages(transcript) + turn_instructions(
+            self.facts, hits, language, self.employee.languages)
         self.say(f"LLM request: {self.conversation.turns} earlier turns of this call in context "
                  f"(~{self.conversation.history_tokens} tokens)")
 
         reply_filter = ReplyFilter(max_tokens=self.llm.max_tokens, max_sentences=PHONE_MAX_SENTENCES,
-                                   soft_max_chars=PHONE_SOFT_MAX_CHARS)
+                                   soft_max_chars=PHONE_SOFT_MAX_CHARS,
+                                   replacements=english_fallbacks(language))
         raw: list[str] = []
         spoken: list[str] = []
 
@@ -771,6 +784,8 @@ class LoopbackCall:
                 self.say(f"LEAKED REASONING cut out, not spoken: {reply_filter.dropped_reasoning!r}")
             if reply_filter.dropped_repeat:
                 self.say(f"REPEATED SENTENCE cut out, not spoken: {reply_filter.dropped_repeat!r}")
+            if reply_filter.replaced:
+                self.say(f"ENGLISH FIXED LINE swapped for the {language} one: {reply_filter.replaced!r}")
             if said != whole:
                 note = "hit the token cap, trimmed to the last complete sentence; " if truncated else ""
                 self.say(f"text actually sent to TTS (cleaned): {note}{said!r}")
@@ -825,6 +840,8 @@ class LoopbackCall:
             guards.append("sanitizer: cut leaked reasoning")
         if reply_filter.dropped_repeat:
             guards.append("sanitizer: cut a repeated sentence")
+        if reply_filter.replaced:
+            guards.append(f"language drift: English fixed line swapped for the {language} one")
         if reply_filter.stripped_markdown:
             guards.append("sanitizer: stripped markdown")
         if reply_filter.capped:
@@ -1117,6 +1134,16 @@ def build_app(mode: str = "loopback") -> FastAPI:
         state["prompt"] = await asyncio.to_thread(load_or_make_clip, prompt_clip, prompt_text, voice)
         state["nudge"] = (await asyncio.to_thread(load_or_make_clip, employee.nudge_clip, employee.nudge_text, voice)
                           if mode == "agent" else b"")
+        nudges = state["nudges"] = {}
+        for code in employee.languages if mode == "agent" else ():
+            if code not in NUDGE_TEXTS:
+                continue
+            path = employee.nudge_clip_for(code)
+            if path.exists():
+                nudges[code] = await asyncio.to_thread(load_or_make_clip, path, NUDGE_TEXTS[code], voice)
+            else:
+                log.warning("no %s nudge clip for this voice; a quiet %s caller hears the English one "
+                            "(run generate_goodbyes.py --missing)", code, code)
         from voice_agent.tts_backend import make_tts
 
         speaking, recorded = make_tts(settings, voice=voice).label, clips_voice(voice.backend)
@@ -1176,7 +1203,7 @@ def build_app(mode: str = "loopback") -> FastAPI:
         state["live"] += 1
         try:
             await LoopbackCall(ws, state["prompt"], mode, state["nudge"], employee=state["employee"],
-                               telephony=provider).run()
+                               telephony=provider, nudges=state["nudges"]).run()
         finally:
             state["live"] -= 1
         with suppress(Exception):

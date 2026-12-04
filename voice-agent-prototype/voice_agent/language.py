@@ -14,7 +14,7 @@ So it is handled here instead, with three rules:
   * A short utterance cannot change the language of the call. "Okay." is not evidence
     that the caller switched to Bengali; it is barely evidence of anything. Longer
     utterances can switch freely, because a caller really does change language mid-call.
-  * A Hindi, Telugu or Tamil label needs that script in the text. Sarvam writes those
+  * An Indian-language label needs that script in the text. Sarvam writes those
     languages' words in their own script and English words in Latin, so the text shows
     what was said. On a Vobiz call on 3 Dec, "Okay Okay आप Okay cut the call." came back
     hi-IN, one Hindi word among six English, and an English caller got the Hindi goodbye.
@@ -26,16 +26,19 @@ audible: the agent answers in a language the caller does not speak.
 
 # Tamil joined on 20 Sep 2026: a Tamil caller was answered by a TTS set to Telugu, and their
 # "call cut" was played the Telugu goodbye, because "ta" was not on this list.
-SUPPORTED = ("en", "hi", "te", "ta")
+# Kannada and Malayalam joined in Dec 2026; Sarvam documents both for STT and Bulbul.
+SUPPORTED = ("en", "hi", "te", "ta", "kn", "ml")
 MIN_WORDS_TO_SWITCH = 3
 MIN_SCRIPT_SHARE = 1 / 3  # of a turn's words, in the labelled language's own script
 
 
-SCRIPTS = (("hi", "\u0900", "\u097f"), ("te", "\u0c00", "\u0c7f"), ("ta", "\u0b80", "\u0bff"))
+SCRIPTS = (("hi", "\u0900", "\u097f"), ("te", "\u0c00", "\u0c7f"), ("ta", "\u0b80", "\u0bff"),
+           ("kn", "\u0c80", "\u0cff"), ("ml", "\u0d00", "\u0d7f"))
 
 
 def script_of(text: str) -> str:
-    """Which language's script `text` is written in: "hi", "te", "ta", or "en" for Latin.
+    """Which language's script `text` is written in: "hi", "te", "ta", "kn", "ml", or "en"
+    for Latin.
 
     Used to catch the agent answering in the wrong language: on real calls 20% of Telugu
     turns came back in English, and a probe had English questions answered in Hindi.

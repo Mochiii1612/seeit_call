@@ -15,7 +15,7 @@ from voice_agent.employee import (GREETING_TEXT, NUDGE_TEXT, PHONE_STYLE, Employ
 from voice_agent.facts import default_store
 from voice_agent.goodbye import ASSET_DIR
 from voice_agent.language import SUPPORTED, LanguageTracker, voice_language
-from voice_agent.llm import SYSTEM_PROMPT
+from voice_agent.llm import PHONE_SYSTEM_PROMPT
 from voice_agent.tts import DEFAULT_VOICE_ID
 from voice_agent.tts_backend import VoiceConfig, make_tts, voice_from
 
@@ -37,7 +37,7 @@ def main() -> None:
     print("the default employee is what the agent used before")
     s = settings("sarvam", sarvam_tts_speaker="priya", sarvam_tts_pace=1.0, sarvam_tts_pauses="tight")
     e = default_employee(s)
-    check("system prompt = base prompt + phone brief", e.system_prompt == SYSTEM_PROMPT + PHONE_STYLE)
+    check("system prompt = phone base prompt + phone brief", e.system_prompt == PHONE_SYSTEM_PROMPT + PHONE_STYLE)
     check("it still says its name is Trana", "Your name is Trana." in e.system_prompt)
     check("greeting and nudge lines unchanged",
           (e.greeting_text, e.nudge_text) == (GREETING_TEXT, NUDGE_TEXT)
@@ -48,7 +48,7 @@ def main() -> None:
     check("and they exist", e.greeting_clip.exists() and e.nudge_clip.exists())
     check("Cartesia's greeting comes from assets/",
           default_employee(settings("cartesia")).greeting_clip == ASSET_DIR / "phone_greeting.wav")
-    check("languages are the supported four", e.languages == SUPPORTED == ("en", "hi", "te", "ta"))
+    check("languages are the supported six", e.languages == SUPPORTED == ("en", "hi", "te", "ta", "kn", "ml"))
     check("facts are the very store the dashboard edits", e.facts is default_store())
     check("voice mirrors .env's", e.voice == VoiceConfig("sarvam", "priya", 1.0, None, "tight"), e.voice)
 

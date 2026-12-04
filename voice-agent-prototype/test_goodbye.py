@@ -39,7 +39,9 @@ PICKS = [
     ("ta-IN", "", "ta", "Tamil caller, loanword phrase 'call cut': Tamil"),
     ("te-IN", "", "te", "Telugu caller, loanword phrase: Telugu"),
     ("en-IN", "", "en", "English caller, loanword phrase: English"),
-    ("kn-IN", "en", "en", "misdetected Kannada, English phrase: English"),
+    ("kn-IN", "en", "kn", "Kannada caller, English 'cut the call': Kannada"),
+    ("ml-IN", "", "ml", "Malayalam caller, loanword phrase: Malayalam"),
+    ("bn-IN", "en", "en", "misdetected Bengali, English phrase: English"),
     (None, None, "en", "nothing known: fallback"),
 ]
 

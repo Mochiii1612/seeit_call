@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from voice_agent.language import script_of
+from voice_agent.style import LANGUAGE_NAMES, NO_INFO
 
 ROOT = Path(__file__).resolve().parent.parent
 # On the server the store lives outside the code directory (FACTS_PATH in the systemd unit),
@@ -222,19 +223,26 @@ NO_FACTS = """FACTS YOU HAVE BEEN GIVEN: none of the stored facts match this que
 # Appended to every request, whether or not facts were found. The wording mirrors the
 # capability-honesty rule that already works ("I'm not able to do that yet"), because the
 # failure is the same one: the model would rather invent something than admit a gap.
-HONESTY = """FACTUAL HONESTY
+_HONESTY = """FACTUAL HONESTY
 Prices, timings, distances, addresses, phone numbers, policies, names, availability and any
 other specific fact must come from the facts given to you above, or from what the caller
 said earlier in this call. If it is not there, do not guess, estimate or "roughly" answer.
 Say you don't have that information, in the caller's language:
-- English: "I don't have that information."
-- Hindi: "मेरे पास यह जानकारी नहीं है।"
-- Telugu: "నా దగ్గర ఆ సమాచారం లేదు."
-- Tamil: "என்னிடம் அந்தத் தகவல் இல்லை."
+{lines}
 Then offer what you can do: pass on a question, or answer something else.
 Inventing a plausible number is the worst answer, because the caller will act on it.
 You may still talk, explain, translate, chat and give opinions as usual: the rule is about
 stating facts as true, not about conversation."""
+
+
+def honesty(language: str | None = None) -> str:
+    """The honesty rule with the "I don't have that information" line in `language` only, or
+    in every language when it is not given (the desk pipeline, which does not decide one)."""
+    codes = [language] if language in NO_INFO else list(NO_INFO)
+    return _HONESTY.replace("{lines}", "\n".join(f'- {LANGUAGE_NAMES[c]}: "{NO_INFO[c]}"' for c in codes))
+
+
+HONESTY = honesty()
 
 
 def _new_id(n: int) -> str:
@@ -255,7 +263,8 @@ SPECIFICS = re.compile(r"""(?ix)
   | రూపాయ | లక్ష | కోట్ల | కిలోమీట | ரூபாய | லட்ச | கிலோமீ | रुपये | लाख | करोड़ | किलोमीट
 """)
 ADMISSIONS = ("don't have that information", "do not have that information",
-              "not have that information", "जानकारी नहीं है", "సమాచారం లేదు", "தகவல் இல்லை")
+              "not have that information", "जानकारी नहीं है", "సమాచారం లేదు", "தகவல் இல்லை",
+              "information இல்ல", "ನನ್ನ ಹತ್ರ ಇಲ್ಲ", "എന്റെ കയ്യിൽ ഇല്ല")
 
 # Claims with no number in them, which the specifics above cannot see: "there are no beaches
 # in Hyderabad", "we don't offer that service", "the office is closed on Sunday". Each is a

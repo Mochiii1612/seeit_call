@@ -72,9 +72,9 @@ def retrieval() -> None:
     check("names the facts it may use", "FACTS YOU HAVE BEEN GIVEN" in prompt and "ten" in prompt)
     check("with nothing matched, says so plainly", "none of the stored facts match"
           in store.prompt([]))
-    check("the honesty rule spells out the four languages",
-          all(p in HONESTY for p in ("I don't have that information", "जानकारी नहीं है",
-                                     "సమాచారం లేదు", "தகவல் இல்லை")))
+    check("the honesty rule spells out the six languages",
+          all(p in HONESTY for p in ("I don't have that information", "जानकारी नहीं है", "సమాచారం లేదు",
+                                     "information இல்ல", "ನನ್ನ ಹತ್ರ ಇಲ್ಲ", "എന്റെ കയ്യിൽ ഇല്ല")))
     check("and forbids estimating", "do not guess, estimate" in HONESTY)
 
     print("\nwhich facts a reply actually used")

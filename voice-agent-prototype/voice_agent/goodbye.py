@@ -31,6 +31,8 @@ GOODBYES = {
     "hi": "ठीक है, अलविदा! आपका दिन शुभ हो।",
     "te": "సరే, బై! మీ రోజు బాగుండాలి.",
     "ta": "சரி, பை! உங்க நாள் நல்லா இருக்கட்டும்.",
+    "kn": "ಸರಿ, ಬೈ! ನಿಮ್ಮ ದಿನ ಚೆನ್ನಾಗಿರಲಿ.",  # needs native-speaker review
+    "ml": "ശരി, ബൈ! നല്ലൊരു ദിവസം ആകട്ടെ.",  # needs native-speaker review
 }
 FALLBACK_LANGUAGE = "en"
 
@@ -60,7 +62,7 @@ def clip_path(language: str, voice: str | None = None) -> Path:
 def pick_language(stt_language: str | None, phrase_language: str | None) -> str:
     """Choose which goodbye to play.
 
-    Sarvam's detected language wins when it is Hindi or Telugu. Otherwise the language
+    Sarvam's detected language wins when it is one of the Indian languages. Otherwise the language
     of the matched hang-up phrase decides, because romanized "band karo" is often
     detected as en-IN, and short utterances are sometimes misdetected as a neighbouring
     language (mr-IN and ta-IN both showed up in live testing). English is the fallback.

@@ -64,7 +64,8 @@ _SENTENCE_END = re.compile(r"[.!?…।॥]+\s+")
 _AFTER_LAST_END = re.compile(r"(?<=[.!?…।॥])(?:\s*[^\w\s]+)+(?=\s*$)")
 
 # The pipeline passes Cartesia-style codes ("hi"); Bulbul wants a region ("hi-IN").
-LANGUAGE_CODES = {"en": "en-IN", "hi": "hi-IN", "te": "te-IN", "ta": "ta-IN"}
+LANGUAGE_CODES = {"en": "en-IN", "hi": "hi-IN", "te": "te-IN", "ta": "ta-IN",
+                  "kn": "kn-IN", "ml": "ml-IN"}
 DEFAULT_LANGUAGE = "en-IN"
 
 
@@ -172,7 +173,7 @@ class SarvamTTS:
     def synthesize(self, text: str, language: str | None = None) -> AsyncIterator[bytes]:
         """Yield PCM chunks for `text` as Bulbul generates them.
 
-        `language` is "en", "hi", "te" or "ta" (as for Cartesia) or a full code like "hi-IN";
+        `language` is "en", "hi", "te", "ta", "kn" or "ml" (as for Cartesia) or a full code like "hi-IN";
         if omitted, Indian English. One synthesis at a time per SarvamTTS instance.
         """
         return self.synthesize_stream(_single(text), language)

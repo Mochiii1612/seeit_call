@@ -11,6 +11,9 @@ Three guarantees, all enforced in code rather than asked for in the prompt:
    itself into the reply (see _REASONING below); it is cut out before release. Nor is a
    sentence the reply has already said: gpt-oss sometimes says its answer twice, glued
    ("I'm not able to do that yet.I'm not able to do that yet."), and the caller heard both.
+   Two sentences written with no space between ("yet.I don't") get one, and the caller's
+   language wins for the fixed lines: given `replacements`, a sentence that is exactly one of
+   them ("I don't have that information." on a Telugu call) is swapped.
 4. Optionally, the reply stops at the end of a sentence once it has `max_sentences`
    sentences or `soft_max_chars` characters. On the phone the model ignored "one or two
    short sentences" (replies of 12-20 s on a real call on 20 Sep), and those replies were
@@ -149,6 +152,9 @@ _GLUED_BOUNDARY = re.compile(r"[.!?…।॥]+[\"'”’)\]]*(?=[^\W\d_])")
 _DECORATION = " \t\n*_#>`\"'“”‘’-"
 # An English word starting right after a glued seam: how every leaked note so far began.
 _NOTE_START = re.compile(r"[A-Z][a-z]")
+# What a new sentence looks like when it is glued to the last one: a capitalised English word
+# ("I ", "I'm", "Anything") or an Indian letter. Not ".tech" or "B.Tech".
+_SENTENCE_START = re.compile(r"[A-Z](?:[a-z]|['’\s])|(?![A-Za-z])[^\W\d_]")
 
 
 def _suspicious_seam(before: str) -> bool:
@@ -190,7 +196,11 @@ class _ReasoningScreen:
     anyway, so this costs no audio time.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, replacements: dict[str, str] | None = None) -> None:
+        self._replacements = {_sentence_key(k): v for k, v in (replacements or {}).items()}
+        self._fixed = {*self._replacements, *map(_sentence_key, self._replacements.values())}
+        self.replaced: list[str] = []  # sentences swapped for the caller's language, for the log
+        self._seam = False  # the last sentence passed had no space after it
         self._raw = ""
         self._passed_any = False
         self._in_sentence = False  # the head of _raw continues a sentence already cleared
@@ -229,6 +239,13 @@ class _ReasoningScreen:
                 if verdict == "repeat":
                     self._mode = "repeated"
                     continue
+                if not self._in_sentence and self._seam:
+                    if _SENTENCE_START.match(self._raw):
+                        self._pass(out, " ")
+                    self._seam = False
+                if verdict == "replace":
+                    self._replace(out)
+                    continue
                 end = _BOUNDARY.search(self._raw)
                 if end is None:
                     # The sentence is still arriving and the rest of it is cleared. A trailing
@@ -246,8 +263,37 @@ class _ReasoningScreen:
                 self._sentence = ""
                 self._pass(out, self._raw[: end.end()])
                 self._raw, self._in_sentence = self._raw[end.end():], False
-                self._after_seam = glued and _suspicious_seam(before)
+                self._saw_boundary(end, before, glued, key)
         return "".join(out)
+
+    def _saw_boundary(self, end: re.Match, before: str, glued: bool, sentence: str) -> None:
+        self._after_seam = glued and _suspicious_seam(before)
+        # Whether a glued letter next is a new sentence that needs a space. After "?", "!" or a
+        # danda it is. After "." it is when the sentence is one of the fixed lines, or the word
+        # before is no abbreviation or Indic initial ("ఎన్.టి.ఆర్"); a short Indic word cannot be
+        # told from an initial, so it stays as written.
+        word = re.split(r"[\s.]+", before)[-1]  # the piece right before this full stop
+        self._seam = glued and (end.group()[0] != "." or sentence in self._fixed or (
+            self._after_seam and not _ends_abbreviation(word + ".", len(word))))
+
+    def _replace(self, out: list[str]) -> None:
+        """Pass the caller's-language line in place of the whole sentence at the head of _raw."""
+        end = _BOUNDARY.search(self._raw)
+        sentence = self._raw[: end.start()] if end else self._raw
+        key = _sentence_key(sentence)
+        self.replaced.append(sentence.strip() + (end.group().strip() if end else ""))
+        line = self._replacements[key]
+        self._said |= {key, _sentence_key(line)}
+        if end is None:
+            self._pass(out, line)
+            self._raw = ""
+            return
+        glued = not end.group().strip(_TERMINATORS + _CLOSERS)
+        before = self._recent + self._raw[: end.start()]
+        self._pass(out, line + ("" if glued else " "))
+        self._raw = self._raw[end.end():]
+        self._saw_boundary(end, before, glued, key)
+        self._seam = glued  # the line ends in its own full stop, so a glued sentence needs a space
 
     def _pass(self, out: list[str], text: str) -> None:
         out.append(text)
@@ -261,13 +307,28 @@ class _ReasoningScreen:
             if len(self._raw) < 2 and not final:
                 return "wait"
             self._after_seam = False
+        if self._seam and len(self._raw) < 2 and not final:
+            return "wait"  # one letter does not show yet whether to add a space
         sentence = self._raw.lstrip(_DECORATION)
         if _REASONING.match(sentence):
             return "reasoning"
         if not sentence or _could_be_reasoning(sentence):
             if not final and len(sentence) < _DECIDE_CHARS and _BOUNDARY.search(self._raw) is None:
                 return "wait"
-        return self._repeat_verdict(final)
+        verdict = self._repeat_verdict(final)
+        return self._replace_verdict(final) if verdict == "ordinary" else verdict
+
+    def _replace_verdict(self, final: bool) -> str:
+        """"replace" if the sentence starting here is one to swap, "wait" while it may be."""
+        if not self._replacements:
+            return "ordinary"
+        end = _BOUNDARY.search(self._raw)
+        head = _sentence_key(self._raw[: end.start()] if end else self._raw)
+        if end or final:
+            if head not in self._replacements:
+                return "ordinary"
+            return "repeat" if _sentence_key(self._replacements[head]) in self._said else "replace"
+        return "wait" if any(key.startswith(head) for key in self._replacements) else "ordinary"
 
     def _repeat_verdict(self, final: bool) -> str:
         """"repeat" if the sentence starting here was already said, "wait" while it may be."""
@@ -332,9 +393,9 @@ class ReplyFilter:
     """
 
     def __init__(self, max_tokens: int, guard_tokens: int = 100, max_sentences: int | None = None,
-                 soft_max_chars: int | None = None) -> None:
+                 soft_max_chars: int | None = None, replacements: dict[str, str] | None = None) -> None:
         self._guard_at = max(1, max_tokens - guard_tokens)
-        self._screen = _ReasoningScreen()
+        self._screen = _ReasoningScreen(replacements)
         self._buf = ""
         self._max_sentences = max_sentences
         self._soft_max_chars = soft_max_chars
@@ -359,6 +420,11 @@ class ReplyFilter:
     def dropped_repeat(self) -> str:
         """A sentence the reply had already said, and anything after it, cut out, for the log."""
         return "".join(self._screen.repeated)
+
+    @property
+    def replaced(self) -> list[str]:
+        """Sentences swapped for the same line in the caller's language, for the log."""
+        return self._screen.replaced
 
     @property
     def in_guard_zone(self) -> bool:

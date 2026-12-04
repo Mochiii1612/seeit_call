@@ -1,4 +1,4 @@
-"""Pre-synthesize the fixed spoken clips (greeting, nudge, goodbyes) in the agent's own voice.
+"""Pre-synthesize the fixed spoken clips (greeting, nudges, goodbyes) in the agent's own voice.
 
     python generate_goodbyes.py                      # for the voice TTS_BACKEND selects
     TTS_BACKEND=sarvam python generate_goodbyes.py   # Bulbul's set, in voice_agent/assets/sarvam/
@@ -21,6 +21,7 @@ import wave
 
 from voice_agent.config import load_settings
 from voice_agent.goodbye import GOODBYES, _trim_silence, clip_path, stamp_clips, voice_dir, write_clip
+from voice_agent.style import NUDGE_TEXTS
 from voice_agent.tts_backend import make_tts
 from exotel_app import NUDGE, PROMPTS  # the texts the agent speaks from cached clips
 
@@ -56,6 +57,9 @@ async def run(takes: int, missing: bool = False) -> list:
     async with make_tts(settings, sample_rate=CLIP_RATE) as tts:
         print(f"Recording the fixed clips with {tts.label}...")
         jobs = [(voice_dir(voice) / spoken.name, "en", text) for spoken, text in (PROMPTS["agent"], NUDGE)]
+        nudge = NUDGE[0]
+        jobs += [(voice_dir(voice) / f"{nudge.stem}_{language}{nudge.suffix}", language, text)
+                 for language, text in NUDGE_TEXTS.items()]
         jobs += [(clip_path(language, voice), language, text) for language, text in GOODBYES.items()]
         for path, language, text in jobs:
             if missing and path.exists():

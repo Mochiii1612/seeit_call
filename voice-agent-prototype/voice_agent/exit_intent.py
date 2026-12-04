@@ -15,7 +15,7 @@ Matching is two-tier because the vocabulary is not equally unambiguous:
 
 Romanized forms are listed alongside native script because Sarvam's codemix mode
 returns either, depending on how the speaker said it. Languages: English, Hindi, Telugu,
-Tamil.
+Tamil, Kannada, Malayalam.
 """
 
 import unicodedata
@@ -29,7 +29,7 @@ MAX_WEAK_WORDS = 3
 class ExitMatch:
     phrase: str
     tier: str  # "strong" or "weak"
-    # "en", "hi", "te" or "ta": the language the matched phrase belongs to. Empty when the
+    # "en", "hi", "te", "ta", "kn" or "ml": the language the matched phrase belongs to. Empty when the
     # phrase is made only of loanwords ("call cut"), which every language uses; then the
     # call's own language decides the goodbye.
     language: str
@@ -42,9 +42,9 @@ class ExitMatch:
 # combination of every phrase does not scale, so the loanwords are folded to one spelling
 # before matching. Only unambiguous transliterations of these three words belong here.
 _LOANWORDS = {
-    "call": ("కాల్", "कॉल", "काल", "கால்"),
-    "cut": ("కట్", "कट", "கட்"),
-    "phone": ("ఫోన్", "फोन", "फ़ोन", "போன்", "ஃபோன்"),
+    "call": ("కాల్", "कॉल", "काल", "கால்", "ಕಾಲ್", "കോൾ"),
+    "cut": ("కట్", "कट", "கட்", "ಕಟ್", "കട്ട്"),
+    "phone": ("ఫోన్", "फोन", "फ़ोन", "போன்", "ஃபோன்", "ಫೋನ್", "ഫോൺ"),
 }
 _CANONICAL = {
     unicodedata.normalize("NFC", spelling): word
@@ -136,6 +136,16 @@ _STRONG_PHRASES = {
         "call cut பண்ணு", "call cut பண்ணுங்க", "cut பண்ணு", "cut பண்ணுங்க", "cut பண்ணிடு",
         "phone வை", "phone வைங்க", "phone வச்சிடு",
     ],
+    "kn": [  # needs native-speaker review
+        "ಕಾಲ್ ಕಟ್ ಮಾಡಿ", "ಕಾಲ್ ಕಟ್ ಮಾಡು", "ಕಟ್ ಮಾಡಿ", "ಕಟ್ ಮಾಡು", "ಫೋನ್ ಇಡಿ", "ಫೋನ್ ಇಡು",
+        "call cut maadi", "call cut madi", "cut maadi", "cut madi",
+        "call cut ಮಾಡಿ", "cut ಮಾಡಿ", "cut ಮಾಡು", "phone ಇಡಿ",
+    ],
+    "ml": [  # needs native-speaker review
+        "കോൾ കട്ട് ചെയ്യൂ", "കോൾ കട്ട് ചെയ്യ്", "കോൾ കട്ട് ചെയ്തോളൂ", "കട്ട് ചെയ്യൂ", "കട്ട് ചെയ്യ്",
+        "ഫോൺ വെക്കൂ", "ഫോൺ വെച്ചോളൂ", "call cut cheyyoo", "cut cheyyoo",
+        "call cut ചെയ്യൂ", "cut ചെയ്യൂ", "cut ചെയ്യ്", "phone വെക്കൂ",
+    ],
 }
 
 _WEAK_PHRASES = {
@@ -147,6 +157,8 @@ _WEAK_PHRASES = {
     # "வச்சிடு" alone is "put it down", but also "keep it" ("அதை அங்கே வச்சிடு").
     "ta": ["நிறுத்து", "போதும்", "வச்சிடு", "வச்சிடுங்க", "வெச்சிடு", "வெச்சிடுங்க", "வச்சுடு",
            "niruthu", "podhum", "pothum", "vachidu", "vachidunga", "vechidu", "vechidunga"],
+    "kn": ["ಸಾಕು", "ನಿಲ್ಲಿಸಿ", "saaku", "saku", "nillisi"],  # needs native-speaker review
+    "ml": ["മതി", "നിർത്തൂ", "mathi", "nirthu"],  # needs native-speaker review
 }
 
 # Longest first, so the most specific phrase wins: "கால் கட் பண்ணுங்க" is Tamil, even though

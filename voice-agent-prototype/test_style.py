@@ -1,0 +1,136 @@
+"""Standalone check for voice_agent/style.py and what follows the caller's language. No network.
+
+    python test_style.py
+
+The right style note and fixed lines must reach the model for each of the six languages, and
+nothing from the other five. The reply filter's two repairs are replayed from a real call on
+4 Dec, where a Telugu caller heard "I'm not able to do that yet.I don't have that information."
+"""
+
+import sys
+
+import exotel_app
+from voice_agent.config import Settings
+from voice_agent.employee import PHONE_STYLE, default_employee
+from voice_agent.exit_intent import detect_exit_intent
+from voice_agent.facts import honesty
+from voice_agent.goodbye import GOODBYES, pick_language
+from voice_agent.language import SUPPORTED, LanguageTracker, script_of, voice_language
+from voice_agent.sanitize import ReplyFilter
+from voice_agent.style import (CANNOT_DO, EXAMPLES, LANGUAGE_NAMES, NO_INFO, NUDGE_TEXTS,
+                               STYLE_NOTES, english_fallbacks, language_note)
+from voice_agent.tts_sarvam import LANGUAGE_CODES
+
+SIX = ("en", "hi", "te", "ta", "kn", "ml")
+failures = 0
+
+
+def check(label: str, ok: bool, detail: object = "") -> None:
+    global failures
+    failures += not ok
+    print(f"  {'ok  ' if ok else 'FAIL'} {label}{'  ' + repr(detail) if detail != '' and not ok else ''}")
+
+
+def spoken(text: str, language: str, size: int) -> tuple[str, list[str]]:
+    """`text` streamed through the phone's reply filter in `size`-character deltas."""
+    f = ReplyFilter(max_tokens=300, max_sentences=exotel_app.PHONE_MAX_SENTENCES,
+                    soft_max_chars=200, replacements=english_fallbacks(language))
+    out = "".join(f.feed(text[i:i + size]) for i in range(0, len(text), size)) + f.finish(truncated=False)
+    return " ".join(out.split()), f.replaced
+
+
+def streamed(label: str, text: str, language: str, expected: str) -> None:
+    got = {size: spoken(text, language, size)[0] for size in (1, 3, 7, len(text))}
+    check(label, set(got.values()) == {expected}, got)
+
+
+class NoFacts:
+    def prompt(self, hits):
+        return "FACTS"
+
+
+def main() -> None:
+    print("six languages, each complete")
+    check("allowed languages", SUPPORTED == SIX, SUPPORTED)
+    for table in (LANGUAGE_NAMES, STYLE_NOTES, EXAMPLES, CANNOT_DO, NO_INFO, GOODBYES, LANGUAGE_CODES):
+        check(f"a table covers all six", set(table) == set(SIX), sorted(table))
+    check("a nudge for every language but English", set(NUDGE_TEXTS) == set(SIX) - {"en"})
+    check("each note is 3 lines at least, 5 at most",
+          all(3 <= len(STYLE_NOTES[c].split("\n")) <= 5 for c in SIX))
+    check("no example states a figure", not any(ch.isdigit() for pair in EXAMPLES.values() for s in pair for ch in s))
+    for code in SIX[1:]:
+        lines = (CANNOT_DO[code], NO_INFO[code], NUDGE_TEXTS[code], GOODBYES[code], *EXAMPLES[code])
+        check(f"{code}: every fixed line is in its own script", all(script_of(s) == code for s in lines),
+              [s for s in lines if script_of(s) != code])
+        check(f"{code}: Bulbul gets {code}-IN", LANGUAGE_CODES[code] == f"{code}-IN")
+
+    print("\nonly the caller's language goes into a request")
+    for code in SIX:
+        system = [m["content"] for m in exotel_app.turn_instructions(NoFacts(), [], code, SIX)]
+        text = "\n".join(system)
+        check(f"{code}: its note, examples and both fixed lines",
+              all(s in text for s in (STYLE_NOTES[code], *EXAMPLES[code], CANNOT_DO[code], NO_INFO[code])))
+        check(f"{code}: nothing from the other five",
+              not any(s in text for other in SIX if other != code
+                      for s in (STYLE_NOTES[other], CANNOT_DO[other], NO_INFO[other], EXAMPLES[other][0])))
+        check(f"{code}: the reminder is read last and names {LANGUAGE_NAMES[code]}",
+              system[-1].startswith(f"The caller is speaking {LANGUAGE_NAMES[code]}."), system[-1][:60])
+    check("an unknown language gets no note", language_note("bn") == "")
+    check("without a language the honesty rule lists all six", all(s in honesty() for s in NO_INFO.values()))
+
+    print("\nthe length rule is the same in both places")
+    reminder = exotel_app.reply_reminder("te", SIX)
+    check("reminder", "1-2 short spoken sentences, about 20 words in total, with at most one question" in reminder)
+    check("phone brief", "1-2 short sentences per turn, about 20 words in total. One question at most." in PHONE_STYLE)
+    check("the old limits are gone", "ONE short" not in reminder and "30 words" not in PHONE_STYLE)
+    check("native script asked for in kn and ml",
+          "in the Kannada script" in exotel_app.reply_reminder("kn", SIX)
+          and "in the Malayalam script" in exotel_app.reply_reminder("ml", SIX))
+    employee = default_employee(Settings(sarvam_api_key="x", groq_api_key="x", cartesia_api_key="",
+                                         tts_backend="sarvam"))
+    check("the phone system prompt carries no English fixed line to copy",
+          "- English:" not in employee.system_prompt and "- Hindi:" not in employee.system_prompt)
+
+    print("\nthe real Telugu turn: two English fixed lines, glued")
+    raw = "I'm not able to do that yet.I don't have that information."
+    streamed("on a Telugu call both come out in Telugu, spaced", raw, "te", f"{CANNOT_DO['te']} {NO_INFO['te']}")
+    for code in SIX[1:]:
+        streamed(f"{code}: swapped", raw, code, f"{CANNOT_DO[code]} {NO_INFO[code]}")
+    streamed("an English caller keeps English, now spaced", raw, "en",
+             "I'm not able to do that yet. I don't have that information.")
+    check("the swap is reported", spoken(raw, "te", 5)[1] == ["I'm not able to do that yet.",
+                                                             "I don't have that information."])
+    streamed("curly apostrophe, one line", "I don’t have that information.", "kn", NO_INFO["kn"])
+    streamed("then the rest of the reply", "I don't have that information. Anything else?", "ml",
+             f"{NO_INFO['ml']} Anything else?")
+    streamed("the loop Groq produced in a replay is said once", raw * 2, "te", f"{CANNOT_DO['te']} {NO_INFO['te']}")
+    streamed("the line in both languages is said once", f"{NO_INFO['te']} I don't have that information.",
+             "te", NO_INFO["te"])
+    streamed("a longer sentence that only starts like it is left alone",
+             "I don't have that information about parking.", "te", "I don't have that information about parking.")
+
+    print("\nspaces go between sentences, and nowhere else")
+    streamed("Telugu glued to Telugu", "నా దగ్గర ఆ సమాచారం లేదు.మరేదైనా సహాయం కావాలా?", "te",
+             "నా దగ్గర ఆ సమాచారం లేదు. మరేదైనా సహాయం కావాలా?")
+    streamed("after a question mark", "చెప్పగలరా?మేము ఉన్నాం.", "te", "చెప్పగలరా? మేము ఉన్నాం.")
+    for kept in ("Visit nexavoice.tech today.", "He did a B.Tech in Hyderabad.", "Ask for Dr.Reddy there.",
+                 "It is 6.30 now."):
+        streamed(f"untouched: {kept}", kept, "te", kept)
+
+    print("\nKannada and Malayalam")
+    for code, sentence, hang_up in (("kn", "ನನಗೆ ಎರಡು ಬೆಡ್‌ರೂಮ್ ಫ್ಲಾಟ್ ಬೆಲೆ ತಿಳಿಸಿ", "ಕಾಲ್ ಕಟ್ ಮಾಡಿ"),
+                                    ("ml", "എനിക്ക് രണ്ട് ബെഡ്റൂം ഫ്ലാറ്റിന്റെ വില പറയാമോ", "കോൾ കട്ട് ചെയ്യൂ")):
+        check(f"{code}: a full sentence switches the call",
+              LanguageTracker().observe(f"{code}-IN", sentence) == code)
+        check(f"{code}: its reply is spoken in it", voice_language(sentence, "en") == code)
+        match = detect_exit_intent(hang_up)
+        check(f"{code}: its hang-up is heard", match is not None, match)
+        check(f"{code}: and gets its goodbye", pick_language(code, match.language if match else "") == code)
+    check("a Telugu 'this phone is mine' does not hang up", detect_exit_intent("ఈ phone ఇది నాది కాదు") is None)
+
+    print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")
+    sys.exit(1 if failures else 0)
+
+
+if __name__ == "__main__":
+    main()

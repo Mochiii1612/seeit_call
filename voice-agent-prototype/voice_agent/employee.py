@@ -19,7 +19,7 @@ from voice_agent.config import Settings
 from voice_agent.facts import FactStore, default_store
 from voice_agent.goodbye import voice_dir
 from voice_agent.language import SUPPORTED
-from voice_agent.llm import SYSTEM_PROMPT
+from voice_agent.llm import PHONE_SYSTEM_PROMPT
 from voice_agent.tts_backend import VoiceConfig, voice_from
 
 # The default employee, Trana. Moved here unchanged from exotel_app.py.
@@ -29,10 +29,24 @@ from voice_agent.tts_backend import VoiceConfig, voice_from
 # tighter cap than the desk pipeline. The sanitizer still trims to a whole sentence if the
 # cap is hit, so a lower cap cannot cut a word in half.
 PHONE_STYLE = (
-    "\n\nYou are speaking on a phone call. Keep every reply to one or two short sentences, "
-    "under about 30 words. Never read out a list. If there is more to say, say one useful "
-    "thing and ask whether they want the detail. Only your first two sentences are spoken to "
-    "the caller and anything after them is cut off, so put the answer first."
+    "\n\nYou are speaking on a phone call. Never read out a list. If there is more to say, say "
+    "one useful thing and ask whether they want the detail. Only your first two sentences are "
+    "spoken to the caller and anything after them is cut off, so put the answer first."
+    # How to sound, in every language; the note for the caller's language is added per turn
+    # (voice_agent/style.py).
+    "\n\nHOW TO TALK ON THIS CALL\n"
+    "- Reply in the caller's language. Stay in it until the caller switches.\n"
+    "- Speak like a polite local person on the phone, not like a newspaper or textbook.\n"
+    "- 1-2 short sentences per turn, about 20 words in total. One question at most.\n"
+    "- Keep common English words as people actually say them: flat, price, site visit, loan, "
+    "booking, EMI, location, Sunday, okay.\n"
+    # Asked only to make numbers "easy to hear", the model spelled them in Indian number words
+    # and got them wrong: sixty two lakh came out as "six two lakh" or six lakh twenty
+    # thousand. In English, as people say them on the phone, it copies them from the facts.
+    "- Say numbers so they are easy to hear: prices, amounts, times and day names in English, "
+    "as people do on the phone, never in Indian-language number words. Read phone numbers digit "
+    "by digit, with a space between every digit.\n"
+    "- If the caller code-mixes (for example Hinglish), reply in the same mix, not pure English."
     # On the first real call it introduced itself as "ChatGPT, made by OpenAI".
     "\n\nYour name is Trana. You are Trana's AI voice assistant. If asked your name, who "
     "made you or who is behind you, say you are Trana's AI assistant. Never call yourself "
@@ -70,6 +84,13 @@ class EmployeeConfig:
     def nudge_clip(self) -> Path:
         return self.clip_dir / NUDGE_CLIP
 
+    def nudge_clip_for(self, language: str) -> Path:
+        """The nudge in `language`: the English one is nudge_clip, others sit beside it."""
+        if language == "en":
+            return self.nudge_clip
+        name = Path(NUDGE_CLIP)
+        return self.clip_dir / f"{name.stem}_{language}{name.suffix}"
+
 
 def default_employee(settings: Settings) -> EmployeeConfig:
     """The one employee today: Trana, with the voice from .env and the facts the dashboard edits.
@@ -79,7 +100,7 @@ def default_employee(settings: Settings) -> EmployeeConfig:
     """
     return EmployeeConfig(
         id="default",
-        system_prompt=SYSTEM_PROMPT + PHONE_STYLE,
+        system_prompt=PHONE_SYSTEM_PROMPT + PHONE_STYLE,
         greeting_text=GREETING_TEXT,
         nudge_text=NUDGE_TEXT,
         voice=voice_from(settings),

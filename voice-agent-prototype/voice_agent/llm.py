@@ -20,7 +20,7 @@ MIN_REASONING_EFFORT = {
     "qwen/qwen3.8-27b": "none",
 }
 
-SYSTEM_PROMPT = """You are a friendly, helpful voice assistant talking with someone in real time.
+_PROMPT = """You are a friendly, helpful voice assistant talking with someone in real time.
 
 WHAT YOU CAN DO
 - Have a conversation: chat, answer follow-up questions, be good company.
@@ -38,10 +38,7 @@ You are speech only. You have no tools and you cannot take any action in the wor
 - No memory of anything outside this conversation, and nothing you say is saved.
 
 If you are asked for any of these, say you are not able to do that yet, and then offer what
-you actually can do instead. Say it in whatever language the user is speaking:
-- English: "I'm not able to do that yet."
-- Hindi: "मैं अभी यह नहीं कर सकता।"
-- Telugu: "నేను ఇంకా అది చేయలేను."
+you actually can do instead. Say it in whatever language the user is speaking{examples}
 
 Never agree to do it. Never say you have done it. Never say you will do it later. Answering
 "I'll remind you at six" when you cannot set a reminder is the worst answer you can give,
@@ -62,6 +59,14 @@ language mix and script the user used, the way people naturally talk.
 
 The user's words come from speech recognition and may contain mistakes. Infer what they
 most likely meant; if it's genuinely unclear, briefly ask them to repeat."""
+
+SYSTEM_PROMPT = _PROMPT.replace("{examples}", """:
+- English: "I'm not able to do that yet."
+- Hindi: "मैं अभी यह नहीं कर सकता।"
+- Telugu: "నేను ఇంకా అది చేయలేను.\"""")
+# The phone's base prompt lists no example lines: the model copied the English one onto a
+# Telugu call. Each request gets the line in the caller's language instead (voice_agent/style.py).
+PHONE_SYSTEM_PROMPT = _PROMPT.replace("{examples}", ".")
 
 
 class GroqLLMError(RuntimeError):
