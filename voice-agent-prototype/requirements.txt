@@ -8,6 +8,9 @@ websockets==17.1
 # LLM
 groq==1.7.0
 
+# Web search on the phone (voice_agent/search.py); groq installs the same version
+httpx==0.28.1
+
 # Loads API keys from .env
 python-dotenv==1.2.3
 

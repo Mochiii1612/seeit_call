@@ -37,21 +37,22 @@ STYLE_NOTES = {
           "Avoid the formal written style, such as \"അറിയിക്കുവാൻ ആഗ്രഹിക്കുന്നു\".",
 }
 
-# Needs native-speaker review. (greeting, a price question when the flat is not yet named).
-# No prices or other figures here: the model would repeat them as facts.
+# Needs native-speaker review. (greeting, the one time the agent asks where the caller is).
+# No prices or other figures here: the model would repeat them as facts. The second line uses
+# the English word "city" on purpose: voice_agent/location.py recognises the question by it.
 EXAMPLES = {
     "en": ("Hi, this is Trana. Tell me, how can I help?",
-           "Sure. Is it a two bedroom flat you're looking at?"),
+           "Sure. Which city are you in?"),
     "hi": ("नमस्ते जी, मैं Trana बोल रही हूँ। बताइए, क्या help करूँ?",
-           "जी बिल्कुल। आप two bedroom flat देख रहे हैं?"),
+           "जी ज़रूर। आप किस city में हैं?"),
     "te": ("నమస్తే అండి, నేను Trana. చెప్పండి, ఏం help కావాలి?",
-           "తప్పకుండా అండి. మీరు two bedroom flat చూస్తున్నారా?"),
+           "తప్పకుండా అండి. మీరు ఏ city లో ఉన్నారు?"),
     "ta": ("வணக்கம்ங்க, நான் Trana பேசுறேன். சொல்லுங்க, என்ன help வேணும்?",
-           "கண்டிப்பாங்க. நீங்க two bedroom flat பாக்குறீங்களா?"),
+           "கண்டிப்பாங்க. நீங்க எந்த city-ல இருக்கீங்க?"),
     "kn": ("ನಮಸ್ಕಾರ, ನಾನು Trana. ಹೇಳಿ, ಏನು help ಬೇಕು?",
-           "ಖಂಡಿತ. ನೀವು two bedroom flat ನೋಡ್ತಿದ್ದೀರಾ?"),
+           "ಖಂಡಿತ. ನೀವು ಯಾವ city ಅಲ್ಲಿ ಇದ್ದೀರಾ?"),
     "ml": ("നമസ്കാരം, ഞാൻ Trana ആണ്. പറയൂ, എന്ത് help വേണം?",
-           "തീർച്ചയായും. നിങ്ങൾ two bedroom flat ആണോ നോക്കുന്നത്?"),
+           "തീർച്ചയായും. നിങ്ങൾ ഏത് city-ലാണ് ഉള്ളത്?"),
 }
 
 # The fixed lines. Needs native-speaker review (all but English).
@@ -80,6 +81,25 @@ NUDGE_TEXTS = {
     "kn": "Line ನಲ್ಲಿ ಇದ್ದೀರಾ? ಹೇಳಿ, ಏನು help ಬೇಕು?",
     "ml": "Line-ൽ ഉണ്ടോ? പറയൂ, എന്ത് help വേണം?",
 }
+# Web search (voice_agent/search.py). Spoken through the live TTS, not from clips: the filler
+# while a search runs, and the line for a search that failed or took too long. Needs
+# native-speaker review (all but English).
+SEARCH_FILLER = {
+    "en": "One moment, let me check.",
+    "hi": "एक second, मैं check करती हूँ।",
+    "te": "ఒక్క నిమిషం అండి, check చేస్తాను.",
+    "ta": "ஒரு நிமிஷம்ங்க, check பண்றேன்.",
+    "kn": "ಒಂದು ನಿಮಿಷ, check ಮಾಡ್ತೀನಿ.",
+    "ml": "ഒരു മിനിറ്റ്, ഞാൻ check ചെയ്യാം.",
+}
+SEARCH_FAILED = {
+    "en": "Sorry, I couldn't check that just now.",
+    "hi": "Sorry, मैं अभी यह check नहीं कर पाई।",
+    "te": "Sorry అండి, ఇప్పుడు అది check చేయలేకపోయాను.",
+    "ta": "Sorry ங்க, இப்போ அதை check பண்ண முடியல.",
+    "kn": "Sorry, ಈಗ ಅದನ್ನ check ಮಾಡೋಕೆ ಆಗ್ಲಿಲ್ಲ.",
+    "ml": "Sorry, ഇപ്പോൾ അത് check ചെയ്യാൻ പറ്റിയില്ല.",
+}
 
 
 def language_note(language: str) -> str:
@@ -87,17 +107,17 @@ def language_note(language: str) -> str:
     if language not in STYLE_NOTES:
         return ""
     name = LANGUAGE_NAMES[language]
-    greeting, price = EXAMPLES[language]
+    greeting, ask_city = EXAMPLES[language]
     numbers = "" if language == "en" else (
-        f"Say prices, amounts and day names in English, such as \"lakh\" and \"Sunday\": never "
-        f"translate a number or a day into {name}.\n")
+        f"Say prices, amounts, times and day names in English, such as \"lakh\", \"eleven "
+        f"thirty\" and \"Sunday\": never translate a number or a day into {name}.\n")
     return (f"HOW TO SOUND IN {name.upper()}\n{STYLE_NOTES[language]}\n{numbers}"
             f"Your refusal line, only for a request to do something such as book, send, call or "
             f"remind: \"{CANNOT_DO[language]}\" A question about a price, phone number, place or time "
             f"is not such a request: just answer it.\n"
             f"Two examples of the tone only. Take every fact from the facts given, never from these:\n"
             f"- Greeting: \"{greeting}\"\n"
-            f"- Price asked, flat not yet named: \"{price}\"")
+            f"- Weather asked, city not known yet: \"{ask_city}\"")
 
 
 def english_fallbacks(language: str) -> dict[str, str]:

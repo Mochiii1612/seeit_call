@@ -7,10 +7,11 @@ system prompt, greeting, nudge, voice, languages and fact store), and an employe
 and languages must win over .env's. Settings are built here with dummy keys; .env is not read.
 """
 
+import re
 import sys
 
 from voice_agent.config import Settings
-from voice_agent.employee import (GREETING_TEXT, NUDGE_TEXT, PHONE_STYLE, EmployeeConfig,
+from voice_agent.employee import (GREETING_TEXT, NUDGE_TEXT, PHONE_STYLE, SEARCH_RULES, EmployeeConfig,
                                   default_employee)
 from voice_agent.facts import default_store
 from voice_agent.goodbye import ASSET_DIR
@@ -39,6 +40,29 @@ def main() -> None:
     e = default_employee(s)
     check("system prompt = phone base prompt + phone brief", e.system_prompt == PHONE_SYSTEM_PROMPT + PHONE_STYLE)
     check("it still says its name is Trana", "Your name is Trana." in e.system_prompt)
+    check("and introduces itself as an agentic AI calling assistant from Trana",
+          "an agentic AI calling assistant from Trana" in e.system_prompt)
+    check("a normal conversation, not a sales call",
+          "It is not a sales call. Never promote Trana and never bring it up yourself." in e.system_prompt)
+    check("Trana explained only when asked, only from its facts",
+          "Only when the caller asks about Trana" in e.system_prompt
+          and "using only the Trana facts" in e.system_prompt)
+    check("asks for the city once, only when it matters, and accepts a no",
+          "ask once, politely, which city they are in" in e.system_prompt
+          and "If they would rather not say, that is fine" in e.system_prompt)
+    check("nothing left from the real-estate agent",
+          not re.search(r"\b(trana\s+homes|flats?|site visits?|hyderabad|emi|bhk)\b", e.system_prompt.lower()),
+          re.findall(r"\b(trana\s+homes|flats?|site visits?|hyderabad|emi|bhk)\b", e.system_prompt.lower()))
+    check("no search key: no search rules, and the base prompt still says there is no live data",
+          SEARCH_RULES not in e.system_prompt and "No live or current data" in e.system_prompt)
+    searching = default_employee(settings("sarvam", tavily_api_key="tavily-test"))
+    check("with a search key the search rules are added, after the phone brief",
+          searching.system_prompt == PHONE_SYSTEM_PROMPT + PHONE_STYLE + SEARCH_RULES)
+    check("and they keep search away from chit-chat, the time and Trana",
+          "Never use it for chit-chat, general knowledge, the time or date, or questions about Trana"
+          in SEARCH_RULES.replace("\n", " "))
+    check("the phone knows it is told the time every turn",
+          "they are given to you on every turn" in e.system_prompt)
     check("greeting and nudge lines unchanged",
           (e.greeting_text, e.nudge_text) == (GREETING_TEXT, NUDGE_TEXT)
           and GREETING_TEXT == "Hello, this is Trana. How can I help you today?")

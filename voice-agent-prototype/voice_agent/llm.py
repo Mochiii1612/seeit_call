@@ -1,6 +1,13 @@
-"""Response generation via Groq, streamed token by token."""
+"""Response generation via Groq, streamed token by token.
 
+Tool calls use OpenAI's chat format (a `tools` list in, `delta.tool_calls` pieces out), which
+Groq and most other providers speak, so the web search (voice_agent/search.py) does not depend
+on this model or this provider.
+"""
+
+import json
 from collections.abc import AsyncIterator, Sequence
+from dataclasses import dataclass
 from typing import Literal
 
 from groq import AsyncGroq
@@ -26,15 +33,14 @@ WHAT YOU CAN DO
 - Have a conversation: chat, answer follow-up questions, be good company.
 - Answer questions from your own knowledge, or from information given to you in this conversation.
 - Explain, summarise, translate, compare, and give suggestions or opinions in words.
-
+{can}
 WHAT YOU CANNOT DO
-You are speech only. You have no tools and you cannot take any action in the world:
+You are speech only. {tools}cannot take any action in the world:
 - No reminders, alarms or timers.
 - No making, scheduling, transferring or ending phone calls.
 - No sending messages, emails or texts.
 - No calendar events, bookings, orders, purchases or payments.
-- No searching the internet, opening apps, or controlling devices.
-- No live or current data: weather right now, today's news, prices, traffic, scores.
+{live}
 - No memory of anything outside this conversation, and nothing you say is saved.
 
 If you are asked for any of these, say you are not able to do that yet, and then offer what
@@ -60,13 +66,72 @@ language mix and script the user used, the way people naturally talk.
 The user's words come from speech recognition and may contain mistakes. Infer what they
 most likely meant; if it's genuinely unclear, briefly ask them to repeat."""
 
-SYSTEM_PROMPT = _PROMPT.replace("{examples}", """:
+
+def _fill(examples: str, *, can: str, tools: str, live: str) -> str:
+    return (_PROMPT.replace("{examples}", examples).replace("{can}", can)
+            .replace("{tools}", tools).replace("{live}", live))
+
+
+# The desk pipeline (main.py) has no clock and no search, so its prompt is unchanged.
+SYSTEM_PROMPT = _fill(""":
 - English: "I'm not able to do that yet."
 - Hindi: "मैं अभी यह नहीं कर सकता।"
-- Telugu: "నేను ఇంకా అది చేయలేను.\"""")
+- Telugu: "నేను ఇంకా అది చేయలేను.\"""", can="", tools="You have no tools and you ",
+                      live="- No searching the internet, opening apps, or controlling devices.\n"
+                           "- No live or current data: weather right now, today's news, prices, "
+                           "traffic, scores.")
 # The phone's base prompt lists no example lines: the model copied the English one onto a
 # Telugu call. Each request gets the line in the caller's language instead (voice_agent/style.py).
-PHONE_SYSTEM_PROMPT = _PROMPT.replace("{examples}", ".")
+# The phone is told the time on every turn (voice_agent/clock.py) and may be offered a web
+# search (voice_agent/search.py); its rules are in voice_agent/employee.py.
+PHONE_SYSTEM_PROMPT = _fill(
+    ".", can="- Tell the time, day and date in India: they are given to you on every turn.\n",
+    tools="You ",
+    live="- No opening apps or controlling devices.\n"
+         "- No live or current data (weather right now, today's news, prices, traffic, scores, "
+         "opening hours), except by calling the web_search tool when it is offered to you.")
+
+
+@dataclass
+class ToolCall:
+    """A function call the model asked for, assembled from the streamed pieces."""
+
+    id: str
+    name: str
+    arguments: str  # JSON text, exactly as the model wrote it
+
+    def args(self) -> dict:
+        """The arguments as a dict; {} if the model wrote something that is not a JSON object."""
+        try:
+            parsed = json.loads(self.arguments or "{}")
+        except ValueError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+
+
+class _ToolCallParts:
+    """Joins streamed tool-call pieces. OpenAI's format sends the id and name once and the
+    arguments in fragments, keyed by index; some providers send each call whole in one chunk."""
+
+    def __init__(self) -> None:
+        self._parts: dict[int, dict[str, str]] = {}
+
+    def feed(self, pieces) -> None:
+        for position, piece in enumerate(pieces):
+            index = piece.index if getattr(piece, "index", None) is not None else position
+            part = self._parts.setdefault(index, {"id": "", "name": "", "arguments": ""})
+            if piece.id:
+                part["id"] = piece.id
+            function = piece.function
+            if function is not None:
+                if function.name and function.name != part["name"]:
+                    part["name"] += function.name
+                if function.arguments:
+                    part["arguments"] += function.arguments
+
+    def calls(self) -> list[ToolCall]:
+        return [ToolCall(p["id"], p["name"], p["arguments"]) for _, p in sorted(self._parts.items())
+                if p["name"]]
 
 
 class GroqLLMError(RuntimeError):
@@ -94,24 +159,36 @@ class GroqLLM:
         # Why the last reply stopped. "length" means it hit max_tokens and the final
         # sentence is unfinished, so it must not be spoken as-is.
         self.last_finish_reason: str | None = None
+        # The tools the model called in the last reply that ran to the end ("tool_calls").
+        self.last_tool_calls: list[ToolCall] = []
 
-    async def stream_reply(self, messages: Sequence[ChatCompletionMessageParam]) -> AsyncIterator[str]:
+    async def stream_reply(self, messages: Sequence[ChatCompletionMessageParam],
+                           tools: Sequence[dict] | None = None) -> AsyncIterator[str]:
         """Yield the assistant's reply to `messages` as text deltas, as soon as Groq produces them.
 
         `messages` is the full conversation history in OpenAI chat format, including
         the system prompt, e.g. [{"role": "system", ...}, {"role": "user", ...}].
         Stopping iteration early closes the stream, so Groq stops generating.
+
+        With `tools` (OpenAI function definitions) the model may call one instead of, or after,
+        writing text. The calls are not yielded: once the stream has ended they are in
+        last_tool_calls, for the caller to run and send back with the next request.
         """
         self.last_usage = None
         self.last_finish_reason = None
+        self.last_tool_calls = []
+        extra = dict(self._extra)
+        if tools:
+            extra.update(tools=list(tools), tool_choice="auto")
         stream = await self._client.chat.completions.create(
             model=self.model,
             messages=list(messages),
             temperature=self._temperature,
             max_tokens=self.max_tokens,
             stream=True,
-            **self._extra,
+            **extra,
         )
+        calls = _ToolCallParts()
         async with stream:
             async for chunk in stream:
                 if chunk.x_groq is not None:
@@ -120,10 +197,14 @@ class GroqLLM:
                     if chunk.x_groq.usage is not None:
                         self.last_usage = chunk.x_groq.usage
                 if chunk.choices:
-                    if chunk.choices[0].finish_reason:
-                        self.last_finish_reason = chunk.choices[0].finish_reason
-                    if chunk.choices[0].delta.content:
-                        yield chunk.choices[0].delta.content
+                    choice = chunk.choices[0]
+                    if choice.finish_reason:
+                        self.last_finish_reason = choice.finish_reason
+                    if choice.delta.tool_calls:
+                        calls.feed(choice.delta.tool_calls)
+                    if choice.delta.content:
+                        yield choice.delta.content
+        self.last_tool_calls = calls.calls()
 
     async def aclose(self) -> None:
         await self._client.close()

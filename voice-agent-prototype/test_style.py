@@ -17,7 +17,8 @@ from voice_agent.facts import honesty
 from voice_agent.goodbye import GOODBYES, pick_language
 from voice_agent.language import SUPPORTED, LanguageTracker, script_of, voice_language
 from voice_agent.sanitize import ReplyFilter
-from voice_agent.style import (CANNOT_DO, EXAMPLES, LANGUAGE_NAMES, NO_INFO, NUDGE_TEXTS,
+from voice_agent.location import asks_for_city
+from voice_agent.style import (CANNOT_DO, EXAMPLES, LANGUAGE_NAMES, NO_INFO, NUDGE_TEXTS, SEARCH_FAILED, SEARCH_FILLER,
                                STYLE_NOTES, english_fallbacks, language_note)
 from voice_agent.tts_sarvam import LANGUAGE_CODES
 
@@ -52,14 +53,16 @@ class NoFacts:
 def main() -> None:
     print("six languages, each complete")
     check("allowed languages", SUPPORTED == SIX, SUPPORTED)
-    for table in (LANGUAGE_NAMES, STYLE_NOTES, EXAMPLES, CANNOT_DO, NO_INFO, GOODBYES, LANGUAGE_CODES):
+    for table in (LANGUAGE_NAMES, STYLE_NOTES, EXAMPLES, CANNOT_DO, NO_INFO, GOODBYES, LANGUAGE_CODES,
+                  SEARCH_FILLER, SEARCH_FAILED):
         check(f"a table covers all six", set(table) == set(SIX), sorted(table))
     check("a nudge for every language but English", set(NUDGE_TEXTS) == set(SIX) - {"en"})
     check("each note is 3 lines at least, 5 at most",
           all(3 <= len(STYLE_NOTES[c].split("\n")) <= 5 for c in SIX))
     check("no example states a figure", not any(ch.isdigit() for pair in EXAMPLES.values() for s in pair for ch in s))
     for code in SIX[1:]:
-        lines = (CANNOT_DO[code], NO_INFO[code], NUDGE_TEXTS[code], GOODBYES[code], *EXAMPLES[code])
+        lines = (CANNOT_DO[code], NO_INFO[code], NUDGE_TEXTS[code], GOODBYES[code], *EXAMPLES[code],
+                 SEARCH_FILLER[code], SEARCH_FAILED[code])
         check(f"{code}: every fixed line is in its own script", all(script_of(s) == code for s in lines),
               [s for s in lines if script_of(s) != code])
         check(f"{code}: Bulbul gets {code}-IN", LANGUAGE_CODES[code] == f"{code}-IN")
@@ -76,6 +79,12 @@ def main() -> None:
         check(f"{code}: the reminder is read last and names {LANGUAGE_NAMES[code]}",
               system[-1].startswith(f"The caller is speaking {LANGUAGE_NAMES[code]}."), system[-1][:60])
     check("an unknown language gets no note", language_note("bn") == "")
+    check("no example is about flats any more",
+          not any("flat" in s.lower() for pair in EXAMPLES.values() for s in pair))
+    check("every language's city question is recognised as one (voice_agent/location.py)",
+          all(asks_for_city(EXAMPLES[c][1]) for c in SIX), [c for c in SIX if not asks_for_city(EXAMPLES[c][1])])
+    check("and no greeting, filler or fallback line is taken for one",
+          not any(asks_for_city(s) for c in SIX for s in (EXAMPLES[c][0], SEARCH_FILLER[c], SEARCH_FAILED[c])))
     check("without a language the honesty rule lists all six", all(s in honesty() for s in NO_INFO.values()))
 
     print("\nthe length rule is the same in both places")

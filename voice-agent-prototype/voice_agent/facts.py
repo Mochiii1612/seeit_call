@@ -92,6 +92,7 @@ class FactStore:
         self.path = Path(path)
         self.employee = "Trana"
         self.facts: list[Fact] = []
+        self.notes: dict = {}  # other top-level keys (e.g. a review note), kept as they are
         self.load()
 
     # ------------------------------------------------------------------ storage
@@ -102,13 +103,14 @@ class FactStore:
         except (OSError, ValueError):
             return  # no store yet: the agent simply has no facts and says so
         self.employee = data.get("employee") or self.employee
+        self.notes = {k: v for k, v in data.items() if k not in ("employee", "facts")}
         self.facts = [Fact(id=f.get("id") or _new_id(i), topic=f.get("topic", ""), text=f.get("text", ""),
                            keywords=list(f.get("keywords") or []))
                       for i, f in enumerate(data.get("facts") or [])]
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"employee": self.employee, "facts": [f.as_dict() for f in self.facts]}
+        payload = {"employee": self.employee, **self.notes, "facts": [f.as_dict() for f in self.facts]}
         tmp = self.path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
         tmp.replace(self.path)  # a half-written store would silently lose facts
@@ -184,7 +186,7 @@ class FactStore:
         # "Hyderabad is inland, so there are no beaches" is not the location fact being used.
         asked = set(_words(question)) if question else set()
         # A word or number only identifies a fact if no other fact in front of the model has
-        # it: "five" is in three of these facts and "Trana Homes" in four, "eleven" in one.
+        # it: a business name is in most facts and identifies none of them, "eleven" in one does.
         seen: Counter[int] = Counter()
         seen_words: Counter[str] = Counter()
         for hit in hits:
@@ -211,35 +213,39 @@ class FactStore:
         return script_of(reply) not in fact_scripts
 
 
-FACTS_HEADER = """FACTS YOU HAVE BEEN GIVEN about {employee}. These are the only source you may use for
-factual claims in this reply:
+FACTS_HEADER = """FACTS ABOUT {employee}. The only source for anything you say about {employee}:
 {facts}
 
-Use them as the answer when they fit the question. State them in the caller's language, in
-your own words, as one short spoken sentence."""
+Bring these up only when the caller asks about {employee}. Then say the one that answers the
+question, in the caller's language, in your own words, as one short spoken sentence."""
 
-NO_FACTS = """FACTS YOU HAVE BEEN GIVEN: none of the stored facts match this question."""
+NO_FACTS = """FACTS ABOUT THE BUSINESS: none of the stored facts match this question."""
 
 # Appended to every request, whether or not facts were found. The wording mirrors the
 # capability-honesty rule that already works ("I'm not able to do that yet"), because the
 # failure is the same one: the model would rather invent something than admit a gap.
+# The agent chats about anything, so the rule is strict about the business and its facts,
+# and for everything else forbids invented specifics rather than general knowledge.
 _HONESTY = """FACTUAL HONESTY
-Prices, timings, distances, addresses, phone numbers, policies, names, availability and any
-other specific fact must come from the facts given to you above, or from what the caller
-said earlier in this call. If it is not there, do not guess, estimate or "roughly" answer.
-Say you don't have that information, in the caller's language:
+About {employee} (what it does, languages, prices, demos, where it is based, anything else
+about it): say only what the facts above say. If the answer is not there,
+do not guess, estimate or "roughly" answer. Say you don't have that information, in the
+caller's language:
 {lines}
-Then offer what you can do: pass on a question, or answer something else.
-Inventing a plausible number is the worst answer, because the caller will act on it.
-You may still talk, explain, translate, chat and give opinions as usual: the rule is about
-stating facts as true, not about conversation."""
+About anything else you may use your general knowledge, but never invent a specific: a price,
+time, distance, address, phone number, score, date or other number you are not sure of.
+Live or changing information (news, weather, prices, scores, opening hours) comes only from a
+web search made in this turn; without one, say you can't check that right now. If you are not
+sure, say so plainly instead of guessing.
+Inventing a plausible number is the worst answer, because the caller will act on it."""
 
 
-def honesty(language: str | None = None) -> str:
+def honesty(language: str | None = None, employee: str = "the business") -> str:
     """The honesty rule with the "I don't have that information" line in `language` only, or
     in every language when it is not given (the desk pipeline, which does not decide one)."""
     codes = [language] if language in NO_INFO else list(NO_INFO)
-    return _HONESTY.replace("{lines}", "\n".join(f'- {LANGUAGE_NAMES[c]}: "{NO_INFO[c]}"' for c in codes))
+    return (_HONESTY.replace("{employee}", employee)
+            .replace("{lines}", "\n".join(f'- {LANGUAGE_NAMES[c]}: "{NO_INFO[c]}"' for c in codes)))
 
 
 HONESTY = honesty()

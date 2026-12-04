@@ -20,6 +20,9 @@ class Settings:
     sarvam_tts_pace: float = 1.0
     sarvam_tts_temperature: float | None = None  # None: Sarvam's default
     sarvam_tts_pauses: str = "tight"
+    # Web search for the phone agent (voice_agent/search.py). Optional: empty means the agent
+    # is never offered the search tool.
+    tavily_api_key: str = field(default="", repr=False)
 
 
 def configured_tts_backend() -> str:
@@ -50,6 +53,7 @@ def load_settings() -> Settings:
         sarvam_tts_pace=_number("SARVAM_TTS_PACE", 1.0),
         sarvam_tts_temperature=_number("SARVAM_TTS_TEMPERATURE", None),
         sarvam_tts_pauses=(os.getenv("SARVAM_TTS_PAUSES") or "tight").strip().lower(),
+        tavily_api_key=(os.getenv("TAVILY_API_KEY") or "").strip(),
     )
 
 

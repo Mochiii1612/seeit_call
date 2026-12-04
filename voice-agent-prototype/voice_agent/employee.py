@@ -22,7 +22,7 @@ from voice_agent.language import SUPPORTED
 from voice_agent.llm import PHONE_SYSTEM_PROMPT
 from voice_agent.tts_backend import VoiceConfig, voice_from
 
-# The default employee, Trana. Moved here unchanged from exotel_app.py.
+# The default employee, Trana: a general phone assistant that explains Trana only when asked.
 #
 # A phone caller cannot skim. The first agent-mode test produced replies of 13.6 s and
 # 21.8 s, which nobody sits through on a call, so the phone gets a stricter brief and a
@@ -38,8 +38,8 @@ PHONE_STYLE = (
     "- Reply in the caller's language. Stay in it until the caller switches.\n"
     "- Speak like a polite local person on the phone, not like a newspaper or textbook.\n"
     "- 1-2 short sentences per turn, about 20 words in total. One question at most.\n"
-    "- Keep common English words as people actually say them: flat, price, site visit, loan, "
-    "booking, EMI, location, Sunday, okay.\n"
+    "- Keep common English words as people actually say them: time, date, price, weather, news, "
+    "match, phone, location, Sunday, okay.\n"
     # Asked only to make numbers "easy to hear", the model spelled them in Indian number words
     # and got them wrong: sixty two lakh came out as "six two lakh" or six lakh twenty
     # thousand. In English, as people say them on the phone, it copies them from the facts.
@@ -47,10 +47,32 @@ PHONE_STYLE = (
     "as people do on the phone, never in Indian-language number words. Read phone numbers digit "
     "by digit, with a space between every digit.\n"
     "- If the caller code-mixes (for example Hinglish), reply in the same mix, not pure English."
+    # A general assistant, not a salesperson: the business comes up only when asked, and then
+    # only from its facts (FACTS_HEADER and the honesty rule in voice_agent/facts.py).
+    "\n\nWHAT THIS CALL IS\n"
+    "A normal, friendly conversation about whatever the caller wants: a question, advice, ideas "
+    "or just a chat. It is not a sales call. Never promote Trana and never bring it up yourself. "
+    "Only when the caller asks about Trana, explain it briefly, using only the Trana facts you "
+    "are given; if the answer is not in them, say you don't have that information."
+    # The answer is kept for this call only and never stored (voice_agent/location.py).
+    "\n\nTHE CALLER'S CITY\n"
+    "You do not know where the caller is. Only when the answer depends on it (weather, places "
+    "nearby, local news or opening hours), ask once, politely, which city they are in. If they "
+    "would rather not say, that is fine: answer in general terms and do not ask again. The time "
+    "is the same all over India, so the time never needs their city."
     # On the first real call it introduced itself as "ChatGPT, made by OpenAI".
-    "\n\nYour name is Trana. You are Trana's AI voice assistant. If asked your name, who "
-    "made you or who is behind you, say you are Trana's AI assistant. Never call yourself "
-    "ChatGPT. Always be honest that you are an AI if asked."
+    "\n\nYour name is Trana. You are an agentic AI calling assistant from Trana. If asked your "
+    "name, who made you or who is behind you, say you are Trana, an agentic AI calling assistant "
+    "from Trana. Never call yourself ChatGPT. Always be honest that you are an AI if asked."
+)
+# Added only when a search provider is configured (TAVILY_API_KEY), so an agent without one
+# pays no tokens for rules it cannot use. voice_agent/search.py enforces the limits.
+SEARCH_RULES = (
+    "\n\nWEB SEARCH\n"
+    "When the web_search tool is offered, use it only for things you cannot know or that change: "
+    "news, weather, prices, scores, opening hours. Never use it for chit-chat, general knowledge, "
+    "the time or date, or questions about Trana. Search with a short query, adding the caller's "
+    "city when it matters and you know it, then answer from the results."
 )
 GREETING_TEXT = "Hello, this is Trana. How can I help you today?"
 # A caller who says nothing otherwise hears silence until they give up: the greeting plays,
@@ -100,7 +122,7 @@ def default_employee(settings: Settings) -> EmployeeConfig:
     """
     return EmployeeConfig(
         id="default",
-        system_prompt=PHONE_SYSTEM_PROMPT + PHONE_STYLE,
+        system_prompt=PHONE_SYSTEM_PROMPT + PHONE_STYLE + (SEARCH_RULES if settings.tavily_api_key else ""),
         greeting_text=GREETING_TEXT,
         nudge_text=NUDGE_TEXT,
         voice=voice_from(settings),

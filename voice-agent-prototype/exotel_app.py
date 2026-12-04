@@ -47,16 +47,20 @@ from fastapi import FastAPI, Request, Response, WebSocket
 
 from voice_agent import exotel, telephony, vobiz
 from voice_agent.config import load_exotel_settings, load_settings, load_vobiz_settings
+from voice_agent.clock import time_note
 from voice_agent.conversation import Conversation
 from voice_agent.employee import (GREETING_CLIP, GREETING_TEXT, NUDGE_CLIP, NUDGE_TEXT, EmployeeConfig,
                                   default_employee)
 from voice_agent.exit_intent import detect_exit_intent
 from voice_agent.facts import claim_kind, honesty
 from voice_agent.goodbye import FALLBACK_LANGUAGE, clips_voice, load_goodbye, pick_language
+from voice_agent.location import CITY_ANSWER, CallerLocation
 from voice_agent.ops import bus, mount_ops
 from voice_agent.language import SCRIPTS, LanguageTracker, base_language, script_of, voice_language
-from voice_agent.style import LANGUAGE_NAMES, NUDGE_TEXTS, english_fallbacks, language_note
-from voice_agent.llm import GroqLLM
+from voice_agent.search import TOOL_NAME, CallSearch, SearchOutcome, search_provider, tool_messages
+from voice_agent.style import (LANGUAGE_NAMES, NUDGE_TEXTS, SEARCH_FAILED, SEARCH_FILLER, english_fallbacks,
+                               language_note)
+from voice_agent.llm import GroqLLM, ToolCall
 from voice_agent.resample import resample_pcm
 from voice_agent.sanitize import ReplyFilter
 from voice_agent.tts_backend import VoiceConfig
@@ -141,12 +145,39 @@ PHONE_MAX_SENTENCES = 2
 PHONE_SOFT_MAX_CHARS = 90
 
 
-def turn_instructions(store, hits, language: str, languages: tuple[str, ...]) -> list[dict]:
+def turn_instructions(store, hits, language: str, languages: tuple[str, ...], context: str = "") -> list[dict]:
     """The system messages that go after the caller's words, on this request only: the facts,
-    the honesty rule, how to sound in the caller's language, and the reminder, read last."""
-    notes = (store.prompt(hits), honesty(language), language_note(language),
-             reply_reminder(language, languages))
+    the honesty rule, how to sound in the caller's language, this moment (the time in India,
+    the caller's city, searches left), and the reminder, read last.
+
+    They change every turn, so they come after the call's history: the system prompt and the
+    history before them stay the same from one request to the next, which is what Groq's
+    prompt cache needs."""
+    notes = (store.prompt(hits), honesty(language, getattr(store, "employee", "the business")),
+             language_note(language), context, reply_reminder(language, languages))
     return [{"role": "system", "content": note} for note in notes if note]
+
+
+async def _one(text: str):
+    """A fixed line as a text stream, for the TTS."""
+    yield text
+
+
+_END = object()
+
+
+async def _drain(source, queue: asyncio.Queue) -> None:
+    """Run an async generator in the background, handing its items (or its error) over."""
+    try:
+        async with aclosing(source):
+            async for item in source:
+                await queue.put(item)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - re-raised by whoever reads the queue
+        await queue.put(exc)
+        return
+    await queue.put(_END)
 
 FRAME_MS = 20
 END_SILENCE_MS = 700  # same end-of-speech wait as the local pipeline
@@ -284,6 +315,10 @@ class LoopbackCall:
         self.first_audio_out: float | None = None
         # agent mode only
         self.conversation = Conversation()
+        # The caller's city, if they give it: this call only, and blanked in every log line and
+        # dashboard record (voice_agent/location.py).
+        self.location = CallerLocation()
+        self.search = CallSearch(None)  # replaced in on_start when a search provider is configured
         self.llm: GroqLLM | None = None
         self.tts = None
         self._turn_task: asyncio.Task | None = None
@@ -338,7 +373,17 @@ class LoopbackCall:
         return time.monotonic() - self.t0
 
     def say(self, text: str) -> None:
-        log.info("[%6.2f s] %s", self.now(), text)
+        log.info("[%6.2f s] %s", self.now(), self.location.redact(text))
+
+    def shown(self, transcript: str) -> str:
+        """A caller's words as they may be logged or stored: the reply to the city question is
+        never stored, and a word of it anywhere else is blanked."""
+        return CITY_ANSWER if self.location.awaiting else repr(self.location.redact(transcript))
+
+    def turn_context(self) -> str:
+        """This moment, for the model: the time in India, the caller's city if they gave it,
+        and whether the call's web searches are used up."""
+        return "\n\n".join(note for note in (time_note(), self.location.prompt(), self.search.note()) if note)
 
     def spawn(self, coro, label: str) -> asyncio.Task:
         """Start a background task that reports its own failure.
@@ -445,7 +490,10 @@ class LoopbackCall:
             # to Sarvam STT, 8 kHz back out.
             self.tts = make_tts(settings, sample_rate=i.sample_rate, voice=self.employee.voice)
             await self.tts.__aenter__()
-            self.say(f"pipeline: Sarvam -> Groq {self.llm.model} -> {self.tts.label} @ {i.sample_rate} Hz")
+            self.search = CallSearch(search_provider(settings.tavily_api_key))
+            self.say(f"pipeline: Sarvam -> Groq {self.llm.model} -> {self.tts.label} @ {i.sample_rate} Hz; "
+                     + (f"web search: {self.search.provider.name}, at most {self.search.limit} per call"
+                        if self.search.configured else "web search: off (no TAVILY_API_KEY)"))
 
         prompt = resample_pcm(self._prompt_24k, PROMPT_RATE, i.sample_rate)
         self.play("prompt", prompt)
@@ -691,14 +739,14 @@ class LoopbackCall:
             label = f"{event.language}"
             if base_language(event.language) != settled:
                 label += f" -> answering in {settled}"
-            self.say(f"STT FINAL #{len(self.finals)} [{label}]{gap}: {event.text!r}")
+            self.say(f"STT FINAL #{len(self.finals)} [{label}]{gap}: {self.shown(event.text)}")
             self._stt_language = event.language or ""
             self._nudges = 0  # the caller is there after all
             if self.mode == "agent":
                 self.start_turn(event.text, settled, now)
         elif event.kind == "partial" and now - self._last_partial_log > 1.0:
             self._last_partial_log = now
-            self.say(f"STT partial: {event.text!r}")
+            self.say(f"STT partial: {self.shown(event.text)}")
 
     # ------------------------------------------------------------------- agent
 
@@ -709,16 +757,20 @@ class LoopbackCall:
         if not transcript:
             return
         if self.state != "listening":
-            self.say(f"   (heard while the agent was speaking, ignored): {transcript!r}")
+            self.say(f"   (heard while the agent was speaking, ignored): {self.shown(transcript)}")
             return
         if self._turn_task and not self._turn_task.done():
-            self.say(f"   (a turn is already running, ignored): {transcript!r}")
+            self.say(f"   (a turn is already running, ignored): {self.shown(transcript)}")
             return
-        self._turn_task = self.spawn(self.run_turn(transcript, language, at), f"turn {self._turn_count + 1}")
+        # Right after the agent asked which city the caller is in, these words are the answer.
+        city_answer = self.location.take_answer(transcript)
+        self._turn_task = self.spawn(self.run_turn(transcript, language, at, city_answer),
+                                     f"turn {self._turn_count + 1}")
 
-    async def run_turn(self, transcript: str, language: str, at: float) -> None:
+    async def run_turn(self, transcript: str, language: str, at: float, city_answer: bool = False) -> None:
         self._turn_count += 1
-        name = f"reply-{self._turn_count}"
+        n = self._turn_count
+        name = f"reply-{n}"
         marks = {"transcript": at, "speech_end": self._last_speech_end}
 
         # The exit check runs here, before any LLM call: hanging up is decided by code,
@@ -728,41 +780,50 @@ class LoopbackCall:
                    else "no end-call phrase -> continuing to LLM")
         self.exit_checks.append(verdict)
         self.say(f"exit-intent check (runs before the LLM): {verdict}")
-        bus.turn_started(self.call_id, self._turn_count, transcript=transcript,
+        bus.turn_started(self.call_id, n,
+                         transcript=CITY_ANSWER if city_answer else self.location.redact(transcript),
                          stt_language=self._stt_language, language=language,
                          guards=[f"exit intent {verdict}"] if match else [])
         if match:
-            bus.turn_update(self.call_id, self._turn_count, reply="(cached goodbye clip)", no_llm=True)
+            bus.turn_update(self.call_id, n, reply="(cached goodbye clip)", no_llm=True)
             await self.hang_up(transcript, match, language)
             return
 
         # What the agent is allowed to state as fact for this question, and the rule that it
         # must admit a gap rather than invent one (voice_agent/facts.py).
         hits = self.facts.given(transcript)
-        matched = [h for h in hits if h.score]
+        # A match made only by words of the caller's city would give the city away.
+        matched = [h for h in hits if h.score and any(not self.location.is_secret(w) for w in h.matched)]
         self.say(f"facts: {len(hits)} given to the model, {len(matched)} of "
                  f"{len(self.facts.facts)} matched by keyword"
                  + (": " + ", ".join(f"{h.fact.topic} ({h.score:g})" for h in matched) if matched else ""))
-        bus.turn_update(self.call_id, self._turn_count, facts=[h.as_dict() for h in hits])
+        bus.turn_update(self.call_id, n, facts=[self.stored_hit(h) for h in hits])
 
-        # These go on this request only; they are not part of the call's memory.
+        # These go on this request only; they are not part of the call's memory. The search
+        # tool is offered while this call has searches left (voice_agent/search.py).
+        tools = self.search.tools()
         messages = self.conversation.messages(transcript) + turn_instructions(
-            self.facts, hits, language, self.employee.languages)
+            self.facts, hits, language, self.employee.languages, self.turn_context())
         self.say(f"LLM request: {self.conversation.turns} earlier turns of this call in context "
-                 f"(~{self.conversation.history_tokens} tokens)")
+                 f"(~{self.conversation.history_tokens} tokens)"
+                 + (f"; web search offered ({self.search.left} left in this call)" if tools else ""))
 
-        reply_filter = ReplyFilter(max_tokens=self.llm.max_tokens, max_sentences=PHONE_MAX_SENTENCES,
-                                   soft_max_chars=PHONE_SOFT_MAX_CHARS,
-                                   replacements=english_fallbacks(language))
         raw: list[str] = []
         spoken: list[str] = []
+        cleaners: list[tuple[ReplyFilter, bool]] = []  # per LLM request: its filter, and whether it hit the token cap
+        searched: list[SearchOutcome] = []
 
-        async def reply_text():
-            async with aclosing(self.llm.stream_reply(messages)) as deltas:
+        async def reply_text(request: list[dict]):
+            """One LLM request's reply, cleaned, as it streams. A turn that searches makes two."""
+            reply_filter = ReplyFilter(max_tokens=self.llm.max_tokens, max_sentences=PHONE_MAX_SENTENCES,
+                                       soft_max_chars=PHONE_SOFT_MAX_CHARS,
+                                       replacements=english_fallbacks(language))
+            got: list[str] = []
+            async with aclosing(self.llm.stream_reply(request, tools=tools)) as deltas:
                 async for delta in deltas:
-                    if not raw:
+                    if "llm_first" not in marks:
                         marks["llm_first"] = self.now()
-                    raw.append(delta)
+                    got.append(delta)
                     if ready := reply_filter.feed(delta):
                         spoken.append(ready)
                         yield ready
@@ -772,9 +833,11 @@ class LoopbackCall:
             if tail := reply_filter.finish(truncated=truncated):
                 spoken.append(tail)
                 yield tail
-            marks["llm_done"] = self.now()
-            said, whole = "".join(spoken).strip(), "".join(raw).strip()
-            self.say(f"LLM reply (raw): {whole!r}")
+            raw.extend(got)
+            cleaners.append((reply_filter, truncated))
+            whole = "".join(got).strip()
+            if whole or not self.llm.last_tool_calls:
+                self.say(f"LLM reply (raw): {whole!r}")
             if reply_filter.capped:
                 cut = reply_filter.cut_text.strip()
                 self.say(f"reply reached the length limit ({PHONE_MAX_SENTENCES} sentences or "
@@ -786,41 +849,30 @@ class LoopbackCall:
                 self.say(f"REPEATED SENTENCE cut out, not spoken: {reply_filter.dropped_repeat!r}")
             if reply_filter.replaced:
                 self.say(f"ENGLISH FIXED LINE swapped for the {language} one: {reply_filter.replaced!r}")
+
+        async def audio():
+            async for pcm in self.speak(reply_text(messages), language, marks):
+                yield pcm
+            calls = self.llm.last_tool_calls if tools else []
+            if calls:
+                async for pcm in self.search_and_answer(calls[0], messages, language, marks, reply_text,
+                                                        spoken, raw, searched):
+                    yield pcm
+
+            said, whole = "".join(spoken).strip(), "".join(raw).strip()
             if said != whole:
-                note = "hit the token cap, trimmed to the last complete sentence; " if truncated else ""
+                note = ("hit the token cap, trimmed to the last complete sentence; "
+                        if any(truncated for _, truncated in cleaners) else "")
                 self.say(f"text actually sent to TTS (cleaned): {note}{said!r}")
             used = self.facts.used(hits, said, transcript)
             if hits:
                 self.say(f"facts used in the reply: {', '.join(used) if used else 'none'}")
-            bus.turn_update(self.call_id, self._turn_count, reply=said, raw=whole, used=used,
-                            guards=self.guards(said, reply_filter, truncated, hits, used, language,
-                                               self.facts.undecidable(hits, said, transcript)))
-
-        async def audio():
-            # Wait for the first words before choosing the voice's language: if the model
-            # answered in another language (usually because the caller asked it to), speak
-            # that one rather than reading Tamil text with a Telugu voice.
-            text = reply_text()
-            first = await anext(text, None)
-            speak_in = language if first is None else voice_language(first, language,
-                                                                     self.employee.languages)
-            if speak_in != language:
-                self.say(f"TTS: the reply is in {speak_in}, not {language}; speaking it as {speak_in}")
-                marks["spoken_language"] = speak_in
-
-            async def whole():
-                if first is not None:
-                    yield first
-                    async for piece in text:
-                        yield piece
-
-            async with aclosing(self.tts.synthesize_stream(whole(), language=speak_in)) as chunks:
-                async for chunk in chunks:
-                    if "tts_first" not in marks:
-                        marks["tts_first"] = self.now()
-                    yield chunk
-            if removed := getattr(self.tts, "last_silence_removed_ms", 0):
-                self.say(f"TTS: cut {removed} ms of dead air and over-long pauses from {name}")
+            bus.turn_update(self.call_id, n, reply=self.location.redact(said), raw=self.location.redact(whole),
+                            used=used,
+                            guards=self.guards(said, cleaners, hits, used, language,
+                                               self.facts.undecidable(hits, said, transcript), searched))
+            if self.location.note_reply(said):
+                self.say("the agent asked which city the caller is in: the answer will not be logged or stored")
 
         marks["name"] = name
         marks["transcript_text"] = transcript
@@ -829,30 +881,126 @@ class LoopbackCall:
         self.first_audio_out = None
         self.play_stream(name, audio())
 
-    def guards(self, said: str, reply_filter, truncated: bool, hits, used, language: str = "",
-               undecidable: bool = False) -> list[str]:
-        """Which checks fired on this reply, in the words the dashboard shows."""
+    async def speak(self, text, language: str, marks: dict, mark: str = "tts_first"):
+        """Speak a text stream; nothing at all if it has no text.
+
+        Waits for the first words before choosing the voice's language: if the model answered
+        in another language (usually because the caller asked it to), speak that one rather
+        than reading Tamil text with a Telugu voice."""
+        first = await anext(text, None)
+        if first is None:
+            return
+        speak_in = voice_language(first, language, self.employee.languages)
+        if speak_in != language:
+            self.say(f"TTS: the reply is in {speak_in}, not {language}; speaking it as {speak_in}")
+            marks["spoken_language"] = speak_in
+
+        async def whole():
+            yield first
+            async for piece in text:
+                yield piece
+
+        async with aclosing(self.tts.synthesize_stream(whole(), language=speak_in)) as chunks:
+            async for chunk in chunks:
+                if mark not in marks:
+                    marks[mark] = self.now()
+                yield chunk
+        if removed := getattr(self.tts, "last_silence_removed_ms", 0):
+            self.say(f"TTS: cut {removed} ms of dead air and over-long pauses from {marks.get('name', 'a reply')}")
+
+    async def search_and_answer(self, call: ToolCall, messages: list[dict], language: str, marks: dict,
+                                reply_text, spoken: list[str], raw: list[str], searched: list[SearchOutcome]):
+        """The model asked for a web search. A short filler line plays while it runs (at most
+        search.TIMEOUT_S), the answer is prepared while the filler is still playing, and a
+        search that fails or times out is answered with SEARCH_FAILED. One search per turn.
+        The query is never logged: it can name the caller's city."""
+        marks["search_asked"] = self.now()
+        query = str(call.args().get("query") or "") if call.name == TOOL_NAME else ""
+        search = asyncio.create_task(self.search.run(query))
+        self.say(f"web search requested ({self.search.used} of {self.search.limit} in this call; "
+                 f"the query is not logged)")
+        filler = b""
+        if not "".join(spoken).strip():  # the model said nothing first: tell the caller to hold on
+            line = SEARCH_FILLER.get(language, SEARCH_FILLER["en"])
+            spoken.append(line + " ")
+            filler = b"".join([pcm async for pcm in self.speak(_one(line), language, marks, "filler_audio")])
+        answer: asyncio.Queue = asyncio.Queue()
+        producer = asyncio.create_task(_drain(
+            self.answer_from(search, call, "".join(raw).strip(), messages, language, marks, reply_text,
+                             spoken, searched), answer))
+        try:
+            if filler:
+                yield filler
+            while (item := await answer.get()) is not _END:
+                if isinstance(item, BaseException):
+                    raise item
+                yield item
+        finally:
+            for task in (producer, search):
+                task.cancel()
+
+    async def answer_from(self, search: asyncio.Task, call: ToolCall, said_before: str, messages: list[dict],
+                          language: str, marks: dict, reply_text, spoken: list[str],
+                          searched: list[SearchOutcome]):
+        """The spoken answer to a search: from its results, or SEARCH_FAILED."""
+        outcome = await search
+        marks["search_done"] = self.now()
+        searched.append(outcome)
+        self.say(f"web search: {outcome.summary()}")
+        if outcome.ok:
+            before = len(spoken)
+            async for pcm in self.speak(reply_text(messages + tool_messages(call, outcome, said_before)),
+                                        language, marks):
+                yield pcm
+            if self.llm.last_tool_calls:
+                self.say("the model asked for another search in the same turn; not run (one per turn)")
+            if "".join(spoken[before:]).strip():
+                return
+            self.say("no answer came back after the search; saying the fallback line")
+        line = SEARCH_FAILED.get(language, SEARCH_FAILED["en"])
+        spoken.append(line)
+        async for pcm in self.speak(_one(line), language, marks):
+            yield pcm
+
+    def stored_hit(self, hit) -> dict:
+        """A fact the model was given, for the dashboard, without any word of the caller's city."""
+        record = hit.as_dict()
+        kept = [w for w in record["matched"] if not self.location.is_secret(w)]
+        if record["matched"] and not kept:
+            record["score"] = 0  # matched only by the city: show it as not matched at all
+        record["matched"] = kept
+        return record
+
+    def guards(self, said: str, cleaners, hits, used, language: str = "", undecidable: bool = False,
+               searched=()) -> list[str]:
+        """Which checks fired on this reply, in the words the dashboard shows. `cleaners` holds
+        (ReplyFilter, hit the token cap) for each LLM request of the turn."""
         guards = []
         spoken_in = script_of(said)
         if language and said.strip() and spoken_in != language:
             guards.append(f"language drift: answered in {spoken_in}, not {language}")
-        if reply_filter.dropped_reasoning:
+        filters = [f for f, _ in cleaners]
+        if any(f.dropped_reasoning for f in filters):
             guards.append("sanitizer: cut leaked reasoning")
-        if reply_filter.dropped_repeat:
+        if any(f.dropped_repeat for f in filters):
             guards.append("sanitizer: cut a repeated sentence")
-        if reply_filter.replaced:
+        if any(f.replaced for f in filters):
             guards.append(f"language drift: English fixed line swapped for the {language} one")
-        if reply_filter.stripped_markdown:
+        if any(f.stripped_markdown for f in filters):
             guards.append("sanitizer: stripped markdown")
-        if reply_filter.capped:
+        if any(f.capped for f in filters):
             guards.append(f"length cap: stopped at {PHONE_MAX_SENTENCES} sentences")
-        if truncated:
+        if any(truncated for _, truncated in cleaners):
             guards.append("token cap: trimmed to a whole sentence")
+        for outcome in searched:
+            guards.append(f"web search: {outcome.summary()}")
         low = said.lower()
         if any(p in low for p in REFUSALS):
             guards.append("capability refusal")
         if any(p in low for p in NO_FACT):
             guards.append("said it doesn't have that fact")
+        elif any(outcome.ok for outcome in searched):
+            pass  # stated from this turn's search results, not invented
         elif kind := claim_kind(said, used, undecidable):
             # The ones to search the history by: something stated as true with no fact behind
             # it, whether it is a price or "there are no beaches in Hyderabad".
@@ -879,18 +1027,35 @@ class LoopbackCall:
             rows.append((f"waiting for end of speech (Sarvam VAD, {SILENCE_DURATION_MS} ms)", None))
             rows.append(("STT: end of speech -> final transcript",
                          marks["transcript"] - marks["speech_end"]))
-        if "llm_first" in marks:
+        searched = "search_asked" in marks
+        if searched:
+            # The caller hears the filler while the search runs, so the rows overlap.
+            rows.append(("LLM: transcript -> web search asked for", marks["search_asked"] - marks["transcript"]))
+            if "filler_audio" in marks:
+                rows.append(("TTS: search asked for -> filler audio", marks["filler_audio"] - marks["search_asked"]))
+            if "search_done" in marks:
+                rows.append(("web search (the filler plays meanwhile)", marks["search_done"] - marks["search_asked"]))
+                if marks.get("llm_first", 0) > marks["search_done"]:
+                    rows.append(("LLM: search results -> first token", marks["llm_first"] - marks["search_done"]))
+        elif "llm_first" in marks:
             rows.append(("LLM: transcript -> first token", marks["llm_first"] - marks["transcript"]))
-        if "tts_first" in marks and "llm_first" in marks:
+        if "tts_first" in marks and "llm_first" in marks and marks["tts_first"] > marks["llm_first"]:
             rows.append(("TTS: first token -> first audio", marks["tts_first"] - marks["llm_first"]))
-        if first_out is not None and "tts_first" in marks:
-            rows.append((f"first audio chunk -> sent to {self.telephony.label}", first_out - marks["tts_first"]))
+        heard_first = marks.get("filler_audio", marks.get("tts_first"))
+        if first_out is not None and heard_first is not None:
+            rows.append((f"first audio chunk -> sent to {self.telephony.label}", first_out - heard_first))
         timings = {label: seconds * 1000 for label, seconds in rows if seconds is not None}
+        if searched and first_out is not None:
+            # Until the caller hears something, which here is the filler.
+            total = (first_out - marks["transcript"]) * 1000 + timings.get("STT: end of speech -> final transcript", 0)
+        else:
+            total = sum(timings.values()) if timings else None
         bus.turn_update(self.call_id, int(name.rsplit("-", 1)[-1]) if name[-1].isdigit() else 0,
                         timings={"stt_ms": timings.get("STT: end of speech -> final transcript"),
                                  "llm_first_ms": timings.get("LLM: transcript -> first token"),
                                  "tts_first_ms": timings.get("TTS: first token -> first audio"),
-                                 "total_ms": sum(timings.values()) if timings else None},
+                                 "search_ms": timings.get("web search (the filler plays meanwhile)"),
+                                 "total_ms": total},
 )
         lines = [f"turn {name} latency"]
         for label, seconds in rows:
@@ -948,6 +1113,8 @@ class LoopbackCall:
         if self.tts is not None:
             with suppress(Exception):
                 await self.tts.__aexit__(None, None, None)
+        with suppress(Exception):
+            await self.search.aclose()
         for task in self._tasks:
             task.cancel()
         for task in self._tasks:
@@ -1023,6 +1190,10 @@ class LoopbackCall:
                          + (f", {self.conversation.dropped} dropped" if self.conversation.dropped else ""))
             lines.append(f"  exit      {len(self.exit_checks)} check(s) before any LLM call: "
                          + "; ".join(self.exit_checks[-3:]))
+            lines.append(f"  search    {self.search.used} of {self.search.limit} web search(es) used"
+                         if self.search.configured else "  search    off (no TAVILY_API_KEY)")
+            if self.location.asked:
+                lines.append("  city      asked for; the answer was kept in this call's memory only")
         if self.errors:
             lines.append(f"  ERRORS    {len(self.errors)}: " + "; ".join(self.errors[:3]))
         if self.languages.ignored:
@@ -1033,7 +1204,7 @@ class LoopbackCall:
             lines.append(f"  dtmf      {' '.join(self.dtmf)}")
         if self.unknown:
             lines.append(f"  unknown   {dict(self.unknown)}")
-        log.info("\n".join(lines))
+        log.info(self.location.redact("\n".join(lines)))
 
 
 # ---------------------------------------------------------------------- prompt

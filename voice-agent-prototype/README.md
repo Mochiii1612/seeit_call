@@ -96,6 +96,10 @@ Where to get them:
 - Groq: https://console.groq.com/keys
 - Cartesia: https://play.cartesia.ai (API keys section)
 
+Optional, phone agent only: `TAVILY_API_KEY` (https://app.tavily.com) turns on the web search
+tool described in "Time, the caller's city and web search" below. Without it the tool is not
+offered and the agent says it can't check live information.
+
 `.env` is listed in `.gitignore`, so it won't be committed. Don't put keys anywhere else in the code; everything goes through `voice_agent/config.py`.
 
 ## Run
@@ -548,7 +552,7 @@ the store outgrows the prompt.
 **Which fact a reply used** is a heuristic, and it has to work across scripts, because a
 Telugu reply to an English fact shares no letters. `store.used()` counts a fact as used when
 the reply repeats a word or a number belonging to that fact *and to no other fact in front of
-the model* ("Trana Homes" is in four of them, so it proves nothing), ignoring anything the
+the model* ("Trana" is in nearly all of them, so it proves nothing), ignoring anything the
 caller themselves said. Numbers are compared as values: "two hundred and eighty", "280",
 "இருநூறு எண்பது" and "२८०" are one number. When nothing can be matched and the reply is in
 another script, the dashboard says **cannot tell which fact was used** rather than pretending
@@ -557,6 +561,35 @@ the agent made something up, and the unsourced-claim flag stays off.
 Known limit: the unsourced-claim flag only fires on specifics -- numbers, prices, distances,
 times. A claim with no number in it ("Hyderabad is inland, so there are no beaches") is not
 flagged; it shows as "facts given but none used", the weaker signal to watch.
+
+## Time, the caller's city and web search (phone agent)
+
+**Time.** Every request to the model carries the current date and time in India
+(`voice_agent/clock.py`), written and in spoken form ("eleven thirty-five at night", "Friday,
+the fourth of December"). It goes after the conversation, not in the system prompt, so the
+system prompt stays one cacheable prefix. The model is told to use it only when the caller asks.
+
+**The caller's city** (`voice_agent/location.py`). When an answer depends on where the caller
+is (weather, places nearby), the agent asks once which city they are in; refusing is fine. The
+answer is kept in that call's memory only. The log, the dashboard and its database show the
+reply as `[the caller's city: not stored]`, and any later mention of the same words as
+`[city]`. The call recording still has the audio. A city the caller mentions without being
+asked is stored like any other words.
+
+**Web search** (`voice_agent/search.py`, Tavily). Offered to the model as an OpenAI-style tool,
+only when `TAVILY_API_KEY` is set, and only for things it cannot know or that change: news,
+weather, prices, scores, opening hours. Never for small talk, the time, or questions about
+Trana. While it runs, the agent says a short filler line ("One moment, let me check.") in the
+caller's language. Limits: a 3 s timeout, after which the agent says "Sorry, I couldn't check
+that just now"; at most 3 snippets of about 280 characters go to the model; 2 searches per
+call. The log records that a search ran, how long it took and how many results came back, but
+never the query or the results.
+
+```bash
+python test_clock.py      # the spoken time and date, and one note per request
+python test_location.py   # asked once, kept for the call, never logged or stored
+python test_search.py     # mocked Tavily: results, timeout, cap, filler, fallback
+```
 
 ## The ops dashboard
 

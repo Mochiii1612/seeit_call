@@ -25,7 +25,8 @@ APP=/opt/trana/app
 # The tests that need no network, microphone or API key (server_setup.sh runs the same set).
 OFFLINE_TESTS=(test_exit_intent test_language test_resample test_sanitize test_conversation
                test_silence test_tts_sarvam test_ops_store test_facts test_employee
-               test_mulaw test_vobiz test_style)
+               test_mulaw test_vobiz test_style test_clock test_location test_search
+               test_no_trana_homes)
 DRAIN_MAX_S=900   # how long push and env wait for live calls to end
 
 FORCE=0
