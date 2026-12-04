@@ -43,7 +43,7 @@ www.nexavoice.tech {
 # The bare IP, kept for debugging from anywhere without DNS. Let's Encrypt issues IP
 # certificates only under its "shortlived" profile (about 6 days); if a renewal fails,
 # only this address is affected, not nexavoice.tech.
-82.112.234.56 {
+200.97.176.183 {
 	import access_log
 	handle /ops* {
 		respond "not available here; see the README" 404
@@ -57,8 +57,8 @@ www.nexavoice.tech {
 }
 
 # Stopgap from before the domain existed: sslip.io is a public DNS service that answers
-# 82-112-234-56.sslip.io -> 82.112.234.56. Remove once the applet uses nexavoice.tech.
-82-112-234-56.sslip.io {
+# 200-97-176-183.sslip.io -> 200.97.176.183. Remove once the applet uses nexavoice.tech.
+200-97-176-183.sslip.io {
 	import access_log
 	handle /ops* {
 		respond "not available here; see the README" 404

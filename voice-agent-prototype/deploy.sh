@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The phone agent on the Hostinger VPS: https://nexavoice.tech (82.112.234.56, Mumbai).
+# The phone agent on the Hostinger VPS: https://nexavoice.tech (200.97.176.183, Mumbai).
 # Run from this machine.
 #
 #   ./deploy.sh setup    first time: copy code and .env, install everything on the server
@@ -19,7 +19,7 @@ set -euo pipefail
 
 PROJECT="$(cd "$(dirname "$0")" && pwd)"
 HOST=trana-vps
-IP=82.112.234.56
+IP=200.97.176.183
 DOMAIN=nexavoice.tech   # production address; the IP stays reachable for debugging
 APP=/opt/trana/app
 # The tests that need no network, microphone or API key (server_setup.sh runs the same set).
