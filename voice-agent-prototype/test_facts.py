@@ -249,7 +249,7 @@ def shipped_store() -> None:
     check("it is Trana's", store.employee == "Trana", store.employee)
     check("and marked as a draft for review", "DRAFT" in str(store.notes.get("review", "")))
     check("languages, in the owner's words",
-          texts.get("languages") == "It speaks English, Hindi, Telugu, Tamil, Kannada and Malayalam; Kannada and Malayalam are newer and still being improved.",
+          texts.get("languages") == "It speaks English, Hindi, Telugu, Tamil, Kannada and Malayalam; Kannada and Malayalam are newer and still being improved. It also follows languages mixed in one sentence, the way people really talk.",
           texts.get("languages"))
     check("no pricing yet, said so", "does not have pricing yet" in texts.get("pricing", ""))
     check("demos are booked through the website's demo form",

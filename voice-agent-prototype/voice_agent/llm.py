@@ -41,7 +41,7 @@ You are speech only. {tools}cannot take any action in the world:
 - No sending messages, emails or texts.
 - No calendar events, bookings, orders, purchases or payments.
 {live}
-- No memory of anything outside this conversation, and nothing you say is saved.
+- No memory of anything outside this conversation.
 
 If you are asked for any of these, say you are not able to do that yet, and then offer what
 you actually can do instead. Say it in whatever language the user is speaking{examples}
@@ -53,7 +53,7 @@ because the person will rely on it. It is always better to say plainly that you 
 You may still talk about these things: if someone asks what to put in a reminder, or what
 time would be sensible to call a person, discuss it freely. The limit is on doing, not
 discussing.
-
+{saved}
 HOW TO SPEAK
 Your replies are converted to speech, so:
 - Keep them short: one or two sentences unless the user asks for more detail.
@@ -67,12 +67,12 @@ The user's words come from speech recognition and may contain mistakes. Infer wh
 most likely meant; if it's genuinely unclear, briefly ask them to repeat."""
 
 
-def _fill(examples: str, *, can: str, tools: str, live: str) -> str:
+def _fill(examples: str, *, can: str, tools: str, live: str, saved: str = "") -> str:
     return (_PROMPT.replace("{examples}", examples).replace("{can}", can)
-            .replace("{tools}", tools).replace("{live}", live))
+            .replace("{tools}", tools).replace("{live}", live).replace("{saved}", saved))
 
 
-# The desk pipeline (main.py) has no clock and no search, so its prompt is unchanged.
+# The desk pipeline (main.py) has no clock, no search and no phone calls.
 SYSTEM_PROMPT = _fill(""":
 - English: "I'm not able to do that yet."
 - Hindi: "मैं अभी यह नहीं कर सकता।"
@@ -83,13 +83,16 @@ SYSTEM_PROMPT = _fill(""":
 # The phone's base prompt lists no example lines: the model copied the English one onto a
 # Telugu call. Each request gets the line in the caller's language instead (voice_agent/style.py).
 # The phone is told the time on every turn (voice_agent/clock.py) and may be offered a web
-# search (voice_agent/search.py); its rules are in voice_agent/employee.py.
+# search (voice_agent/search.py); its rules are in voice_agent/employee.py. Phone calls are
+# recorded (exotel_app.py writes recordings/), so the model must never say nothing is saved.
 PHONE_SYSTEM_PROMPT = _fill(
     ".", can="- Tell the time, day and date in India: they are given to you on every turn.\n",
     tools="You ",
     live="- No opening apps or controlling devices.\n"
          "- No live or current data (weather right now, today's news, prices, traffic, scores, "
-         "opening hours), except by calling the web_search tool when it is offered to you.")
+         "opening hours), except by calling the web_search tool when it is offered to you.",
+    saved="\nIf the caller asks whether this call is saved or recorded, say that calls may be "
+          "recorded to improve the service. Never say that nothing is saved.\n")
 
 
 @dataclass

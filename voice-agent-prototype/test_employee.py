@@ -16,7 +16,7 @@ from voice_agent.employee import (GREETING_TEXT, NUDGE_TEXT, PHONE_STYLE, SEARCH
 from voice_agent.facts import default_store
 from voice_agent.goodbye import ASSET_DIR
 from voice_agent.language import SUPPORTED, LanguageTracker, voice_language
-from voice_agent.llm import PHONE_SYSTEM_PROMPT
+from voice_agent.llm import PHONE_SYSTEM_PROMPT, SYSTEM_PROMPT
 from voice_agent.tts import DEFAULT_VOICE_ID
 from voice_agent.tts_backend import VoiceConfig, make_tts, voice_from
 
@@ -50,6 +50,11 @@ def main() -> None:
     check("asks for the city once, only when it matters, and accepts a no",
           "ask once, politely, which city they are in" in e.system_prompt
           and "If they would rather not say, that is fine" in e.system_prompt)
+    check("never claims nothing is saved: calls may be recorded to improve the service",
+          not re.search(r"nothing[^.]*is saved", e.system_prompt.replace("Never say that nothing is saved", ""))
+          and "say that calls may be recorded to improve the service" in e.system_prompt)
+    check("the desk prompt makes no claim either way, and says nothing about calls being recorded",
+          "is saved" not in SYSTEM_PROMPT and "recorded" not in SYSTEM_PROMPT)
     check("nothing left from the real-estate agent",
           not re.search(r"\b(trana\s+homes|flats?|site visits?|hyderabad|emi|bhk)\b", e.system_prompt.lower()),
           re.findall(r"\b(trana\s+homes|flats?|site visits?|hyderabad|emi|bhk)\b", e.system_prompt.lower()))
