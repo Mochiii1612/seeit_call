@@ -688,7 +688,11 @@ Measured (Sep 2026, `gpt-oss-120b`):
   12 s, the pace of a real 11-turn session) with no cap ran normally until the prompt reached
   ~3,800 tokens at turn 15. Then it was throttled, and time to first token went from under a
   second to **31-37 seconds** per turn. The Groq SDK retries throttled requests silently, so
-  this looks like the agent freezing, with no error.
+  this looks like the agent freezing, with no error. Its log line gives only the wait
+  ("Retrying request ... in 4.000000 seconds"), so each 429's body is logged as well
+  (`Groq 429 Too Many Requests: ...`, `voice_agent/llm.py`): it names the limit that was hit
+  (tokens or requests, per minute or per day) and by how much. On 5 Dec 2026 two turns of a
+  real call waited 4 s and 7 s this way. `test_groq_429.py` checks it offline.
 - **A single request over ~8,000 tokens is rejected outright** (HTTP 413), which would end the
   call with an error. That happened at ~160 short exchanges.
 

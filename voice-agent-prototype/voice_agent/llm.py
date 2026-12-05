@@ -6,11 +6,14 @@ on this model or this provider.
 """
 
 import json
+import logging
+import re
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from groq import AsyncGroq
+import httpx
+from groq import AsyncGroq, DefaultAsyncHttpxClient
 from groq.types import CompletionUsage
 from groq.types.chat import ChatCompletionMessageParam
 
@@ -137,6 +140,21 @@ class _ToolCallParts:
                 if p["name"]]
 
 
+logger = logging.getLogger(__name__)
+_ORG_ID = re.compile(r"\borg_[A-Za-z0-9]+")
+
+
+async def log_rate_limit(response: httpx.Response) -> None:
+    """Log the body of a 429: Groq says there which limit was hit (tokens or requests, per
+    minute or per day) and by how much. The SDK retries on its own and logs only how long it
+    waits; on 5 Dec two turns waited 4 s and 7 s that way, and which limit it was could not be
+    told afterwards. The organisation id in the message is masked."""
+    if response.status_code != 429:
+        return
+    body = (await response.aread()).decode("utf-8", "replace")  # kept: the SDK reads it again
+    logger.warning("Groq 429 Too Many Requests: %s", _ORG_ID.sub("org_***", " ".join(body.split()))[:600])
+
+
 class GroqLLMError(RuntimeError):
     """Groq stopped the response stream with an error."""
 
@@ -150,8 +168,11 @@ class GroqLLM:
         temperature: float = 0.7,
         max_tokens: int = 500,  # Includes reasoning tokens on reasoning models
         reasoning_effort: Literal["none", "default", "low", "medium", "high"] | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,  # tests only: a fake Groq
     ) -> None:
-        self._client = AsyncGroq(api_key=api_key)
+        # The SDK's own HTTP client and settings, with a hook that logs why a request got a 429.
+        self._client = AsyncGroq(api_key=api_key, http_client=DefaultAsyncHttpxClient(
+            transport=transport, event_hooks={"response": [log_rate_limit]}))
         self.model = model
         self._temperature = temperature
         self.max_tokens = max_tokens
