@@ -351,6 +351,9 @@ class LoopbackCall:
         self.chunk_bytes = 0
 
         self.playbacks: list[tuple[str, float]] = []
+        # When the provider will have played everything sent so far (event-loop time). It plays
+        # what it is sent in real time, from when it arrives; after a gap it starts again.
+        self._play_until = 0.0
         self.marks_sent: dict[str, tuple[float, float]] = {}  # name -> (sent at, playback ends at)
         self.marks_back: dict[str, float] = {}
         self.dtmf: list[str] = []
@@ -654,20 +657,23 @@ class LoopbackCall:
             name, source = await self._queue.get()
             chunker = self.telephony.chunker(self.rate)
             per_chunk = self.seconds(chunker.chunk_bytes)
-            began: float | None = None
             sent = 0
 
             async def send(chunk: bytes) -> None:
-                nonlocal began, sent
-                if began is None:
-                    began = loop.time()
+                nonlocal sent
+                if not sent:
                     self.first_audio_out = self.now()
-                # Stay a little ahead of real time; if Cartesia is slower than real time
-                # there is nothing to wait for and the chunk goes straight out.
-                delay = began + sent * per_chunk - SEND_LEAD_S - loop.time()
+                # Keep SEND_LEAD_S queued at the provider, no more; if the TTS is slower than
+                # real time there is nothing to wait for and the chunk goes straight out.
+                # Counted from the provider's playback clock, not from the first chunk: a
+                # reply with a gap in it (a web search, a Groq retry) used to be sent in one
+                # burst after the gap and timed as if it had played without one, so on 5 Dec
+                # the agent went back to listening 2 s before reply-7 had finished.
+                delay = self._play_until - SEND_LEAD_S - loop.time()
                 if delay > 0:
                     await asyncio.sleep(delay)
                 await self.ws.send_text(self.telephony.play_audio(chunk))
+                self._play_until = max(self._play_until, loop.time()) + per_chunk
                 self.outbound.extend(chunk)
                 self.out_chunks += 1
                 sent += 1
@@ -685,7 +691,7 @@ class LoopbackCall:
 
             await self.ws.send_text(self.telephony.playback_marker(name))
             duration = sent * per_chunk
-            remaining = max(0.0, (began or loop.time()) + duration - loop.time())
+            remaining = max(0.0, self._play_until - loop.time())
             self.marks_sent[name] = (self.now(), self.now() + remaining)
             self.playbacks.append((name, duration))
             self.say(f"sent {name!r}: {duration:.2f} s in {sent} x {chunker.chunk_bytes}-byte chunks, "
