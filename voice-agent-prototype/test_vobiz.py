@@ -181,7 +181,7 @@ def interface() -> None:
     check("playedStream -> PlaybackDone(name)",
           v.parse({"event": "playedStream", "name": "reply-1"}) == telephony.PlaybackDone("reply-1"))
     cleared = v.parse({"sequenceNumber": 0, "event": "clearedAudio", "streamId": "STREAM-1"})
-    check("clearedAudio -> Note", isinstance(cleared, telephony.Note) and not cleared.problem)
+    check("clearedAudio -> Cleared", cleared == telephony.Cleared())
     check("dtmf -> Digit",
           v.parse({"event": "dtmf", "sequenceNumber": 12, "streamId": "STREAM-1",
                    "dtmf": {"track": "inbound", "digit": "5", "timestamp": "1763495178506"}})

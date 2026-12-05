@@ -37,6 +37,7 @@ import wave
 from collections import Counter, deque
 from functools import lru_cache
 from contextlib import aclosing, asynccontextmanager, suppress
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qsl
@@ -45,7 +46,8 @@ import numpy as np
 import uvicorn
 from fastapi import FastAPI, Request, Response, WebSocket
 
-from voice_agent import exotel, telephony, vobiz
+from voice_agent import barge_in, exotel, telephony, vobiz
+from voice_agent.barge_in import TalkOver
 from voice_agent.config import load_exotel_settings, load_settings, load_vobiz_settings
 from voice_agent.clock import time_note
 from voice_agent.conversation import Conversation
@@ -196,11 +198,42 @@ MARK_GRACE_S = 2.0  # if a mark never comes back, resume listening this long aft
 LOOKUP_CONNECT_WINDOW_S = 8.0
 MISSED_BEFORE_ADVICE = 2  # dropped calls in a row before the log spells out the remedy
 
+# Barge-in (voice_agent/barge_in.py): the caller can interrupt the agent's replies. On for
+# Vobiz; Exotel's first real call leaked the agent's own voice back and no Exotel line has been
+# measured since, so it is off there until one is. BARGE_IN=vobiz,exotel turns both on, and
+# BARGE_IN= turns it off.
+BARGE_IN_DEFAULT = "vobiz"
+RESUME_AFTER_S = 1.5  # paused, and the caller's voice came to nothing: carry on after this
+WAIT_FOR_WORDS_S = 3.0  # paused, the caller talked and went quiet: how long to wait for Sarvam's words
+MAX_PAUSE_S = 15.0  # still talking after this: the reply is dropped and their words will be a new turn
+CLEAR_ACK_WAIT_S = 1.0  # at most, for Vobiz's clearedAudio before audio goes out again
+DEFAULT_CHARS_PER_S = 15.0  # Bulbul at pace 1.0 (~90 characters in ~6 s), until the call has its own
+HELD = ("prompt", "nudge-")  # what the caller says over these is answered once they have played
+
 LISTEN_FALLBACK_S = 8.0  # if nothing counts as speech for this long, echo anyway (once)
 FALLBACK_ECHO_MS = 3000
 LEVEL_LOG_EVERY_S = 2.0
 
 log = logging.getLogger("exotel")
+
+
+def barge_in_providers() -> set[str]:
+    """The providers whose callers can interrupt the agent: BARGE_IN, else BARGE_IN_DEFAULT."""
+    raw = os.getenv("BARGE_IN")
+    return {p.strip().lower() for p in (BARGE_IN_DEFAULT if raw is None else raw).split(",") if p.strip()}
+
+
+@dataclass
+class Pause:
+    """The caller started talking over a reply and it stopped: until their words decide."""
+    name: str  # the reply
+    at: float  # call time
+    tail: list[bytes]  # the audio the line had queued and dropped: sent again if the reply carries on
+    cleared_s: float  # its length
+    marker: str | None  # the reply's marker, if it had been sent and the clear voided it
+    level: float = 0.0  # the caller's loudest frame so far
+    threshold: float = 0.0
+    signs: bool = False  # the caller is really talking (Sarvam's VAD or words, or 0.6 s of voice)
 
 
 def rms(pcm: bytes) -> float:
@@ -332,6 +365,28 @@ class LoopbackCall:
         self._last_partial_log = 0.0
         self.stt_error: str | None = None
 
+        # Barge-in (voice_agent/barge_in.py): Sarvam hears the line while the agent talks too,
+        # and the caller can interrupt a reply.
+        self.barge_in = mode == "agent" and telephony.name in barge_in_providers()
+        self.talk = TalkOver(exotel.DEFAULT_SAMPLE_RATE)  # remade at the call's rate in on_start
+        self._pause: Pause | None = None
+        self._resuming = False
+        self._unpaused = asyncio.Event()  # cleared while a reply is paused
+        self._unpaused.set()
+        self._cleared = asyncio.Event()  # cleared from clearAudio until Vobiz's clearedAudio
+        self._cleared.set()
+        self._recent_out: deque[tuple[bytes, float]] = deque(maxlen=32)  # (chunk, when it will have played)
+        self._sent_s: dict[str, float] = {}  # playback name -> seconds of its audio sent
+        self._markers: dict[str, str] = {}  # playback name -> its latest marker
+        self._voided: set[str] = set()  # markers a clear voided: they never mean "played"
+        self._sending: tuple[str, asyncio.Task] | None = None  # the playback going out now
+        self._dropped: set[str] = set()  # playbacks interrupted before they started
+        self._held: list[tuple[str, str, float]] = []  # said over the greeting or a nudge
+        self._carry = ""  # the caller's words of a turn interrupted before they heard any reply
+        self._cut_note = ""  # what the caller heard of a reply they interrupted, for the next request
+        self._speech_rate: list[tuple[int, float]] = []  # (characters, seconds) of replies played whole
+        self.barge_ins: Counter[str] = Counter()
+
         self.info: telephony.CallStarted | None = None
         self.state = "connecting"  # connecting -> playing <-> listening
         self.detector: UtteranceDetector | None = None
@@ -385,8 +440,14 @@ class LoopbackCall:
 
     def turn_context(self) -> str:
         """This moment, for the model: the time in India, the caller's city if they gave it,
-        and whether the call's web searches are used up."""
-        return "\n\n".join(note for note in (time_note(), self.location.prompt(), self.search.note()) if note)
+        whether the call's web searches are used up, and whether the caller cut the last
+        reply short."""
+        cut, self._cut_note = self._cut_note, ""
+        interrupted = (f"The caller interrupted your last reply; they heard only: \"{cut} …\". Answer what "
+                       f"they say now. Do not repeat what they heard; say the rest only if it still matters."
+                       if cut else "")
+        return "\n\n".join(note for note in (time_note(), self.location.prompt(), self.search.note(), interrupted)
+                           if note)
 
     def spawn(self, coro, label: str) -> asyncio.Task:
         """Start a background task that reports its own failure.
@@ -459,6 +520,8 @@ class LoopbackCall:
             self.on_media(event)
         elif isinstance(event, telephony.PlaybackDone):
             self.on_mark(event.name)
+        elif isinstance(event, telephony.Cleared):
+            self.on_cleared()
         elif isinstance(event, telephony.Digit):
             self.dtmf.append(event.digit)
             self.say(f"{label}: DTMF digit {event.digit!r}")
@@ -487,6 +550,7 @@ class LoopbackCall:
         bus.call_started(self.call_id, source=f"{self.telephony.source} ({self.mode})",
                          caller=i.from_number, callee=i.to_number)
         self.detector = UtteranceDetector(i.sample_rate)
+        self.talk = TalkOver(i.sample_rate)
         self.chunk_bytes = self.telephony.chunker(i.sample_rate).chunk_bytes
         self.spawn(self._send_loop(), "sender")
         if self.mode in ("transcribe", "agent"):
@@ -506,7 +570,8 @@ class LoopbackCall:
             self.search = CallSearch(search_provider(settings.tavily_api_key))
             self.say(f"pipeline: Sarvam -> Groq {self.llm.model} -> {self.tts.label} @ {i.sample_rate} Hz; "
                      + (f"web search: {self.search.provider.name}, at most {self.search.limit} per call"
-                        if self.search.configured else "web search: off (no TAVILY_API_KEY)"))
+                        if self.search.configured else "web search: off (no TAVILY_API_KEY)")
+                     + f"; barge-in: {'on' if self.barge_in else 'off'} for {self.telephony.label} (BARGE_IN)")
 
         prompt = resample_pcm(self._prompt_24k, PROMPT_RATE, i.sample_rate)
         self.play("prompt", prompt)
@@ -549,6 +614,13 @@ class LoopbackCall:
         self.in_peak_rms = max(self.in_peak_rms, rms(pcm))
         self.inbound.extend(pcm)
 
+        if self.barge_in:
+            # Sarvam hears the line while the agent talks too, and the local detector watches
+            # for the caller talking over it (voice_agent/barge_in.py).
+            self._stt_queue.put_nowait(pcm)
+            if self.state == "playing":
+                self.over_playback(pcm)
+            return
         if self.mode in ("transcribe", "agent"):
             # While our own prompt is playing, feed Sarvam silence instead of the line. The
             # caller's handset leaks our audio back (measured on the first real call), and
@@ -609,25 +681,42 @@ class LoopbackCall:
                 self.play("goodbye", clip)
             return
 
-    def on_mark(self, name: str) -> None:
-        """Exotel echoed a mark, or Vobiz reported a checkpoint played (playedStream)."""
-        sent = self.marks_sent.get(name)
+    def on_mark(self, marker: str) -> None:
+        """Exotel echoed a mark, or Vobiz reported a checkpoint played (playedStream).
+
+        A marker is the playback's name, or name#2, name#3 for one sent again after a clear
+        (barge-in) voided the one before."""
+        name = str(marker or "").split("#")[0]
+        sent = self.marks_sent.get(marker)
         now = self.now()
-        self.marks_back[name] = now
+        self.marks_back[marker] = now
         label, word = self.telephony.label, self.telephony.marker_word
         if sent:
             sent_at, ends_at = sent
-            self.say(f"{label}: {word} {name!r} back {now - sent_at:.2f} s after sending it "
+            self.say(f"{label}: {word} {marker!r} back {now - sent_at:.2f} s after sending it "
                      f"({now - ends_at:+.2f} s vs. when playback should have finished)")
         else:
-            self.say(f"{label}: {word} {name!r} (not one we sent)")
+            self.say(f"{label}: {word} {marker!r} (not one we sent)")
+        if marker in self._voided or self._markers.get(name, marker) != marker:
+            self.say(f"   ({word} {marker!r} was voided by a clear: not the end of {name!r})")
+            return
         if name == self._awaiting_mark:
+            if self._pause is not None:
+                self.say(f"barge-in: {name!r} had already played to the end; the caller's words "
+                         f"will be a new turn")
+                self._pause = None
+                self._unpaused.set()
             if self.mode == "agent":
                 self.finish_turn(name)
             if self._hang_up_after == name:
                 self.spawn(self.close_stream(), "close")
                 return
             self.listen()
+
+    def on_cleared(self) -> None:
+        """Vobiz has dropped the audio it had queued (clearedAudio): new audio may go out."""
+        self._cleared.set()
+        self.say(f"{self.telephony.label}: clearedAudio (queued audio dropped)")
 
     # ---------------------------------------------------------------- playback
 
@@ -642,72 +731,323 @@ class LoopbackCall:
         words while the rest is still coming back from Cartesia."""
         self.state = "playing"
         self._awaiting_mark = name
+        self.talk.reset()
         self._queue.put_nowait((name, source))
 
     def listen(self) -> None:
         self.state = "listening"
         self._awaiting_mark = None
+        self._pause = None
+        self._unpaused.set()
         self.detector.reset()
         self._listening_since = self.now()
         self.say("listening: say something, then pause")
+        if self._held:  # the caller spoke over the greeting or a nudge: answer that now
+            held, self._held = self._held, []
+            text = " ".join(words for words, _, _ in held)
+            self.say(f"answering what the caller said while the agent was speaking: {self.shown(text)}")
+            self.start_turn(text, held[-1][1], held[-1][2])
 
     async def _send_loop(self) -> None:
-        loop = asyncio.get_running_loop()
+        """Plays the queue in order. Each playback runs as its own task, so that barge-in can
+        stop one (interrupt): cancelling it closes its source, and with it Groq's stream, the
+        TTS and any web search still making that reply."""
         while True:
             name, source = await self._queue.get()
-            chunker = self.telephony.chunker(self.rate)
-            per_chunk = self.seconds(chunker.chunk_bytes)
-            sent = 0
-
-            async def send(chunk: bytes) -> None:
-                nonlocal sent
-                if not sent:
-                    self.first_audio_out = self.now()
-                # Keep SEND_LEAD_S queued at the provider, no more; if the TTS is slower than
-                # real time there is nothing to wait for and the chunk goes straight out.
-                # Counted from the provider's playback clock, not from the first chunk: a
-                # reply with a gap in it (a web search, a Groq retry) used to be sent in one
-                # burst after the gap and timed as if it had played without one, so on 5 Dec
-                # the agent went back to listening 2 s before reply-7 had finished.
-                delay = self._play_until - SEND_LEAD_S - loop.time()
-                if delay > 0:
-                    await asyncio.sleep(delay)
-                await self.ws.send_text(self.telephony.play_audio(chunk))
-                self._play_until = max(self._play_until, loop.time()) + per_chunk
-                self.outbound.extend(chunk)
-                self.out_chunks += 1
-                sent += 1
-
+            if name in self._dropped:  # interrupted before it started playing
+                with suppress(Exception):
+                    await source.aclose()
+                continue
+            task = asyncio.create_task(self._send_one(name, source))
+            self._sending = (name, task)
             try:
-                async with aclosing(source):
-                    async for pcm in source:
-                        for chunk in chunker.feed(pcm):
-                            await send(chunk)
-                if tail := chunker.flush():
-                    await send(tail)
-            except Exception as exc:  # noqa: BLE001 - one bad reply must not drop the call
-                self.say(f"ERROR while producing {name!r}: {type(exc).__name__}: {exc}")
-                self.errors.append(f"{name}: {type(exc).__name__}: {exc}")
+                await asyncio.wait({task})
+            except asyncio.CancelledError:  # the call is over
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                raise
+            finally:
+                self._sending = None
+            if not task.cancelled():
+                task.result()  # a broken socket ends the sender, as before
 
-            await self.ws.send_text(self.telephony.playback_marker(name))
-            duration = sent * per_chunk
-            remaining = max(0.0, self._play_until - loop.time())
-            self.marks_sent[name] = (self.now(), self.now() + remaining)
-            self.playbacks.append((name, duration))
-            self.say(f"sent {name!r}: {duration:.2f} s in {sent} x {chunker.chunk_bytes}-byte chunks, "
-                     f"then {self.telephony.marker_word}")
-            self.spawn(self._mark_fallback(name, remaining + MARK_GRACE_S), f"mark-fallback {name}")
+    async def _send_one(self, name: str, source) -> None:
+        loop = asyncio.get_running_loop()
+        chunker = self.telephony.chunker(self.rate)
+        per_chunk = self.seconds(chunker.chunk_bytes)
+        sent = 0
 
-    async def _mark_fallback(self, name: str, after: float) -> None:
+        async def send(chunk: bytes) -> None:
+            nonlocal sent
+            # Keep SEND_LEAD_S queued at the provider, no more; if the TTS is slower than
+            # real time there is nothing to wait for and the chunk goes straight out.
+            # Counted from the provider's playback clock, not from the first chunk: a
+            # reply with a gap in it (a web search, a Groq retry) used to be sent in one
+            # burst after the gap and timed as if it had played without one, so on 5 Dec
+            # the agent went back to listening 2 s before reply-7 had finished.
+            while True:
+                if not self._unpaused.is_set():  # the caller is talking over it: hold the rest
+                    await self._unpaused.wait()
+                elif not self._cleared.is_set():  # Vobiz: nothing new before clearedAudio
+                    await self.cleared()
+                elif (delay := self._play_until - SEND_LEAD_S - loop.time()) > 0:
+                    await asyncio.sleep(delay)
+                else:
+                    break
+            if not sent:
+                self.first_audio_out = self.now()
+            # Counted before it goes, so that a pause while it is on its way includes it.
+            self._play_until = max(self._play_until, loop.time()) + per_chunk
+            self._recent_out.append((chunk, self._play_until))
+            self._sent_s[name] = self._sent_s.get(name, 0.0) + per_chunk
+            await self.ws.send_text(self.telephony.play_audio(chunk))
+            self.outbound.extend(chunk)
+            self.out_chunks += 1
+            sent += 1
+
+        try:
+            async with aclosing(source):
+                async for pcm in source:
+                    for chunk in chunker.feed(pcm):
+                        await send(chunk)
+            if tail := chunker.flush():
+                await send(tail)
+        except Exception as exc:  # noqa: BLE001 - one bad reply must not drop the call
+            self.say(f"ERROR while producing {name!r}: {type(exc).__name__}: {exc}")
+            self.errors.append(f"{name}: {type(exc).__name__}: {exc}")
+
+        duration = sent * per_chunk
+        self.playbacks.append((name, duration))
+        self.say(f"sent {name!r}: {duration:.2f} s in {sent} x {chunker.chunk_bytes}-byte chunks, "
+                 f"then {self.telephony.marker_word}")
+        await self.send_marker(name)
+
+    async def send_marker(self, name: str) -> None:
+        """Ask the provider to report once everything sent so far has played, with a timer in
+        case it never does. A marker voided by a clear is replaced by name#2, name#3."""
+        count = sum(1 for m in self.marks_sent if m.split("#")[0] == name)
+        marker = self._markers[name] = name if not count else f"{name}#{count + 1}"
+        await self.ws.send_text(self.telephony.playback_marker(marker))
+        remaining = max(0.0, self._play_until - asyncio.get_running_loop().time())
+        self.marks_sent[marker] = (self.now(), self.now() + remaining)
+        self.spawn(self._mark_fallback(name, marker, remaining + MARK_GRACE_S), f"mark-fallback {marker}")
+
+    async def _mark_fallback(self, name: str, marker: str, after: float) -> None:
+        loop = asyncio.get_running_loop()
         await asyncio.sleep(after)
-        if self._awaiting_mark == name:
-            self.say(f"no mark back for {name!r} within {after:.1f} s; carrying on anyway")
+        # A paused reply has not finished playing; once it carries on, it needs time to.
+        while self._awaiting_mark == name and (self._pause is not None or self._resuming
+                                               or loop.time() < self._play_until + MARK_GRACE_S - 0.05):
+            await asyncio.sleep(0.1)
+        if (self._awaiting_mark == name and self._markers.get(name) == marker and marker not in self._voided
+                and marker not in self.marks_back):
+            self.say(f"no mark back for {marker!r} within {after:.1f} s; carrying on anyway")
             if self.mode == "agent":
                 self.finish_turn(name)
             if self._hang_up_after == name:
                 await self.close_stream()
                 return
             self.listen()
+
+    async def cleared(self) -> None:
+        """Wait for Vobiz's clearedAudio: audio sent before it "can race the flush and be
+        partially dropped". Not for long; without it, carry on."""
+        if self._cleared.is_set():
+            return
+        try:
+            await asyncio.wait_for(self._cleared.wait(), CLEAR_ACK_WAIT_S)
+        except TimeoutError:
+            self.say(f"no clearedAudio within {CLEAR_ACK_WAIT_S:g} s of clearAudio; sending audio anyway")
+            self._cleared.set()
+
+    # ----------------------------------------------------------------- barge-in
+
+    def interruptible(self) -> bool:
+        """The caller can stop what is playing: a reply, on a provider with barge-in on. Not
+        the greeting or a nudge (what the caller says over them is answered afterwards), and
+        never the goodbye."""
+        return self.barge_in and (self._awaiting_mark or "").startswith("reply-")
+
+    def over_playback(self, pcm: bytes) -> None:
+        """The line's audio while the agent's plays: pause a reply the caller talks over."""
+        ours = self._pause is None and asyncio.get_running_loop().time() < self._play_until
+        for event in self.talk.feed(pcm, our_audio_playing=ours):
+            if event == "pause" and self._pause is None and not self._resuming and self.interruptible():
+                self.pause_reply()
+            elif event == "talking" and self._pause is not None:
+                self._pause.signs = True
+
+    def pause_reply(self) -> None:
+        """Stop the agent's audio at once: send nothing more, and have the line drop what it
+        has queued. Whether the rest is played or dropped, the caller's words decide."""
+        name = self._awaiting_mark or ""
+        now = asyncio.get_running_loop().time()
+        self._unpaused.clear()
+        tail = [chunk for chunk, ends in self._recent_out if ends > now]
+        self._recent_out.clear()
+        cleared_s = max(0.0, self._play_until - now)
+        marker = self._markers.get(name)
+        if not cleared_s or (marker and marker in self.marks_back):
+            marker = None  # nothing was queued: a marker already sent will come back as played
+        if cleared_s:
+            self._play_until = now
+            if self.telephony.confirms_clear:
+                self._cleared.clear()
+            if marker:
+                self._voided.add(marker)
+            self.spawn(self.ws.send_text(self.telephony.clear_audio()), "clear")
+        sound = self.talk.sound
+        self._pause = pause = Pause(name, self.now(), tail, cleared_s, marker,
+                                    level=sound.peak if sound else 0.0, threshold=self.talk.threshold)
+        self.say(f"barge-in: the caller's voice over {name!r} (peak level {pause.level:.0f}, threshold "
+                 f"{pause.threshold:.0f}) -> paused"
+                 + (f", {cleared_s:.2f} s of queued audio cleared" if cleared_s else ", nothing was queued"))
+        self.spawn(self._watch_pause(pause), f"pause {name}")
+
+    async def _watch_pause(self, pause: Pause) -> None:
+        """Carry on with a paused reply if the caller's voice comes to nothing: quiet again,
+        and no words from Sarvam."""
+        while self._pause is pause:
+            await asyncio.sleep(0.05)
+            if self._pause is not pause:
+                return
+            waited, quiet = self.now() - pause.at, self.talk.quiet_ms / 1000
+            if waited >= MAX_PAUSE_S:
+                self.interrupt(None, why=f"the caller is still talking after {MAX_PAUSE_S:g} s")
+                return
+            if waited >= RESUME_AFTER_S and quiet >= (WAIT_FOR_WORDS_S if pause.signs else RESUME_AFTER_S):
+                await self.resume_reply("no words came" if not pause.signs else "Sarvam sent no words")
+                return
+
+    async def resume_reply(self, why: str) -> None:
+        """The caller's voice did not mean stop: play the rest of the reply, starting with what
+        the line dropped when it paused."""
+        pause, self._pause = self._pause, None
+        if pause is None:
+            return
+        self._resuming = True
+        try:
+            self.barge_ins["carried on"] += 1
+            self.say(f"barge-in: {why} -> carrying on with {pause.name!r} after {self.now() - pause.at:.1f} s"
+                     + (f"; the {pause.cleared_s:.2f} s the line dropped goes out again" if pause.tail else "")
+                     + f" (sound: peak level {pause.level:.0f}, threshold {pause.threshold:.0f})")
+            bus.turn_update(self.call_id, self.turn_number(pause.name),
+                            guards=[f"barge-in: paused, then carried on ({why})"])
+            if pause.name != self._awaiting_mark:
+                return
+            loop = asyncio.get_running_loop()
+            if pause.tail:
+                await self.cleared()
+                for chunk in pause.tail:
+                    self._play_until = max(self._play_until, loop.time()) + self.seconds(len(chunk))
+                    self._recent_out.append((chunk, self._play_until))
+                    await self.ws.send_text(self.telephony.play_audio(chunk))
+                    self.outbound.extend(chunk)
+                    self.out_chunks += 1
+            if pause.marker:  # voided by the clear: the end of the reply needs a new one
+                await self.send_marker(pause.name)
+        finally:
+            self._resuming = False
+            if self._pause is None:
+                self._unpaused.set()
+
+    def echo(self, transcript: str) -> str | None:
+        """Why Sarvam's words, heard while our audio plays, are our own voice coming back and
+        not the caller's, if they are: no voice was on the line, or they are mostly our words.
+        Echo is ignored completely: it starts no turn, pauses or stops nothing, does not count
+        towards the call's language and does not show that the caller is there."""
+        if not self.barge_in or self.state != "playing" or not transcript.strip():
+            return None
+        if self.talk.heard_ms < barge_in.HEARD_MIN_MS:
+            return "no voice on the line"
+        if barge_in.sounds_like_echo(transcript, self.playback_text(self._awaiting_mark or "")):
+            return "the agent's own words"
+        return None
+
+    def heard_over(self, transcript: str, language: str, at: float) -> None:
+        """Sarvam's words for something the caller said while the agent's audio played (echo
+        never gets here: on_stt_event drops it)."""
+        name = self._awaiting_mark or ""
+        ours = self.playback_text(name)
+        if name.startswith(HELD):
+            self._held.append((transcript, language, at))
+            self.say(f"   (heard over {name!r}: answered once it has played): {self.shown(transcript)}")
+            return
+        if not self.interruptible():
+            self.say(f"   (heard while the agent was speaking, ignored): {self.shown(transcript)}")
+            return
+        result = barge_in.verdict(transcript, languages=barge_in.lists_for(self.languages.current),
+                                  paused=self._pause is not None, heard_ms=self.talk.heard_ms, ours=ours,
+                                  ends_call=detect_exit_intent(transcript) is not None)
+        if result.stop:
+            self.interrupt(transcript, language, at, result.why)
+        elif self._pause is not None:
+            self.spawn(self.resume_reply(result.why), "resume")
+        else:
+            self.barge_ins["talked over"] += 1
+            self.say(f"barge-in: {result.why} over {name!r} -> carrying on: {self.shown(transcript)}")
+
+    def interrupt(self, transcript: str | None, language: str = "", at: float = 0.0, why: str = "") -> None:
+        """Stop the reply for good: Groq, the TTS and any web search still making it stop, the
+        call's memory keeps only the part the caller heard, and their words are answered."""
+        name = self._awaiting_mark or ""
+        if self._pause is None:
+            self.pause_reply()
+        pause, self._pause = self._pause, None
+        heard_s = max(0.0, self._sent_s.get(name, 0.0) - pause.cleared_s)
+        making = self._sending is not None and self._sending[0] == name and not self._sending[1].done()
+        if making:
+            self._sending[1].cancel()
+        elif name not in self._markers:  # still in the queue
+            self._dropped.add(name)
+        heard = self.heard_text(name, heard_s, finished=not making)
+        self.barge_ins["interrupted"] += 1
+        self.say(f"barge-in: {why} -> {name!r} stopped after {heard_s:.1f} s of the "
+                 f"{self._sent_s.get(name, 0.0):.1f} s sent"
+                 + ("; Groq and the TTS were still making it, and are stopped" if making else "")
+                 + (f"; the caller heard: {heard!r}" if heard else "; the caller heard none of it"))
+        if heard and self.location.note_reply(heard):
+            self.say("the agent asked which city the caller is in: the answer will not be logged or stored")
+        self.finish_turn(name, heard=heard, heard_s=heard_s)
+        self.listen()
+        if transcript:
+            self.start_turn(transcript, language, at, barged=True)
+
+    def heard_text(self, name: str, heard_s: float, finished: bool) -> str:
+        """The part of a reply the caller heard, from how long it played. The TTS gives no word
+        timings, so it is proportional: to the reply's own pace if all of it was made, else to
+        the call's pace so far. Cut back to the last whole word."""
+        marks = self._turns.get(name)
+        text = "".join(marks["spoken"]).strip() if marks else ""
+        total_s = self._sent_s.get(name, 0.0)
+        if not text or heard_s <= 0:
+            return ""
+        pace = len(text) / total_s if finished and total_s else self.chars_per_s()
+        chars = int(heard_s * pace)
+        if chars >= len(text):
+            return text
+        cut = text[:chars + 1]
+        return cut[:cut.rfind(" ")].strip() if " " in cut else ""
+
+    def chars_per_s(self) -> float:
+        """How fast this call's voice speaks, from the replies played to the end."""
+        chars, seconds = sum(c for c, _ in self._speech_rate), sum(s for _, s in self._speech_rate)
+        return chars / seconds if seconds else DEFAULT_CHARS_PER_S
+
+    def playback_text(self, name: str) -> str:
+        """What the agent is saying in playback `name`, to tell its echo from the caller."""
+        if name in self._turns:
+            return "".join(self._turns[name]["spoken"])
+        if name == "prompt":
+            return self.employee.greeting_text
+        if name.startswith("nudge-"):
+            return f"{self.employee.nudge_text} {NUDGE_TEXTS.get(self.languages.language, '')}"
+        return ""
+
+    @staticmethod
+    def turn_number(name: str) -> int:
+        tail = name.rsplit("-", 1)[-1]
+        return int(tail) if tail.isdigit() else 0
 
     # --------------------------------------------------------------------- stt
 
@@ -742,6 +1082,8 @@ class LoopbackCall:
         if event.kind == "speech_start":
             self._speech_started = now
             self.say("STT: speech started (Sarvam VAD)")
+            if self._pause is not None:
+                self._pause.signs = True
         elif event.kind == "speech_end":
             began = self._speech_started if self._speech_started is not None else now
             self.speech_spans.append((began, now))
@@ -749,6 +1091,11 @@ class LoopbackCall:
             self._last_speech_end = now
             self.say(f"STT: end of speech after {now - began:.2f} s of speech (Sarvam VAD)")
         elif event.kind == "final":
+            if why := self.echo(event.text):
+                self.barge_ins["echo"] += 1
+                self.say(f"STT FINAL [{event.language}] over {self._awaiting_mark!r}: {why}, so echo; "
+                         f"ignored completely (no turn, the language unchanged): {self.shown(event.text)}")
+                return
             gap = f", {now - self.finals[-1][0]:.2f} s after the previous one" if self.finals else ""
             settled = self.languages.observe(event.language, event.text)
             self.finals.append((now, event.text, event.language or ""))
@@ -760,30 +1107,43 @@ class LoopbackCall:
             self._nudges = 0  # the caller is there after all
             if self.mode == "agent":
                 self.start_turn(event.text, settled, now)
-        elif event.kind == "partial" and now - self._last_partial_log > 1.0:
-            self._last_partial_log = now
-            self.say(f"STT partial: {self.shown(event.text)}")
+        elif event.kind == "partial":
+            if self._pause is not None and barge_in.words(event.text):
+                self._pause.signs = True
+            if now - self._last_partial_log > 1.0:
+                self._last_partial_log = now
+                self.say(f"STT partial: {self.shown(event.text)}")
 
     # ------------------------------------------------------------------- agent
 
-    def start_turn(self, transcript: str, language: str, at: float) -> None:
+    def start_turn(self, transcript: str, language: str, at: float, barged: bool = False) -> None:
         """One caller utterance -> one spoken reply. Runs as its own task so the websocket
         keeps reading while Groq and Cartesia work."""
         transcript = transcript.strip()
         if not transcript:
+            if self._pause is not None:
+                self.spawn(self.resume_reply("Sarvam heard no words"), "resume")
             return
         if self.state != "listening":
-            self.say(f"   (heard while the agent was speaking, ignored): {self.shown(transcript)}")
+            if self.barge_in:
+                self.heard_over(transcript, language, at)
+            else:
+                self.say(f"   (heard while the agent was speaking, ignored): {self.shown(transcript)}")
             return
         if self._turn_task and not self._turn_task.done():
             self.say(f"   (a turn is already running, ignored): {self.shown(transcript)}")
             return
+        if self._carry:  # they cut off the last reply before hearing any of it: one question
+            self.say(f"   (with the words of the turn they interrupted: {self.shown(self._carry)})")
+            transcript, self._carry = f"{self._carry} {transcript}", ""
         # Right after the agent asked which city the caller is in, these words are the answer.
         city_answer = self.location.take_answer(transcript)
-        self._turn_task = self.spawn(self.run_turn(transcript, language, at, city_answer),
+        self._turn_task = self.spawn(self.run_turn(transcript, language, at, city_answer, barged),
                                      f"turn {self._turn_count + 1}")
 
-    async def run_turn(self, transcript: str, language: str, at: float, city_answer: bool = False) -> None:
+    async def run_turn(self, transcript: str, language: str, at: float, city_answer: bool = False,
+                       barged: bool = False) -> None:
+        """`barged`: these words interrupted the agent's last reply (barge-in)."""
         self._turn_count += 1
         n = self._turn_count
         name = f"reply-{n}"
@@ -794,6 +1154,11 @@ class LoopbackCall:
         match = detect_exit_intent(transcript)
         verdict = (f"matched {match.phrase!r} ({match.tier}, {match.language or 'any language'})" if match
                    else "no end-call phrase -> continuing to LLM")
+        if match and barged and match.tier == "weak" and barge_in.stop_word(match.phrase, barge_in.lists_for(None)):
+            # "Stop" or "ruko" alone ends a call when the agent is quiet, but said over it, it
+            # means "stop talking": the reply has stopped, and the call goes on.
+            verdict = f"{match.phrase!r} was said over the agent: 'stop talking', not 'end the call' -> continuing to LLM"
+            match = None
         self.exit_checks.append(verdict)
         self.say(f"exit-intent check (runs before the LLM): {verdict}")
         bus.turn_started(self.call_id, n,
@@ -867,13 +1232,17 @@ class LoopbackCall:
                 self.say(f"ENGLISH FIXED LINE swapped for the {language} one: {reply_filter.replaced!r}")
 
         async def audio():
-            async for pcm in self.speak(reply_text(messages), language, marks):
-                yield pcm
+            # Closed explicitly, so that a reply the caller interrupts stops Groq, the TTS and
+            # the search there and then, not when the garbage collector gets to them.
+            async with aclosing(self.speak(reply_text(messages), language, marks)) as first:
+                async for pcm in first:
+                    yield pcm
             calls = self.llm.last_tool_calls if tools else []
             if calls:
-                async for pcm in self.search_and_answer(calls[0], messages, language, marks, reply_text,
-                                                        spoken, raw, searched):
-                    yield pcm
+                async with aclosing(self.search_and_answer(calls[0], messages, language, marks, reply_text,
+                                                           spoken, raw, searched)) as answer:
+                    async for pcm in answer:
+                        yield pcm
 
             said, whole = "".join(spoken).strip(), "".join(raw).strip()
             if said != whole:
@@ -1029,14 +1398,31 @@ class LoopbackCall:
             guards.append("facts given but none used")
         return guards
 
-    def finish_turn(self, name: str) -> None:
-        """Called when Exotel confirms the reply finished playing."""
+    def finish_turn(self, name: str, heard: str | None = None, heard_s: float = 0.0) -> None:
+        """Called when Exotel confirms the reply finished playing, or with `heard` (what the
+        caller heard of it) when they interrupted it."""
         marks = self._turns.pop(name, None)
         if not marks:
             return
         said = "".join(marks["spoken"]).strip()
-        if said:
-            self.conversation.record(marks["transcript_text"], said)
+        if heard is None:
+            if said:
+                self.conversation.record(marks["transcript_text"], said)
+                if self._sent_s.get(name):
+                    self._speech_rate.append((len(said), self._sent_s[name]))
+        else:
+            # The call's memory holds what the caller heard, marked as cut off; the model is
+            # told once, on the next request (turn_context). Heard nothing: their words join
+            # their next ones, as one question.
+            if heard:
+                self.conversation.record(marks["transcript_text"], f"{heard} …")
+                self._cut_note = heard
+            else:
+                self._carry = marks["transcript_text"]
+            bus.turn_update(self.call_id, self.turn_number(name),
+                            reply=self.location.redact(f"{heard} …") if heard
+                            else "(interrupted before the caller heard any of it)",
+                            interrupted=True, guards=[f"barge-in: interrupted after {heard_s:.1f} s"])
         first_out = self.first_audio_out
         rows = []
         if marks.get("speech_end") is not None:
@@ -1210,6 +1596,11 @@ class LoopbackCall:
                          if self.search.configured else "  search    off (no TAVILY_API_KEY)")
             if self.location.asked:
                 lines.append("  city      asked for; the answer was kept in this call's memory only")
+            lines.append(f"  barge-in  {self.barge_ins['interrupted']} reply(s) interrupted, "
+                         f"{self.barge_ins['carried on']} paused and carried on, "
+                         f"{self.barge_ins['talked over']} time(s) talked over without stopping it, "
+                         f"{self.barge_ins['echo']} transcript(s) of echo ignored"
+                         if self.barge_in else f"  barge-in  off for {self.telephony.label} (BARGE_IN)")
         if self.errors:
             lines.append(f"  ERRORS    {len(self.errors)}: " + "; ".join(self.errors[:3]))
         if self.languages.ignored:

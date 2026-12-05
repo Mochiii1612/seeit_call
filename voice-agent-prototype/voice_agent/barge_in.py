@@ -1,0 +1,258 @@
+"""Barge-in: the caller talking while the agent speaks. What counts, and what it means.
+
+The call logic (exotel_app.py) asks two things of this module:
+
+  * TalkOver, fed the line's audio 20 ms at a time while the agent's audio plays: is that the
+    caller, or the echo of our own voice, and how long has the sound gone on?
+  * verdict(), given what Sarvam transcribed over a reply: carry on (an acknowledgement, or a
+    short sound that is no stop word) or stop (a stop word, or real speech).
+
+The rules (decided on 5 Dec 2026):
+
+  * A sound shorter than PAUSE_AFTER_MS does not pause the agent. If its transcript holds a
+    stop word ("wait", "ruko"), the agent stops then. "Hmm" and "okay" leave it talking.
+  * A longer sound pauses the agent at once. What Sarvam then transcribes decides: an
+    acknowledgement only (or our own words, or nothing) and the reply carries on from where
+    it paused; anything else stops it, and the caller's words are answered.
+  * English words count on every call, plus the call's own language. Until a language is
+    known, every list counts.
+
+Measured on the one real Vobiz call of 5 Dec (recordings/vobiz/20261205-050414_*, user's
+handset): while the agent played and the caller was silent, the line stayed at its noise
+floor (median 8, peak 30), so no echo of our voice came back. The caller's two talk-overs were
+sounds of 1,020 ms and 400 ms (gaps up to 160 ms bridged); a 100 ms blip was not speech.
+Sarvam's own VAD reported speech ~1.1 s (median) after it began, and the first words ~1.6 s
+after, too late to be the trigger: hence a local detector, with Sarvam to confirm.
+
+Echo is not solved here, only guarded against: the threshold rises with the line's level
+while our audio plays (ECHO_MULTIPLIER), Sarvam's words count only after the detector heard a
+sound, and words that are mostly our own reply count as echo. Echo is then ignored
+completely (exotel_app.LoopbackCall.echo): no turn, and the call's language is unchanged.
+A speakerphone or a leaky line (Exotel's first call leaked) has not been measured: barge-in
+is off for Exotel (BARGE_IN).
+"""
+
+from __future__ import annotations
+
+import statistics
+import unicodedata
+from collections import deque
+from dataclasses import dataclass
+
+import numpy as np
+
+FRAME_MS = 20
+MIN_LEVEL = 250.0  # RMS; the same floor as the listening detector (exotel_app.MIN_SPEECH_RMS)
+ECHO_MULTIPLIER = 4.0  # the caller must be this much louder than the line is while we play
+ECHO_FRAMES = 3000 // FRAME_MS  # the line's level over the last 3 s of our audio playing
+ECHO_MIN_FRAMES = 25  # before 0.5 s of it (the greeting, which cannot be interrupted), only MIN_LEVEL applies
+BRIDGE_MS = 160  # a quiet gap this short is inside one sound (between syllables)
+PAUSE_AFTER_MS = 400  # shorter sounds do not pause the agent
+MIN_VOICED_SHARE = 0.5  # of a sound's length, so a few clicks bridged together are not speech
+CONFIRM_VOICED_MS = 600  # this much voiced in one sound: the caller is talking, not a cough
+HEARD_MIN_MS = 100  # voiced over a playback before Sarvam's words there count as the caller's
+ECHO_WORD_SHARE = 0.6  # of a transcript's words (2 or more) found in our own reply: echo
+MANY_WORDS = 3  # a transcript this long is the caller talking, however short the sound seemed
+
+# Every list below needs a native speaker's review, the English ones included: they were
+# written from the product decision, not from real calls. Sarvam writes Indian-language words
+# in their own script and English words in Latin (saaras:v4, codemix), so each word is listed
+# both ways, with the spellings seen for it.
+ACKNOWLEDGEMENTS: dict[str, tuple[str, ...]] = {  # NATIVE REVIEW NEEDED
+    "en": ("okay", "ok", "hmm", "hm", "hmmm", "mm", "mhm", "yes"),
+    "hi": ("haan", "han", "हाँ", "हां", "accha", "achha", "acha", "अच्छा", "ji", "जी",
+           "theek hai", "thik hai", "ठीक है", "ठीक हैं"),
+    "te": ("avunu", "అవును", "sare", "సరే"),
+    "ta": ("aamaa", "aama", "ஆமா", "ஆமாம்", "seri", "சரி"),
+    "kn": ("haudu", "ಹೌದು", "sari", "ಸರಿ"),
+    "ml": ("athe", "അതെ", "sheri", "ശരി"),
+}
+STOP_WORDS: dict[str, tuple[str, ...]] = {  # NATIVE REVIEW NEEDED
+    "en": ("wait", "stop", "no", "one minute"),
+    "hi": ("ruko", "रुको", "nahi", "nahin", "नहीं", "नही", "ek minute", "एक minute", "एक मिनट"),
+    "te": ("aagu", "ఆగు", "vaddu", "వద్దు"),
+    "ta": ("nillu", "நில்லு", "venaam", "வேணாம்"),
+    "kn": ("nillu", "ನಿಲ್ಲು", "beda", "ಬೇಡ"),
+    "ml": ("nikku", "നിക്ക്", "venda", "വേണ്ട"),
+}
+
+
+# ---------------------------------------------------------------- the line's audio
+
+
+def level(pcm: bytes) -> float:
+    x = np.frombuffer(pcm, dtype="<i2").astype(np.float64)
+    return float(np.sqrt(np.mean(x * x))) if x.size else 0.0
+
+
+@dataclass
+class Sound:
+    """One stretch of the caller's voice: loud frames, with gaps up to BRIDGE_MS inside."""
+    first: int  # frame numbers
+    last: int
+    voiced: int = 1  # loud frames
+    peak: float = 0.0
+    paused: bool = False  # PAUSE_AFTER_MS reached and reported
+    talking: bool = False  # CONFIRM_VOICED_MS reached and reported
+
+    @property
+    def length_ms(self) -> int:
+        return (self.last - self.first + 1) * FRAME_MS
+
+    @property
+    def voiced_ms(self) -> int:
+        return self.voiced * FRAME_MS
+
+
+class TalkOver:
+    """The caller's voice on the line while the agent's audio plays, 20 ms at a time.
+
+    One per call. reset() at the start of each playback; the echo level is the call's, kept
+    across playbacks, because it belongs to the line and the handset.
+    """
+
+    def __init__(self, sample_rate: int) -> None:
+        self.frame_bytes = sample_rate * 2 * FRAME_MS // 1000
+        self._levels: deque[float] = deque(maxlen=ECHO_FRAMES)
+        self._carry = bytearray()
+        self.frame = 0  # frames seen this call
+        self.reset()
+
+    def reset(self) -> None:
+        """A new playback: no sound yet, nothing heard."""
+        self.sound: Sound | None = None
+        self.heard_ms = 0  # voiced, over this playback
+        self.longest_ms = 0  # the longest sound over this playback
+        self.peak = 0.0  # loudest frame over this playback
+        self._last_loud: int | None = None
+
+    @property
+    def threshold(self) -> float:
+        if len(self._levels) < ECHO_MIN_FRAMES:
+            return MIN_LEVEL
+        return max(MIN_LEVEL, ECHO_MULTIPLIER * statistics.median(self._levels))
+
+    @property
+    def quiet_ms(self) -> int:
+        """Since the caller's voice was last on the line, this playback (a lot if never)."""
+        return 10**9 if self._last_loud is None else (self.frame - self._last_loud) * FRAME_MS
+
+    def feed(self, pcm: bytes, *, our_audio_playing: bool) -> list[str]:
+        """Take the line's audio. Returns what just happened, in order: "pause" when a sound
+        reaches PAUSE_AFTER_MS, "talking" when it reaches CONFIRM_VOICED_MS voiced.
+
+        `our_audio_playing`: the provider is playing our audio now. Only then is the line's
+        level a measure of our echo; while the agent is silent (still thinking, or paused) it
+        would pull the threshold down to the line's noise.
+        """
+        self._carry.extend(pcm)
+        events = []
+        while len(self._carry) >= self.frame_bytes:
+            frame = bytes(self._carry[:self.frame_bytes])
+            del self._carry[:self.frame_bytes]
+            self.frame += 1
+            value = level(frame)
+            loud = value > self.threshold
+            if our_audio_playing:
+                self._levels.append(value)
+            if not loud:
+                continue
+            self.heard_ms += FRAME_MS
+            self.peak = max(self.peak, value)
+            if self.sound is None or (self.frame - self.sound.last - 1) * FRAME_MS > BRIDGE_MS:
+                self.sound = Sound(self.frame, self.frame, peak=value)
+            else:
+                s = self.sound
+                s.last, s.voiced, s.peak = self.frame, s.voiced + 1, max(s.peak, value)
+            self._last_loud = self.frame
+            s = self.sound
+            self.longest_ms = max(self.longest_ms, s.length_ms)
+            if (not s.paused and s.length_ms >= PAUSE_AFTER_MS
+                    and s.voiced_ms >= MIN_VOICED_SHARE * s.length_ms):
+                s.paused = True
+                events.append("pause")
+            if not s.talking and s.voiced_ms >= CONFIRM_VOICED_MS:
+                s.talking = True
+                events.append("talking")
+        return events
+
+
+# ---------------------------------------------------------------- what was said
+
+
+def words(text: str) -> list[str]:
+    """Lower-case words, punctuation dropped. Indian scripts keep their vowel signs (marks)."""
+    kept = "".join(c if unicodedata.category(c)[0] in "LMN" else " " for c in text.lower())
+    return kept.split()
+
+
+def lists_for(language: str | None) -> tuple[str, ...]:
+    """Which languages' lists apply: English always, plus the call's language; all of them
+    until the call's language is known."""
+    if not language:
+        return tuple(ACKNOWLEDGEMENTS)
+    return ("en", language) if language != "en" else ("en",)
+
+
+def _phrases(table: dict[str, tuple[str, ...]], languages: tuple[str, ...]) -> list[list[str]]:
+    found = {tuple(words(p)) for code in languages for p in table.get(code, ())}
+    return sorted((list(p) for p in found if p), key=len, reverse=True)  # longest first
+
+
+def stop_word(text: str, languages: tuple[str, ...]) -> str | None:
+    """The first stop word or phrase in `text`, if any."""
+    said = words(text)
+    for phrase in _phrases(STOP_WORDS, languages):
+        n = len(phrase)
+        if any(said[i:i + n] == phrase for i in range(len(said) - n + 1)):
+            return " ".join(phrase)
+    return None
+
+
+def only_acknowledgement(text: str, languages: tuple[str, ...]) -> bool:
+    """`text` is nothing but acknowledgements ("Okay.", "हाँ जी", "okay okay"), and not empty."""
+    said, phrases, i = words(text), _phrases(ACKNOWLEDGEMENTS, languages), 0
+    while i < len(said):
+        match = next((p for p in phrases if said[i:i + len(p)] == p), None)
+        if match is None:
+            return False
+        i += len(match)
+    return bool(said)
+
+
+def sounds_like_echo(text: str, ours: str) -> bool:
+    """Most of `text`'s words are words of what the agent itself is saying. One word is never
+    judged this way: "no" or "wait" may well be in our reply and still be the caller's."""
+    said, own = words(text), set(words(ours))
+    return len(said) >= 2 and sum(w in own for w in said) >= ECHO_WORD_SHARE * len(said)
+
+
+@dataclass(frozen=True)
+class Verdict:
+    stop: bool
+    why: str  # for the log and the dashboard, without the caller's words
+
+
+def verdict(text: str, *, languages: tuple[str, ...], paused: bool, heard_ms: int, ours: str,
+            ends_call: bool = False) -> Verdict:
+    """What the caller's words, transcribed while a reply played, mean for that reply.
+
+    `paused`: the sound was long enough to pause the agent. `heard_ms`: how much of the
+    caller's voice the detector heard over this reply. `ours`: the reply's text so far.
+    `ends_call`: the words are an end-call phrase (voice_agent/exit_intent.py).
+    """
+    if heard_ms < HEARD_MIN_MS:
+        return Verdict(False, "no voice on the line, so not the caller's words")
+    if sounds_like_echo(text, ours):
+        return Verdict(False, "the agent's own words (echo)")
+    if word := stop_word(text, languages):
+        return Verdict(True, f"stop word {word!r}")
+    if ends_call:
+        return Verdict(True, "an end-call phrase")
+    if only_acknowledgement(text, languages):
+        return Verdict(False, "an acknowledgement")
+    if paused:
+        return Verdict(True, "the caller talked over the reply")
+    if len(words(text)) >= MANY_WORDS:
+        return Verdict(True, f"{len(words(text))} words")
+    return Verdict(False, "a short sound with no stop word")

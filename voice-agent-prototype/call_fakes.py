@@ -2,7 +2,7 @@
 
     from call_fakes import FakeLLM, FakeTTS, FakeSearch, agent_call, caller_says, phone_call, end_call
 
-Used by test_search.py, test_location.py, test_clock.py and test_playback.py. Importing this module points the
+Used by test_search.py, test_location.py, test_clock.py, test_playback.py and test_barge_in.py. Importing this module points the
 app at fake API keys and a throwaway dashboard database before exotel_app is loaded, so a
 test can neither reach a paid API nor write to data/calls.db.
 """
@@ -65,12 +65,14 @@ class FakeLLM:
     model = "fake-llm"
     max_tokens = 300
 
-    def __init__(self, *replies) -> None:
+    def __init__(self, *replies, word_delay: float = 0.0) -> None:
         self.replies = list(replies)
+        self.word_delay = word_delay  # seconds before each word, for a model still thinking
         self.requests: list[dict] = []
         self.last_tool_calls: list[ToolCall] = []
         self.last_finish_reason: str | None = None
         self.last_usage = None
+        self.stopped_early = 0  # replies whose stream was closed before the end, as Groq's is
 
     async def stream_reply(self, messages, tools=None):
         self.requests.append({"messages": [dict(m) for m in messages], "tools": tools})
@@ -78,8 +80,15 @@ class FakeLLM:
         reply = self.replies.pop(0) if self.replies else ""
         text, call = (reply, None) if isinstance(reply, str) else (
             (reply[0], reply[1]) if isinstance(reply, tuple) else ("", reply))
-        for piece in re.findall(r"\S+\s*", text):
-            yield piece
+        finished = False
+        try:
+            for piece in re.findall(r"\S+\s*", text):
+                if self.word_delay:
+                    await asyncio.sleep(self.word_delay)
+                yield piece
+            finished = True
+        finally:
+            self.stopped_early += not finished
         if call is not None:
             self.last_tool_calls, self.last_finish_reason = [call], "tool_calls"
         else:
@@ -90,17 +99,25 @@ class FakeLLM:
 
 
 class FakeTTS:
-    """Records what would have been spoken, and in which language."""
+    """Records what would have been spoken, and in which language. With `chars_per_s`, speaks
+    it as a tone that lasts as long as the text would take, in 0.1 s pieces; otherwise 0.1 s of
+    silence, whatever the text."""
 
     label = "fake TTS"
 
-    def __init__(self) -> None:
+    def __init__(self, chars_per_s: float | None = None) -> None:
+        self.chars_per_s = chars_per_s
         self.spoken: list[tuple[str, str | None]] = []
 
     async def synthesize_stream(self, text_chunks, language=None):
         text = "".join([chunk async for chunk in text_chunks]).strip()
         self.spoken.append((text, language))
-        yield b"\x00\x00" * 800  # 0.1 s of silence at 8 kHz
+        if self.chars_per_s is None:
+            yield b"\x00\x00" * 800  # 0.1 s of silence at 8 kHz
+            return
+        pcm = tone(len(text) / self.chars_per_s)
+        for i in range(0, len(pcm), 1600):
+            yield pcm[i:i + 1600]
 
     def texts(self) -> list[str]:
         return [text for text, _ in self.spoken]
@@ -171,29 +188,59 @@ async def caller_says(call, text: str, language: str = "en-IN") -> bytes:
 class FakeWire:
     """Vobiz's end of the stream. It plays the audio it is sent in real time, from when each
     chunk arrives (after a gap it starts again), and reports a checkpoint with playedStream
-    once everything sent before it has played, as a phone line does."""
+    once everything sent before it has played, as a phone line does. clearAudio drops what is
+    queued, voids the checkpoints not yet reported and is answered with clearedAudio."""
 
-    def __init__(self, *, answer_checkpoints: bool = True) -> None:
+    def __init__(self, *, answer_checkpoints: bool = True, clear_ack_s: float = 0.03) -> None:
         self.call = None
         self.answer_checkpoints = answer_checkpoints
+        self.clear_ack_s = clear_ack_s
         self.drains_at = 0.0  # event-loop time at which everything received has played
         self.ahead: list[float] = []  # seconds of audio already queued when each chunk arrived
         self.events: list[tuple[float, str]] = []  # (event-loop time, what arrived)
         self.audio = bytearray()  # every sample received
+        self.dropped_s = 0.0  # audio a clearAudio dropped before it played
+        self.raced = 0  # playAudio sent after clearAudio but before clearedAudio
         self.closed = False
+        self._awaiting_ack = False
         self._timers: list[asyncio.Task] = []
+
+    @property
+    def played_s(self) -> float:
+        """Audio the caller has heard by now (or will have, once the queue drains)."""
+        return len(self.audio) / 2 / vobiz.SAMPLE_RATE - self.dropped_s
+
+    def playing(self) -> bool:
+        return asyncio.get_running_loop().time() < self.drains_at
+
+    def times(self, kind: str) -> list[float]:
+        return [at for at, what in self.events if what == kind]
 
     async def send_text(self, raw: str) -> None:
         message = json.loads(raw)
         kind, now = message.get("event"), asyncio.get_running_loop().time()
         self.events.append((now, f"{kind} {message['name']}" if kind == "checkpoint" else kind))
         if kind == "playAudio":
+            self.raced += self._awaiting_ack
             pcm = ulaw_to_pcm16(base64.b64decode(message["media"]["payload"]))
             self.ahead.append(max(0.0, self.drains_at - now))
             self.drains_at = max(self.drains_at, now) + len(pcm) / 2 / vobiz.SAMPLE_RATE
             self.audio.extend(pcm)
         elif kind == "checkpoint" and self.answer_checkpoints:
             self._timers.append(asyncio.create_task(self._played(message["name"], self.drains_at)))
+        elif kind == "clearAudio":
+            self.dropped_s += max(0.0, self.drains_at - now)
+            self.drains_at = now
+            for timer in self._timers:  # "pending checkpoint events will not receive acknowledgments"
+                timer.cancel()
+            self._timers = []
+            self._awaiting_ack = True
+            asyncio.create_task(self._cleared())
+
+    async def _cleared(self) -> None:
+        await asyncio.sleep(self.clear_ack_s)
+        self._awaiting_ack = False
+        await self.call.dispatch({"sequenceNumber": 0, "event": "clearedAudio", "streamId": "STREAM-1"})
 
     async def _played(self, name: str, at: float) -> None:
         await asyncio.sleep(max(0.0, at - asyncio.get_running_loop().time()))

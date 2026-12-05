@@ -54,12 +54,16 @@ Effort: tiny (<1 h) · small (<1 day) · medium (days) · large (weeks+).
   - The capability guard is over-triggering; tighten it so refusal only fires on an actual
     action request.
 
-- [ ] **Barge-in / interruption** — *not started · Medium · large*
-  - Today the mic is closed while the agent speaks, so you cannot interrupt, and anything
-    said during a reply is lost.
-  - The hard part is acoustic: the mic hears the speaker, so the agent interrupts itself.
-    Needs echo cancellation (or a headset, or the carrier's echo suppression on a phone call).
-  - Half the work already exists: cancelling an in-flight reply is implemented for Stop.
+- [ ] **Barge-in / interruption** — *phone (Vobiz) done Dec 2026 · web UI and Exotel open · Medium*
+  - Phone calls on Vobiz: done (README, "Barge-in"). A local detector pauses the reply after
+    0.4 s of the caller's voice, Sarvam's words decide whether it stops, and memory keeps only
+    what was heard.
+  - Open: re-measure the echo on a speakerphone and on an Exotel line before turning it on
+    there (`BARGE_IN=vobiz,exotel`); a native speaker's review of the acknowledgement and
+    stop-word lists; tuning the 0.4 s rule from real calls' logged levels.
+  - The web UI and `main.py` still close the mic while the agent speaks. There the hard part
+    is acoustic: the mic hears the speaker, so the agent interrupts itself. That needs echo
+    cancellation (or a headset). Cancelling an in-flight reply already exists for Stop.
 
 - [ ] **Deploy to a VPS** — *not started · Medium · medium*
   - Needed before anyone outside this laptop can try it.

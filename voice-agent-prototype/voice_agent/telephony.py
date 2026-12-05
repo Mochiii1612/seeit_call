@@ -43,6 +43,11 @@ class PlaybackDone:
 
 
 @dataclass(frozen=True)
+class Cleared:
+    """The provider has dropped the audio it had queued, as clear_audio() asked."""
+
+
+@dataclass(frozen=True)
 class Digit:
     digit: str
 
@@ -64,7 +69,7 @@ class Unknown:
     keys: tuple[str, ...]
 
 
-InboundEvent = Union[CallStarted, Audio, PlaybackDone, Digit, Stopped, Note, Unknown]
+InboundEvent = Union[CallStarted, Audio, PlaybackDone, Cleared, Digit, Stopped, Note, Unknown]
 
 
 class Chunker(Protocol):
@@ -83,6 +88,7 @@ class Telephony(Protocol):
     source: str  # the ops dashboard's source column ("phone" for Exotel, as before)
     marker_word: str  # what the provider calls a playback marker, for the log
     start_timeout_s: float | None  # close a socket that has sent no "start" by then; None: wait
+    confirms_clear: bool  # answers clear_audio() with Cleared, before which nothing new may be sent
 
     def parse(self, message: dict) -> InboundEvent:
         """One inbound JSON frame as a neutral event. Raises ValueError if it is malformed."""
@@ -97,7 +103,8 @@ class Telephony(Protocol):
         """Asks the provider to report PlaybackDone(name) once what was sent so far has played."""
 
     def clear_audio(self) -> str:
-        """Drops whatever audio the provider has queued but not yet played."""
+        """Drops whatever audio the provider has queued but not yet played. A playback marker
+        sent before it may never be reported."""
 
     def hang_up(self) -> list[str]:
         """Messages to send before closing the socket to end the call (may be none)."""
@@ -111,6 +118,7 @@ class ExotelTelephony:
 
     name, label, source, marker_word = "exotel", "Exotel", "phone", "mark"
     start_timeout_s = None
+    confirms_clear = False  # Exotel's docs describe no reply to "clear"
 
     def __init__(self) -> None:
         self.stream_sid = ""
@@ -200,6 +208,9 @@ class VobizTelephony:
     # the call over 12 s later. It counted as a live call until the next restart. Real calls
     # send "start" within milliseconds.
     start_timeout_s = 15.0
+    # clearedAudio. Vobiz: a playAudio sent before it "can race the flush and be partially
+    # dropped", and checkpoints queued before the clear are never reported.
+    confirms_clear = True
 
     def __init__(self, pending: vobiz.PendingCalls, url_call_id: str = "") -> None:
         self.pending = pending
@@ -237,7 +248,7 @@ class VobizTelephony:
         if kind == "playedStream":
             return PlaybackDone(message.get("name"))
         if kind == "clearedAudio":
-            return Note("clearedAudio (queued audio dropped)")
+            return Cleared()
         if kind == "dtmf":
             return Digit(str((message.get("dtmf") or {}).get("digit")))
         if kind == "incorrectPayload":
