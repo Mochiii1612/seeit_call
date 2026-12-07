@@ -102,7 +102,7 @@ async def main() -> None:
         await ws.send(json.dumps({
             "event": "start", "sequence_number": 1, "stream_sid": "agent-stream",
             "start": {"stream_sid": "agent-stream", "call_sid": "agent-call", "account_sid": "trana1",
-                      "from": "09999999999", "to": "04045210973", "custom_parameters": {},
+                      "from": "09999999999", "to": "+919000000001", "custom_parameters": {},
                       "media_format": {"encoding": "base64", "sample_rate": "8000", "bit_rate": "128kbps"}},
         }))
 

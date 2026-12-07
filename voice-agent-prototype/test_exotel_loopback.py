@@ -78,7 +78,7 @@ async def simulate(url: str, return_marks: bool, headers: dict | None = None) ->
             "event": "start", "sequence_number": 1, "stream_sid": STREAM_SID,
             "start": {
                 "stream_sid": STREAM_SID, "call_sid": CALL_SID, "account_sid": "trana1",
-                "from": "09999999999", "to": "04045210973", "custom_parameters": {},
+                "from": "09999999999", "to": "+919000000001", "custom_parameters": {},
                 "media_format": {"encoding": "base64", "sample_rate": "8000", "bit_rate": "128kbps"},
             },
         }))
