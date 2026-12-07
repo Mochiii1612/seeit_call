@@ -149,6 +149,12 @@ class EmployeeConfig:
         name = Path(NUDGE_CLIP)
         return self.clip_dir / f"{name.stem}_{language}{name.suffix}"
 
+    @property
+    def exact_line_texts(self) -> tuple[str, ...]:
+        """All its exact lines, every language: the reply filter lets these past the length
+        limit (voice_agent/sanitize.py). Empty for Trana."""
+        return tuple(line for pairs in self.exact_lines.values() for _, line in pairs)
+
     def language_note(self, language: str) -> str:
         """How to sound in `language`, with this employee's own example lines."""
         return language_note(language, self.examples, refusal=self.refusal_line,

@@ -8,6 +8,7 @@ and a reply cut off by the token cap is never spoken mid-word.
 
 import sys
 
+from voice_agent import templates
 from voice_agent.sanitize import ReplyFilter, strip_markdown
 
 # Verbatim reply from gpt-oss-120b that hit max_tokens=300 and was voiced ending on a
@@ -100,6 +101,7 @@ def main() -> None:
     sentence_limit()
     tail_sentence()
     first_question()
+    exact_lines()
     asides()
     repeats()
 
@@ -272,6 +274,58 @@ def tail_sentence() -> None:
     got = stream("One two three. Four five six. Seven eight nine.",
                  ReplyFilter(max_tokens=300, max_sentences=2, soft_max_chars=90), truncated=False)
     check("without tail_chars nothing follows the limit (the default)", got == "One two three. Four five six.", repr(got))
+
+
+# The solar template's exact lines, all four languages, as an employee's filter gets them.
+SOLAR_LINES = tuple(line for pairs in templates.exact_lines(templates.load("solar_inbound"), "Example Solar",
+                                                            "Sampletown").values() for _, line in pairs)
+# Qwen's Telugu subsidy reply in the 8 Dec rerun (S16), as streamed until the limit stopped it
+# at "Survey", completed with the line it was writing: the template's Telugu survey line.
+S16_SUBSIDY = ("PM Surya Ghar scheme లో 1 kW కి ₹30,000, 2 kW కి ₹60,000, 3 kW లేదా అంతకంటే ఎక్కువకు ₹78,000 వరకు "
+               "subsidy ఉంటుంది. eligibility, approval బట్టి. Survey లో మా team confirm చేస్తారు.")
+S16_WITHOUT_SURVEY = S16_SUBSIDY[: S16_SUBSIDY.index(" Survey")]
+# Over the 90-character limit on its own, so what follows it is a closing sentence.
+LONG = "Sure, I understand you would like the survey done tomorrow morning at your house, before work."
+# (reply, what the phone speaks with the exact lines; None: all of it)
+EXACT_LINES = [
+    (S16_SUBSIDY, None),
+    (S16_SUBSIDY + " మీ పేరు చెప్పండి. మీ locality ఏంటి?", S16_SUBSIDY + " మీ పేరు చెప్పండి."),
+    (f"{LONG} I can’t book it on this call; our team will call you back to schedule it.", None),
+    # after the one short closing sentence: only an exact line may still follow
+    (f"{LONG} Okay, thank you. Our team will confirm whether we serve Ongole.", None),
+    (f"{LONG} Okay, thank you. Our team will confirm whether we serve Kavali town area.", None),
+    (f"{LONG} ठीक है जी। मैं call transfer नहीं कर सकती, लेकिन हमारी team आपको call करेगी।", None),
+    (f"{LONG} Is that okay? Our team confirms it at the survey.", f"{LONG} Is that okay?"),
+    (f"{LONG} The team also checks the roof, the shade and the wiring on the day. Our team confirms it at the survey.",
+     LONG),
+    (f"{S16_WITHOUT_SURVEY} Survey లో మా team confirm చేస్తారు, తర్వాత మీకు quotation పంపిస్తారు అండి.",
+     S16_WITHOUT_SURVEY),
+]
+
+
+def exact_lines() -> None:
+    print("\nan employee's exact lines always pass the limit as closing sentences, in any of its languages")
+    check("the solar template gives 8 lines in each of 4 languages", len(SOLAR_LINES) == 32, str(len(SOLAR_LINES)))
+    for reply, expected in EXACT_LINES:
+        expected = expected or reply
+        for chunk in (1, 3, 7, len(reply)):
+            filt = ReplyFilter(max_tokens=300, max_sentences=2, soft_max_chars=90, tail_chars=60,
+                               end_at_question=True, exact_lines=SOLAR_LINES)
+            got = stream(reply, filt, truncated=False, chunk=chunk)
+            if chunk == 1 or got != expected:
+                check(f"{reply[-40:]!r} -> {got[-32:]!r}", got == expected, repr(got))
+    got = stream(S16_SUBSIDY, ReplyFilter(max_tokens=300, max_sentences=2, soft_max_chars=90, tail_chars=60,
+                                          end_at_question=True), truncated=False)
+    check("without exact lines (Trana) the survey line is cut, as on 8 Dec", got == S16_WITHOUT_SURVEY, repr(got))
+    filt = ReplyFilter(max_tokens=300, max_sentences=2, soft_max_chars=90, tail_chars=60, end_at_question=True,
+                       exact_lines=SOLAR_LINES)
+    for piece in S16_SUBSIDY.split(" "):
+        filt.feed(piece + " ")
+    check("the stream is not stopped while exact lines may still follow", not filt.capped)
+    filt.feed("మీ పేరు చెప్పండి. ")
+    filt.feed("మీ locality ఏంటి? ")
+    check("...and is stopped at the first sentence after them that may not be spoken",
+          filt.capped and filt.cut_text.strip() == "మీ locality ఏంటి?", repr((filt.capped, filt.cut_text)))
 
 
 # (reply, what the phone speaks: it ends after the first question; a short closing sentence

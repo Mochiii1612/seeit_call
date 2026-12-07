@@ -227,7 +227,9 @@ sentence of up to 60 characters after that is still spoken, but only if the repl
 no question: without it the 7 Dec 2026 solar replay lost "Is that correct?", the survey offer,
 the closing "our team confirms it at the survey" and the goodbye. And a reply ends after its
 first question (`PHONE_END_AT_QUESTION`), since the caller answers that one; the solar rerun
-asked two or three in one turn despite the prompt.
+asked two or three in one turn despite the prompt. An employee's exact lines (the solar
+template's `exact_lines`, any language) always pass the limit as closing sentences: on 8 Dec
+Qwen gave a Telugu subsidy condition its own sentence, and the limit cut the survey line.
 
 Asides in brackets ("(ఉదాహరణ: 3 pm tomorrow)", "(tiles, concrete, metal etc)") are cut before
 TTS, which would read them out; the log says "BRACKETED ASIDE cut out". Text after an open "("

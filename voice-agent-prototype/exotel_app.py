@@ -1391,6 +1391,7 @@ class LoopbackCall:
             reply_filter = ReplyFilter(max_tokens=self.llm.max_tokens, max_sentences=PHONE_MAX_SENTENCES,
                                        soft_max_chars=PHONE_SOFT_MAX_CHARS,
                                        tail_chars=PHONE_TAIL_CHARS, end_at_question=PHONE_END_AT_QUESTION,
+                                       exact_lines=self.employee.exact_line_texts,
                                        replacements=english_fallbacks(language))
             got: list[str] = []
             async with aclosing(self.llm.stream_reply(request, tools=tools)) as deltas:
@@ -1419,7 +1420,7 @@ class LoopbackCall:
             elif reply_filter.capped:
                 cut = reply_filter.cut_text.strip()
                 self.say(f"reply reached the length limit ({PHONE_MAX_SENTENCES} sentences or "
-                         f"{PHONE_SOFT_MAX_CHARS} characters, then one short sentence) and the LLM "
+                         f"{PHONE_SOFT_MAX_CHARS} characters, then one short sentence and any exact lines) and the LLM "
                          f"was stopped there"
                          + (f"; not spoken: {cut!r}" if cut else ""))
             if reply_filter.dropped_reasoning:

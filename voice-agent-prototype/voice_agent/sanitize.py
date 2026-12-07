@@ -26,7 +26,10 @@ Five guarantees, all enforced in code rather than asked for in the prompt:
    the reply also ends after its first question, and the closing sentence is allowed only
    if no question came before it: in the 7 Dec solar rerun the model asked two or three
    questions in one turn ("…ఏ area లో ఉంటారు? మీకు కాల్ చేయడానికి ఏ సమయం బెటర్ ఉంటుంది?"),
-   though the prompt says one.
+   though the prompt says one. An employee's exact lines (`exact_lines`, the words its prompt
+   says to use word for word, in any of its languages) always pass the limit as closing
+   sentences: on the 8 Dec Qwen rerun a Telugu subsidy reply gave the figures, then the
+   condition as a sentence of its own, and the limit cut the survey line the prompt requires.
 5. Asides in brackets are not spoken. The model writes them for a reader ("(ఉదాహరణ: 3 pm
    tomorrow)", "(tiles, concrete, metal etc)" on the 7 Dec solar rerun, and "(Waiting for
    your reply)" between sentences) and TTS reads them out. Text after an open "(" is held
@@ -457,6 +460,21 @@ class _AsideCut:
         return text.replace(_LINK_OPEN, "(")
 
 
+def _normal_line(text: str) -> str:
+    """`text` as exact lines are compared: no edge quotes or end punctuation, one space, no
+    case, straight apostrophes."""
+    text = re.sub(r"\s+", " ", text.replace("’", "'").replace("‘", "'")).casefold()
+    return text.strip(" \"“”'").rstrip(".!।,;:… ").strip(" \"“”'")
+
+
+def _exact_line_pattern(lines: tuple[str, ...]) -> re.Pattern | None:
+    """One pattern matching any of `lines`, compared as _normal_line does; "<place>" stands
+    for one to four words."""
+    alternatives = [re.escape(_normal_line(line)).replace(re.escape("<place>"), r"\S+(?: \S+){0,3}")
+                    for line in lines if line.strip()]
+    return re.compile("|".join(f"(?:{a})" for a in alternatives)) if alternatives else None
+
+
 class ReplyFilter:
     """Filters an LLM reply stream on its way to TTS.
 
@@ -477,7 +495,7 @@ class ReplyFilter:
 
     def __init__(self, max_tokens: int, guard_tokens: int = 100, max_sentences: int | None = None,
                  soft_max_chars: int | None = None, replacements: dict[str, str] | None = None,
-                 tail_chars: int = 0, end_at_question: bool = False) -> None:
+                 tail_chars: int = 0, end_at_question: bool = False, exact_lines: tuple[str, ...] = ()) -> None:
         self._guard_at = max(1, max_tokens - guard_tokens)
         self._aside_cut = _AsideCut()
         self._screen = _ReasoningScreen(replacements)
@@ -492,6 +510,8 @@ class ReplyFilter:
         self.ended_at_question = False  # True if the reply was ended after its first question
         self._asked = False  # a spoken sentence ended in "?"
         self._at_limit = False  # the limit was reached; one short sentence may still follow
+        self._tail_used = False  # the one short sentence after the limit was spoken
+        self._exact = _exact_line_pattern(exact_lines)  # None: the employee has none
         self._held = ""  # text after the limit, held until its first sentence ends
         self.capped = False  # True once the limit cut something off; nothing more will be spoken
         self.stripped_markdown = False  # True if any released text had markdown removed
@@ -600,27 +620,42 @@ class ReplyFilter:
         return text
 
     def _tail_sentence(self, text: str, final: bool) -> str:
-        """After the limit: hold what follows until its first sentence is whole, then speak it
-        if it is short and is not a second question, and stop either way."""
+        """After the limit: hold what follows until each sentence is whole. An exact line is
+        always spoken; so is one short sentence that is not a second question. The first
+        sentence that is neither stops the reply, and so does a question with end_at_question."""
         self._held += text
-        if not self._held.strip():
-            return ""
+        out, stop = "", final
         ends = _OUT_SENTENCE_END_FINAL if final else _OUT_SENTENCE_END
-        end = next((e for e in ends.finditer(self._held) if not _ends_abbreviation(self._held, e.start())), None)
-        if end is None and not final:
-            return ""  # the next sentence is not whole yet
-        cut = end.end() if end else len(self._held)
-        sentence, rest = self._held[:cut], self._held[cut:]
-        self._held = ""
-        self.capped = True
-        closing = sentence.strip()
-        question = closing.rstrip(_CLOSERS + _DECORATION).endswith(_QUESTION_END)
-        if end and len(closing) <= self._tail_chars and not (question and self._asked):
-            self._asked |= question
-            self.cut_text += rest
-            return sentence
-        self.cut_text += sentence + rest
-        return ""
+        while self._held.strip():
+            end = next((e for e in ends.finditer(self._held) if not _ends_abbreviation(self._held, e.start())), None)
+            if end is None and not final:
+                return out  # the next sentence is not whole yet
+            cut = end.end() if end else len(self._held)
+            sentence, self._held = self._held[:cut], self._held[cut:]
+            closing = sentence.strip()
+            question = closing.rstrip(_CLOSERS + _DECORATION).endswith(_QUESTION_END)
+            if end and self._is_exact_line(closing):
+                out += sentence
+                continue
+            if end and not self._tail_used and len(closing) <= self._tail_chars and not (question and self._asked):
+                self._tail_used = True
+                self._asked |= question
+                out += sentence
+                if question and self._end_at_question:
+                    stop = True  # nothing after a question, not even an exact line
+                    break
+                continue
+            self.cut_text += sentence
+            stop = True
+            break
+        if stop:
+            self.capped = True
+            self.cut_text += self._held
+            self._held = ""
+        return out
+
+    def _is_exact_line(self, sentence: str) -> bool:
+        return self._exact is not None and bool(self._exact.fullmatch(_normal_line(sentence)))
 
     @staticmethod
     def _last_space(text: str) -> int:

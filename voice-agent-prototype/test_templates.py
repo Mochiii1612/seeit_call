@@ -215,6 +215,9 @@ def the_solar_employee() -> None:
           and "EXACT LINES" not in e.language_note("en")
           and not any(exact[other]["Recording"] in e.language_note(lang)
                       for lang in ("te", "hi", "ta") for other in ("te", "hi", "ta") if other != lang))
+    check("all 32 lines, every language, go to the reply filter, which lets them past the length limit; Trana has none",
+          len(e.exact_line_texts) == 32 and exact["te"]["Subsidy, end of the reply"] in e.exact_line_texts
+          and default_employee(settings()).exact_line_texts == ())
     check("Trana's notes have no exact lines", not any("EXACT LINES" in default_employee(settings()).language_note(lang)
                                                        for lang in e.languages))
     check("its example lines state no figure",
