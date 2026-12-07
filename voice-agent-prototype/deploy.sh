@@ -95,8 +95,11 @@ refuse_untracked() {
 
 stage_code() {
   # A copy of exactly what push sends, in a new temporary directory (its path is printed).
+  # mktemp makes it 700, and rsync gives the server's code directory the mode of the copy's
+  # top: on 7 Dec 2026 that made /opt/trana/app 700, the agent (user trana) could not enter
+  # it and was down for 80 s. So the copy is 755, and server_rsync sets 755 on directories.
   local stage
-  stage="$(mktemp -d)" || return 1
+  stage="$(mktemp -d)" && chmod 755 "$stage" || return 1
   if ! code_files | rsync -a --files-from=- "$PROJECT/" "$stage/"; then rm -rf "$stage"; return 1; fi
   printf '%s\n' "$stage"
 }
@@ -115,7 +118,7 @@ server_rsync() {
       *) protect+=(--exclude="$pattern") ;;     # a file name, at any depth
     esac
   done
-  rsync -az --delete --no-owner --no-group --chmod=Dgo-w,Fgo-w "${protect[@]}" "$@" "$stage/" "$target/"
+  rsync -az --delete --no-owner --no-group --chmod=D755,Fgo-w "${protect[@]}" "$@" "$stage/" "$target/"
 }
 
 push_code() {

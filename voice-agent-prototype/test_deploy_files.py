@@ -4,7 +4,9 @@ folder) run here. Needs this git checkout, so it runs on this machine only (depl
 LOCAL_TESTS), not on the server.
 
 Until 7 Dec 2026, push copied this whole folder minus a list of excludes, so the laptop's own
-call history (data/calls.db*, gitignored) reached the server with every deploy.
+call history (data/calls.db*, gitignored) reached the server with every deploy. The first push
+after that change made the server's code directory 700 (the mode of mktemp's directory), so
+the agent could not start: the copy itself is checked too, with deploy.sh's own functions.
 
     python test_deploy_files.py
 """
@@ -109,6 +111,25 @@ def main() -> None:
               not any(p in run.stdout for p in (".env\n", "venv/", "logs/", "recordings/", "calls.db")), lines)
         check("and nothing really changed: it was a dry run", (server / "stale.py").exists()
               and not (server / "voice_agent").exists())
+        shutil.rmtree(server)
+
+        print("\nthe copy itself, with deploy.sh's own functions, into a local folder")
+        server = Path(tempfile.mkdtemp())
+        server.chmod(0o755)
+        put(server, "stale.py")
+        functions = subprocess.run(
+            ["sed", "-n", "/^NEVER_COPY=/p; /^EXTRA_FILES=/p; /^never_copy() {/,/^}/p; /^code_files() {/,/^}/p; "
+                          "/^stage_code() {/,/^}/p; /^server_rsync() {/,/^}/p", str(root / "deploy.sh")],
+            capture_output=True, text=True, check=True).stdout
+        run = subprocess.run(["bash", "-c", functions + '\nstage="$(stage_code)" && stat -c %a "$stage" '
+                              '&& chmod 700 "$stage" && server_rsync "$stage" "$1" && rm -rf "$stage"', "copy", str(server)],
+                             capture_output=True, text=True, env={**os.environ, "PROJECT": str(root)}, timeout=60)
+        check("the staged copy is 755, not mktemp's 700", run.returncode == 0 and run.stdout.split()[:1] == ["755"],
+              (run.stdout, run.stderr))
+        mode = oct(server.stat().st_mode & 0o777)
+        check("and the server's code directory stays 755 even from a 700 copy, so the agent can enter it",
+              mode == "0o755" and oct((server / "voice_agent").stat().st_mode & 0o777) == "0o755", mode)
+        check("the code arrived and the stale file went", (server / "app.py").exists() and not (server / "stale.py").exists())
         shutil.rmtree(server)
     finally:
         shutil.rmtree(root)
