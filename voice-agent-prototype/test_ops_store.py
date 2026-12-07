@@ -25,7 +25,7 @@ def check(label: str, ok: bool, detail: object = "") -> None:
 
 def call(call_id: str, *, started: float, language: str, transcript: str, reply: str,
          guards: list[str], used: list[str] = ()) -> dict:
-    return {"id": call_id, "source": "phone (agent)", "caller": "+919000000000", "callee": "04045210973",
+    return {"id": call_id, "source": "phone (agent)", "caller": "+919000000000", "callee": "+919000000001",
             "started": started, "ended": started + 40, "summary": "call ended",
             "turns": [{"n": 1, "at": started + 5, "transcript": transcript, "stt_language": f"{language}-IN",
                        "language": language, "reply": reply, "raw": reply,
