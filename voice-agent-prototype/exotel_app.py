@@ -63,7 +63,7 @@ from voice_agent.language import SCRIPTS, LanguageTracker, base_language, script
 from voice_agent.search import TOOL_NAME, CallSearch, SearchOutcome, search_provider, tool_messages
 from voice_agent.style import (CALL_BACK, LANGUAGE_NAMES, NUDGE_TEXTS, SAY_AGAIN, SEARCH_FAILED, SEARCH_FILLER,
                                english_fallbacks, language_note)
-from voice_agent.llm import MODEL, GroqLLM, ToolCall
+from voice_agent.llm import MIN_REASONING_EFFORT, MODEL, GroqLLM, ToolCall
 from voice_agent.resample import resample_pcm
 from voice_agent.sanitize import ReplyFilter
 from voice_agent.tts_backend import VoiceConfig
@@ -1947,6 +1947,8 @@ def build_app(mode: str = "loopback") -> FastAPI:
         employee = state["employee"] = load_employee(settings)
         log.info("employee: %s (%s), %d facts, languages %s", employee.id, employee.business,
                  len(employee.facts.facts), ",".join(employee.languages))
+        model = settings.llm_model or MODEL  # what each call's GroqLLM uses (LLM_MODEL in .env)
+        log.info("LLM: Groq %s, reasoning %s", model, MIN_REASONING_EFFORT.get(model, "the model's default"))
         voice = employee.voice
         if mode == "agent":
             prompt_clip, prompt_text = employee.greeting_clip, employee.greeting_text
