@@ -20,6 +20,7 @@ from pathlib import Path
 import call_fakes  # noqa: F401  (fake keys and a throwaway database, before the app loads)
 import exotel_app
 from call_fakes import FakeLLM, agent_call, caller_says
+from voice_agent.employee import GREETING_TEXT
 from voice_agent.facts import ALL_FACTS_BELOW, FactStore
 from voice_agent.style import NO_INFO, language_note
 
@@ -88,7 +89,7 @@ async def one_call(store: FactStore | None = None, turns=TELUGU, then: str = "")
 async def main() -> None:
     print("a Telugu call of three turns")
     first, second, third = await one_call()
-    notes = [m["content"] for m in first[1:last_user(first)]]
+    notes = [m["content"] for m in first[1:last_user(first)] if m["role"] == "system"]
     check("right after the system prompt: the facts, the honesty rule and the Telugu note",
           len(notes) == 3 and notes[0].startswith("FACTS ABOUT Trana") and notes[1].startswith("FACTUAL HONESTY")
           and NO_INFO["te"] in notes[1] and notes[2] == language_note("te"), [n[:30] for n in notes])
@@ -102,9 +103,10 @@ async def main() -> None:
               shared(before, now) >= last_user(before) + 1, (shared(before, now), last_user(before) + 1))
         check(f"rendered as Groq renders it, request {n} is the same prompt as in the old layout: no tokens saved",
               as_groq_renders(now) == as_groq_renders(old_layout(now)) and old_layout(now) != now)
-    check("the history sits between the notes and the new words",
-          [m["role"] for m in third] == ["system"] * 4 + ["user", "assistant"] * 2 + ["user", "system", "system"],
-          [m["role"] for m in third])
+    check("the greeting, then the history, sit between the notes and the new words",
+          [m["role"] for m in third] == ["system"] * 4 + ["assistant"] + ["user", "assistant"] * 2
+          + ["user", "system", "system"], [m["role"] for m in third])
+    check("the greeting is the agent's first turn", third[4]["content"] == GREETING_TEXT, third[4]["content"])
     check("no note is in the call's memory", not any(m["role"] == "system" for m in third[4:last_user(third)]))
 
     print("\nthe caller changes language")
@@ -119,7 +121,7 @@ async def main() -> None:
     print(f"\na store too big to send whole ({ALL_FACTS_BELOW + 5} facts)")
     big = store_of(ALL_FACTS_BELOW + 5)
     first, second = await one_call(big, TELUGU[:2])
-    notes = [m["content"] for m in first[1:last_user(first)]]
+    notes = [m["content"] for m in first[1:last_user(first)] if m["role"] == "system"]
     after = [m["content"] for m in first[last_user(first) + 1:]]
     check("before the history only the language note: the facts differ from question to question",
           notes == [language_note("te")], [n[:30] for n in notes])

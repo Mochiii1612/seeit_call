@@ -118,7 +118,9 @@ async def into_reply(call, name: str, seconds: float) -> None:
 
 
 def history(llm, request: int) -> list[dict]:
-    return [m for m in llm.requests[request]["messages"] if m["role"] != "system"]
+    """The exchanges in a request, after the greeting (the agent's first turn, every call)."""
+    turns = [m for m in llm.requests[request]["messages"] if m["role"] != "system"]
+    return turns[1:] if turns and turns[0]["role"] == "assistant" else turns
 
 
 async def hang_up(call, caller) -> None:

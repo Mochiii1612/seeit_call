@@ -232,7 +232,7 @@ def agent_call(llm: FakeLLM, *, tts: FakeTTS | None = None, provider=None, timeo
                                    telephony=line or telephony.ExotelTelephony())
     call.llm, call.tts = llm, tts or FakeTTS()
     call.facts = employee.facts
-    call.conversation = Conversation(system_prompt=employee.system_prompt)
+    call.conversation = Conversation(system_prompt=employee.system_prompt, greeting=employee.greeting_text)
     call.search = search.CallSearch(provider, timeout_s=timeout_s)
     call.call_id = f"fake-call-{_calls}"
     call.state = "listening"

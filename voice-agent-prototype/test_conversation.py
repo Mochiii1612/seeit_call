@@ -52,6 +52,19 @@ def main() -> None:
           and with_notes[3:] == later[1:], [m["content"][:20] for m in with_notes])
     check("and are not recorded either", c.turns == 2 and "FACTS" not in str(c.messages("x")))
 
+    print("\nthe greeting is the agent's first turn (the 7 Dec solar replay greeted twice)")
+    c = Conversation(system_prompt="SYS", greeting="Hello, this is Trana. How can I help you today?")
+    first = c.messages("hello", ["FACTS"])
+    check("after the notes, before the caller's first words", roles(first) == ["system", "system", "assistant", "user"]
+          and first[2]["content"] == "Hello, this is Trana. How can I help you today?", first)
+    c = Conversation(system_prompt="SYS", greeting="HELLO", max_turns=2)
+    for i in range(1, 5):
+        c.record(f"user {i}", f"assistant {i}")
+    msgs = c.messages("user 5")
+    check("and it is never trimmed with the history",
+          [m["content"] for m in msgs[1:]] == ["HELLO", "user 3", "assistant 3", "user 4", "assistant 4", "user 5"],
+          [m["content"] for m in msgs])
+
     print("\nreplies with no spoken text")
     c = Conversation(system_prompt="SYS")
     c.record("hmm", "")

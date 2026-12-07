@@ -620,7 +620,9 @@ class LoopbackCall:
             settings = load_settings()  # API keys only; everything else is the employee's
             self.facts = self.employee.facts
             self.llm = GroqLLM(settings.groq_api_key, max_tokens=PHONE_MAX_TOKENS)
-            self.conversation = Conversation(system_prompt=self.employee.system_prompt)
+            # The greeting clip the caller heard is the agent's first turn (voice_agent/conversation.py).
+            self.conversation = Conversation(system_prompt=self.employee.system_prompt,
+                                             greeting=self.employee.greeting_text)
             # The employee's TTS (Cartesia, or Sarvam Bulbul) synthesizes at the line's own
             # rate, so nothing is resampled on the way out either: 8 kHz in from Exotel, 8 kHz
             # to Sarvam STT, 8 kHz back out.

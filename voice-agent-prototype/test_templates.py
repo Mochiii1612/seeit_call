@@ -221,16 +221,18 @@ async def a_call() -> None:
     first = llm.requests[0]
     roles = [m["role"] for m in first["messages"]]
     content = [m["content"] for m in first["messages"]]
-    check("an English turn: the prompt, the facts, the English note; the caller; the time, the reminder",
-          roles == ["system", "system", "system", "user", "system", "system"], roles)
+    check("an English turn: the prompt, the facts, the English note; the greeting; the caller; the time, "
+          "the reminder", roles == ["system", "system", "system", "assistant", "user", "system", "system"], roles)
     check("  the prompt is the employee's, as written", content[0] == e.system_prompt)
     check("  all eleven facts, as written, numbered, under \"# FACTS\"", content[1] == NUMBERED_FACTS, content[1])
     check("  how to sound in English, with its own examples", content[2] == e.language_note("en")
           and "Example Solar" in content[2])
-    check("  the caller's words", content[3] == "My name is Ravi, I live in Vedayapalem and I want solar for my house.")
-    check("  the time in India", content[4] == time_note() and content[4].startswith("RIGHT NOW in India"))
+    check("  the greeting, as the agent's first turn", content[3] == e.greeting_text
+          and content[3].startswith("Hello, this is a demo AI assistant"), content[3])
+    check("  the caller's words", content[4] == "My name is Ravi, I live in Vedayapalem and I want solar for my house.")
+    check("  the time in India", content[5] == time_note() and content[5].startswith("RIGHT NOW in India"))
     check("  the reminder, last: English, and its four languages",
-          content[5] == exotel_app.reply_reminder("en", e.languages) and "English, Telugu, Hindi and Tamil" in content[5])
+          content[6] == exotel_app.reply_reminder("en", e.languages) and "English, Telugu, Hindi and Tamil" in content[6])
     check("  no second honesty rule, no Trana, no search tool",
           not any("FACTUAL HONESTY" in c or NO_INFO["en"] in c or "Trana" in c for c in content) and not first["tools"])
     record = bus.calls[call.call_id]
@@ -265,16 +267,23 @@ async def a_call() -> None:
     await caller_says(call, question, language="te-IN")
     content = [m["content"] for m in telugu.requests[0]["messages"]]
     check("the same layout", [m["role"] for m in telugu.requests[0]["messages"]]
-          == ["system", "system", "system", "user", "system", "system"])
+          == ["system", "system", "system", "assistant", "user", "system", "system"])
     check("  the same prompt and facts", content[0] == e.system_prompt and content[1] == NUMBERED_FACTS)
     check("  how to sound in Telugu, with its own examples naming the business",
           content[2] == e.language_note("te") and STYLE_NOTES["te"] in content[2] and "Example Solar" in content[2]
           and EXAMPLES["te"][0] not in content[2] and CANNOT_DO["te"] not in content[2])
-    check("  the caller's Telugu words", content[3] == question)
-    check("  the time, then the reply they cut short", content[4].startswith(time_note())
-          and 'they heard only: "Sure, our team …"' in content[4], content[4])
-    check("  the reminder: Telugu, in the Telugu script", content[5] == exotel_app.reply_reminder("te", e.languages)
-          and "Reply in Telugu, in the Telugu script" in content[5])
+    check("  with this template's own Telugu lines: no \"మరియు\", no passive forms; not in the other languages",
+          "Never \"మరియు\"" in content[2] and "ఇవ్వబడుతుంది" in content[2]
+          and "eligibility, approval బట్టి" in content[2]
+          and not any("మరియు" in e.language_note(code) for code in ("en", "hi", "ta")))
+    check("  and its own Hindi line, only in Hindi: solar and confirm, not सौर, पुष्टि",
+          "\"सौर\" or \"पुष्टि\"" in e.language_note("hi")
+          and not any("पुष्टि" in e.language_note(code) for code in ("en", "te", "ta")))
+    check("  the greeting, then the caller's Telugu words", content[3] == e.greeting_text and content[4] == question)
+    check("  the time, then the reply they cut short", content[5].startswith(time_note())
+          and 'they heard only: "Sure, our team …"' in content[5], content[5])
+    check("  the reminder: Telugu, in the Telugu script", content[6] == exotel_app.reply_reminder("te", e.languages)
+          and "Reply in Telugu, in the Telugu script" in content[6])
     check("  no second honesty rule, no Trana", not any("FACTUAL HONESTY" in c or NO_INFO["te"] in c or "Trana" in c
                                                        for c in content))
     await end_call(call)

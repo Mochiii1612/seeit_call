@@ -62,6 +62,11 @@ class Conversation:
     Trimming is blunt: anything said only in a dropped exchange is forgotten, and the
     model does not know it has forgotten. In a long call, "how far is it from there?"
     stops resolving a city named at the start.
+
+    `greeting`, the recorded line every call opens with, is the agent's first turn, before
+    the history, and is never trimmed (~20 tokens). Without it the model did not know it had
+    greeted, and greeted again in its first reply: 4 of 20 scenarios in the 7 Dec 2026 solar
+    replay ("Hi! I'm the Example Solar assistant. The cost depends...").
     """
 
     def __init__(
@@ -69,8 +74,10 @@ class Conversation:
         system_prompt: str = SYSTEM_PROMPT,
         max_turns: int = MAX_TURNS,
         max_history_tokens: int = MAX_HISTORY_TOKENS,
+        greeting: str = "",
     ) -> None:
         self.system_prompt = system_prompt
+        self.greeting = greeting.strip()
         self.max_turns = max_turns
         self.max_history_tokens = max_history_tokens
         self.dropped = 0  # exchanges removed by the cap so far
@@ -92,8 +99,8 @@ class Conversation:
         return estimate_tokens(user) + (estimate_tokens(assistant) if assistant else 0)
 
     def messages(self, user_text: str, notes: Sequence[str] = ()) -> list[dict[str, str]]:
-        """The full request for a new user utterance: system prompt, the call's notes, history,
-        utterance.
+        """The full request for a new user utterance: system prompt, the call's notes, the
+        greeting, history, utterance.
 
         `notes` are system messages that stay the same from one request of the call to the
         next (exotel_app.call_notes). They are not part of the call's memory, and trimming the
@@ -102,6 +109,8 @@ class Conversation:
         """
         messages = [{"role": "system", "content": self.system_prompt}]
         messages += [{"role": "system", "content": note} for note in notes if note]
+        if self.greeting:
+            messages.append({"role": "assistant", "content": self.greeting})
         for user, assistant in self._exchanges:
             messages.append({"role": "user", "content": user})
             if assistant:
