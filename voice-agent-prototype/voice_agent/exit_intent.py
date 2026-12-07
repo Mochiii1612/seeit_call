@@ -5,10 +5,12 @@ deterministic, instant, and free. The LLM is never asked whether the call should
 end -- by the time it would answer, it has already cost a round trip, and it has
 no way to actually close a socket.
 
-Matching is two-tier because the vocabulary is not equally unambiguous:
+Matching is in tiers because the vocabulary is not equally unambiguous:
 
 - STRONG phrases ("cut the call", "band karo", "కాల్ కట్ చేయి") mean one thing.
   They end the call wherever they appear in the sentence.
+- CLOSING phrases ("okay bye", "సరే అండి bye", "ठीक है bye") end the call when they end
+  the utterance, however long it is: callers close a last remark with them.
 - WEAK words ("stop", "bas", "ఆపు") mean "end the call" when said alone, but are
   ordinary words inside a longer sentence -- "don't stop", "stop by the shop",
   "बस थोड़ा और". They only count in a short utterance.
@@ -28,7 +30,7 @@ MAX_WEAK_WORDS = 3
 @dataclass(frozen=True)
 class ExitMatch:
     phrase: str
-    tier: str  # "strong" or "weak"
+    tier: str  # "strong", "closing" or "weak"
     # "en", "hi", "te", "ta", "kn" or "ml": the language the matched phrase belongs to. Empty when the
     # phrase is made only of loanwords ("call cut"), which every language uses; then the
     # call's own language decides the goodbye.
@@ -72,9 +74,14 @@ def _tokens(text: str) -> list[str]:
 def _compile(phrases: dict[str, list[str]]) -> list[tuple[str, str, tuple[str, ...]]]:
     """(phrase, language, tokens). A phrase of nothing but loanwords belongs to no language:
     on 20 Sep a Tamil caller's "Okay call cut பண்றீங்களா?" matched the Telugu entry "కాల్ కట్"
-    and was played the Telugu goodbye."""
+    and was played the Telugu goodbye. Nor does one listed under more than one language
+    (romanized "sari bye" is Tamil, Kannada and Malayalam): the call's language decides."""
+    languages: dict[tuple[str, ...], set[str]] = {}
+    for language, group in phrases.items():
+        for phrase in group:
+            languages.setdefault(tuple(_tokens(phrase)), set()).add(language)
     return [
-        (phrase, "" if set(tokens) <= _LOANWORDS.keys() else language, tokens)
+        (phrase, "" if set(tokens) <= _LOANWORDS.keys() or len(languages[tokens]) > 1 else language, tokens)
         for language, group in phrases.items()
         for phrase in group
         if (tokens := tuple(_tokens(phrase)))
@@ -148,6 +155,25 @@ _STRONG_PHRASES = {
     ],
 }
 
+# Only at the very end of what was said: on 5 Dec a Telugu caller's "ఏముందా ఏం చెప్పలేదు
+# సమాధానం, okay bye." was six words, too long for the weak "bye", and went to Groq instead.
+# "Okay bye, one more question" is not a goodbye yet, and a bare "bye" inside a sentence ("how
+# do I say bye in Hindi?") is none at all. "bye" is not folded across scripts like the
+# loanwords above: பை is also Tamil for "bag", and ಬೈ Kannada for "scold".
+_CLOSING_PHRASES = {
+    "en": ["okay bye", "ok bye", "bye bye", "thank you bye", "thanks bye", "alright bye", "all right bye",
+           "fine bye", "bye now", "bye then", "bye sir", "bye madam"],
+    "hi": ["ठीक है bye", "अच्छा bye", "चलो bye", "ओके bye", "ठीक है बाय", "अच्छा बाय", "चलो बाय", "ओके बाय",
+           "बाय बाय", "bye जी", "theek hai bye", "thik hai bye", "accha bye", "acha bye", "achha bye",
+           "chalo bye", "bye ji"],
+    "te": ["సరే bye", "సరే అండి bye", "ఓకే bye", "bye అండి", "సరే బై", "సరే అండి బై", "ఓకే బై", "బై బై", "బై అండి",
+           "sare bye", "sare andi bye", "bye andi"],
+    "ta": ["சரி bye", "ஓகே bye", "bye ங்க", "சரி பை", "ஓகே பை", "பை பை", "sari bye", "seri bye"],
+    "kn": ["ಸರಿ bye", "ಓಕೆ bye", "ಸರಿ ಬೈ", "ಓಕೆ ಬೈ", "ಬೈ ಬೈ", "sari bye"],  # needs native-speaker review
+    "ml": ["ശരി bye", "ഓക്കേ bye", "ശരി ബൈ", "ഓക്കേ ബൈ", "ബൈ ബൈ", "shari bye",  # needs native-speaker review
+           "sari bye"],
+}
+
 _WEAK_PHRASES = {
     "en": ["stop", "bye", "exit", "quit", "enough", "thats all", "that s all"],
     "hi": ["रुको", "बस", "ruko", "bas"],
@@ -164,6 +190,7 @@ _WEAK_PHRASES = {
 # Longest first, so the most specific phrase wins: "கால் கட் பண்ணுங்க" is Tamil, even though
 # the language-neutral "call cut" inside it also matches.
 _STRONG = sorted(_compile(_STRONG_PHRASES), key=lambda entry: -len(entry[2]))
+_CLOSING = sorted(_compile(_CLOSING_PHRASES), key=lambda entry: -len(entry[2]))
 _WEAK = sorted(_compile(_WEAK_PHRASES), key=lambda entry: -len(entry[2]))
 
 
@@ -175,6 +202,9 @@ def detect_exit_intent(text: str) -> ExitMatch | None:
     for phrase, language, tokens in _STRONG:
         if _contains(words, tokens):
             return ExitMatch(phrase, "strong", language)
+    for phrase, language, tokens in _CLOSING:
+        if tuple(words[-len(tokens):]) == tokens:
+            return ExitMatch(phrase, "closing", language)
     if len(words) <= MAX_WEAK_WORDS:
         for phrase, language, tokens in _WEAK:
             if _contains(words, tokens):

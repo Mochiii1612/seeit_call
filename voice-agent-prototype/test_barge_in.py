@@ -175,6 +175,8 @@ def rules() -> None:
     check("an end-call phrase: stop", stops("bye", heard_ms=200, ends_call=True))
     check("no voice on the line: not the caller (echo or noise)", not stops("Wait.", heard_ms=0))
     check("the agent's own words: echo, carry on", not stops("answers phone calls in six", paused=True))
+    check("the agent's own words in a loud voice: the caller's, and they stop it (5 Dec: 'check చేస్తాను.')",
+          stops("answers phone calls in six", paused=True, loud=True))
     check("one word is never judged as echo", stops("languages, wait", heard_ms=300) and stops("no", heard_ms=200))
 
     print("\nhow long a sound is, frame by frame (levels as RMS per 20 ms)")
@@ -215,6 +217,22 @@ def rules() -> None:
           found == [] and talk.heard_ms == 0, found)
     found, _ = events([400] * 50 + [5000] * 25, before=[400] * 50)
     check("the caller's voice over it still does", [e for _, e in found] == ["pause"], found)
+
+    print("\na loud voice cannot be echo: long enough to pause, peaking at twice the threshold")
+    _, talk = events(quiet + [3000] * 20 + quiet)
+    check("400 ms at 3,000 (threshold 250): loud", talk.loud)
+    _, talk = events(quiet + [400] * 30 + quiet)
+    check("600 ms at 400, under twice the threshold: not loud", not talk.loud and talk.heard_ms >= 500,
+          (talk.loud, talk.heard_ms))
+    _, talk = events(quiet + [3000] * 15 + quiet)
+    check("300 ms at 3,000, too short to pause: not loud", not talk.loud)
+    _, talk = events([400] * 50 + [2500] * 25, before=[400] * 50)
+    check(f"over echo (threshold {talk.threshold:.0f}), 500 ms at 2,500: under twice it, not loud",
+          not talk.loud and talk.heard_ms > 0, (talk.loud, talk.threshold))
+    _, talk = events([400] * 50 + [5000] * 25, before=[400] * 50)
+    check("but at 5,000: loud", talk.loud, talk.threshold)
+    talk.reset()
+    check("and each playback starts with none heard", not talk.loud)
 
 
 # ---------------------------------------------------------------- whole calls
@@ -418,8 +436,8 @@ async def over_the_greeting() -> None:
     call.play("prompt", tone(2.0))
     await asyncio.sleep(0.5)
     ask(call, TELUGU, "te-IN")  # Sarvam heard words, the line carried no voice
-    await caller.say(0.6)
-    ask(call, call.employee.greeting_text)  # a voice, but our own greeting's words
+    await caller.say(0.6, level=400)
+    ask(call, call.employee.greeting_text)  # a faint voice (not LOUD_VOICE), and our own greeting's words
     await until(lambda: call.state == "listening", timeout=10)
     await asyncio.sleep(0.2)
     check("no turn started", not llm.requests, [r["messages"][-1] for r in llm.requests])
@@ -458,6 +476,20 @@ async def echo_and_language() -> None:
           len(wire.times("clearAudio")) == 1 and seen == [("te-IN", said)]
           and call.languages.current == "te" and call.barge_ins["interrupted"] == 1,
           (wire.times("clearAudio"), seen, call.languages.current, call.barge_ins))
+    await hang_up(call, caller)
+
+
+async def loud_own_words() -> None:
+    print("\nthe caller says the agent's own words in a loud voice: theirs, not echo (5 Dec, 'check చేస్తాను.')")
+    call, wire, caller, llm = await greeted(REPLY, "Yes, six: English, Hindi, Telugu, Tamil, Kannada and Malayalam.")
+    ask(call, "What does Trana do?")
+    await into_reply(call, "reply-1", 1.0)
+    await caller.say(1.0, "Six languages?", level=5000)  # both words are in the reply
+    await until(lambda: len(llm.requests) == 2, timeout=10)
+    check("not taken for echo", call.barge_ins["echo"] == 0, call.barge_ins)
+    check("they stopped the reply, and were answered",
+          call.barge_ins["interrupted"] == 1 and len(llm.requests) == 2
+          and history(llm, 1)[-1]["content"] == "Six languages?", (call.barge_ins, history(llm, 1)[-1:]))
     await hang_up(call, caller)
 
 
@@ -516,7 +548,7 @@ async def exotel() -> None:
 async def main() -> None:
     rules()
     for scenario in (talk_over, blip, echo_noise, acknowledgements, stop_words, over_the_greeting,
-                     echo_and_language, heard_nothing, goodbye, exotel):
+                     echo_and_language, loud_own_words, heard_nothing, goodbye, exotel):
         await scenario()
     print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")
     sys.exit(1 if failures else 0)

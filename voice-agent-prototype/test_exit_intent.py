@@ -80,6 +80,21 @@ CASES: list[tuple[str, bool, str]] = [
     ("தமிழ்நாடுல யாருக்கு அதிகமா National Awards வந்துருச்சு?", False, "phone call 20 Sep"),
     ("அதை அங்கே வச்சிடு ப்ளீஸ் நான் அப்புறம் எடுக்கிறேன்", False, "'keep it there', not hang up"),
     ("நான் hair cut பண்ணணும்", False, "'haircut' must not end it"),
+    # --- a goodbye that closes the utterance, however long (closing tier) ----
+    ("ఏముందా ఏం చెప్పలేదు సమాధానం, okay bye.", True, "phone call 5 Dec: went to Groq instead"),
+    ("Okay bye.", True, "closing"),
+    ("Thank you so much for all the information, okay bye", True, "closing, a long sentence"),
+    ("ok thanks bye", True, "closing"),
+    ("అర్థమైంది, సరే అండి bye", True, "closing, Telugu with 'bye' in Latin"),
+    ("సరే అండి బై", True, "closing, all Telugu script"),
+    ("ठीक है समझ गया, ठीक है bye", True, "closing, Hindi"),
+    ("acha theek hai, chalo bye", True, "closing, romanized Hindi"),
+    ("சரி புரிஞ்சுது, சரி bye", True, "closing, Tamil"),
+    ("ശരി മനസ്സിലായി, ശരി ബൈ", True, "closing, Malayalam"),
+    ("I said okay bye to him and then he called me again", False, "'okay bye' not at the end"),
+    ("Okay bye, but one more question about the price", False, "a goodbye that is not the end yet"),
+    ("How do you say bye in Telugu?", False, "'bye' inside a question"),
+    ("அந்த பை எங்கே வச்சீங்க சொல்லுங்க", False, "Tamil 'பை' is also 'bag'"),
     # --- edge cases --------------------------------------------------------
     ("", False, "empty"),
     ("   ", False, "whitespace"),
@@ -107,12 +122,13 @@ def main() -> None:
     # loanwords ("call cut") must not claim one, or a Tamil caller hears the Telugu goodbye.
     print("\nlanguage of the match")
     for text, language in [("Okay call cut பண்றீங்களா?", ""), ("call కట్ చేసేయ్.", ""), ("கால் கட் பண்ணுங்க", "ta"),
-                           ("call cut chey", "te"), ("cut the call", "en"), ("कॉल काट दो", "hi")]:
+                           ("call cut chey", "te"), ("cut the call", "en"), ("कॉल काट दो", "hi"),
+                           ("సరే అండి bye", "te"), ("ok bye", "en"), ("sari bye", "")]:
         got = detect_exit_intent(text).language
         ok = got == language
         failures += not ok
         print(f"  {'ok  ' if ok else 'FAIL'} {text!r:36} -> {got or '(none: the call decides)'}")
-    total = len(CASES) + 6
+    total = len(CASES) + 9
     print(f"\n{total - failures}/{total} passed")
     sys.exit(1 if failures else 0)
 

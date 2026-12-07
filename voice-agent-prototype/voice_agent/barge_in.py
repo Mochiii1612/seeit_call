@@ -26,7 +26,8 @@ after, too late to be the trigger: hence a local detector, with Sarvam to confir
 
 Echo is not solved here, only guarded against: the threshold rises with the line's level
 while our audio plays (ECHO_MULTIPLIER), Sarvam's words count only after the detector heard a
-sound, and words that are mostly our own reply count as echo. Echo is then ignored
+sound, and words that are mostly our own reply count as echo, unless the detector heard a loud
+voice (LOUD_VOICE): callers repeat the agent's words too. Echo is then ignored
 completely (exotel_app.LoopbackCall.echo): no turn, and the call's language is unchanged.
 A speakerphone or a leaky line (Exotel's first call leaked) has not been measured: barge-in
 is off for Exotel (BARGE_IN).
@@ -53,6 +54,10 @@ CONFIRM_VOICED_MS = 600  # this much voiced in one sound: the caller is talking,
 HEARD_MIN_MS = 100  # voiced over a playback before Sarvam's words there count as the caller's
 ECHO_WORD_SHARE = 0.6  # of a transcript's words (2 or more) found in our own reply: echo
 MANY_WORDS = 3  # a transcript this long is the caller talking, however short the sound seemed
+# A sound long enough to pause the agent, peaking at this many times the threshold, is the caller
+# and not our echo, even when Sarvam's words for it are the agent's own: on 5 Dec a caller's
+# "check చేస్తాను." (peak 7,416, threshold 250) was dropped as echo of a reply that said it.
+LOUD_VOICE = 2.0
 
 # Every list below needs a native speaker's review, the English ones included: they were
 # written from the product decision, not from real calls. Sarvam writes Indian-language words
@@ -124,6 +129,7 @@ class TalkOver:
         self.heard_ms = 0  # voiced, over this playback
         self.longest_ms = 0  # the longest sound over this playback
         self.peak = 0.0  # loudest frame over this playback
+        self.loud = False  # a voice that cannot be our echo, over this playback (LOUD_VOICE)
         self._last_loud: int | None = None
 
     @property
@@ -171,6 +177,8 @@ class TalkOver:
                     and s.voiced_ms >= MIN_VOICED_SHARE * s.length_ms):
                 s.paused = True
                 events.append("pause")
+            if s.paused and s.peak >= LOUD_VOICE * self.threshold:
+                self.loud = True
             if not s.talking and s.voiced_ms >= CONFIRM_VOICED_MS:
                 s.talking = True
                 events.append("talking")
@@ -234,16 +242,17 @@ class Verdict:
 
 
 def verdict(text: str, *, languages: tuple[str, ...], paused: bool, heard_ms: int, ours: str,
-            ends_call: bool = False) -> Verdict:
+            ends_call: bool = False, loud: bool = False) -> Verdict:
     """What the caller's words, transcribed while a reply played, mean for that reply.
 
     `paused`: the sound was long enough to pause the agent. `heard_ms`: how much of the
     caller's voice the detector heard over this reply. `ours`: the reply's text so far.
-    `ends_call`: the words are an end-call phrase (voice_agent/exit_intent.py).
+    `ends_call`: the words are an end-call phrase (voice_agent/exit_intent.py). `loud`: the
+    detector heard a loud voice (TalkOver.loud), so the words are the caller's even if ours.
     """
     if heard_ms < HEARD_MIN_MS:
         return Verdict(False, "no voice on the line, so not the caller's words")
-    if sounds_like_echo(text, ours):
+    if not loud and sounds_like_echo(text, ours):
         return Verdict(False, "the agent's own words (echo)")
     if word := stop_word(text, languages):
         return Verdict(True, f"stop word {word!r}")

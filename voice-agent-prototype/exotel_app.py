@@ -990,14 +990,16 @@ class LoopbackCall:
 
     def echo(self, transcript: str) -> str | None:
         """Why Sarvam's words, heard while our audio plays, are our own voice coming back and
-        not the caller's, if they are: no voice was on the line, or they are mostly our words.
-        Echo is ignored completely: it starts no turn, pauses or stops nothing, does not count
-        towards the call's language and does not show that the caller is there."""
+        not the caller's, if they are: no voice was on the line, or they are mostly our words
+        and no loud voice was (barge_in.LOUD_VOICE). Echo is ignored completely: it starts no
+        turn, pauses or stops nothing, does not count towards the call's language and does not
+        show that the caller is there."""
         if not self.barge_in or self.state != "playing" or not transcript.strip():
             return None
         if self.talk.heard_ms < barge_in.HEARD_MIN_MS:
             return "no voice on the line"
-        if barge_in.sounds_like_echo(transcript, self.playback_text(self._awaiting_mark or "")):
+        if not self.talk.loud and barge_in.sounds_like_echo(transcript,
+                                                             self.playback_text(self._awaiting_mark or "")):
             return "the agent's own words"
         return None
 
@@ -1022,7 +1024,7 @@ class LoopbackCall:
         talked_over = pause is not None and self._sent_s.get(name, 0.0) > pause.cleared_s
         result = barge_in.verdict(transcript, languages=barge_in.lists_for(self.languages.current),
                                   paused=talked_over, heard_ms=self.talk.heard_ms, ours=ours,
-                                  ends_call=detect_exit_intent(transcript) is not None)
+                                  ends_call=detect_exit_intent(transcript) is not None, loud=self.talk.loud)
         if result.stop:
             self.interrupt(transcript, language, at, result.why)
         elif self._pause is not None:

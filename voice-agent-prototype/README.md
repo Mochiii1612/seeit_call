@@ -293,15 +293,21 @@ instant and free, an LLM round trip costs ~700 ms before it could answer, and a 
 saying "ending the call now" does not actually close a socket — which is exactly what the
 prototype did before this existed.
 
-Matching is two-tier, because the vocabulary is not equally unambiguous:
+Matching is in three tiers, because the vocabulary is not equally unambiguous:
 
 | Tier | Examples | When it fires |
 |---|---|---|
 | strong | `cut the call`, `hang up`, `band karo`, `कॉल काटो`, `కాల్ కట్ చేయి`, `aapev` | anywhere in the sentence |
+| closing | `okay bye`, `thank you bye`, `సరే అండి bye`, `ठीक है bye`, `சரி bye` | at the very end of the utterance, however long |
 | weak | `stop`, `bas`, `ఆపు`, `చాలు`, `bye` | only if the whole utterance is ≤ 3 words |
 
 The weak tier exists so that "stop by the shop on your way home" and
 "बस थोड़ा और रुको मैं आ रहा हूँ" do not hang up on the caller, while a bare "stop" does.
+The closing tier exists because callers end a last remark with a goodbye: on 5 Dec a Telugu
+caller's "ఏముందా ఏం చెప్పలేదు సమాధానం, okay bye." was six words, too long for the weak `bye`,
+and went to Groq instead. "Okay bye, one more question" is not matched, nor is a bare `bye`
+inside a sentence. Romanized phrases shared by several languages (`sari bye`) claim none, so
+the call's language picks the goodbye.
 
 Phrases have to be written the way **codemix STT returns them**, not the way a person would
 type them. English loanwords stay in Latin script, so a caller saying "अब कॉल काट दो" is
@@ -319,7 +325,7 @@ tier fires), and so would "call cut చెయ్యకు" ("don't cut the call"
 phrase `call cut`. Fixing it needs negation handling, not a longer phrase list.
 
 ```bash
-python test_exit_intent.py                  # 38 cases, incl. real codemix transcripts
+python test_exit_intent.py                  # 71 cases, incl. real codemix transcripts
 python test_goodbye.py                      # goodbye language choice and broken-clip handling
 python test_exit_intent.py "band karo"      # check one phrase
 ```
@@ -631,8 +637,12 @@ stayed at its noise floor (RMS 8, peak 30) while the agent played, and the calle
 were sounds of 1.0 s and 0.4 s. Echo is guarded against, not solved. While the agent's audio
 plays, the threshold is 4 times the line's median level (never below 250, the listening
 threshold). Sarvam's words count only after the detector heard a voice. Words that are mostly
-the agent's own reply count as echo. Echo is ignored completely: it starts no turn, pauses
-nothing, and never reaches the language tracker, so it cannot switch the call's language.
+the agent's own reply count as echo, unless the detector heard a loud voice: a sound long
+enough to pause the reply that peaks at twice the threshold or more (`LOUD_VOICE`), because
+callers repeat the agent's words too. On 5 Dec a caller's "check చేస్తాను." (peak 7,416,
+threshold 250) was dropped as echo of a reply that said it. Echo is ignored completely: it
+starts no turn, pauses nothing, and never reaches the language tracker, so it cannot switch
+the call's language.
 Exotel's first real call did leak the agent's voice back, and no speakerphone has been
 measured, so barge-in is on for Vobiz only:
 `BARGE_IN=vobiz,exotel` turns it on for Exotel too, and `BARGE_IN=` (empty) turns it off.
