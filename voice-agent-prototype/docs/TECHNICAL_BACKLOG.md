@@ -39,6 +39,30 @@ Effort: tiny (<1 h) · small (<1 day) · medium (days) · large (weeks+).
     codec path, DTMF, call transfer, recording.
   - Latency will get worse over a phone line; the current ~1.8 s is a local-network figure.
 
+- [ ] **A restart hangs 90 s while an /ops dashboard tab is open** — *not started · High · small*
+  - On 8 Dec both restarts timed out on SIGTERM and were SIGKILLed after systemd's 90 s
+    (`State 'stop-sigterm' timed out`), and the line was down for that time. Each time, a
+    browser had /ops open through an SSH tunnel.
+  - Likely cause: `/ops/stream` (voice_agent/ops.py) is a server-sent event stream that never
+    ends, and uvicorn waits for open connections to close before it exits, with no time
+    limit (`timeout_graceful_shutdown` is unset in `uvicorn.run`). The browser reconnects
+    to each new process, so every restart waits.
+  - Fix options: set `timeout_graceful_shutdown` to a few seconds; end the event streams on
+    shutdown; lower `TimeoutStopSec` in deploy/trana-agent.service.
+
+- [ ] **Pre-flight check before a restart** — *not started · High · small*
+  - On 8 Dec a server-only .env change (EMPLOYEE=powerastra) crash-looped the agent at
+    start-up for about 30 s: the employee loaded, but its greeting clip path failed.
+  - Before restarting the service, start the new code and config in a dry-run process (the
+    app's lifespan, as user trana, no port), and restart only if it starts cleanly.
+
+- [ ] **`deploy.sh push` must wait for health and fail loudly** — *not started · High · tiny*
+  - Today it runs `status` 2 s after the restart and exits 0 whatever it shows. On 7 Dec that
+    status showed the agent DOWN (crash-looping on 200/CHDIR for 80 s), and push still
+    succeeded.
+  - Wait for /health (with a time limit) after the restart, and exit non-zero, with a clear
+    message and the last log lines, if it never comes up.
+
 ## Medium priority
 
 - [ ] **Model-triggered hang-up** — *not started · Medium · small*
