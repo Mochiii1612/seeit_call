@@ -141,32 +141,38 @@ def the_solar_employee() -> None:
             "Answer only from the FACTS. If the answer is not there, say the team will confirm it on the callback.",
         "subsidy: the clauses only in a reply that gives figures":
             'Only when you give subsidy figures: in the same reply say "subject to eligibility and approval", and '
-            "end that reply with \"our team confirms it at the survey\", in the caller's language. Never add this to "
+            "end that reply with \"Our team confirms it at the survey.\" Never add these to "
             "other replies. Never promise they will get it, how much, or when.",
         "no price, saving or percentage not in the FACTS":
             "Never quote a price, saving or percentage that is not in the FACTS.",
         "no promised results": "Never promise results such as a zero bill.",
-        "cannot book: the team calls back to schedule, then details":
-            "If asked to book or fix a survey time: say you can't book on this call, the team will call back to "
-            "schedule it, then take their details.",
-        "cannot transfer: the team calls back, then details":
-            "If asked to talk to a person: say you can't transfer the call, the team will call back, then take "
-            "their details.",
+        "cannot book: the exact line, then details":
+            "If asked to book or fix a survey time: say \"I can't book it on this call; our team will call you "
+            "back to schedule it.\", then take their details.",
+        "cannot transfer: the exact line, then details":
+            "If asked to talk to a person: say \"I can't transfer the call, but our team will call you back.\", "
+            "then take their details.",
         "areas: the exact line, never \"mainly\"":
             "Never say \"mainly\" or describe where the company works beyond the FACTS.",
         "brands, warranty, timing: the exact line, nothing about brands or quality":
-            '- Brands, warranty, timing: say "Our team will confirm that on the callback.", in the caller\'s '
-            "language. Never describe brands or quality.",
-        "rented, in Guardrails: acknowledge, the survey checks it, continue":
-            "- If they say it's rented, acknowledge it in a few words, say the team will check it at the survey, "
-            "then continue.",
+            '- Brands, warranty, timing: say "Our team will confirm that on the callback." Never describe brands '
+            "or quality.",
+        "rented, in Guardrails: acknowledge, the exact line, continue, claim nothing more":
+            "- If they say it's rented, acknowledge it in a few words, say \"Our team will check it at the "
+            "survey.\", then continue. Never claim anything about rented houses beyond \"our team will check it "
+            "at the survey\".",
+        "the caller's name, exactly as they said it": "- Use the caller's name exactly as they said it.",
+        "the quoted lines in Guardrails are said in the caller's language":
+            "- The lines quoted in these Guardrails are exact lines: use the line in the caller's language, word "
+            "for word.",
         "read back exactly once, as one sentence, then one question":
             "Read back name, locality and callback time exactly once, as one sentence, then ask \"Is that "
             "correct?\", in the caller's language. Ask only one question per turn.",
         "loans and other details on the callback":
             "Loans and other details: the team explains them on the callback, as the FACTS say.",
         "never asks for Aadhaar, bank, card or OTP": "Never ask for Aadhaar, bank, card or OTP details.",
-        "calls may be recorded": "calls may be recorded to improve the service",
+        "recording: the exact line": 'say "Calls may be recorded to improve the service."',
+
     }
     for label, text in rules.items():
         check(f"rule: {label}", text in p, text)
@@ -188,6 +194,29 @@ def the_solar_employee() -> None:
           all(CANNOT_DO[lang] not in e.language_note(lang) and "refusal line" not in e.language_note(lang)
               and STYLE_NOTES[lang] in e.language_note(lang) for lang in e.languages)
           and all(CANNOT_DO[lang] in default_employee(settings()).language_note(lang) for lang in e.languages))
+    exact = templates.load("solar_inbound")["exact_lines"]
+    guardrails = HAND_WRITTEN.split("# Guardrails", 1)[1]
+    check("exact lines in English, Telugu, Hindi and Tamil, each with every line, in the same order",
+          list(exact) == ["en", "te", "hi", "ta"] and all(list(exact[lang]) == list(exact["en"]) for lang in exact)
+          and len(exact["en"]) == 8 and all(line.strip() for lines in exact.values() for line in lines.values()),
+          {lang: len(lines) for lang, lines in exact.items()})
+    check("every English exact line is quoted in Guardrails, word for word",
+          all(f'"{line}"' in guardrails for line in exact["en"].values()),
+          [line for line in exact["en"].values() if f'"{line}"' not in guardrails])
+    check("and every line quoted in Guardrails is an exact line",
+          set(re.findall(r'"([^"]+)"', guardrails)) - set(exact["en"].values())
+          == {"mainly", "our team will check it at the survey"},
+          set(re.findall(r'"([^"]+)"', guardrails)) - set(exact["en"].values()))
+    check("Telugu, Hindi and Tamil are marked for native-speaker review",
+          templates.load("solar_inbound")["exact_lines_native_review"] == ["te", "hi", "ta"])
+    check("each language's note gives its exact lines, with the business's place filled in; English's are the prompt's",
+          all(f'- {label}: "{line}"' in e.language_note(lang) for lang in ("te", "hi", "ta")
+              for label, line in exact[lang].items())
+          and "EXACT LINES" not in e.language_note("en")
+          and not any(exact[other]["Recording"] in e.language_note(lang)
+                      for lang in ("te", "hi", "ta") for other in ("te", "hi", "ta") if other != lang))
+    check("Trana's notes have no exact lines", not any("EXACT LINES" in default_employee(settings()).language_note(lang)
+                                                       for lang in e.languages))
     check("its example lines state no figure",
           not any(ch.isdigit() for pairs in templates.load("solar_inbound")["examples"].values()
                   for _, line in pairs for ch in line))

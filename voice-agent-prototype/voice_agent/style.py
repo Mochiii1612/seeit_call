@@ -127,7 +127,7 @@ EXAMPLE_LABELS = ("Greeting", "Weather asked, city not known yet")
 
 
 def language_note(language: str, examples: dict[str, tuple[tuple[str, str], ...]] | None = None,
-                  refusal: bool = True, extra: str = "") -> str:
+                  refusal: bool = True, extra: str = "", lines: tuple[tuple[str, str], ...] = ()) -> str:
     """The style note, refusal line and examples for `language`; "" if there are none.
 
     `examples` is an employee's own (label, line) pairs per language; without them, Trana's.
@@ -135,6 +135,8 @@ def language_note(language: str, examples: dict[str, tuple[tuple[str, str], ...]
     `refusal=False` leaves out the refusal line, for an employee whose own prompt says what
     to answer instead (the solar line: "the team calls back"). `extra` is an employee's own
     lines for this language, after the shared ones (the solar line's Telugu: no "మరియు").
+    `lines` are an employee's exact lines in this language, (label, line) pairs: what to say
+    where its prompt quotes a line in English.
     """
     if language not in STYLE_NOTES:
         return ""
@@ -152,7 +154,11 @@ def language_note(language: str, examples: dict[str, tuple[tuple[str, str], ...]
               f"remind: \"{CANNOT_DO[language]}\" A question about a price, phone number, place or time "
               f"is not such a request: just answer it.\n") if refusal else ""
     own = f"{extra.strip()}\n" if extra.strip() else ""
-    return f"HOW TO SOUND IN {name.upper()}\n{STYLE_NOTES[language]}\n{own}{numbers}{refuse}{shown}".rstrip("\n")
+    exact = (f"EXACT LINES IN {name.upper()}. Where a rule quotes a line in English, say this {name} line "
+             f"instead, word for word; <place> is the place the caller named:\n"
+             + "".join(f"- {label}: \"{line}\"\n" for label, line in lines)) if lines else ""
+    return (f"HOW TO SOUND IN {name.upper()}\n{STYLE_NOTES[language]}\n{own}{exact}{numbers}{refuse}"
+            f"{shown}").rstrip("\n")
 
 
 def english_fallbacks(language: str) -> dict[str, str]:

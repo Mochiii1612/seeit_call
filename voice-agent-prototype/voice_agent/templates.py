@@ -55,6 +55,13 @@ def examples(template: dict, business: str, city: str = "") -> dict[str, tuple[t
             for language, pairs in (template.get("examples") or {}).items()}
 
 
+def exact_lines(template: dict, business: str, city: str = "") -> dict[str, tuple[tuple[str, str], ...]]:
+    """Its exact lines per language, as (label, line) pairs in the template's order, with the
+    business named: the words its prompt's quoted lines must be said in, in each language."""
+    return {language: tuple((label, fill(line, business, city)) for label, line in lines.items())
+            for language, lines in (template.get("exact_lines") or {}).items()}
+
+
 def glossary(template: dict) -> Glossary | None:
     """The template's glossary (callers' words in each language -> the documents' English
     words), for a store too big to send whole (voice_agent/facts.py); None if it has none."""

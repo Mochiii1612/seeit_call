@@ -125,6 +125,9 @@ class EmployeeConfig:
     refusal_line: bool = True
     # Its own lines for a language's style note, after the shared ones; none for Trana.
     style_notes: dict[str, str] = field(default_factory=dict, compare=False)
+    # Its exact lines per language, (label, line) pairs: the words its prompt's quoted English
+    # lines are said in. The English ones are in the prompt, so only the others go in a note.
+    exact_lines: dict[str, tuple[tuple[str, str], ...]] = field(default_factory=dict, compare=False)
 
     @property
     def clip_dir(self) -> Path:
@@ -149,7 +152,8 @@ class EmployeeConfig:
     def language_note(self, language: str) -> str:
         """How to sound in `language`, with this employee's own example lines."""
         return language_note(language, self.examples, refusal=self.refusal_line,
-                             extra=self.style_notes.get(language, ""))
+                             extra=self.style_notes.get(language, ""),
+                             lines=() if language == "en" else self.exact_lines.get(language, ()))
 
 
 def default_employee(settings: Settings) -> EmployeeConfig:
@@ -231,7 +235,8 @@ def load_employee(settings: Settings, employee_id: str | None = None) -> Employe
     prompt = templates.system_prompt(template, business, city)
     greeting = templates.fill(template["greeting"], business, city)
     examples = templates.examples(template, business, city)
-    if "{city}" in prompt + greeting + repr(examples):
+    exact_lines = templates.exact_lines(template, business, city)
+    if "{city}" in prompt + greeting + repr(examples) + repr(exact_lines):
         raise EmployeeNotFound(f"EMPLOYEE={employee_id}: template {config['template']!r} names the business's "
                                f"city; set \"city\" in employee.json")
     voice = voice_from(settings)
@@ -249,6 +254,7 @@ def load_employee(settings: Settings, employee_id: str | None = None) -> Employe
         keeps_locality=bool(template.get("keeps_locality", False)),
         refusal_line=bool(template.get("refusal_line", True)),
         style_notes=dict(template.get("style_notes") or {}),
+        exact_lines=exact_lines,
         details=tuple(Detail(d["key"], d["label"], d["ask"]) for d in template.get("details", ())),
         # Its greeting names the business, so its clip lives with its other private files.
         greeting_path=folder / f"phone_greeting_{voice.backend}.wav",
