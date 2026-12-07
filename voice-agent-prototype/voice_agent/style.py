@@ -81,6 +81,26 @@ NUDGE_TEXTS = {
     "kn": "Line ನಲ್ಲಿ ಇದ್ದೀರಾ? ಹೇಳಿ, ಏನು help ಬೇಕು?",
     "ml": "Line-ൽ ഉണ്ടോ? പറയൂ, എന്ത് help വേണം?",
 }
+# The barge-in watchdog (exotel_app.LoopbackCall.rescue), when the agent has been stuck after
+# the caller talked over it: the first time it asks them to say it again, the second time in a
+# call it asks them to call back and ends the call. Spoken through the live TTS, not from clips.
+# Needs native-speaker review (all but English).
+SAY_AGAIN = {
+    "en": "Sorry, could you say that again?",
+    "hi": "Sorry, क्या आप एक बार फिर से बोलेंगे?",
+    "te": "Sorry అండి, మళ్ళీ ఒకసారి చెప్తారా?",
+    "ta": "Sorry, இன்னொரு தடவை சொல்லுங்களேன்?",
+    "kn": "Sorry, ಇನ್ನೊಮ್ಮೆ ಹೇಳ್ತೀರಾ?",
+    "ml": "Sorry, ഒന്നുകൂടി പറയാമോ?",
+}
+CALL_BACK = {
+    "en": "Sorry, we're having trouble. Please call back in a minute.",
+    "hi": "Sorry, हमें कुछ दिक्कत हो रही है। एक minute बाद फिर से call कीजिए।",
+    "te": "Sorry అండి, మాకు కొంచెం problem వస్తోంది. ఒక minute తర్వాత మళ్ళీ call చేయండి.",
+    "ta": "Sorry, எங்களுக்கு கொஞ்சம் problem இருக்கு. ஒரு minute கழிச்சு மறுபடியும் call பண்ணுங்க.",
+    "kn": "Sorry, ನಮಗೆ ಸ್ವಲ್ಪ problem ಆಗ್ತಿದೆ. ಒಂದು minute ಆದ್ಮೇಲೆ ಮತ್ತೆ call ಮಾಡಿ.",
+    "ml": "Sorry, ഞങ്ങൾക്ക് ചെറിയൊരു problem ഉണ്ട്. ഒരു minute കഴിഞ്ഞ് വീണ്ടും call ചെയ്യൂ.",
+}
 # Web search (voice_agent/search.py). Spoken through the live TTS, not from clips: the filler
 # while a search runs, and the line for a search that failed or took too long. Needs
 # native-speaker review (all but English).

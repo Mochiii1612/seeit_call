@@ -54,6 +54,7 @@ DEFAULT_SPEAKER = "priya"  # provisional female voice, the counterpart of Cartes
 PACE_RANGE = (0.5, 2.0)  # bulbul:v3; 1.0 is Bulbul's own speed
 TEMPERATURE_RANGE = (0.01, 1.0)  # bulbul:v3; higher is more expressive, Sarvam's default is 0.6
 KEEPALIVE_S = 20.0
+CLOSE_TIMEOUT_S = 1.0  # for Sarvam's half of a closing handshake; websockets waits 10 s by default
 FIRST_SEND_CHARS = 30  # Bulbul's smallest buffer: whole sentences this long start speech
 MORE_SEND_CHARS = 250  # later text waits for the end of the reply unless this much piles up
 _SENTENCE_END = re.compile(r"[.!?…।॥]+\s+")
@@ -131,13 +132,25 @@ class SarvamTTS:
         await self._drop()
 
     async def _drop(self) -> None:
+        if (ws := self._detach()) is not None:
+            await ws.close()  # at most CLOSE_TIMEOUT_S
+
+    def _detach(self) -> ClientConnection | None:
+        """Forget the socket at once, so that the next synthesis opens a new one."""
         if self._keepalive is not None:
             self._keepalive.cancel()
             self._keepalive = None
-        if self._ws is not None:
-            await self._ws.close()
-            self._ws = None
-        self._language = None
+        ws, self._ws, self._language = self._ws, None, None
+        return ws
+
+    def _abandon(self) -> None:
+        """A synthesis stopped half-way (the caller interrupted the reply): drop its socket at
+        once, without a closing handshake. Its unread audio fills websockets' receive buffer
+        (16 messages), the client stops reading the socket, and so it never reads Sarvam's
+        answer to a close frame: close() waited out websockets' default timeout of 10 s, and
+        the next reply waited behind it (5 Dec 2026, calls 71ef0361 and da6ed36c)."""
+        if (ws := self._detach()) is not None:
+            ws.transport.abort()
 
     async def _ensure_connected(self, language: str) -> ClientConnection:
         if self._ws is None or self._ws.state is not State.OPEN:
@@ -145,6 +158,7 @@ class SarvamTTS:
             self._ws = await connect(
                 f"{SARVAM_TTS_URL}?model={self.model}&send_completion_event=true",
                 additional_headers={"Api-Subscription-Key": self._api_key},
+                close_timeout=CLOSE_TIMEOUT_S,
             )
             self._keepalive = asyncio.create_task(self._ping_forever(self._ws))
         if language != self._language:
@@ -232,7 +246,7 @@ class SarvamTTS:
             if not done:
                 # Stopped mid-utterance and there is no cancel message: drop the socket so the
                 # rest of this audio cannot arrive as the start of the next reply.
-                await self._drop()
+                self._abandon()
 
     @staticmethod
     async def _send_text(ws: ClientConnection, text_chunks: AsyncIterator[str]) -> bool:

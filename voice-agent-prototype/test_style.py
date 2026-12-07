@@ -18,8 +18,8 @@ from voice_agent.goodbye import GOODBYES, pick_language
 from voice_agent.language import SUPPORTED, LanguageTracker, script_of, voice_language
 from voice_agent.sanitize import ReplyFilter
 from voice_agent.location import asks_for_city
-from voice_agent.style import (CANNOT_DO, EXAMPLES, LANGUAGE_NAMES, NO_INFO, NUDGE_TEXTS, SEARCH_FAILED, SEARCH_FILLER,
-                               STYLE_NOTES, english_fallbacks, language_note)
+from voice_agent.style import (CALL_BACK, CANNOT_DO, EXAMPLES, LANGUAGE_NAMES, NO_INFO, NUDGE_TEXTS, SAY_AGAIN,
+                               SEARCH_FAILED, SEARCH_FILLER, STYLE_NOTES, english_fallbacks, language_note)
 from voice_agent.tts_sarvam import LANGUAGE_CODES
 
 SIX = ("en", "hi", "te", "ta", "kn", "ml")
@@ -54,7 +54,7 @@ def main() -> None:
     print("six languages, each complete")
     check("allowed languages", SUPPORTED == SIX, SUPPORTED)
     for table in (LANGUAGE_NAMES, STYLE_NOTES, EXAMPLES, CANNOT_DO, NO_INFO, GOODBYES, LANGUAGE_CODES,
-                  SEARCH_FILLER, SEARCH_FAILED):
+                  SEARCH_FILLER, SEARCH_FAILED, SAY_AGAIN, CALL_BACK):
         check(f"a table covers all six", set(table) == set(SIX), sorted(table))
     check("a nudge for every language but English", set(NUDGE_TEXTS) == set(SIX) - {"en"})
     check("each note is 3 lines at least, 5 at most",
@@ -62,7 +62,7 @@ def main() -> None:
     check("no example states a figure", not any(ch.isdigit() for pair in EXAMPLES.values() for s in pair for ch in s))
     for code in SIX[1:]:
         lines = (CANNOT_DO[code], NO_INFO[code], NUDGE_TEXTS[code], GOODBYES[code], *EXAMPLES[code],
-                 SEARCH_FILLER[code], SEARCH_FAILED[code])
+                 SEARCH_FILLER[code], SEARCH_FAILED[code], SAY_AGAIN[code], CALL_BACK[code])
         check(f"{code}: every fixed line is in its own script", all(script_of(s) == code for s in lines),
               [s for s in lines if script_of(s) != code])
         check(f"{code}: Bulbul gets {code}-IN", LANGUAGE_CODES[code] == f"{code}-IN")

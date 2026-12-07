@@ -37,6 +37,7 @@ voice-agent-prototype/
 ├── test_goodbye.py      # Goodbye language choice + broken-clip handling, no network
 ├── test_conversation.py # Per-call memory: request layout, cap, reset, no network
 ├── test_barge_in.py     # The caller talking over the agent on a fake Vobiz line, no network
+├── test_barge_in_stuck.py # Silence after a barge-in (5 Dec) and its watchdog, no network
 ├── generate_goodbyes.py # One-off: synthesize the goodbye clips with Cartesia
 ├── voice_agent/
 │   ├── config.py        # Loads API keys from .env (the only place keys are read)
@@ -636,6 +637,25 @@ Exotel's first real call did leak the agent's voice back, and no speakerphone ha
 measured, so barge-in is on for Vobiz only:
 `BARGE_IN=vobiz,exotel` turns it on for Exotel too, and `BARGE_IN=` (empty) turns it off.
 
+**Stuck after a barge-in.** On 5 Dec 2026 every Vobiz call ended with the caller hanging up on
+silence after talking over the agent, for two reasons. A Bulbul stream stopped half-way could
+not be closed for 10 s (websockets' close timeout: with its receive buffer full, the client never
+reads Sarvam's answer to the close), and the next reply waited behind it. Now a stopped stream's
+socket is dropped at once, and a stopped playback holds the line 0.5 s at most ("SLOW STOP" in
+the log if it takes longer). And while Groq waited out its per-minute limit (7-19 s), "Hello?"
+into the silence stopped the reply that had not made a sound and asked Groq again. Now words
+over a reply the caller has heard none of leave it alone, unless they hold a stop word or are a
+real addition.
+
+A watchdog covers what is left: 6 s after a barge-in with none of the agent's audio going out
+while a reply is owed (and the caller quiet), it logs a WARNING that starts `STUCK AFTER
+BARGE-IN` and names the state it found, drops the reply, and asks the caller to say it again
+in their language (`SAY_AGAIN` in `voice_agent/style.py`). The second time in a call it asks
+them to call back in a minute (`CALL_BACK`) and ends the call. Both lines use the live TTS,
+which may be what is stuck: a line with no audio for 4 s is given up on (an ERROR), and the
+call ends 15 s after the call-back line at the latest. `journalctl -u trana-agent | grep STUCK`
+finds them; the call's summary counts them on its barge-in line.
+
 Each call's summary in the log counts the replies interrupted, the pauses that carried on, and
 the times the caller talked over a reply without stopping it, and the transcripts ignored as
 echo. Every pause logs the peak level and the threshold, so false starts can be tuned from
@@ -644,6 +664,7 @@ real calls.
 ```bash
 python test_playback.py   # when a reply has finished playing, with gaps in it
 python test_barge_in.py   # talk-over, a 100 ms blip, echo, "hmm", "wait", the greeting, memory
+python test_barge_in_stuck.py  # the stuck calls of 5 Dec replayed, and the watchdog (~100 s)
 ```
 
 ## The ops dashboard

@@ -60,8 +60,8 @@ from voice_agent.location import CITY_ANSWER, CallerLocation
 from voice_agent.ops import bus, mount_ops
 from voice_agent.language import SCRIPTS, LanguageTracker, base_language, script_of, voice_language
 from voice_agent.search import TOOL_NAME, CallSearch, SearchOutcome, search_provider, tool_messages
-from voice_agent.style import (LANGUAGE_NAMES, NUDGE_TEXTS, SEARCH_FAILED, SEARCH_FILLER, english_fallbacks,
-                               language_note)
+from voice_agent.style import (CALL_BACK, LANGUAGE_NAMES, NUDGE_TEXTS, SAY_AGAIN, SEARCH_FAILED, SEARCH_FILLER,
+                               english_fallbacks, language_note)
 from voice_agent.llm import GroqLLM, ToolCall
 from voice_agent.resample import resample_pcm
 from voice_agent.sanitize import ReplyFilter
@@ -208,7 +208,19 @@ WAIT_FOR_WORDS_S = 3.0  # paused, the caller talked and went quiet: how long to 
 MAX_PAUSE_S = 15.0  # still talking after this: the reply is dropped and their words will be a new turn
 CLEAR_ACK_WAIT_S = 1.0  # at most, for Vobiz's clearedAudio before audio goes out again
 DEFAULT_CHARS_PER_S = 15.0  # Bulbul at pace 1.0 (~90 characters in ~6 s), until the call has its own
-HELD = ("prompt", "nudge-")  # what the caller says over these is answered once they have played
+HELD = ("prompt", "nudge-", "say-again-")  # what the caller says over these is answered once they have played
+# what the caller says over "goodbye" and "call-back" (the call ends after both) is ignored
+STOP_WAIT_S = 0.5  # a stopped playback holds the line no longer than this: the next one goes out anyway
+# The barge-in watchdog (LoopbackCall.rescue). On 5 Dec 2026 all five Vobiz calls ended with the
+# caller hanging up on silence after talking over the agent: a stopped Bulbul stream held the next
+# reply back 10 s, and Groq's per-minute limit held replies 7-19 s. If the agent is stuck like
+# that again, it says so: out loud to the caller, and as a WARNING in the log.
+RESCUE_AFTER_S = 6.0  # after a barge-in, this long with none of the agent's audio going out: stuck
+RESCUE_TURN_S = 3.0  # but a reply asked for this recently may still come (normally 1-2 s)
+RESCUE_QUIET_S = 1.2  # and never over the caller: quiet this long, so their words are in
+RESCUES_BEFORE_HANG_UP = 2  # stuck this often in one call: ask the caller to call back, and end it
+LINE_AUDIO_WAIT_S = 4.0  # the watchdog's lines use the live TTS, which may be what is stuck
+CALL_BACK_DEADLINE_S = 15.0  # the call ends this long after the call-back line was queued, at most
 
 LISTEN_FALLBACK_S = 8.0  # if nothing counts as speech for this long, echo anyway (once)
 FALLBACK_ECHO_MS = 3000
@@ -386,6 +398,8 @@ class LoopbackCall:
         self._cut_note = ""  # what the caller heard of a reply they interrupted, for the next request
         self._speech_rate: list[tuple[int, float]] = []  # (characters, seconds) of replies played whole
         self.barge_ins: Counter[str] = Counter()
+        self._barged_at: float | None = None  # the first barge-in since the agent's audio last went out
+        self._watchdog: asyncio.Task | None = None
 
         self.info: telephony.CallStarted | None = None
         self.state = "connecting"  # connecting -> playing <-> listening
@@ -761,15 +775,32 @@ class LoopbackCall:
             task = asyncio.create_task(self._send_one(name, source))
             self._sending = (name, task)
             try:
-                await asyncio.wait({task})
+                await self._until_done_or_stopped(name, task)
             except asyncio.CancelledError:  # the call is over
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
                 raise
             finally:
                 self._sending = None
-            if not task.cancelled():
+            if task.done() and not task.cancelled():
                 task.result()  # a broken socket ends the sender, as before
+
+    async def _until_done_or_stopped(self, name: str, task: asyncio.Task) -> None:
+        """Until a playback has finished or, once it has been stopped (barge-in), STOP_WAIT_S at
+        most: closing Groq's stream, the TTS and a search should take no time, and one that does
+        must not hold back what comes next. It then winds down on its own; finish() waits for it."""
+        stopped_at = None
+        while not task.done():
+            await asyncio.wait({task}, timeout=0.1)
+            if task.done() or not task.cancelling():
+                continue
+            now = self.now()
+            stopped_at = now if stopped_at is None else stopped_at
+            if now - stopped_at >= STOP_WAIT_S:
+                log.warning("[%6.2f s] SLOW STOP: %r is still winding down %.1f s after it was stopped; "
+                            "what comes next goes out without waiting for it", now, name, now - stopped_at)
+                self._tasks.append(task)
+                return
 
     async def _send_one(self, name: str, source) -> None:
         loop = asyncio.get_running_loop()
@@ -801,6 +832,7 @@ class LoopbackCall:
             self._recent_out.append((chunk, self._play_until))
             self._sent_s[name] = self._sent_s.get(name, 0.0) + per_chunk
             await self.ws.send_text(self.telephony.play_audio(chunk))
+            self._barged_at = None  # the caller hears the agent again
             self.outbound.extend(chunk)
             self.out_chunks += 1
             sent += 1
@@ -903,6 +935,10 @@ class LoopbackCall:
                  f"{pause.threshold:.0f}) -> paused"
                  + (f", {cleared_s:.2f} s of queued audio cleared" if cleared_s else ", nothing was queued"))
         self.spawn(self._watch_pause(pause), f"pause {name}")
+        if self._barged_at is None:
+            self._barged_at = self.now()
+        if self._watchdog is None or self._watchdog.done():
+            self._watchdog = self.spawn(self._watch_stuck(), "barge-in watchdog")
 
     async def _watch_pause(self, pause: Pause) -> None:
         """Carry on with a paused reply if the caller's voice comes to nothing: quiet again,
@@ -942,6 +978,7 @@ class LoopbackCall:
                     self._play_until = max(self._play_until, loop.time()) + self.seconds(len(chunk))
                     self._recent_out.append((chunk, self._play_until))
                     await self.ws.send_text(self.telephony.play_audio(chunk))
+                    self._barged_at = None
                     self.outbound.extend(chunk)
                     self.out_chunks += 1
             if pause.marker:  # voided by the clear: the end of the reply needs a new one
@@ -976,8 +1013,15 @@ class LoopbackCall:
         if not self.interruptible():
             self.say(f"   (heard while the agent was speaking, ignored): {self.shown(transcript)}")
             return
+        # Only a reply the caller has heard some of can be talked over. Words into the silence
+        # while it is still being made ("Hello?" during a Groq retry) leave it alone, unless they
+        # hold a stop word or are a real addition (MANY_WORDS): those still stop it, and are
+        # answered with the question as one. On 5 Dec 14 of the 22 pauses came before any audio,
+        # and each restart was another request against Groq's per-minute token limit.
+        pause = self._pause
+        talked_over = pause is not None and self._sent_s.get(name, 0.0) > pause.cleared_s
         result = barge_in.verdict(transcript, languages=barge_in.lists_for(self.languages.current),
-                                  paused=self._pause is not None, heard_ms=self.talk.heard_ms, ours=ours,
+                                  paused=talked_over, heard_ms=self.talk.heard_ms, ours=ours,
                                   ends_call=detect_exit_intent(transcript) is not None)
         if result.stop:
             self.interrupt(transcript, language, at, result.why)
@@ -1012,6 +1056,98 @@ class LoopbackCall:
         self.listen()
         if transcript:
             self.start_turn(transcript, language, at, barged=True)
+
+    async def _watch_stuck(self) -> None:
+        """The barge-in watchdog. After the caller talks over the agent, the agent must speak
+        again: the rest of its reply, or an answer to what they said. If none of its audio has
+        gone out RESCUE_AFTER_S after the barge-in while a reply is owed, it is stuck: rescue()."""
+        while self._barged_at is not None:
+            await asyncio.sleep(0.25)
+            barged, name = self._barged_at, self._awaiting_mark or ""
+            if barged is None:
+                return
+            if self.state != "playing" or not name.startswith("reply-"):
+                continue  # nothing owed now: listening (the nudges keep watch), or a line of ours playing
+            now, marks = self.now(), self._turns.get(name) or {}
+            if (now - barged >= RESCUE_AFTER_S and now - marks.get("transcript", 0.0) >= RESCUE_TURN_S
+                    and self._speech_started is None and self.talk.quiet_ms >= RESCUE_QUIET_S * 1000):
+                self.rescue(name, now - barged)
+                return
+
+    def rescue(self, name: str, silent_s: float) -> None:
+        """The agent is stuck after a barge-in: log the state it is stuck in as a WARNING (and
+        an ERROR line in the call summary), drop the stuck reply, ask the caller to say it
+        again in their language, and listen. This must never hide the bug that got it here.
+        The second time in a call, the line asks them to call back in a minute, and the call
+        ends after it: a call stuck twice is likely to be stuck again."""
+        marks = self._turns.pop(name, None) or {}
+        sending = self._sending
+        making = sending is not None and sending[0] == name and not sending[1].done()
+        where = ("being made" if making else f"queued behind {sending[0]!r}, which has not let go of the line"
+                 if sending is not None else "queued")
+        stage = ("Groq had sent no word of it" if "llm_first" not in marks
+                 else "the TTS had sent no audio for it" if "tts_first" not in marks
+                 else "its audio was made but not sent")
+        language = self.languages.language
+        asked = self.now() - marks.get("transcript", 0.0)
+        self.barge_ins["rescued"] += 1
+        times = self.barge_ins["rescued"]
+        hang_up = times >= RESCUES_BEFORE_HANG_UP
+        self.errors.append(f"STUCK after barge-in: {silent_s:.1f} s silent; {name} {where}, {stage}")
+        log.warning("[%6.2f s] STUCK AFTER BARGE-IN%s: none of the agent's audio for %.1f s since the caller "
+                    "talked over it. %r is %s; %s %.1f s after it was asked for%s; %.1f s of it sent, %d more "
+                    "playback(s) queued. Dropping it and %s (%s).",
+                    self.now(), f" AGAIN ({times} times in this call)" if times > 1 else "", silent_s, name, where,
+                    stage, asked, ", and it is paused" if self._pause else "", self._sent_s.get(name, 0.0),
+                    self._queue.qsize(), "asking the caller to call back, then ENDING THE CALL" if hang_up
+                    else "asking the caller to say it again", language)
+        bus.turn_update(self.call_id, self.turn_number(name), interrupted=True,
+                        reply=("(stuck after a barge-in again: the caller was asked to call back, call ended)"
+                               if hang_up else "(stuck after a barge-in: the caller was asked to say it again)"),
+                        guards=[f"STUCK after barge-in: {silent_s:.1f} s silent ({stage})"])
+        # Stop Groq, the TTS and a search still making it, or drop it from the queue. None of it
+        # was heard, so nothing goes into memory; the caller will say their words again, so
+        # they are not kept to join the next ones either.
+        if making:
+            sending[1].cancel()
+        elif name not in self._markers:
+            self._dropped.add(name)
+        self._pause, self._carry, self._barged_at = None, "", None
+        self._unpaused.set()
+        if hang_up:
+            line, texts = "call-back", CALL_BACK
+            self._hang_up_after = line
+            self.spawn(self._end_by(CALL_BACK_DEADLINE_S), "call-back deadline")
+        else:
+            line, texts = f"say-again-{times}", SAY_AGAIN
+        text = texts.get(language, texts[FALLBACK_LANGUAGE])
+        self.play_stream(line, self.speak_line(line, text, language))
+
+    async def speak_line(self, name: str, text: str, language: str):
+        """One of the watchdog's lines, through the live TTS. The TTS may be what is stuck, so it
+        is given LINE_AUDIO_WAIT_S for each piece of audio: after that the line ends where it is
+        (an ERROR in the log) and the call goes on, or ends after the call-back line."""
+        async with aclosing(self.speak(_one(text), language, {"name": name})) as audio:
+            while True:
+                try:
+                    async with asyncio.timeout(LINE_AUDIO_WAIT_S):
+                        chunk = await anext(audio, None)
+                except TimeoutError:
+                    self.errors.append(f"{name}: no TTS audio for {LINE_AUDIO_WAIT_S:g} s")
+                    log.error("[%6.2f s] the TTS sent no audio for %r in %g s; giving up on it",
+                              self.now(), name, LINE_AUDIO_WAIT_S)
+                    return
+                if chunk is None:
+                    return
+                yield chunk
+
+    async def _end_by(self, deadline_s: float) -> None:
+        """End the call this long from now whatever is holding it up: after the call-back line
+        it ends on the line's mark, but a stuck send loop could keep that from ever coming."""
+        await asyncio.sleep(deadline_s)
+        log.warning("[%6.2f s] the call-back line has not finished %g s after it was queued; ending the "
+                    "call anyway", self.now(), deadline_s)
+        await self.close_stream()
 
     def heard_text(self, name: str, heard_s: float, finished: bool) -> str:
         """The part of a reply the caller heard, from how long it played. The TTS gives no word
@@ -1600,6 +1736,10 @@ class LoopbackCall:
                          f"{self.barge_ins['carried on']} paused and carried on, "
                          f"{self.barge_ins['talked over']} time(s) talked over without stopping it, "
                          f"{self.barge_ins['echo']} transcript(s) of echo ignored"
+                         + (f"; STUCK {self.barge_ins['rescued']} time(s), the watchdog asked the caller to say "
+                            f"it again" + (" then to call back, and ended the call"
+                                           if self.barge_ins["rescued"] >= RESCUES_BEFORE_HANG_UP else "")
+                            if self.barge_ins["rescued"] else "")
                          if self.barge_in else f"  barge-in  off for {self.telephony.label} (BARGE_IN)")
         if self.errors:
             lines.append(f"  ERRORS    {len(self.errors)}: " + "; ".join(self.errors[:3]))

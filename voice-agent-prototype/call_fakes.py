@@ -2,13 +2,16 @@
 
     from call_fakes import FakeLLM, FakeTTS, FakeSearch, agent_call, caller_says, phone_call, end_call
 
-Used by test_search.py, test_location.py, test_clock.py, test_playback.py and test_barge_in.py. Importing this module points the
+Used by test_search.py, test_location.py, test_clock.py, test_playback.py, test_barge_in.py and
+test_barge_in_stuck.py. FakeBulbul is Sarvam's TTS websocket on 127.0.0.1, for the real
+SarvamTTS client. Importing this module points the
 app at fake API keys and a throwaway dashboard database before exotel_app is loaded, so a
 test can neither reach a paid API nor write to data/calls.db.
 """
 
 import asyncio
 import base64
+import contextlib
 import json
 import logging
 import os
@@ -121,6 +124,60 @@ class FakeTTS:
 
     def texts(self) -> list[str]:
         return [text for text, _ in self.spoken]
+
+
+class FakeBulbul:
+    """A local stand-in for Sarvam's Bulbul TTS websocket (wss://api.sarvam.ai/text-to-speech/ws),
+    for the real voice_agent.tts_sarvam.SarvamTTS client: point tts_sarvam.SARVAM_TTS_URL at
+    `url`. It speaks the protocol that client uses: config, text, flush and ping in; audio
+    messages and a final event out. Like Bulbul, it makes audio faster than real time and sends
+    each piece as soon as it is made, 0.1 s of 8 kHz PCM per message, at `chars_per_s` of speech.
+    It is an ordinary websockets server: it answers a close frame as soon as it reads one.
+
+        async with FakeBulbul() as bulbul: ..."""
+
+    def __init__(self, chars_per_s: float = 15.0, make_s_per_piece: float = 0.005, piece_s: float = 0.1) -> None:
+        self.piece_bytes = int(8000 * piece_s) * 2
+        self.chars_per_s = chars_per_s
+        self.make_s_per_piece = make_s_per_piece  # Bulbul makes 0.1 s of audio in this long
+        self.connections = 0
+        self.texts: list[str] = []
+        self.server = None
+        self.port = 0
+
+    async def handler(self, ws) -> None:
+        self.connections += 1
+        pending = ""
+        with contextlib.suppress(Exception):  # the client dropping the socket ends it, as it may
+            async for raw in ws:
+                message = json.loads(raw)
+                if message.get("type") == "text":
+                    pending += message["data"]["text"]
+                elif message.get("type") == "flush":
+                    text, pending = pending, ""
+                    self.texts.append(text.strip())
+                    pcm = tone(len(text) / self.chars_per_s)
+                    for i in range(0, len(pcm), self.piece_bytes):
+                        await asyncio.sleep(self.make_s_per_piece)
+                        await ws.send(json.dumps({"type": "audio", "data": {
+                            "content_type": "audio/pcm",
+                            "audio": base64.b64encode(pcm[i:i + self.piece_bytes]).decode()}}))
+                    await ws.send(json.dumps({"type": "event", "data": {"event_type": "final"}}))
+
+    async def __aenter__(self) -> "FakeBulbul":
+        from websockets.asyncio.server import serve
+
+        self.server = await serve(self.handler, "127.0.0.1", 0)
+        self.port = self.server.sockets[0].getsockname()[1]
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        self.server.close()
+        await self.server.wait_closed()
+
+    @property
+    def url(self) -> str:
+        return f"ws://127.0.0.1:{self.port}"
 
 
 class FakeSearch:
