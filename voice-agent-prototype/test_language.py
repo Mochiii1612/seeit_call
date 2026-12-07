@@ -8,7 +8,7 @@ Bengali in the middle of an English conversation.
 
 import sys
 
-from voice_agent.language import MIN_WORDS_TO_SWITCH, LanguageTracker, base_language
+from voice_agent.language import MIN_WORDS_TO_SWITCH, LanguageTracker, base_language, requested_language
 
 failures = 0
 
@@ -69,7 +69,7 @@ def main() -> None:
     print("\na label needs its script in the text (the Vobiz call, 3 Dec)")
     tracker = LanguageTracker()
     tracker.observe("en-IN", "I'm calling from Hyderabad. Do you have any two bedroom flats?")
-    tracker.observe("en-IN", "Okay. Can you speak in Tamil?")
+    tracker.observe("en-IN", "Okay. Is it near the metro?")
     got = tracker.observe("hi-IN", "Okay Okay आप Okay cut the call.")
     check("one Hindi word among English ones keeps the call English (and its goodbye)", got == "en", got)
     check("...and the label is recorded as ignored", tracker.ignored[-1][0] == "hi", tracker.ignored)
@@ -99,10 +99,51 @@ def main() -> None:
     check("a missing label leaves the language alone", tracker.observe(None, "Okay.") == "en")
     check("a missing label is not counted as a rejected language", tracker.ignored == [])
 
+    request_checks()
     voice_checks()
     print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")
     sys.exit(1 if failures else 0)
 
+
+
+REQUESTS = [
+    ("Telugu lo cheppandi", "te"), ("Telugu-lo cheppandi", "te"), ("తెలుగులో చెప్పండి", "te"),
+    ("తెలుగు లో మాట్లాడండి", "te"), ("speak in Hindi", "hi"), ("Okay. Can you speak in Tamil?", "ta"),
+    ("Hindi mein baat karo", "hi"), ("हिंदी में बोलिए", "hi"), ("தமிழ்ல பேசுங்க", "ta"), ("தமிழில் பேசுங்க", "ta"),
+    ("Tamil la pesunga", "ta"), ("Please continue in English", "en"), ("English please?", "en"),
+    ("ఇంగ్లీష్\u200cలో చెప్పండి", "en"), ("Telugu.", "te"), ("Do you speak Hindi?", "hi"),
+]
+NOT_REQUESTS = [
+    "I'm from Tamil Nadu.", "My Telugu is not very good but okay", "I watch Telugu movies",
+    "Hi, I'm thinking of getting solar for my house.", "మా ఇంటికి సోలార్ పెట్టాలి, సబ్సిడీ ఎంత వస్తుంది?",
+    "I studied in an English medium school", "Okay Okay आप Okay cut the call.",
+    "not Hindi, Telugu lo cheppandi",  # two languages: ambiguous, nothing switched
+]
+
+
+def request_checks() -> None:
+    print("\nan explicit request for a language switches the call (the 7 Dec solar replay)")
+    for text, code in REQUESTS:
+        check(f"{text!r} asks for {code}", requested_language(text) == code, requested_language(text))
+    for text in NOT_REQUESTS:
+        check(f"{text!r} is not a request", requested_language(text) is None, requested_language(text))
+    check("a language the agent does not speak is not switched to",
+          requested_language("Kannada lo cheppandi", ("en", "te", "hi", "ta")) is None
+          and requested_language("Bengali mein bolo") is None)
+
+    tracker = LanguageTracker(supported=("en", "te", "hi", "ta"))
+    tracker.observe("en-IN", "Hi, I'm thinking of getting solar for my house.")
+    got = tracker.observe("en-IN", "Telugu lo cheppandi")
+    check("'Telugu lo cheppandi', labelled en-IN, moves the call to Telugu at once", got == "te", got)
+    check("...and is recorded as a request", tracker.requested == [("te", "Telugu lo cheppandi")], tracker.requested)
+    got = tracker.observe("te-IN", "రవి అండి")
+    check("a two-word Telugu answer after it stays Telugu (it went back to English before)", got == "te", got)
+    got = tracker.observe("en-IN", "Okay.")
+    check("a short English word does not undo the request", got == "te", got)
+    got = tracker.observe("en-IN", "Sorry, can we continue the conversation like before")
+    check(f"{MIN_WORDS_TO_SWITCH}+ words in another language do", got == "en", got)
+    got = tracker.observe("en-IN", "హిందీలో చెప్పండి")
+    check("another request moves it again", got == "hi", got)
 
 
 def voice_checks() -> None:

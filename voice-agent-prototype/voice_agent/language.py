@@ -20,9 +20,19 @@ So it is handled here instead, with three rules:
     hi-IN, one Hindi word among six English, and an English caller got the Hindi goodbye.
     At least a third of the words must be in the label's script for it to move the call.
 
+One rule overrides those three: a caller who asks for one of the agent's languages
+("Telugu lo cheppandi", "speak in Hindi", "தமிழ்ல பேசுங்க") is answered in it from that turn
+on (requested_language). Before this, the request moved only the reply's script: the model
+answered in Telugu, but the call stayed English, so the caller's next short Telugu answer
+("రవి అండి", two words) could not move it and the reply after came back in English. After a
+request the ordinary rules hold the language: it changes again only on 3+ words in another
+language, or another request.
+
 The language of a turn decides the TTS voice and the goodbye clip, so a wrong label is
 audible: the agent answers in a language the caller does not speak.
 """
+
+import re
 
 # Tamil joined on 20 Sep 2026: a Tamil caller was answered by a TTS set to Telugu, and their
 # "call cut" was played the Telugu goodbye, because "ta" was not on this list.
@@ -68,6 +78,77 @@ def voice_language(first_text: str, planned: str, supported: tuple[str, ...] = S
     return found if found != "en" and found in supported and found != planned else planned
 
 
+# What a caller calls each language, in Latin letters and in the languages' own scripts.
+# A word names the language if it starts with one of these ("Telugu-lo", "తెలుగులో", "हिंदी").
+LANGUAGE_WORDS = {
+    "en": ("english", "inglish", "ఇంగ్లీష్", "ఇంగ్లిష్", "अंग्रेज़ी", "अंग्रेजी", "इंग्लिश", "ஆங்கில", "இங்கிலீஷ்",
+           "ಇಂಗ್ಲೀಷ್", "ಇಂಗ್ಲಿಷ್", "ഇംഗ്ലീഷ്"),
+    "hi": ("hindi", "హిందీ", "हिंदी", "हिन्दी", "ஹிந்தி", "இந்தி", "ಹಿಂದಿ", "ഹിന്ദി"),
+    "te": ("telugu", "తెలుగు", "तेलुगु", "தெலுங்கு", "ತೆಲುಗು", "തെലുങ്ക്"),
+    "ta": ("tamil", "தமிழ்", "தமிழ", "తమిళ", "तमिल", "ತಮಿಳು", "തമിഴ്"),
+    "kn": ("kannada", "ಕನ್ನಡ", "కన్నడ", "कन्नड़", "कन्नड", "கன்னட", "കന്നഡ"),
+    "ml": ("malayalam", "മലയാള", "మలయాళ", "मलयालम", "மலையாள", "ಮಲಯಾಳ"),
+}
+# Words that make naming a language a request to speak it: "speak", "in", "lo" (Telugu "in"),
+# "mein", "la" (Tamil), and the verbs for speak/say/tell in each language. A request ends in
+# these or carries one within a few words of the language's name, so "I'm from Tamil Nadu"
+# or "my Telugu teacher" is not one.
+REQUEST_WORDS = {
+    "speak", "talk", "reply", "answer", "respond", "continue", "switch", "in",
+    "lo", "cheppandi", "cheppu", "chepandi", "matladandi", "maatladandi", "matladu",
+    "maatladu", "matladagalara", "matladatara", "mein", "bolo", "boliye", "bolie", "bolna", "baat",
+    "karo", "kariye", "kijiye", "samjhao", "la", "pesunga", "pesungal", "pesu", "sollunga", "sollu",
+    "mathadi", "matadi", "alli", "parayu", "parayoo",
+    "లో", "చెప్పండి", "చెప్పు", "చెప్పగలరా", "మాట్లాడండి", "మాట్లాడు", "మాట్లాడగలరా", "మాట్లాడతారా",
+    "में", "बोलो", "बोलिए", "बोलिये", "बात", "करो", "करिए", "कीजिए", "बताइए", "बताओ", "समझाइए",
+    "பேசுங்க", "பேசுங்கள்", "பேசு", "பேசுவீங்களா", "சொல்லுங்க", "சொல்லு",
+    "ಮಾತಾಡಿ", "ಮಾತನಾಡಿ", "ಹೇಳಿ", "ಮಾತಾಡ್ತೀರಾ", "പറയൂ", "സംസാരിക്കൂ", "സംസാരിക്കാമോ",
+}
+# "in" glued to the language's name: "Telugulo", "తెలుగులో", "తమిళంలో", "தமிழ்ல", "தமிழில்",
+# "ஆங்கிலத்தில்", "ಕನ್ನಡದಲ್ಲಿ", "മലയാളത്തിൽ". What is glued on is at most MAX_SUFFIX characters.
+_REQUEST_SUFFIX = ("lo", "లో", "la", "ல", "ல்", "il", "mein", "में", "alli", "ಲ್ಲಿ", "ൽ")
+MAX_SUFFIX = 6
+# "Tamil Nadu", "Telugu Desam", "Hindi medium": a name followed by these is not a request.
+_NOT_A_LANGUAGE = {"nadu", "desam", "medium", "movie", "movies", "film", "films", "song", "songs",
+                   "teacher", "people", "நாடு", "దేశం"}
+REQUEST_WINDOW = 3  # words before or after the name in which a request word must be
+MAX_REQUEST_WORDS = 12  # a longer turn is about something else, even if it names a language
+_WORD_EDGES = ".,!?;:'\"“”‘’()।॥…-"
+
+
+def requested_language(text: str, supported: tuple[str, ...] = SUPPORTED) -> str | None:
+    """The language `text` asks the agent to speak, if it is an explicit request for one of
+    `supported`; else None. "Telugu lo cheppandi" -> "te", "Can you speak in Hindi?" -> "hi",
+    "தமிழ்ல பேசுங்க" -> "ta"; "I'm from Tamil Nadu" -> None.
+
+    Two different languages named in one turn ("not Hindi, Telugu lo cheppandi") are
+    ambiguous, so nothing is switched; the model still hears the words and can answer in
+    either.
+    """
+    words = [w.strip(_WORD_EDGES).lower() for w in text.replace("-", " - ").split()]
+    words = [w for w in words if w]
+    if not words or len(words) > MAX_REQUEST_WORDS:
+        return None
+    asked: set[str] = set()
+    for i, word in enumerate(words):
+        for code, names in LANGUAGE_WORDS.items():
+            name = next((n for n in names if word.startswith(n)), None)
+            if name is None:
+                continue
+            if i + 1 < len(words) and words[i + 1] in _NOT_A_LANGUAGE:
+                continue
+            suffix = word[len(name):].replace("\u200c", "").replace("\u200d", "")  # "ఇంగ్లీష్‌లో"
+            glued = 0 < len(suffix) <= MAX_SUFFIX and suffix.endswith(_REQUEST_SUFFIX)
+            nearby = words[max(0, i - REQUEST_WINDOW):i] + words[i + 1:i + 1 + REQUEST_WINDOW]
+            # A turn that is only the name, or the name and one word ("Telugu.", "English
+            # please", "हिंदी?"), is a request too: it answers "which language?", or it is the
+            # caller's whole request.
+            if glued or any(w in REQUEST_WORDS for w in nearby) or len(words) <= 2:
+                asked.add(code)
+    asked &= set(supported)
+    return asked.pop() if len(asked) == 1 else None
+
+
 def base_language(code: str | None) -> str:
     """"hi-IN" -> "hi". Unknown or missing codes come back as ""."""
     return (code or "").split("-")[0].lower()
@@ -81,6 +162,7 @@ class LanguageTracker:
         self.supported = tuple(supported)  # the agent's languages; any other label is ignored
         self.current: str | None = None
         self.ignored: list[tuple[str, str]] = []  # (rejected label, the text it came with)
+        self.requested: list[tuple[str, str]] = []  # (language asked for, the words that asked)
 
     @property
     def language(self) -> str:
@@ -88,6 +170,12 @@ class LanguageTracker:
 
     def observe(self, detected: str | None, text: str) -> str:
         """Take Sarvam's label for one turn; return the language to actually use."""
+        if asked := requested_language(text, self.supported):
+            # The caller's request beats the label: "Telugu lo cheppandi" comes back en-IN.
+            self.requested.append((asked, text))
+            self.current = asked
+            return self.current
+
         base = base_language(detected)
 
         if base not in self.supported:
