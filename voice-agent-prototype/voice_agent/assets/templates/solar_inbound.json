@@ -1,0 +1,29 @@
+{
+ "template": "solar_inbound",
+ "about": "The enquiry line of a rooftop solar installer: answers only from the business's facts (all of them sent every turn) and arranges a callback for a free site survey. The system prompt is hand-written, in solar_inbound.prompt.md. Every line that is not English needs native-speaker review.",
+ "prompt": "solar_inbound.prompt.md",
+ "greeting": "Hello, this is a demo AI assistant for {business}. How can I help you with solar today?",
+ "details": [
+  {"key": "name", "label": "Name", "ask": "their name"},
+  {"key": "locality", "label": "Area / locality", "ask": "the area or locality where the property is"},
+  {"key": "callback_time", "label": "Preferred callback time", "ask": "when the team should call them back"},
+  {"key": "monthly_bill", "label": "Monthly electricity bill", "ask": "roughly how much their monthly electricity bill is"},
+  {"key": "roof_type", "label": "Roof type", "ask": "what kind of roof the property has, for example a concrete, sheet or tiled roof"},
+  {"key": "ownership", "label": "Own or rented", "ask": "whether they own the property or rent it"},
+  {"key": "subsidy_interest", "label": "Interested in subsidy", "ask": "whether they are interested in the PM Surya Ghar subsidy"}
+ ],
+ "languages": ["en", "te", "hi", "ta"],
+ "web_search": false,
+ "keeps_locality": true,
+ "refusal_line": false,
+ "examples": {
+  "en": [["Greeting", "Hi, this is the {business} assistant. Tell me, how can I help with solar?"],
+         ["Asking for a detail", "Sure. Which area or locality is your house in?"]],
+  "hi": [["Greeting", "नमस्ते जी, मैं {business} की assistant बोल रही हूँ। बताइए, solar के बारे में क्या जानना है?"],
+         ["Asking for a detail", "जी ज़रूर। आपका घर किस area में है?"]],
+  "te": [["Greeting", "నమస్తే అండి, నేను {business} assistant. చెప్పండి, solar గురించి ఏం తెలుసుకోవాలి?"],
+         ["Asking for a detail", "తప్పకుండా అండి. మీ ఇల్లు ఏ area లో ఉంది?"]],
+  "ta": [["Greeting", "வணக்கம்ங்க, நான் {business} assistant பேசுறேன். சொல்லுங்க, solar பத்தி என்ன தெரியணும்?"],
+         ["Asking for a detail", "கண்டிப்பாங்க. உங்க வீடு எந்த area-ல இருக்கு?"]]
+ }
+}

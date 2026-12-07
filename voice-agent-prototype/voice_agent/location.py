@@ -19,6 +19,11 @@ Two heuristics, both leaning towards blanking too much rather than too little:
     matches inflected forms by prefix ("నెల్లూరు" and "నెల్లూరులో").
 A city the caller volunteers without being asked ("weather in Nellore?") is ordinary
 transcript, and is stored like any other.
+
+All of this is Trana's. An employee whose job includes noting where the caller's property is
+(EmployeeConfig.keeps_locality, e.g. the solar enquiry line) asks for the area as one of the
+details it collects, and the answer is stored with the call on purpose: it gets
+CallerLocation(private=False), which never treats a reply as the city answer and blanks nothing.
 """
 
 from __future__ import annotations
@@ -95,7 +100,10 @@ def _same(word: str, secret: str) -> bool:
 class CallerLocation:
     """One call's knowledge of where the caller is. Made per call; nothing here is saved."""
 
-    def __init__(self) -> None:
+    def __init__(self, private: bool = True) -> None:
+        # False: the caller's area is a detail the employee collects and stores, so nothing
+        # here applies: no question is tracked and nothing is blanked.
+        self.private = private
         self.asked = False  # the agent has asked for the city in this call
         self.awaiting = False  # and the caller's next words are the answer
         self.answer: str | None = None  # their words, verbatim, for this call's prompts only
@@ -103,7 +111,7 @@ class CallerLocation:
 
     def note_reply(self, reply: str) -> bool:
         """Look at what the agent just said; True if it asked for the city."""
-        if asks_for_city(reply):
+        if self.private and asks_for_city(reply):
             self.asked = self.awaiting = True
             return True
         return False

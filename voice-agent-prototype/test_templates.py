@@ -1,0 +1,323 @@
+"""Checks for employee templates and the EMPLOYEE setting (voice_agent/templates.py and
+voice_agent/employee.py), with a made-up business in a temporary EMPLOYEES_DIR. Offline: the
+model is a fake (call_fakes.py), no API key is used and no real business's data is read.
+
+    python test_templates.py
+
+What must hold:
+  * Trana, the default, is exactly what it was: EMPLOYEE unset, "default" or "trana".
+  * EMPLOYEE=<id> gives that business's employee: its template's hand-written prompt, whole
+    and exactly as written with the business named, and nothing of Trana's prompt; its
+    languages; no web search; its own facts.
+  * Each turn adds what Trana's turns add, from the same code: the facts (all of them,
+    numbered, under "# FACTS"), how to sound in the caller's language with its own example
+    lines, the time, a reply the caller cut short, and the reminder of which language to
+    answer in. No second honesty rule: the prompt has its own.
+  * The caller's area is kept (it is a detail it collects), not blanked as Trana's city is.
+  * After a call, the details are noted by one request and stored with the call.
+  * A missing or broken employee stops start-up with the reason.
+"""
+
+import asyncio
+import json
+import os
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+from call_fakes import LOG, FakeLLM, agent_call, caller_says, end_call  # sets fake keys and a throwaway OPS_DB
+
+TMP = Path(tempfile.mkdtemp(prefix="test_templates_"))
+os.environ["EMPLOYEES_DIR"] = str(TMP)
+os.environ["EMPLOYEE"] = ""  # set, so a local .env cannot set it (load_dotenv never overrides)
+
+import exotel_app  # noqa: E402
+from voice_agent import templates  # noqa: E402
+from voice_agent.config import Settings  # noqa: E402
+from voice_agent.clock import time_note  # noqa: E402
+from voice_agent.employee import (PHONE_STYLE, SEARCH_RULES, EmployeeNotFound, active_employee_id,  # noqa: E402
+                                  active_store, default_employee, employee_store, load_employee)
+from voice_agent.facts import ALL_FACTS_BELOW, default_store, honesty  # noqa: E402
+from voice_agent.goodbye import ASSET_DIR  # noqa: E402
+from voice_agent.llm import PHONE_SYSTEM_PROMPT  # noqa: E402
+from voice_agent.location import CallerLocation  # noqa: E402
+from voice_agent.ops import bus  # noqa: E402
+from voice_agent.ops_store import OpsStore  # noqa: E402
+from voice_agent.search import CallSearch  # noqa: E402
+from voice_agent.style import CANNOT_DO, EXAMPLES, NO_INFO, STYLE_NOTES  # noqa: E402
+
+BUSINESS = "Example Solar"
+CITY = "Sampletown"
+failures = 0
+
+
+def check(label: str, ok: bool, detail: object = "") -> None:
+    global failures
+    failures += not ok
+    print(f"  {'ok  ' if ok else 'FAIL'} {label}{'  ' + repr(detail)[:300] if detail != '' and not ok else ''}")
+
+
+def settings(**extra) -> Settings:
+    return Settings(sarvam_api_key="sarvam-test", groq_api_key="groq-test", cartesia_api_key="",
+                    tts_backend="sarvam", **extra)
+
+
+def make_employee(employee_id: str, facts: list[dict] | None = None, config: dict | None = None) -> Path:
+    folder = TMP / employee_id
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "employee.json").write_text(json.dumps(config or {"template": "solar_inbound", "business": BUSINESS, "city": CITY}))
+    if facts is not None:
+        (folder / "facts.json").write_text(json.dumps({"employee": BUSINESS, "facts": facts}, ensure_ascii=False))
+    return folder
+
+
+# Eleven facts, all given every turn, in the shape of a real solar employee's; the business,
+# its address and its phone number are made up.
+FACT_TEXTS = [
+    "Example Solar designs and installs solar power systems in Sampletown.",
+    "It installs rooftop solar for homes, businesses, industries and institutions.",
+    "System types: on-grid, off-grid and hybrid. It also supplies batteries and EV chargers; details are given on the callback.",
+    "The process: enquiry, a free site survey, a proposal and quotation, installation, then testing and handover.",
+    "Prices depend on the roof, usage and system size, so the quotation is given after the free site survey.",
+    "Under the central PM Surya Ghar scheme, the subsidy is up to ₹30,000 for 1 kW, ₹60,000 for 2 kW and ₹78,000 for 3 kW or more, subject to eligibility and approval.",
+    "The PM Surya Ghar scheme aims at up to 300 free units of electricity a month, subject to eligibility; the bill does not always become zero.",
+    "Solar loans are available through public-sector banks; the team explains the options on the callback.",
+    "Address: 1 Example Road, Sampletown 500000.",
+    "Phone: 0 1 2 3 4 5 6 7 8 9.",
+    "The team speaks to customers after every enquiry to schedule the survey.",
+]
+FACTS = [{"id": f"ex-{n:02d}", "topic": f"Fact {n}", "text": text, "pinned": True}
+         for n, text in enumerate(FACT_TEXTS, 1)]
+NUMBERED_FACTS = "# FACTS\n" + "\n".join(f"{n}. {text}" for n, text in enumerate(FACT_TEXTS, 1))
+HAND_WRITTEN = (templates.TEMPLATE_DIR / "solar_inbound.prompt.md").read_text(encoding="utf-8").strip()
+
+
+def trana_is_unchanged() -> None:
+    print("Trana, the default, is unchanged")
+    s = settings()
+    for value in ("", "default", "trana", "Trana"):
+        os.environ["EMPLOYEE"] = value
+        e = load_employee(s)
+        check(f"EMPLOYEE={value!r}: Trana, with the prompt it always had",
+              e.id == "default" and e.system_prompt == default_employee(s).system_prompt == PHONE_SYSTEM_PROMPT + PHONE_STYLE)
+    os.environ["EMPLOYEE"] = ""
+    check("the dashboard edits Trana's own store", active_store() is default_store())
+    store = default_store()
+    facts, rule = exotel_app.facts_and_honesty(store, store.given("what is trana"), "te")
+    check("Trana's facts and honesty rule are as they were",
+          facts.startswith("FACTS ABOUT Trana") and rule == honesty("te", store.employee))
+    check("Trana's language note still has its own examples",
+          default_employee(s).language_note("te").count(EXAMPLES["te"][0]) == 1)
+    check("Trana collects no details, keeps no locality, may search",
+          default_employee(s).details == () and not default_employee(s).keeps_locality and default_employee(s).web_search)
+
+
+def the_solar_employee() -> None:
+    print("\nEMPLOYEE=example: the solar enquiry employee for a made-up business")
+    make_employee("example", FACTS)
+    os.environ["EMPLOYEE"] = "example"
+    e = load_employee(settings(tavily_api_key="tavily-test"))
+    p = e.system_prompt
+    check("it is the employee EMPLOYEE names", active_employee_id() == "example" and e.id == "example" and e.business == BUSINESS)
+    check("the greeting says it is a demo assistant for the business",
+          e.greeting_text == "Hello, this is a demo AI assistant for Example Solar. How can I help you with solar today?",
+          e.greeting_text)
+    check("its prompt is the hand-written one, whole and exactly as written, with the business and city named",
+          p == HAND_WRITTEN.replace("{business}", BUSINESS).replace("{city}", CITY) and "{" not in p and "}" not in p)
+    check("it starts with who it is", p.startswith("# Identity\nYou are a demo AI phone assistant for Example Solar, "
+                                                   "a rooftop solar company in Sampletown."))
+    check("the tracked prompt names no business and no city", "{business}" in HAND_WRITTEN and "{city}" in HAND_WRITTEN
+          and "Nellore" not in HAND_WRITTEN and "Example Solar" not in HAND_WRITTEN)
+    check("outside its city: take the details", "- Outside Sampletown: take the details;" in p)
+    check("its four sections, in order", re.findall(r"^# (\w+)$", p, re.M) == ["Identity", "Style", "Task", "Guardrails"],
+          re.findall(r"^# (\w+)$", p, re.M))
+    check("nothing of Trana's prompt, brief or search rules",
+          PHONE_SYSTEM_PROMPT not in p and PHONE_STYLE not in p and SEARCH_RULES not in p and "Trana" not in p
+          and "WHAT YOU CANNOT DO" not in p and "THE CALLER'S CITY" not in p)
+    rules = {
+        "answer only from the FACTS; the team confirms what is not there":
+            "Answer only from the FACTS. If the answer is not there, say the team will confirm it on the callback.",
+        "subsidy figures only with eligibility and approval":
+            'always adding "subject to eligibility and approval; our team confirms it at the survey". '
+            "Never promise they will get it, how much, or when.",
+        "no price, saving or percentage not in the FACTS":
+            "Never quote a price, saving or percentage that is not in the FACTS.",
+        "no promised results": "Never promise results such as a zero bill.",
+        "cannot book or transfer: the team calls back": "You cannot book anything or transfer the call. The team calls back.",
+        "never asks for Aadhaar, bank, card or OTP": "Never ask for Aadhaar, bank, card or OTP details.",
+        "calls may be recorded": "calls may be recorded to improve the service",
+    }
+    for label, text in rules.items():
+        check(f"rule: {label}", text in p, text)
+    check("the details for /ops, in the order the prompt collects them",
+          [d.key for d in e.details] == ["name", "locality", "callback_time", "monthly_bill", "roof_type", "ownership",
+                                         "subsidy_interest"] and all(d.label and d.ask for d in e.details))
+    check("languages: English, Telugu, Hindi and Tamil", e.languages == ("en", "te", "hi", "ta"))
+    check("no web search, even with a search key", not e.web_search)
+    check("keeps the caller's area", e.keeps_locality)
+    check("its greeting clip lives with its private files; the nudge clips are the shared ones",
+          e.greeting_clip == TMP / "example" / "phone_greeting_sarvam.wav"
+          and e.nudge_clip == ASSET_DIR / "sarvam" / "phone_nudge.wav" and e.nudge_clip.exists())
+    check("its facts: its own store, answer only from them, all given every turn, no glossary",
+          e.facts is employee_store("example") is active_store() and e.facts.only_facts and e.facts.gives_all
+          and len(e.facts.facts) == 11 <= ALL_FACTS_BELOW and e.facts.glossary is None
+          and e.facts.employee == BUSINESS and e.facts is not default_store())
+
+    check("no refusal line in its style notes, in any of its languages; Trana's keep theirs",
+          all(CANNOT_DO[lang] not in e.language_note(lang) and "refusal line" not in e.language_note(lang)
+              and STYLE_NOTES[lang] in e.language_note(lang) for lang in e.languages)
+          and all(CANNOT_DO[lang] in default_employee(settings()).language_note(lang) for lang in e.languages))
+    check("its example lines state no figure",
+          not any(ch.isdigit() for pairs in templates.load("solar_inbound")["examples"].values()
+                  for _, line in pairs for ch in line))
+
+
+def locality() -> None:
+    print("\nthe caller's area")
+    kept, private = CallerLocation(private=False), CallerLocation()
+    asked = "Sure. Which city are you in?"
+    check("Trana: the city question is noticed and the answer blanked",
+          private.note_reply(asked) and private.take_answer("Nellore") and private.redact("in Nellore") == "in [city]")
+    check("an employee that keeps it: nothing noticed, nothing blanked",
+          not kept.note_reply(asked) and not kept.take_answer("Nellore") and kept.redact("in Nellore") == "in Nellore"
+          and kept.prompt() == "")
+
+
+async def a_call() -> None:
+    print("\na call to it, end to end, with a fake model")
+    bus.persist_to(OpsStore(TMP / "calls.db"))
+    os.environ["EMPLOYEE"] = "example"
+    e = load_employee(settings())
+    llm = FakeLLM("Thanks Ravi. Roughly how much is your monthly electricity bill?",
+                  "Noted. The team will call you back tomorrow evening to schedule the site survey.")
+    llm.completion = ('```json\n{"name": "Ravi", "locality": "Vedayapalem", "monthly_bill": "about 3,000 rupees",'
+                      ' "roof_type": null, "ownership": "own house", "subsidy_interest": "not mentioned",'
+                      ' "callback_time": "tomorrow evening", "extra": "ignored"}\n```')
+    call = agent_call(llm, employee=e, provider=None)
+    call.search = CallSearch(None)  # what on_start gives an employee without web search
+    await caller_says(call, "My name is Ravi, I live in Vedayapalem and I want solar for my house.")
+    await caller_says(call, "About three thousand a month. It's our own house. Call me tomorrow evening.")
+    first = llm.requests[0]
+    roles = [m["role"] for m in first["messages"]]
+    content = [m["content"] for m in first["messages"]]
+    check("an English turn: the prompt, the facts, the English note; the caller; the time, the reminder",
+          roles == ["system", "system", "system", "user", "system", "system"], roles)
+    check("  the prompt is the employee's, as written", content[0] == e.system_prompt)
+    check("  all eleven facts, as written, numbered, under \"# FACTS\"", content[1] == NUMBERED_FACTS, content[1])
+    check("  how to sound in English, with its own examples", content[2] == e.language_note("en")
+          and "Example Solar" in content[2])
+    check("  the caller's words", content[3] == "My name is Ravi, I live in Vedayapalem and I want solar for my house.")
+    check("  the time in India", content[4] == time_note() and content[4].startswith("RIGHT NOW in India"))
+    check("  the reminder, last: English, and its four languages",
+          content[5] == exotel_app.reply_reminder("en", e.languages) and "English, Telugu, Hindi and Tamil" in content[5])
+    check("  no second honesty rule, no Trana, no search tool",
+          not any("FACTUAL HONESTY" in c or NO_INFO["en"] in c or "Trana" in c for c in content) and not first["tools"])
+    record = bus.calls[call.call_id]
+    check("the caller's area is kept in the record, as said", "Vedayapalem" in record["turns"][0]["transcript"],
+          record["turns"][0]["transcript"])
+    await end_call(call)
+    check("one request after the call, with the transcript and the seven keys",
+          len(llm.completions) == 1 and "Vedayapalem" in llm.completions[0][1]["content"]
+          and all(f'"{d.key}"' in llm.completions[0][0]["content"] for d in e.details))
+    check("and the greeting at the top of the transcript",
+          llm.completions[0][1]["content"].startswith("Assistant: Hello, this is a demo AI assistant"))
+    details = {d["key"]: d["value"] for d in record.get("details") or []}
+    check("the details are on the call, a value or None for each",
+          details == {"name": "Ravi", "locality": "Vedayapalem", "monthly_bill": "about 3,000 rupees",
+                      "roof_type": None, "ownership": "own house", "subsidy_interest": None,
+                      "callback_time": "tomorrow evening"}, details)
+    stored = OpsStore(TMP / "calls.db").get(call.call_id)
+    check("and in the call history, with their labels", stored and stored["details"] == record["details"]
+          and stored["details"][3]["label"] == "Monthly electricity bill")
+    noted = [line for line in LOG.lines if "noted for the team" in line]
+    check("the log counts them but does not print them",
+          any("5 of 7 noted for the team" in line for line in noted)
+          and not any(v in line for line in noted for v in ("Ravi", "Vedayapalem", "3,000", "evening")), noted)
+
+    print("\n  a Telugu turn, after the caller cut the agent short")
+    telugu = FakeLLM("సరే అండి, 3 kW కి subsidy ₹78,000 వరకు ఉంటుంది, eligibility మరియు approval కి లోబడి.")
+    telugu.completion = "{}"  # nothing noted: this turn is about the request, not the details
+    call = agent_call(telugu, employee=e, provider=None)
+    call.search = CallSearch(None)
+    call._cut_note = "Sure, our team"  # what the barge-in code leaves when the caller talks over a reply
+    question = "మూడు కిలోవాట్ సిస్టమ్ కి సబ్సిడీ ఎంత వస్తుంది?"
+    await caller_says(call, question, language="te-IN")
+    content = [m["content"] for m in telugu.requests[0]["messages"]]
+    check("the same layout", [m["role"] for m in telugu.requests[0]["messages"]]
+          == ["system", "system", "system", "user", "system", "system"])
+    check("  the same prompt and facts", content[0] == e.system_prompt and content[1] == NUMBERED_FACTS)
+    check("  how to sound in Telugu, with its own examples naming the business",
+          content[2] == e.language_note("te") and STYLE_NOTES["te"] in content[2] and "Example Solar" in content[2]
+          and EXAMPLES["te"][0] not in content[2] and CANNOT_DO["te"] not in content[2])
+    check("  the caller's Telugu words", content[3] == question)
+    check("  the time, then the reply they cut short", content[4].startswith(time_note())
+          and 'they heard only: "Sure, our team …"' in content[4], content[4])
+    check("  the reminder: Telugu, in the Telugu script", content[5] == exotel_app.reply_reminder("te", e.languages)
+          and "Reply in Telugu, in the Telugu script" in content[5])
+    check("  no second honesty rule, no Trana", not any("FACTUAL HONESTY" in c or NO_INFO["te"] in c or "Trana" in c
+                                                       for c in content))
+    await end_call(call)
+
+    broken = FakeLLM("Sure, tell me more.")
+    broken.completion = RuntimeError("Groq is down")
+    call = agent_call(broken, employee=e, provider=None)
+    await caller_says(call, "Hello, I want solar.")
+    await end_call(call)
+    check("a failed request: no details, one error noted, the call ends normally",
+          not bus.calls[call.call_id].get("details") and any("details" in err for err in call.errors))
+
+    silent = FakeLLM()
+    call = agent_call(silent, employee=e, provider=None)
+    await end_call(call)
+    check("a caller who said nothing: no request at all", silent.completions == [])
+
+    os.environ["EMPLOYEE"] = ""
+    trana = FakeLLM("Hi! How can I help?")
+    call = agent_call(trana)
+    await caller_says(call, "Hello there")
+    await end_call(call)
+    check("Trana: no request after the call, nothing noted",
+          trana.completions == [] and not bus.calls[call.call_id].get("details"))
+
+
+def broken_employees() -> None:
+    print("\na missing or broken employee stops start-up, saying why")
+    s = settings()
+
+    def refused(employee_id: str, words: str) -> bool:
+        try:
+            load_employee(s, employee_id)
+        except EmployeeNotFound as exc:
+            return words in str(exc)
+        return False
+
+    check("no folder", refused("nobody", "employee.json"))
+    check("a name that is not a folder name", refused("../etc", "letters, digits"))
+    make_employee("nofacts")
+    check("no facts.json: says to run ingest.py", refused("nofacts", "ingest.py nofacts"))
+    make_employee("empty", [])
+    check("a facts.json with no facts", refused("empty", "has no facts"))
+    (make_employee("badjson") / "employee.json").write_text("{not json")
+    check("employee.json that is not JSON", refused("badjson", "not valid JSON"))
+    make_employee("notemplate", FACTS, {"template": "no_such_template", "business": BUSINESS})
+    check("a template that does not exist", refused("notemplate", "no_such_template"))
+    make_employee("nobusiness", FACTS, {"template": "solar_inbound"})
+    check("no business name", refused("nobusiness", "business"))
+    make_employee("nocity", FACTS, {"template": "solar_inbound", "business": BUSINESS})
+    check("a template that names the city, and no city set", refused("nocity", '"city"'))
+
+
+def main() -> None:
+    trana_is_unchanged()
+    the_solar_employee()
+    locality()
+    asyncio.run(a_call())
+    broken_employees()
+    os.environ["EMPLOYEE"] = ""
+    print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")
+    sys.exit(1 if failures else 0)
+
+
+if __name__ == "__main__":
+    main()

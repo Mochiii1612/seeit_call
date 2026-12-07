@@ -38,6 +38,10 @@ ReadWritePaths=/opt/trana/app/recordings
 Environment=FACTS_PATH=/opt/trana/data/facts.json
 # The ops history (voice_agent/ops_store.py), likewise outside the code directory.
 Environment=OPS_DB=/opt/trana/data/calls.db
+# Employees other than Trana (EMPLOYEE in .env picks one; voice_agent/employee.py): each a folder
+# with employee.json and facts.json, copied here from the laptop's data/private/employees/.
+# Outside the code, and never deployed by push: they hold a business's own documents.
+Environment=EMPLOYEES_DIR=/opt/trana/data/employees
 ReadWritePaths=/opt/trana/data
 
 [Install]

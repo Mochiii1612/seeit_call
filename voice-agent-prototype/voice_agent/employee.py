@@ -1,26 +1,44 @@
 """One agent's per-business settings (an "employee"): what it says, how it sounds, which
 languages it answers in, and what it may state as fact.
 
-    employee = default_employee(load_settings())
+    employee = load_employee(load_settings())    # EMPLOYEE in .env; unset means Trana
     employee.system_prompt, employee.greeting_clip, employee.voice, employee.facts, ...
 
-Today there is exactly one, built from the constants below, .env and data/facts.json, so the
-agent behaves as it always has. Once employees live in Postgres, each published version
-becomes one of these, picked by the dialled number; the call code that reads an
-EmployeeConfig does not change.
+One setting picks who answers every call: EMPLOYEE in .env, read at start-up.
+
+  * Unset (or "default"): Trana, the general assistant, built from the constants below, .env
+    and data/facts.json (FACTS_PATH on the server), exactly as before.
+  * EMPLOYEE=<id>: the employee in EMPLOYEES_DIR/<id>/ (data/private/employees/ here,
+    /opt/trana/data/employees/ on the server, never in git): employee.json names a template
+    (voice_agent/assets/templates/, with its hand-written prompt) and the business, and
+    facts.json is its own fact store, written by hand or made by ingest.py from the
+    business's documents, and kept apart from Trana's.
+
+Once employees live in Postgres, each published version becomes one of these, picked by the
+dialled number; the call code that reads an EmployeeConfig does not change.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+import os
+from dataclasses import dataclass, field
 from pathlib import Path
 
+from dotenv import load_dotenv
+
+from voice_agent import templates
 from voice_agent.config import Settings
+from voice_agent.details import Detail
 from voice_agent.facts import FactStore, default_store
 from voice_agent.goodbye import voice_dir
 from voice_agent.language import SUPPORTED
 from voice_agent.llm import PHONE_SYSTEM_PROMPT
+from voice_agent.style import language_note
 from voice_agent.tts_backend import VoiceConfig, voice_from
+
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_ID = "default"  # Trana
 
 # The default employee, Trana: a general phone assistant that explains Trana only when asked.
 #
@@ -85,22 +103,35 @@ NUDGE_CLIP = "phone_nudge.wav"
 
 @dataclass(frozen=True)
 class EmployeeConfig:
-    id: str  # "default" today; an employee version's id once they live in Postgres
+    id: str  # "default" for Trana; the folder name under EMPLOYEES_DIR for the others
     system_prompt: str  # the whole system prompt, phone brief and identity included
     greeting_text: str
     nudge_text: str
     voice: VoiceConfig
     languages: tuple[str, ...]  # what it answers in; any other STT label is ignored
     facts: FactStore  # what it may state as fact (voice_agent/facts.py)
+    business: str = "Trana"  # who it speaks for
+    # Its example lines per language, (label, line) pairs; None: Trana's (voice_agent/style.py).
+    examples: dict[str, tuple[tuple[str, str], ...]] | None = field(default=None, compare=False)
+    web_search: bool = True  # offered the web search tool when TAVILY_API_KEY is set
+    # True: the caller's area is one of the details it collects, so it is kept in the call's
+    # record. False (Trana): the caller's city is used for this call only and blanked in every
+    # log and record (voice_agent/location.py).
+    keeps_locality: bool = False
+    details: tuple[Detail, ...] = ()  # noted from the transcript after the call; none for Trana
+    greeting_path: Path | None = None  # its own greeting clip; None: the shared one
+    # False: its language notes leave out Trana's refusal line ("I'm not able to do that yet"),
+    # because its own prompt says what to answer instead.
+    refusal_line: bool = True
 
     @property
     def clip_dir(self) -> Path:
-        """Where this employee's cached greeting, nudge and goodbye clips live."""
+        """Where this voice's cached nudge and goodbye clips live (and Trana's greeting)."""
         return voice_dir(self.voice.backend)
 
     @property
     def greeting_clip(self) -> Path:
-        return self.clip_dir / GREETING_CLIP
+        return self.greeting_path or self.clip_dir / GREETING_CLIP
 
     @property
     def nudge_clip(self) -> Path:
@@ -113,15 +144,19 @@ class EmployeeConfig:
         name = Path(NUDGE_CLIP)
         return self.clip_dir / f"{name.stem}_{language}{name.suffix}"
 
+    def language_note(self, language: str) -> str:
+        """How to sound in `language`, with this employee's own example lines."""
+        return language_note(language, self.examples, refusal=self.refusal_line)
+
 
 def default_employee(settings: Settings) -> EmployeeConfig:
-    """The one employee today: Trana, with the voice from .env and the facts the dashboard edits.
+    """Trana, with the voice from .env and the facts the dashboard edits.
 
     `facts` is the same store object the ops dashboard edits, so an edit there reaches the
     next call exactly as before.
     """
     return EmployeeConfig(
-        id="default",
+        id=DEFAULT_ID,
         system_prompt=PHONE_SYSTEM_PROMPT + PHONE_STYLE + (SEARCH_RULES if settings.tavily_api_key else ""),
         greeting_text=GREETING_TEXT,
         nudge_text=NUDGE_TEXT,
@@ -129,3 +164,108 @@ def default_employee(settings: Settings) -> EmployeeConfig:
         languages=SUPPORTED,
         facts=default_store(),
     )
+
+
+# ------------------------------------------------------------------ choosing one
+
+
+def employees_dir() -> Path:
+    """Where the employees other than Trana live. Private: they hold a real business's
+    documents, so the folder is git-ignored here and outside the code on the server."""
+    return Path(os.getenv("EMPLOYEES_DIR") or ROOT / "data" / "private" / "employees")
+
+
+def active_employee_id() -> str:
+    """EMPLOYEE from .env or the environment; Trana's id when it is unset."""
+    load_dotenv()
+    chosen = (os.getenv("EMPLOYEE") or "").strip()
+    return DEFAULT_ID if chosen.lower() in ("", DEFAULT_ID, "trana") else chosen
+
+
+class EmployeeNotFound(RuntimeError):
+    """EMPLOYEE names an employee whose folder or files are missing or broken."""
+
+
+_STORES: dict[str, FactStore] = {}
+
+
+def employee_store(employee_id: str) -> FactStore:
+    """The fact store of `employee_id`, loaded once: the call and the dashboard share it, so a
+    fact edited on /ops reaches the next call, as with Trana's."""
+    if employee_id == DEFAULT_ID:
+        return default_store()
+    if employee_id not in _STORES:
+        config, template, folder = _read(employee_id)
+        path = folder / "facts.json"
+        if not path.exists():
+            raise EmployeeNotFound(f"EMPLOYEE={employee_id}: {path} is missing; write it, or make it "
+                                  f"with ingest.py {employee_id}")
+        store = FactStore(path, glossary=templates.glossary(template), only_facts=True)
+        if not store.facts:
+            raise EmployeeNotFound(f"EMPLOYEE={employee_id}: {path} has no facts")
+        store.employee = config["business"]
+        _STORES[employee_id] = store
+    return _STORES[employee_id]
+
+
+def active_store() -> FactStore:
+    """The fact store of the employee EMPLOYEE picks, for the ops dashboard."""
+    return employee_store(active_employee_id())
+
+
+def load_employee(settings: Settings, employee_id: str | None = None) -> EmployeeConfig:
+    """The employee who answers: `employee_id`, or EMPLOYEE from .env, or Trana.
+
+    A missing or broken employee stops the agent at start-up with the reason, rather than
+    letting it answer that business's callers as Trana.
+    """
+    employee_id = employee_id or active_employee_id()
+    if employee_id == DEFAULT_ID:
+        return default_employee(settings)
+    config, template, folder = _read(employee_id)
+    business, city = config["business"], (config.get("city") or "").strip()
+    # Its own hand-written prompt, whole: none of Trana's base prompt or phone brief.
+    prompt = templates.system_prompt(template, business, city)
+    greeting = templates.fill(template["greeting"], business, city)
+    examples = templates.examples(template, business, city)
+    if "{city}" in prompt + greeting + repr(examples):
+        raise EmployeeNotFound(f"EMPLOYEE={employee_id}: template {config['template']!r} names the business's "
+                               f"city; set \"city\" in employee.json")
+    voice = voice_from(settings)
+    return EmployeeConfig(
+        id=employee_id,
+        system_prompt=prompt,
+        greeting_text=greeting,
+        nudge_text=NUDGE_TEXT,  # the shared, recorded nudge: it names no one
+        voice=voice,
+        languages=tuple(template["languages"]),
+        facts=employee_store(employee_id),
+        business=business,
+        examples=examples,
+        web_search=bool(template.get("web_search", False)),
+        keeps_locality=bool(template.get("keeps_locality", False)),
+        refusal_line=bool(template.get("refusal_line", True)),
+        details=tuple(Detail(d["key"], d["label"], d["ask"]) for d in template.get("details", ())),
+        # Its greeting names the business, so its clip lives with its other private files.
+        greeting_path=folder / f"phone_greeting_{voice.backend}.wav",
+    )
+
+
+def _read(employee_id: str) -> tuple[dict, dict, Path]:
+    """employee.json and its template, or EmployeeNotFound saying what is wrong."""
+    if not employee_id.replace("-", "").replace("_", "").isalnum():
+        raise EmployeeNotFound(f"EMPLOYEE={employee_id!r}: use letters, digits, - and _ only")
+    folder = employees_dir() / employee_id
+    try:
+        config = json.loads((folder / "employee.json").read_text(encoding="utf-8"))
+    except OSError:
+        raise EmployeeNotFound(f"EMPLOYEE={employee_id}: no {folder / 'employee.json'}") from None
+    except ValueError as exc:
+        raise EmployeeNotFound(f"EMPLOYEE={employee_id}: {folder / 'employee.json'} is not valid JSON: {exc}") from None
+    if not config.get("business") or not config.get("template"):
+        raise EmployeeNotFound(f"EMPLOYEE={employee_id}: employee.json needs \"business\" and \"template\"")
+    try:
+        template = templates.load(config["template"])
+    except (OSError, ValueError) as exc:
+        raise EmployeeNotFound(f"EMPLOYEE={employee_id}: template {config['template']!r}: {exc}") from None
+    return config, template, folder

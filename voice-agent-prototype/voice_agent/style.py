@@ -122,22 +122,35 @@ SEARCH_FAILED = {
 }
 
 
-def language_note(language: str) -> str:
-    """The style note, refusal line and examples for `language`; "" if there are none."""
+# What each of Trana's two examples shows, as the note labels it.
+EXAMPLE_LABELS = ("Greeting", "Weather asked, city not known yet")
+
+
+def language_note(language: str, examples: dict[str, tuple[tuple[str, str], ...]] | None = None,
+                  refusal: bool = True) -> str:
+    """The style note, refusal line and examples for `language`; "" if there are none.
+
+    `examples` is an employee's own (label, line) pairs per language; without them, Trana's.
+    The examples name the agent, so another employee must not be shown Trana's.
+    `refusal=False` leaves out the refusal line, for an employee whose own prompt says what
+    to answer instead (the solar line: "the team calls back").
+    """
     if language not in STYLE_NOTES:
         return ""
     name = LANGUAGE_NAMES[language]
-    greeting, ask_city = EXAMPLES[language]
+    if examples is None:
+        pairs = tuple(zip(EXAMPLE_LABELS, EXAMPLES[language]))
+    else:
+        pairs = tuple(examples.get(language) or ())
     numbers = "" if language == "en" else (
         f"Say prices, amounts, times and day names in English, such as \"lakh\", \"eleven "
         f"thirty\" and \"Sunday\": never translate a number or a day into {name}.\n")
-    return (f"HOW TO SOUND IN {name.upper()}\n{STYLE_NOTES[language]}\n{numbers}"
-            f"Your refusal line, only for a request to do something such as book, send, call or "
-            f"remind: \"{CANNOT_DO[language]}\" A question about a price, phone number, place or time "
-            f"is not such a request: just answer it.\n"
-            f"Two examples of the tone only. Take every fact from the facts given, never from these:\n"
-            f"- Greeting: \"{greeting}\"\n"
-            f"- Weather asked, city not known yet: \"{ask_city}\"")
+    shown = ("Two examples of the tone only. Take every fact from the facts given, never from these:\n"
+             + "\n".join(f"- {label}: \"{line}\"" for label, line in pairs)) if pairs else ""
+    refuse = (f"Your refusal line, only for a request to do something such as book, send, call or "
+              f"remind: \"{CANNOT_DO[language]}\" A question about a price, phone number, place or time "
+              f"is not such a request: just answer it.\n") if refusal else ""
+    return f"HOW TO SOUND IN {name.upper()}\n{STYLE_NOTES[language]}\n{numbers}{refuse}{shown}".rstrip("\n")
 
 
 def english_fallbacks(language: str) -> dict[str, str]:

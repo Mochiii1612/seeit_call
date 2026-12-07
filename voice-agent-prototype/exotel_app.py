@@ -51,8 +51,9 @@ from voice_agent.barge_in import TalkOver
 from voice_agent.config import load_exotel_settings, load_settings, load_vobiz_settings
 from voice_agent.clock import time_note
 from voice_agent.conversation import Conversation
+from voice_agent import details as caller_details
 from voice_agent.employee import (GREETING_CLIP, GREETING_TEXT, NUDGE_CLIP, NUDGE_TEXT, EmployeeConfig,
-                                  default_employee)
+                                  active_store, load_employee)
 from voice_agent.exit_intent import detect_exit_intent
 from voice_agent.facts import claim_kind, honesty
 from voice_agent.goodbye import FALLBACK_LANGUAGE, clips_voice, load_goodbye, pick_language
@@ -108,7 +109,8 @@ NUDGES_BEFORE_GOODBYE = 2
 SILENCE_DURATION_MS = 700
 
 # The phone brief that keeps replies short is part of each employee's system prompt
-# (PHONE_STYLE in voice_agent/employee.py); the token cap below backs it up.
+# (Trana's PHONE_STYLE in voice_agent/employee.py, or a template's own prompt) and of the
+# reminder every turn ends with (reply_reminder); the token cap below backs it up.
 PHONE_MAX_TOKENS = 300
 # Reply length. A real call on 20 Sep averaged 12.6 s per reply and reached 20 s, with the
 # length rule only in the system prompt. Two fixes, measured on that call's questions:
@@ -164,16 +166,23 @@ PHONE_SOFT_MAX_CHARS = 90
 
 
 def facts_and_honesty(store, hits, language: str) -> tuple[str, str]:
-    """The facts the model is given and the rule to say nothing about the business beyond them."""
+    """The facts the model is given and the rule to say nothing about the business beyond them.
+
+    An employee that answers only from its business's facts has that rule in its own prompt,
+    with its own answer for a gap ("the team will confirm it on the callback"); Trana's rule
+    ("say you don't have that information") would contradict it, so it gets none."""
+    if getattr(store, "only_facts", False):
+        return store.prompt(hits), ""
     return store.prompt(hits), honesty(language, getattr(store, "employee", "the business"))
 
 
-def call_notes(store, hits, language: str) -> list[str]:
+def call_notes(store, hits, language: str, style=language_note) -> list[str]:
     """The notes that stay the same from one turn of a call to the next, for the part of the
     request before the history (Conversation.messages): the facts and the honesty rule while
-    the whole store is sent, and how to sound in the caller's language."""
+    the whole store is sent, and how to sound in the caller's language (`style`: the
+    employee's EmployeeConfig.language_note, with its own example lines)."""
     stable = facts_and_honesty(store, hits, language) if store.gives_all else ()
-    return [note for note in (*stable, language_note(language)) if note]
+    return [note for note in (*stable, style(language)) if note]
 
 
 def turn_instructions(store, hits, language: str, languages: tuple[str, ...], context: str = "") -> list[dict]:
@@ -387,8 +396,10 @@ class LoopbackCall:
         # agent mode only
         self.conversation = Conversation()
         # The caller's city, if they give it: this call only, and blanked in every log line and
-        # dashboard record (voice_agent/location.py).
-        self.location = CallerLocation()
+        # dashboard record (voice_agent/location.py). Not for an employee that collects the
+        # caller's area as one of its details: that is stored with the call on purpose.
+        self.location = CallerLocation(private=not employee.keeps_locality)
+        self.details_noted: list[dict] | None = None  # what the caller told it, after the call
         self.search = CallSearch(None)  # replaced in on_start when a search provider is configured
         self.llm: GroqLLM | None = None
         self.tts = None
@@ -607,10 +618,13 @@ class LoopbackCall:
             # to Sarvam STT, 8 kHz back out.
             self.tts = make_tts(settings, sample_rate=i.sample_rate, voice=self.employee.voice)
             await self.tts.__aenter__()
-            self.search = CallSearch(search_provider(settings.tavily_api_key))
+            # An employee that answers only from its business's documents never searches.
+            self.search = CallSearch(search_provider(settings.tavily_api_key) if self.employee.web_search else None)
             self.say(f"pipeline: Sarvam -> Groq {self.llm.model} -> {self.tts.label} @ {i.sample_rate} Hz; "
+                     f"employee {self.employee.id} ({self.employee.business}); "
                      + (f"web search: {self.search.provider.name}, at most {self.search.limit} per call"
-                        if self.search.configured else "web search: off (no TAVILY_API_KEY)")
+                        if self.search.configured else "web search: off (no TAVILY_API_KEY)"
+                        if self.employee.web_search else "web search: off for this employee")
                      + f"; barge-in: {'on' if self.barge_in else 'off'} for {self.telephony.label} (BARGE_IN)")
 
         prompt = resample_pcm(self._prompt_24k, PROMPT_RATE, i.sample_rate)
@@ -1349,7 +1363,8 @@ class LoopbackCall:
         # them, the rest after the caller's words (see call_notes). The search tool is offered
         # while this call has searches left (voice_agent/search.py).
         tools = self.search.tools()
-        messages = self.conversation.messages(transcript, call_notes(self.facts, hits, language)) \
+        messages = self.conversation.messages(transcript, call_notes(self.facts, hits, language,
+                                                                     self.employee.language_note)) \
             + turn_instructions(self.facts, hits, language, self.employee.languages, self.turn_context())
         self.say(f"LLM request: {self.conversation.turns} earlier turns of this call in context "
                  f"(~{self.conversation.history_tokens} tokens)"
@@ -1675,6 +1690,7 @@ class LoopbackCall:
         self._stt_queue.put_nowait(None)
         if self._turn_task and not self._turn_task.done():
             self._turn_task.cancel()
+        await self.note_details()
         if self.llm is not None:
             with suppress(Exception):
                 await self.llm.aclose()
@@ -1690,6 +1706,28 @@ class LoopbackCall:
                 await task
         self.write_recordings()
         self.summarize()
+
+    async def note_details(self) -> None:
+        """After the call, what the caller told an employee that collects details (name, area,
+        bill...), noted for the team: one LLM request on the transcript (voice_agent/details.py),
+        stored with the call and shown on /ops. Nothing for Trana, or if the caller said nothing."""
+        if not (self.mode == "agent" and self.employee.details and self.llm is not None and self.call_id):
+            return
+        call = bus.calls.get(self.call_id)
+        if not call or not caller_details.caller_spoke(call):
+            return
+        found = await caller_details.extract(self.llm, self.employee.details, self.employee.business, call,
+                                             greeting=self.employee.greeting_text)
+        if found is None:
+            self.errors.append("details: could not be noted after the call (see the warning above)")
+            return
+        self.details_noted = [{"key": d.key, "label": d.label, "value": found.get(d.key)}
+                              for d in self.employee.details]
+        bus.call_details(self.call_id, self.details_noted)
+        usage = self.llm.last_usage
+        self.say(f"details: {sum(d['value'] is not None for d in self.details_noted)} of "
+                 f"{len(self.details_noted)} noted for the team"
+                 + (f" ({usage.prompt_tokens} + {usage.completion_tokens} tokens)" if usage else ""))
 
     def write_recordings(self) -> None:
         if not (self.inbound or self.outbound):
@@ -1762,6 +1800,9 @@ class LoopbackCall:
                          if self.search.configured else "  search    off (no TAVILY_API_KEY)")
             if self.location.asked:
                 lines.append("  city      asked for; the answer was kept in this call's memory only")
+            if self.details_noted is not None:  # the values are on /ops, not in the log
+                lines.append(f"  details   {sum(d['value'] is not None for d in self.details_noted)} of "
+                             f"{len(self.details_noted)} noted for the team")
             lines.append(f"  barge-in  {self.barge_ins['interrupted']} reply(s) interrupted, "
                          f"{self.barge_ins['carried on']} paused and carried on, "
                          f"{self.barge_ins['talked over']} time(s) talked over without stopping it, "
@@ -1870,10 +1911,12 @@ def build_app(mode: str = "loopback") -> FastAPI:
         state["accepted"] = accepted
         state["vobiz_secret"] = load_vobiz_settings().stream_secret
         state["vobiz_pending"] = vobiz.PendingCalls()  # answer-webhook details until the stream connects
-        # Who answers. One employee for every call today; routing by the dialled number will
-        # pick one per call instead.
+        # Who answers: EMPLOYEE in .env (voice_agent/employee.py), Trana when it is unset. One
+        # employee for every call today; routing by the dialled number will pick one per call.
         settings = load_settings()
-        employee = state["employee"] = default_employee(settings)
+        employee = state["employee"] = load_employee(settings)
+        log.info("employee: %s (%s), %d facts, languages %s", employee.id, employee.business,
+                 len(employee.facts.facts), ",".join(employee.languages))
         voice = employee.voice
         if mode == "agent":
             prompt_clip, prompt_text = employee.greeting_clip, employee.greeting_text
@@ -1905,7 +1948,9 @@ def build_app(mode: str = "loopback") -> FastAPI:
         yield
 
     app = FastAPI(lifespan=lifespan)
-    mount_ops(app)  # the internal dashboard: /ops (not reachable from the internet, see README)
+    # The internal dashboard: /ops (not reachable from the internet, see README). It shows and
+    # edits the answering employee's facts.
+    mount_ops(app, store=active_store())
 
     @app.get("/health")
     async def health() -> dict:
