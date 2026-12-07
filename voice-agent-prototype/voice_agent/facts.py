@@ -266,7 +266,7 @@ class FactStore:
     @property
     def gives_all(self) -> bool:
         """True while given() hands the model the whole store, the same for every question, so
-        the facts can sit in the part of the request that Groq's prompt cache serves."""
+        the facts go with the notes that stay the same all call (exotel_app.call_notes)."""
         return 0 < len(self.facts) <= ALL_FACTS_BELOW
 
     def prompt(self, hits: list[Hit]) -> str:

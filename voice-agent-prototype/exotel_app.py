@@ -149,20 +149,20 @@ PHONE_MAX_SENTENCES = 2
 PHONE_SOFT_MAX_CHARS = 90
 
 
-# Where the notes go in a request. Groq's prompt cache serves the longest prefix a request
-# shares with an earlier one, at half price, and cached tokens do not count toward the 8,000
-# tokens a minute. Everything after the first difference is paid in full. The notes used to
-# go after the caller's words, so all ~970 tokens of them (Telugu; ~890 English) were paid
-# for on every turn, though ~790 of those never change within a call. Now:
-#   * call_notes() go right after the system prompt, before the history: the facts and the
-#     honesty rule (while the whole store is sent) and the language note. They change only
-#     when the call's language does, or a fact is edited.
-#   * turn_instructions() go after the caller's words: the facts picked for this question and
-#     the honesty rule, when the store is too big to send whole (the rule says "the facts
-#     above", so it stays right after them); this moment (the time, the city, searches left,
-#     a cut-off reply); and the reply reminder, which stays last.
-# Counted with tiktoken (o200k) on turns 2-9 of a simulated Telugu call, the part of each
-# request that is not a prefix of the one before went from ~1,000 tokens to ~210.
+# Where the notes go in the list of messages:
+#   * call_notes() right after the system prompt, before the history: the facts and the
+#     honesty rule (while the whole store is sent) and the language note, which stay the same
+#     all call unless the language changes or a fact is edited;
+#   * turn_instructions() after the caller's words: the facts picked for this question and
+#     the honesty rule when the store is too big to send whole, this moment (the time, the
+#     city, searches left, a cut-off reply), and the reply reminder.
+# This order saves nothing. It was meant to let Groq's prompt cache serve the notes, but a
+# replay on 7 Dec 2026 showed Groq renders every system message together at the top of the
+# prompt, in list order, wherever it sits among the turns: the model is sent the same prompt
+# as with every note after the caller's words, and pays the same tokens. Both orders gave the
+# same replies (35/37 on task, 37/37 in the right language). Because the time note changes
+# every minute and is a system message, the cache can never serve the history either; that
+# would need the per-turn notes out of system messages, which needs its own replay.
 
 
 def facts_and_honesty(store, hits, language: str) -> tuple[str, str]:
@@ -1359,9 +1359,9 @@ class LoopbackCall:
         bus.turn_update(self.call_id, n, facts=[self.stored_hit(h) for h in hits])
 
         # The notes go on this request only; they are not part of the call's memory. The ones
-        # that stay the same all call go before the history, where Groq's prompt cache serves
-        # them, the rest after the caller's words (see call_notes). The search tool is offered
-        # while this call has searches left (voice_agent/search.py).
+        # that stay the same all call go before the history, the rest after the caller's words;
+        # Groq renders all of them at the top either way (see call_notes). The search tool is
+        # offered while this call has searches left (voice_agent/search.py).
         tools = self.search.tools()
         messages = self.conversation.messages(transcript, call_notes(self.facts, hits, language,
                                                                      self.employee.language_note)) \

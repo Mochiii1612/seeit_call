@@ -38,7 +38,7 @@ voice-agent-prototype/
 ├── test_conversation.py # Per-call memory: request layout, cap, reset, no network
 ├── test_barge_in.py     # The caller talking over the agent on a fake Vobiz line, no network
 ├── test_barge_in_stuck.py # Silence after a barge-in (5 Dec) and its watchdog, no network
-├── test_prompt_cache.py # Which part of each phone request Groq's prompt cache can serve, no network
+├── test_prompt_cache.py # Where each note goes in a phone request (saves no tokens), no network
 ├── test_deploy_files.py # Exactly what ./deploy.sh push copies to the server, no network
 ├── ingest.py            # An employee's website or PDF -> its facts.json (see "Employees")
 ├── eval_employee.py     # Retrieval score on an employee's test questions, no network
@@ -904,22 +904,32 @@ sentences undercounted real Hindi replies by up to 16%.
 
 Groq serves the longest prefix a request shares with an earlier one from its cache, at half
 price, and cached tokens do not count toward the per-minute limit
-([prompt caching](https://console.groq.com/docs/prompt-caching)). Everything after the first
-difference is paid in full. So a phone request is laid out as:
+([prompt caching](https://console.groq.com/docs/prompt-caching)). A phone request's messages
+are listed in this order:
 
 1. the system prompt;
 2. the notes that stay the same all call (`call_notes` in `exotel_app.py`): the facts and the
    honesty rule while the whole store is sent (up to 25 facts), and the language note;
 3. the call's history, then the caller's words;
 4. what changes every turn (`turn_instructions`): the time in India, the caller's city,
-   searches left, a cut-off reply, and the reply reminder, last. Above 25 facts, the facts
-   picked for the question and the honesty rule go here too, as they differ per question.
+   searches left, a cut-off reply, and the reply reminder. Above 25 facts, the facts picked
+   for the question and the honesty rule go here too, as they differ per question.
 
-The notes used to come after the caller's words, so they were never cached. Counted with
-tiktoken on a simulated Telugu call, the uncached part of each later request dropped from
-~1,000 tokens to ~210 (English: ~920 to ~210). When the caller changes language, the honesty
-rule and the language note change with it, so that one request is cached only up to the facts
-(the history after them is paid again). `python test_prompt_cache.py` checks the layout.
+**This order saves no tokens.** The notes used to come after the caller's words, and moving
+them before the history was meant to let the cache serve them (a tiktoken count of the
+message list suggested ~1,000 uncached tokens per later request down to ~210). A replay
+against Groq on 7 Dec 2026 showed otherwise: Groq renders every system message together at
+the top of the prompt, in list order, wherever it sits among the turns. That explained all 12
+cache hits seen, and two requests were served in full from the same turn sent earlier in the
+other order, which is only possible if both orders render the same. So the model gets the
+same prompt either way, and pays the same. Replies were the same quality in both (35 of 37
+on task, 37 of 37 in the right language).
+
+What the cache can serve is at most the system prompt and the notes (~1,500 tokens), never the
+history, because the time note changes every minute and sits in that top block. And it is
+unreliable: 24 of 36 requests that could have been served got no cached tokens. Getting the
+history cached would need the per-turn notes out of system messages (into the user turn, say),
+which needs its own replay first. `python test_prompt_cache.py` checks the order of the list.
 
 ### Needs smarter truncation later
 

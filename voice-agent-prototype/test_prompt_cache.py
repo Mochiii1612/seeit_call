@@ -1,11 +1,12 @@
-"""Which part of a phone request Groq's prompt cache can serve. No network: Groq is
+"""Where each note goes in a phone request's list of messages. No network: Groq is
 call_fakes.FakeLLM, and the calls are fake.
 
-Groq serves the longest prefix a request shares with an earlier one from its cache, at half
-price, and cached tokens do not count toward the 8,000 tokens a minute; everything after the
-first difference is paid in full (console.groq.com/docs/prompt-caching). So the notes that stay
-the same all call (the facts, the honesty rule, the language note) go right after the system
-prompt, and only what changes every turn goes after the caller's words.
+The notes that stay the same all call (the facts, the honesty rule, the language note) go right
+after the system prompt, and what changes every turn after the caller's words. This saves no
+tokens: a replay on 7 Dec 2026 showed Groq renders every system message together at the top of
+the prompt, in list order, wherever it sits, so this order and the old one (every note after
+the caller's words) send the model the same prompt (README, "What Groq's prompt cache serves").
+The checks pin the order, and that rendered Groq's way it is the old prompt.
 
     python test_prompt_cache.py
 """
@@ -19,14 +20,12 @@ from pathlib import Path
 import call_fakes  # noqa: F401  (fake keys and a throwaway database, before the app loads)
 import exotel_app
 from call_fakes import FakeLLM, agent_call, caller_says
-from voice_agent.conversation import estimate_tokens
 from voice_agent.facts import ALL_FACTS_BELOW, FactStore
 from voice_agent.style import NO_INFO, language_note
 
 failures = 0
 TELUGU = ["హలో అండి, ట్రానా అంటే ఏమిటి చెప్పండి?", "దీని ధర ఎంత ఉంటుంది అండి?", "మీ ఆఫీస్ ఎక్కడ ఉంది అండి?"]
 ENGLISH = "Okay, can you tell me in English where the office is?"
-NEW_TOKENS_MAX = 450  # estimated tokens a later request may add beyond the one before (was ~1,100)
 
 
 def check(label: str, ok: bool, detail: object = "") -> None:
@@ -36,7 +35,7 @@ def check(label: str, ok: bool, detail: object = "") -> None:
 
 
 def shared(a: list[dict], b: list[dict]) -> int:
-    """How many leading messages two requests have in common: what the cache can serve."""
+    """How many leading messages two requests' lists have in common."""
     n = 0
     while n < min(len(a), len(b)) and a[n] == b[n]:
         n += 1
@@ -47,9 +46,19 @@ def last_user(messages: list[dict]) -> int:
     return max(i for i, m in enumerate(messages) if m["role"] == "user")
 
 
-def new_tokens(before: list[dict], after: list[dict]) -> int:
-    """Estimated tokens of `after` past what it shares with `before`."""
-    return sum(estimate_tokens(m["content"]) for m in after[shared(before, after):])
+def as_groq_renders(messages: list[dict]) -> list[dict]:
+    """The order Groq puts them in: every system message at the top, in list order, then the
+    rest (measured on 7 Dec 2026)."""
+    return [m for m in messages if m["role"] == "system"] + [m for m in messages if m["role"] != "system"]
+
+
+def old_layout(messages: list[dict]) -> list[dict]:
+    """The same request as it was laid out before 58d8e13: the system prompt, the history and
+    the caller's words, then every note."""
+    user = last_user(messages)
+    notes = [m for m in messages[1:user] if m["role"] == "system"]
+    turns = [m for m in messages[1:user + 1] if m["role"] != "system"]
+    return [messages[0], *turns, *notes, *messages[user + 1:]]
 
 
 def store_of(n: int) -> FactStore:
@@ -88,12 +97,11 @@ async def main() -> None:
           len(after) == 2 and after[0].startswith("RIGHT NOW in India") and after[1].startswith(
               "The caller is speaking Telugu."), [a[:30] for a in after])
     for n, (before, now) in enumerate(((first, second), (second, third)), start=2):
-        check(f"request {n} starts with all of request {n - 1} up to its caller's words "
+        check(f"request {n}'s list starts with all of request {n - 1}'s up to its caller's words "
               f"({shared(before, now)} of {last_user(before) + 1} messages)",
               shared(before, now) >= last_user(before) + 1, (shared(before, now), last_user(before) + 1))
-        added = new_tokens(before, now)
-        check(f"and adds ~{added} estimated tokens past that (at most {NEW_TOKENS_MAX}; the notes after "
-              f"the caller's words used to make it ~1,100)", added <= NEW_TOKENS_MAX, added)
+        check(f"rendered as Groq renders it, request {n} is the same prompt as in the old layout: no tokens saved",
+              as_groq_renders(now) == as_groq_renders(old_layout(now)) and old_layout(now) != now)
     check("the history sits between the notes and the new words",
           [m["role"] for m in third] == ["system"] * 4 + ["user", "assistant"] * 2 + ["user", "system", "system"],
           [m["role"] for m in third])
@@ -105,8 +113,8 @@ async def main() -> None:
     check("the notes before the history switch to English with the call",
           notes[2] == language_note("en") and NO_INFO["en"] in notes[1] and NO_INFO["te"] not in notes[1],
           [n[:30] for n in notes])
-    check("so the request before shares only the system prompt and the facts with it (one miss, then "
-          "cached again)", shared(before, english) == 2, shared(before, english))
+    check("so the request before shares only its first two messages with it (the system prompt and the facts)",
+          shared(before, english) == 2, shared(before, english))
 
     print(f"\na store too big to send whole ({ALL_FACTS_BELOW + 5} facts)")
     big = store_of(ALL_FACTS_BELOW + 5)

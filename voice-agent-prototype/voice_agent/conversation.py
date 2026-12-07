@@ -96,9 +96,9 @@ class Conversation:
         utterance.
 
         `notes` are system messages that stay the same from one request of the call to the
-        next (exotel_app.call_notes). Before the history they are part of the prefix Groq's
-        prompt cache serves, so they are not paid for again on every turn; they are not part
-        of the call's memory, and trimming the history never touches them.
+        next (exotel_app.call_notes). They are not part of the call's memory, and trimming the
+        history never touches them. Placing them before the history saves no tokens on Groq,
+        which renders every system message at the top whatever its position (see exotel_app).
         """
         messages = [{"role": "system", "content": self.system_prompt}]
         messages += [{"role": "system", "content": note} for note in notes if note]
