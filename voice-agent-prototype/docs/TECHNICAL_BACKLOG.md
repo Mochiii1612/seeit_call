@@ -41,6 +41,14 @@ Effort: tiny (<1 h) · small (<1 day) · medium (days) · large (weeks+).
 
 ## Medium priority
 
+- [ ] **Model-triggered hang-up** — *not started · Medium · small*
+  - The model cannot end a call. The solar enquiry prompt says "wrong number or a sales call:
+    say so politely and end the call", but the line stays open until the caller hangs up,
+    says goodbye (exit intent), or stays silent through two nudges.
+  - Needs a way for the model to ask for it (a tool, or a marker the sanitizer strips), then
+    the goodbye clip and `hang_up()` as on the caller's goodbye; never mid-reply, and logged.
+  - Added 2026-12-07; not to be built yet.
+
 - [ ] **Reply length control** — *not started · Medium · small*
   - The prompt asks for one or two sentences; "packing tips?" produced a 7-step list that hit
     the token cap. One reply played for ~35 s.
