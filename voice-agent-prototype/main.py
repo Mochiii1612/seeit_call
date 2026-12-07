@@ -238,6 +238,8 @@ async def respond(
             timeline.mark(SANITIZED, f"leaked LLM reasoning cut out, not spoken: {text_filter.dropped_reasoning!r}")
         if text_filter.dropped_repeat:
             timeline.mark(SANITIZED, f"repeated sentence cut out, not spoken: {text_filter.dropped_repeat!r}")
+        if text_filter.asides:
+            timeline.mark(SANITIZED, f"bracketed aside cut out, not spoken: {text_filter.asides!r}")
         if said != raw:
             note = "hit the token cap, trimmed to the last complete sentence; " if truncated else ""
             timeline.mark(SANITIZED, note + said)

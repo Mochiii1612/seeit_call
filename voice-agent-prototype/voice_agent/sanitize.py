@@ -1,6 +1,6 @@
 """Cleans the LLM reply on its way to TTS.
 
-Three guarantees, all enforced in code rather than asked for in the prompt:
+Five guarantees, all enforced in code rather than asked for in the prompt:
 
 1. No markdown reaches the TTS. The prompt already forbids it and the model emits
    it anyway -- bullet dashes, bold asterisks, headers -- and TTS reads those aloud
@@ -18,9 +18,23 @@ Three guarantees, all enforced in code rather than asked for in the prompt:
    sentences or `soft_max_chars` characters. On the phone the model ignored "one or two
    short sentences" (replies of 12-20 s on a real call on 20 Sep), and those replies were
    mostly two very long sentences, so a sentence count alone barely helped. A sentence
-   is never cut in half.
+   is never cut in half. One short closing sentence after the limit is still spoken (up to
+   `tail_chars`), but not a second question: the 7 Dec solar replay lost the closing
+   question in 8 of 36 replies ("Would you like a free site survey?", "Is that correct?"),
+   and with it the caller's cue to answer, and the rerun lost the closing clause the prompt
+   requires ("our team confirms it at the survey") and the goodbye. With `end_at_question`
+   the reply also ends after its first question, and the closing sentence is allowed only
+   if no question came before it: in the 7 Dec solar rerun the model asked two or three
+   questions in one turn ("…ఏ area లో ఉంటారు? మీకు కాల్ చేయడానికి ఏ సమయం బెటర్ ఉంటుంది?"),
+   though the prompt says one.
+5. Asides in brackets are not spoken. The model writes them for a reader ("(ఉదాహరణ: 3 pm
+   tomorrow)", "(tiles, concrete, metal etc)" on the 7 Dec solar rerun, and "(Waiting for
+   your reply)" between sentences) and TTS reads them out. Text after an open "(" is held
+   until it closes, then the aside is cut, before anything else looks at the reply: a
+   sentence glued to an aside ("అనుకుంటున్నారు?(Waiting for your reply)") is then still
+   recognised as a repeat.
 
-All four have to work on a *stream*: the pipeline forwards text to the TTS word by word
+All five have to work on a *stream*: the pipeline forwards text to the TTS word by word
 so audio can start before the reply is finished. Waiting for the whole reply would
 cost roughly a second of the latency the streaming design exists to save.
 """
@@ -354,6 +368,23 @@ _OUT_SENTENCE_END = re.compile(r"[.!?…।॥]+(?=\s)")
 _OUT_SENTENCE_END_FINAL = re.compile(r"[.!?…।॥]+(?=\s|$)")
 # A sentence shorter than this ("Sure!", "Haha.") does not count toward max_sentences.
 MIN_SENTENCE_WORDS = 3
+_QUESTION_END = ("?", "？")
+# An aside in brackets, with the space before it: "Tell me a time (for example 3 pm)." loses it.
+# Not the "(url)" of a markdown link, which strip_markdown handles: _AsideCut marks those.
+_ASIDE = re.compile(r"[ \t]*\([^()]*\)")
+_LINK_OPEN = "\x00"  # stands in for a link's "(" while asides are cut
+
+
+def _open_aside(text: str) -> int:
+    """Index of the first "(" in `text` that is not closed yet, or len(text) if there is none."""
+    depth, start = 0, len(text)
+    for i, c in enumerate(text):
+        if c == "(":
+            start = i if depth == 0 else start
+            depth += 1
+        elif c == ")" and depth:
+            depth -= 1
+    return start if depth else len(text)
 
 
 def _ends_abbreviation(text: str, dot: int) -> bool:
@@ -372,6 +403,58 @@ def _ends_abbreviation(text: str, dot: int) -> bool:
     if word.isascii():
         return (len(word) == 1 and word.isalpha()) or word in _ABBREVIATIONS
     return 0 < len(letters) <= 2
+
+
+class _AsideCut:
+    """First stage of ReplyFilter: passes the reply through, minus asides in brackets.
+
+    Holds text from an open "(" until it closes. An aside between two words or sentences is
+    replaced by a space ("survey?(Waiting for user)What" -> "survey? What"), so it neither
+    glues them nor makes a seam that looks like leaked reasoning; elsewhere it just goes,
+    with the space before it ("roof type (tiles, concrete) ?" -> "roof type ?"). A closed
+    aside at the end of what has arrived waits for one more character to decide which.
+    """
+
+    def __init__(self) -> None:
+        self._held = ""
+        self._last = ""  # the last character passed on
+        self.cut: list[str] = []  # the asides cut out, for the log
+
+    def feed(self, text: str, final: bool = False) -> str:
+        self._held += text
+        if final:
+            while (i := _open_aside(self._held)) < len(self._held):  # never closed: drop the
+                self.cut.append(self._held[i:])                         # bracket, keep the words
+                self._held = self._held[:i] + self._held[i + 1:]
+        upto = _open_aside(self._held)
+        ready, self._held = self._held[:upto], self._held[upto:]
+        if not final and not self._held:
+            last = None
+            for last in _ASIDE.finditer(ready):
+                pass
+            if last and last.end() == len(ready):
+                ready, self._held = ready[:last.start()], ready[last.start():]
+        ready = self._drop(ready)
+        self._last = (self._last + ready)[-1:]
+        return ready
+
+    def _drop(self, text: str) -> str:
+        if self._last == "]" and text.startswith("("):  # the link's "]" went out already
+            text = _LINK_OPEN + text[1:]
+        text = text.replace("](", "]" + _LINK_OPEN)
+        at_start = False
+
+        def gone(m: re.Match) -> str:
+            nonlocal at_start
+            self.cut.append(m.group().strip())
+            at_start |= m.start() == 0
+            after = m.string[m.end():m.end() + 1]
+            return " " if after.isalnum() and (m.start() > 0 or not self._last.isspace()) else ""
+        while _ASIDE.search(text):  # innermost first
+            text = _ASIDE.sub(gone, text)
+        if at_start and self._last.isspace():
+            text = text.lstrip(" \t")  # the space before the aside has already gone out
+        return text.replace(_LINK_OPEN, "(")
 
 
 class ReplyFilter:
@@ -393,8 +476,10 @@ class ReplyFilter:
     """
 
     def __init__(self, max_tokens: int, guard_tokens: int = 100, max_sentences: int | None = None,
-                 soft_max_chars: int | None = None, replacements: dict[str, str] | None = None) -> None:
+                 soft_max_chars: int | None = None, replacements: dict[str, str] | None = None,
+                 tail_chars: int = 0, end_at_question: bool = False) -> None:
         self._guard_at = max(1, max_tokens - guard_tokens)
+        self._aside_cut = _AsideCut()
         self._screen = _ReasoningScreen(replacements)
         self._buf = ""
         self._max_sentences = max_sentences
@@ -402,7 +487,13 @@ class ReplyFilter:
         self._sentences = 0
         self._spoken_chars = 0
         self._sentence_so_far = ""  # released text since the last counted sentence end
-        self.capped = False  # True once max_sentences were spoken; nothing more will be
+        self._tail_chars = tail_chars
+        self._end_at_question = end_at_question
+        self.ended_at_question = False  # True if the reply was ended after its first question
+        self._asked = False  # a spoken sentence ended in "?"
+        self._at_limit = False  # the limit was reached; one short sentence may still follow
+        self._held = ""  # text after the limit, held until its first sentence ends
+        self.capped = False  # True once the limit cut something off; nothing more will be spoken
         self.stripped_markdown = False  # True if any released text had markdown removed
         self.cut_text = ""  # what arrived after the cap, for the log
         self._deltas = 0
@@ -410,6 +501,11 @@ class ReplyFilter:
         # Whether _buf begins a line. Without this, a first sentence ending in a number
         # lost it when streamed: "opens at " went out, then "9. " looked like a list marker.
         self._line_start = True
+
+    @property
+    def asides(self) -> list[str]:
+        """Asides in brackets that were cut out, for the log."""
+        return self._aside_cut.cut
 
     @property
     def dropped_reasoning(self) -> str:
@@ -434,20 +530,10 @@ class ReplyFilter:
     def feed(self, delta: str) -> str:
         """Take one LLM delta; return text that is safe to send to TTS now."""
         self._deltas += 1
-        self._buf += self._screen.feed(delta)
+        self._buf += self._screen.feed(self._aside_cut.feed(delta))
 
-        if self.in_guard_zone:
-            cut = last_sentence_end(self._buf, self._line_start)
-        else:
-            # Release whole words; hold the partial one so markdown markers and
-            # line prefixes are never split across a sanitize call.
-            cut = self._last_space(self._buf)
-            sentence = last_sentence_end(self._buf[:cut], self._line_start)
-            if sentence:
-                # First sentence complete: audio is under way, so from here on hold
-                # text back until each sentence is whole.
-                cut = sentence
-                self._first_sentence_done = True
+        cut, sentence_done = self._cut(self._buf)
+        self._first_sentence_done |= sentence_done
         if cut == 0:
             return ""
         released, self._buf = self._buf[:cut], self._buf[cut:]
@@ -459,7 +545,7 @@ class ReplyFilter:
 
     def finish(self, truncated: bool) -> str:
         """Flush the tail. If `truncated`, the unfinished remainder is dropped."""
-        self._buf += self._screen.feed("", final=True)
+        self._buf += self._screen.feed(self._aside_cut.feed("", final=True), final=True)
         tail = self._buf
         self._buf = ""
         if truncated:
@@ -468,13 +554,29 @@ class ReplyFilter:
         self.stripped_markdown |= clean.strip() != tail.strip()
         return self._limit(clean, final=True)
 
+    def _cut(self, text: str) -> tuple[int, bool]:
+        """Where `text` can be released up to, and whether that completes the first sentence."""
+        if self.in_guard_zone:
+            return last_sentence_end(text, self._line_start), False
+        # Release whole words; hold the partial one so markdown markers and
+        # line prefixes are never split across a sanitize call.
+        cut = self._last_space(text)
+        sentence = last_sentence_end(text[:cut], self._line_start)
+        # First sentence complete: audio is under way, so from here on hold
+        # text back until each sentence is whole.
+        return (sentence, True) if sentence else (cut, False)
+
     def _limit(self, text: str, final: bool = False) -> str:
-        """Pass `text` on until a sentence ends at or past the limits, then nothing."""
-        if self._max_sentences is None and self._soft_max_chars is None:
+        """Pass `text` on until a sentence ends at or past the limits, or a question ends (with
+        end_at_question); after the limits, only one short sentence (not a second question),
+        then nothing."""
+        if self._max_sentences is None and self._soft_max_chars is None and not self._end_at_question:
             return text
         if self.capped:
             self.cut_text += text
             return ""
+        if self._at_limit:
+            return self._tail_sentence(text, final)
         start = 0
         ends = _OUT_SENTENCE_END_FINAL if final else _OUT_SENTENCE_END
         for end in ends.finditer(text):
@@ -485,13 +587,40 @@ class ReplyFilter:
             self._spoken_chars += len(sentence.strip()) + 1
             if len(sentence.split()) >= MIN_SENTENCE_WORDS:
                 self._sentences += 1
-            if (self._max_sentences is not None and self._sentences >= self._max_sentences) or (
-                    self._soft_max_chars is not None and self._spoken_chars >= self._soft_max_chars):
-                self.capped = True
+            self._asked |= sentence.rstrip(_CLOSERS + _DECORATION + " ").endswith(_QUESTION_END)
+            if self._asked and self._end_at_question:
+                self.capped = self.ended_at_question = True
                 self.cut_text += text[end.end():]
                 return text[: end.end()]
+            if (self._max_sentences is not None and self._sentences >= self._max_sentences) or (
+                    self._soft_max_chars is not None and self._spoken_chars >= self._soft_max_chars):
+                self._at_limit = True
+                return text[: end.end()] + self._tail_sentence(text[end.end():], final)
         self._sentence_so_far += text[start:]
         return text
+
+    def _tail_sentence(self, text: str, final: bool) -> str:
+        """After the limit: hold what follows until its first sentence is whole, then speak it
+        if it is short and is not a second question, and stop either way."""
+        self._held += text
+        if not self._held.strip():
+            return ""
+        ends = _OUT_SENTENCE_END_FINAL if final else _OUT_SENTENCE_END
+        end = next((e for e in ends.finditer(self._held) if not _ends_abbreviation(self._held, e.start())), None)
+        if end is None and not final:
+            return ""  # the next sentence is not whole yet
+        cut = end.end() if end else len(self._held)
+        sentence, rest = self._held[:cut], self._held[cut:]
+        self._held = ""
+        self.capped = True
+        closing = sentence.strip()
+        question = closing.rstrip(_CLOSERS + _DECORATION).endswith(_QUESTION_END)
+        if end and len(closing) <= self._tail_chars and not (question and self._asked):
+            self._asked |= question
+            self.cut_text += rest
+            return sentence
+        self.cut_text += sentence + rest
+        return ""
 
     @staticmethod
     def _last_space(text: str) -> int:

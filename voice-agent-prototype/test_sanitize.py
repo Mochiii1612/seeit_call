@@ -98,6 +98,9 @@ def main() -> None:
 
     reasoning_leaks()
     sentence_limit()
+    tail_sentence()
+    first_question()
+    asides()
     repeats()
 
     print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")
@@ -222,6 +225,140 @@ LIMITED = [
 ]
 
 
+# (reply, what is spoken with the phone's limits and one short closing sentence after them;
+# None for all of it): replies from the 7 Dec 2026 solar replay and rerun, which lost their
+# closing question, the survey clause the prompt requires, or the goodbye.
+TAIL_SENTENCE = [
+    ("Hi! I'm the Example Solar assistant. The cost depends on your roof, usage and system size, "
+     "so we'll give you a quotation after a free site survey. Would you like one?", None),
+    ("So, Suresh Kumar from Haranathapuram, and we'll call you tomorrow evening after five to arrange "
+     "the free survey. Is that correct?", None),
+    ("बिल में बचत आपके usage और सिस्टम साइज पर निर्भर करेगी; मुफ्त साइट सर्वे के बाद हम सटीक अनुमान बता देंगे। "
+     "क्या आप सर्वे चाहेंगे?", None),
+    ("PM Surya Ghar స్కీమ్\u200cలో 1\u202fkW కి ₹30,000, 2\u202fkW కి ₹60,000, 3\u202fkW లేదా ఎక్కువకి ₹78,000 సబ్సిడీ "
+     "ఉంటుంది, eligibility మరియు approval మీద ఆధారపడి. మా టీం సైట్ సర్వే సమయంలో ఇది final గా confirm చేస్తారు.", None),
+    ("Our team will call you tomorrow evening to arrange the free site survey and confirm everything. "
+     "Thank you, and goodbye!", None),
+    ("One two three. Four five six. Seven eight nine.", None),
+    ("One two three. Four five six. Seven eight nine. Ten eleven twelve.", "One two three. Four five six. Seven eight nine."),
+    ("One two three. Four five six. Is that right? And another?", "One two three. Four five six. Is that right?"),
+    ("Is it for your home? Four five six. Seven eight nine?", "Is it for your home? Four five six."),
+    ("Is it for your home? Four five six. Thank you.", None),
+    ("One two three. Four five six. Would you like us to arrange a free site survey at your house at a "
+     "time that suits you?", "One two three. Four five six."),
+    ("One two three. Four five six. Our team will call you back tomorrow evening to schedule the survey.",
+     "One two three. Four five six."),
+]
+
+
+def tail_sentence() -> None:
+    print("\none short closing sentence after the limit is still spoken, but not a second question")
+    for reply, expected in TAIL_SENTENCE:
+        expected = expected or reply
+        for chunk in (1, 3, 7, len(reply)):
+            filt = ReplyFilter(max_tokens=300, max_sentences=2, soft_max_chars=90, tail_chars=60)
+            got = stream(reply, filt, truncated=False, chunk=chunk)
+            if chunk == 1 or got != expected:
+                check(f"{reply[:40]}… -> {got[-28:]!r}", got == expected, repr(got))
+    filt = ReplyFilter(max_tokens=300, max_sentences=2, soft_max_chars=90, tail_chars=60)
+    for piece in ("One two three. ", "Four five six. ", "Thank you. ", "Goodbye now. "):
+        filt.feed(piece)
+    check("the stream is stopped once the closing sentence is out",
+          filt.capped and filt.cut_text.strip() == "Goodbye now.", repr((filt.capped, filt.cut_text)))
+    filt = ReplyFilter(max_tokens=300, max_sentences=2, soft_max_chars=90, tail_chars=60)
+    filt.feed("One two three. ")
+    filt.feed("Four five six. ")
+    check("...and not before: the sentence after the limit is awaited", not filt.capped)
+    got = stream("One two three. Four five six. Seven eight nine.",
+                 ReplyFilter(max_tokens=300, max_sentences=2, soft_max_chars=90), truncated=False)
+    check("without tail_chars nothing follows the limit (the default)", got == "One two three. Four five six.", repr(got))
+
+
+# (reply, what the phone speaks: it ends after the first question; a short closing sentence
+# only if no question came before it). The first three are verbatim from the 7 Dec solar rerun.
+FIRST_QUESTION = [
+    ('సురేష్ కుమార్ గారు, మీరు ఏ area లో ఉంటారు?మీకు కాల్ చేయడానికి ఏ సమయం బెటర్ ఉంటుంది?సాధారణంగా మీ electricity bill ఎంత ఉంటుంది?స',
+     'సురేష్ కుమార్ గారు, మీరు ఏ area లో ఉంటారు?'),
+    ('సురేష్ గారు, మీరు కాల్ కోసం ఏ సమయం ఇష్టపడతారు?అలాగే, మీ నెలవారీ electricity bill సుమారు ఎంత?సురేష్ కుమార్, మాగుంట లేఅవుట్, మీరు చెప్పిన కాల్ సమయం. ఇది',
+     'సురేష్ గారు, మీరు కాల్ కోసం ఏ సమయం ఇష్టపడతారు?'),
+    ('When would you like us to call you back to schedule the survey?(Waiting for user)What is your average monthly electricity bill?When would you like us to call you back?(Waiting)Do you know your average monthly electricity bill amount?(Waiting)Okay, could you tell me your average monthly electricity bill?(Waiting)Sure, just let me know your average',
+     'When would you like us to call you back to schedule the survey?'),
+    ("Can I take your name? Our team will call you back.", "Can I take your name?"),
+    ("So that's Suresh, Haranathapuram, tomorrow after 5. Is that correct? Thank you.",
+     "So that's Suresh, Haranathapuram, tomorrow after 5. Is that correct?"),
+    ("Sure. Which locality is your house in? And your monthly bill?", "Sure. Which locality is your house in?"),
+    ("PM Surya Ghar gives up to ₹78,000 for 3 kW or more, subject to eligibility and approval. "
+     "Our team confirms it at the survey.", None),
+    ("Our team will call you tomorrow evening to arrange the free site survey and confirm everything. "
+     "Thank you, and goodbye!", None),
+    ("One two three. Four five six. Is that right?", None),
+    ("Hello! How can I help you today?", None),
+]
+
+
+def first_question() -> None:
+    print("\non the phone a reply ends after its first question (7 Dec solar rerun)")
+    for reply, expected in FIRST_QUESTION:
+        expected = expected or reply
+        for chunk in (1, 3, 7, len(reply)):
+            filt = ReplyFilter(max_tokens=300, max_sentences=2, soft_max_chars=90, tail_chars=60, end_at_question=True)
+            got = stream(reply, filt, truncated=False, chunk=chunk)
+            if chunk == 1 or got != expected:
+                check(f"{reply[:40]}… -> {got[-28:]!r}", got == expected, repr(got))
+    filt = ReplyFilter(max_tokens=300, max_sentences=2, soft_max_chars=90, tail_chars=60, end_at_question=True)
+    filt.feed("Which locality is it in? ")
+    check("the stream is stopped at the question, before what follows arrives",
+          filt.capped and filt.ended_at_question)
+    filt = ReplyFilter(max_tokens=300, max_sentences=2, soft_max_chars=90, tail_chars=60, end_at_question=True)
+    filt.feed("One two three. ")
+    check("...and not at a statement", not filt.capped and not filt.ended_at_question)
+    got = stream("Is it for your home? Four five six.", ReplyFilter(max_tokens=300, max_sentences=2), truncated=False)
+    check("off unless asked (the local pipeline)", got == "Is it for your home? Four five six.", repr(got))
+
+
+# (reply, spoken, asides cut): verbatim replies from the 7 Dec solar rerun, whose bracketed
+# examples TTS would have read out.
+ASIDES = [
+    ("మాగుంట లేఅవుట్, సరి. మీరు ఎప్పుడు కాల్ బ్యాక్ కావాలి? (ఉదాహరణ: 3 pm tomorrow)",
+     "మాగుంట లేఅవుట్, సరి. మీరు ఎప్పుడు కాల్ బ్యాక్ కావాలి?", ["(ఉదాహరణ: 3 pm tomorrow)"]),
+    ("మీ ఇంటి roof type ఏమిటి? (tiles, concrete, metal etc)", "మీ ఇంటి roof type ఏమిటి?",
+     ["(tiles, concrete, metal etc)"]),
+    ("What kind of roof (concrete, sheet or tiles) do you have?", "What kind of roof do you have?",
+     ["(concrete, sheet or tiles)"]),
+    ("We call back (usually within a day. Sometimes two) to fix a time.", "We call back to fix a time.",
+     ["(usually within a day. Sometimes two)"]),
+    ("Sure (that is, (nested) aside) fine.", "Sure fine.", ["(nested)", "(that is, aside)"]),
+    ("No brackets here. None at all.", "No brackets here. None at all.", []),
+    # Round 2 rerun, verbatim: an aside glued between sentences. Cut after the repeat check, it
+    # hid the repeat (spoken twice), and the next question was spoken glued on ("survey?What").
+    ("మీకు ఏ సమయం కాల్ చేయాలని అనుకుంటున్నారు?మీకు ఏ సమయం కాల్ చేయాలని అనుకుంటున్నారు?(Waiting for your reply)",
+     "మీకు ఏ సమయం కాల్ చేయాలని అనుకుంటున్నారు?", ["(Waiting for your reply)"]),
+    ("When would you like us to call you back to schedule the survey?(Waiting for user)What is your average "
+     "monthly electricity bill?", "When would you like us to call you back to schedule the survey? What is your "
+     "average monthly electricity bill?", ["(Waiting for user)"]),
+    ("We call you today.(see notes)Then we fix a time.", "We call you today. Then we fix a time.", ["(see notes)"]),
+    ("Our [website](https://example.com) has it.", "Our website has it.", []),
+]
+
+
+def asides() -> None:
+    print("\nasides in brackets are cut, not spoken (7 Dec solar rerun)")
+    for reply, expected, cut in ASIDES:
+        for chunk in (1, 2, 3, 7, len(reply)):
+            filt = ReplyFilter(max_tokens=300)
+            got = " ".join(stream(reply, filt, truncated=False, chunk=chunk).split())
+            ok = got == expected and filt.asides == cut
+            if chunk == 1 or not ok:
+                check(f"{reply[:44]}… fed {chunk} at a time", ok, repr((got, filt.asides)))
+    filt = ReplyFilter(max_tokens=300)
+    early = filt.feed("Tell ") + filt.feed("me (for ") + filt.feed("example ")
+    check("nothing after an open bracket is released before it closes", "(" not in early and "example" not in early,
+          repr(early))
+    got = stream("Tell me your roof type (tiles or concrete", ReplyFilter(max_tokens=300), truncated=False)
+    check("a bracket never closed: the bracket goes, the words stay", got == "Tell me your roof type tiles or concrete",
+          repr(got))
+
+
 # Verbatim reply-8 from the Tamil call on 20 Sep: long first sentence, then an initial "எம்."
 # that must not be taken for the end of a sentence.
 TAMIL_AWARDS = ("தமிழ்நாட்டில் தேசியப் படைப்பு விருதுகளை (National Film Awards) அதிகமாகப் பெற்றவர்களில்\u202fகமல் "
@@ -231,7 +368,9 @@ LIMITED += [
     ("Virat Kohli is one of India's greatest batsmen and a former captain of the national cricket team. "
      "Want to know more?",
      "Virat Kohli is one of India's greatest batsmen and a former captain of the national cricket team."),
-    (TAMIL_AWARDS, TAMIL_AWARDS[: TAMIL_AWARDS.index("பெற்றுள்ளார்.") + len("பெற்றுள்ளார்.")]),
+    # Its "(National Film Awards)" is an aside, so it is not spoken either.
+    (TAMIL_AWARDS, TAMIL_AWARDS[: TAMIL_AWARDS.index("பெற்றுள்ளார்.") + len("பெற்றுள்ளார்.")].replace(
+        " (National Film Awards)", "")),
     ("சரி, அவர் பெயர் எம். ஜி. ராமச்சந்திரன். வேற ஏதாவது?", "சரி, அவர் பெயர் எம். ஜி. ராமச்சந்திரன். வேற ஏதாவது?"),
 ]
 

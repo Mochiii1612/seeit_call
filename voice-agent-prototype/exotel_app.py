@@ -118,6 +118,12 @@ PHONE_MAX_TOKENS = 300
 #     model heeds it: median reply 125 -> 75 characters (~9 s -> ~5 s), longest 192 -> 98.
 #   * the reply cleaner stops at the end of a sentence once there are two sentences or ~90
 #     characters (~6 s of Bulbul speech), as a backstop. It never cuts a sentence in half.
+#     One closing sentence of up to ~60 characters after that is still spoken, unless it is a
+#     second question: the 7 Dec 2026 solar replay lost the closing question ("Is that
+#     correct?", "Would you like a free site survey?") in 8 of 36 replies, so the caller had no
+#     cue, and the rerun lost "our team confirms it at the survey" and the goodbye.
+#   * The reply ends after its first question (PHONE_END_AT_QUESTION): the caller answers the
+#     first one, and the rest are lost. The 7 Dec solar rerun asked two or three in one turn.
 
 
 def reply_reminder(language: str, languages: tuple[str, ...] = tuple(LANGUAGE_NAMES)) -> str:
@@ -147,6 +153,8 @@ def reply_reminder(language: str, languages: tuple[str, ...] = tuple(LANGUAGE_NA
 
 PHONE_MAX_SENTENCES = 2
 PHONE_SOFT_MAX_CHARS = 90
+PHONE_TAIL_CHARS = 60
+PHONE_END_AT_QUESTION = True
 
 
 # Where the notes go in the list of messages:
@@ -1379,6 +1387,7 @@ class LoopbackCall:
             """One LLM request's reply, cleaned, as it streams. A turn that searches makes two."""
             reply_filter = ReplyFilter(max_tokens=self.llm.max_tokens, max_sentences=PHONE_MAX_SENTENCES,
                                        soft_max_chars=PHONE_SOFT_MAX_CHARS,
+                                       tail_chars=PHONE_TAIL_CHARS, end_at_question=PHONE_END_AT_QUESTION,
                                        replacements=english_fallbacks(language))
             got: list[str] = []
             async with aclosing(self.llm.stream_reply(request, tools=tools)) as deltas:
@@ -1400,15 +1409,22 @@ class LoopbackCall:
             whole = "".join(got).strip()
             if whole or not self.llm.last_tool_calls:
                 self.say(f"LLM reply (raw): {whole!r}")
-            if reply_filter.capped:
+            if reply_filter.ended_at_question:
+                cut = reply_filter.cut_text.strip()
+                self.say("reply ended at its first question and the LLM was stopped there"
+                         + (f"; not spoken: {cut!r}" if cut else ""))
+            elif reply_filter.capped:
                 cut = reply_filter.cut_text.strip()
                 self.say(f"reply reached the length limit ({PHONE_MAX_SENTENCES} sentences or "
-                         f"{PHONE_SOFT_MAX_CHARS} characters) and the LLM was stopped there"
+                         f"{PHONE_SOFT_MAX_CHARS} characters, then one short sentence) and the LLM "
+                         f"was stopped there"
                          + (f"; not spoken: {cut!r}" if cut else ""))
             if reply_filter.dropped_reasoning:
                 self.say(f"LEAKED REASONING cut out, not spoken: {reply_filter.dropped_reasoning!r}")
             if reply_filter.dropped_repeat:
                 self.say(f"REPEATED SENTENCE cut out, not spoken: {reply_filter.dropped_repeat!r}")
+            if reply_filter.asides:
+                self.say(f"BRACKETED ASIDE cut out, not spoken: {reply_filter.asides!r}")
             if reply_filter.replaced:
                 self.say(f"ENGLISH FIXED LINE swapped for the {language} one: {reply_filter.replaced!r}")
 
@@ -1554,7 +1570,11 @@ class LoopbackCall:
             guards.append(f"language drift: English fixed line swapped for the {language} one")
         if any(f.stripped_markdown for f in filters):
             guards.append("sanitizer: stripped markdown")
-        if any(f.capped for f in filters):
+        if any(f.asides for f in filters):
+            guards.append("sanitizer: cut a bracketed aside")
+        if any(f.ended_at_question and f.cut_text.strip() for f in filters):
+            guards.append("length cap: ended at the first question")
+        elif any(f.capped and not f.ended_at_question for f in filters):
             guards.append(f"length cap: stopped at {PHONE_MAX_SENTENCES} sentences")
         if any(truncated for _, truncated in cleaners):
             guards.append("token cap: trimmed to a whole sentence")
