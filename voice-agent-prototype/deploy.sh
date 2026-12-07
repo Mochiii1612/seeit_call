@@ -32,7 +32,7 @@ OFFLINE_TESTS=(test_exit_intent test_language test_resample test_sanitize test_c
                test_silence test_tts_sarvam test_ops_store test_facts test_employee
                test_mulaw test_vobiz test_style test_clock test_location test_search
                test_no_trana_homes test_playback test_groq_429 test_barge_in test_barge_in_stuck
-               test_prompt_cache)
+               test_prompt_cache test_templates test_retrieval test_ingest test_details)
 # Run here only, before copying: they need this git checkout, which the server does not have.
 LOCAL_TESTS=(test_deploy_files)
 DRAIN_MAX_S=900   # how long push and env wait for live calls to end
