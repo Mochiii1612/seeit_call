@@ -222,10 +222,25 @@ counting sentences alone did not help. Two things do: a short reminder sent as t
 message of every request (`PHONE_REPLY_REMINDER` in `exotel_app.py`; median reply 125 -> 75
 characters on that call's questions), and a backstop in `ReplyFilter` that ends the reply at
 the first sentence end after 2 sentences or 90 characters, closing the LLM stream. It never
-cuts a sentence in half, and knows initials ("N. T. Rama Rao", Tamil "எம். ஜி.").
+cuts a sentence in half, and knows initials ("N. T. Rama Rao", Tamil "எம். ஜி."). One closing
+sentence of up to 60 characters after that is still spoken, but only if the reply has asked
+no question: without it the 7 Dec 2026 solar replay lost "Is that correct?", the survey offer,
+the closing "our team confirms it at the survey" and the goodbye. And a reply ends after its
+first question (`PHONE_END_AT_QUESTION`), since the caller answers that one; the solar rerun
+asked two or three in one turn despite the prompt.
+
+Asides in brackets ("(ఉదాహరణ: 3 pm tomorrow)", "(tiles, concrete, metal etc)") are cut before
+TTS, which would read them out; the log says "BRACKETED ASIDE cut out". Text after an open "("
+waits until it closes.
+
+The greeting clip is the agent's first turn in the call's history, so the first reply does
+not greet again.
 
 The phone agent handles English, Hindi, Telugu and Tamil end to end: language tracking, TTS
-language, hang-up phrases and a goodbye in each. A hang-up said with loanwords only ("call
+language, hang-up phrases and a goodbye in each. A caller who asks for one of the agent's
+languages ("Telugu lo cheppandi", "speak in Hindi") is answered in it from that turn on, until
+they say 3 or more words in another language (`requested_language` in
+`voice_agent/language.py`). A hang-up said with loanwords only ("call
 cut") gets the goodbye in the call's own language. `python test_exotel_agent.py --tamil <url>`
 replays the Tamil call that used to end with the Telugu goodbye.
 
