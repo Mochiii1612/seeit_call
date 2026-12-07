@@ -1852,6 +1852,12 @@ class LoopbackCall:
 # ---------------------------------------------------------------------- prompt
 
 
+def shown_path(path: Path) -> str:
+    """`path` for the log: relative to the app if it is inside it. An employee's greeting clip
+    is not (EMPLOYEES_DIR on the server), and relative_to() raised for it, at start-up."""
+    return str(path.relative_to(ROOT)) if path.is_relative_to(ROOT) else str(path)
+
+
 def load_or_make_clip(path: Path, text: str, voice: VoiceConfig) -> bytes:
     """A fixed line in `voice`, synthesized once and cached at `path`, like the goodbye clips
     (and next to them: voice_agent/assets/, or assets/sarvam/ for Bulbul).
@@ -1862,7 +1868,7 @@ def load_or_make_clip(path: Path, text: str, voice: VoiceConfig) -> bytes:
     if path.exists():
         with wave.open(str(path), "rb") as w:
             if (w.getnchannels(), w.getsampwidth(), w.getframerate()) == (1, 2, PROMPT_RATE):
-                log.info("prompt: %s (%.1f s)", path.relative_to(ROOT), w.getnframes() / PROMPT_RATE)
+                log.info("prompt: %s (%.1f s)", shown_path(path), w.getnframes() / PROMPT_RATE)
                 return w.readframes(w.getnframes())
         log.warning("%s is not 16-bit mono %d Hz; regenerating", path.name, PROMPT_RATE)
 
@@ -1881,7 +1887,7 @@ def load_or_make_clip(path: Path, text: str, voice: VoiceConfig) -> bytes:
         w.setsampwidth(2)
         w.setframerate(PROMPT_RATE)
         w.writeframes(pcm)
-    log.info("synthesized and cached %s (%.1f s)", path.relative_to(ROOT), len(pcm) / 2 / PROMPT_RATE)
+    log.info("synthesized and cached %s (%.1f s)", shown_path(path), len(pcm) / 2 / PROMPT_RATE)
     return pcm
 
 

@@ -182,6 +182,20 @@ def the_solar_employee() -> None:
     check("languages: English, Telugu, Hindi and Tamil", e.languages == ("en", "te", "hi", "ta"))
     check("no web search, even with a search key", not e.web_search)
     check("keeps the caller's area", e.keeps_locality)
+    async def fake_synthesis(text, voice):
+        return bytes(4800)
+    real_synthesis, exotel_app._synthesize_prompt = exotel_app._synthesize_prompt, fake_synthesis
+    try:
+        made = exotel_app.load_or_make_clip(e.greeting_clip, e.greeting_text, e.voice)
+        cached = exotel_app.load_or_make_clip(e.greeting_clip, e.greeting_text, e.voice)
+        ok, detail = made == cached == bytes(4800) and e.greeting_clip.exists(), ""
+    except Exception as exc:  # 8 Dec: relative_to(ROOT) raised for a clip outside the app, at start-up
+        ok, detail = False, repr(exc)
+    finally:
+        exotel_app._synthesize_prompt = real_synthesis
+    check("its greeting clip, outside the app folder, is made and then loaded from the cache at start-up",
+          ok, detail)
+    e.greeting_clip.unlink(missing_ok=True)
     check("its greeting clip lives with its private files; the nudge clips are the shared ones",
           e.greeting_clip == TMP / "example" / "phone_greeting_sarvam.wav"
           and e.nudge_clip == ASSET_DIR / "sarvam" / "phone_nudge.wav" and e.nudge_clip.exists())
