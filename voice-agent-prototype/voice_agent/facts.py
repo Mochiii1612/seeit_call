@@ -17,11 +17,21 @@ what it is about as well as by how it is worded. Facts carry keywords in every l
 the agent speaks, because a Telugu caller asking about price shares no characters with an
 English fact. That is the known limit of this approach: add the caller's own words as
 keywords when a question misses, and move to embeddings when the store outgrows a screen.
+
+A store made from a business's own documents (ingest.py) has a hundred passages and no
+keywords at all, so three more things make retrieval work there:
+  * a glossary (Glossary, from the employee's template) turns the caller's words in any
+    language into the English words the documents use: "సబ్సిడీ" asks about "subsidy";
+  * above ALL_FACTS_BELOW, a word found in many facts counts for less than a rare one, so
+    "solar", on every page of a solar company's site, no longer decides the ranking;
+  * pinned facts (what the business is, how to reach it, how the process works) are given
+    to the model on every turn, whatever the question.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import unicodedata
@@ -43,6 +53,15 @@ TOP_K = 6  # facts per turn; a phone reply cites one or two, and a long prompt c
 # defeat exact words. The model reads the store itself instead. Above this, retrieval runs.
 ALL_FACTS_BELOW = 25
 MIN_SCORE = 2.0  # one hit on the topic or a keyword, or two words of the fact's own text
+# The same bar once matches are weighted (above ALL_FACTS_BELOW, see FactStore.weights), where
+# a word counts for less than 1 unless it is in a single fact: one topic hit on a word found in
+# about a tenth of the facts or fewer, or a body hit on a word found in one fact alone. Kept at
+# 2.0, it lost a passage on a 106-passage store whose topic and text both name the answer
+# ("hybrid", in 5 passages: 1.95).
+MIN_WEIGHTED_SCORE = 1.0
+# Zero-width joiners change how Indic text is drawn, not what it says: "ఇన్‌స్టాల్" with one
+# and "ఇన్స్టాల్" without are the same word, and the joiner must not split it in two.
+_ZERO_WIDTH = dict.fromkeys((0x200C, 0x200D))
 STOP_WORDS = {
     "the", "a", "an", "is", "are", "was", "were", "do", "does", "did", "can", "could", "will",
     "would", "you", "your", "yours", "i", "me", "my", "we", "us", "our", "it", "its", "this",
@@ -54,7 +73,7 @@ STOP_WORDS = {
 
 def _words(text: str) -> list[str]:
     """Lowercased words, with Indic text split on its own spaces and punctuation."""
-    text = unicodedata.normalize("NFC", text.lower())
+    text = unicodedata.normalize("NFC", text.lower()).translate(_ZERO_WIDTH)
     return [w for w in re.split(r"[^\wऀ-ൿ]+", text) if w]
 
 
@@ -64,6 +83,8 @@ class Fact:
     topic: str  # what it is about, e.g. "opening hours"
     text: str  # the sentence the agent may state
     keywords: list[str] = field(default_factory=list)  # in any language the agent speaks
+    pinned: bool = False  # given to the model on every turn, whatever the question
+    source: str = ""  # where it came from (a page or a file), for the owner's review
 
     def terms(self) -> set[str]:
         return {w for w in _words(f"{self.topic} {' '.join(self.keywords)}") if w not in STOP_WORDS}
@@ -72,7 +93,8 @@ class Fact:
         return {w for w in _words(self.text) if w not in STOP_WORDS and len(w) > 2}
 
     def as_dict(self) -> dict:
-        return {"id": self.id, "topic": self.topic, "text": self.text, "keywords": self.keywords}
+        extra = {**({"pinned": True} if self.pinned else {}), **({"source": self.source} if self.source else {})}
+        return {"id": self.id, "topic": self.topic, "text": self.text, "keywords": self.keywords, **extra}
 
 
 @dataclass
@@ -85,14 +107,61 @@ class Hit:
         return {**self.fact.as_dict(), "score": round(self.score, 2), "matched": self.matched}
 
 
+class Glossary:
+    """Callers' words for a topic in each language -> the English words a document uses.
+
+    Made from a template's glossary file (voice_agent/assets/templates/): a list of concepts,
+    each with "doc" words and the terms callers use in "en", "te", "hi", "ta"... A caller's
+    word matching any term of a concept adds its doc words to the search. Indic words
+    inflect ("సబ్సిడీకి", "வீட்டுக்கு"), so a single Indic term of three letters or more also
+    matches as the start of a word; a term of several words matches as a phrase.
+    """
+
+    def __init__(self, concepts: list[dict]) -> None:
+        self.concepts: list[tuple[set[str], list[str], set[str], list[str]]] = []
+        for concept in concepts:
+            terms = [" ".join(_words(t)) for key, values in concept.items()
+                     if key not in ("concept", "doc") for t in values] + [" ".join(_words(t)) for t in concept["doc"]]
+            singles = {t for t in terms if t and " " not in t}
+            prefixes = [t for t in singles if not t.isascii() and len(t) >= 3]
+            phrases = [t for t in terms if " " in t]
+            doc = {w for t in concept["doc"] for w in _words(t) if w not in STOP_WORDS}
+            self.concepts.append((doc, phrases, singles, prefixes))
+
+    @classmethod
+    def load(cls, path: Path | str) -> "Glossary":
+        return cls(json.loads(Path(path).read_text(encoding="utf-8"))["concepts"])
+
+    def expand(self, question: str) -> set[str]:
+        """The document words the caller's question is about, in any of its languages, plus
+        the numbers it says in words ("మూడు కిలోవాట్" -> "3", "kw")."""
+        words = _words(question)
+        text = f" {' '.join(words)} "
+        found: set[str] = set()
+        for doc, phrases, singles, prefixes in self.concepts:
+            if (any(w in singles for w in words)
+                    or any(w.startswith(p) for w in words if not w.isascii() for p in prefixes)
+                    or any(f" {p} " in text if p.isascii() else f" {p}" in text for p in phrases)):
+                found |= doc
+        return found | {str(n) for n in numbers(question) if 0 < n < 1000}
+
+
 class FactStore:
     """Facts for one agent ("employee"), kept in a JSON file and editable from the dashboard."""
 
-    def __init__(self, path: Path | str = DEFAULT_PATH) -> None:
+    def __init__(self, path: Path | str = DEFAULT_PATH, *, glossary: Glossary | None = None,
+                 only_facts: bool = False) -> None:
         self.path = Path(path)
         self.employee = "Trana"
         self.facts: list[Fact] = []
         self.notes: dict = {}  # other top-level keys (e.g. a review note), kept as they are
+        self.glossary = glossary
+        # True: the employee answers from these facts alone, and its own prompt says so and
+        # what to say when the answer is not there; they are given as "# FACTS", numbered,
+        # with no honesty rule of Trana's. False (Trana): general knowledge is allowed,
+        # invented specifics are not (FACTS_HEADER and the honesty rule below).
+        self.only_facts = only_facts
+        self._weights: dict[str, float] | None = None
         self.load()
 
     # ------------------------------------------------------------------ storage
@@ -105,10 +174,13 @@ class FactStore:
         self.employee = data.get("employee") or self.employee
         self.notes = {k: v for k, v in data.items() if k not in ("employee", "facts")}
         self.facts = [Fact(id=f.get("id") or _new_id(i), topic=f.get("topic", ""), text=f.get("text", ""),
-                           keywords=list(f.get("keywords") or []))
+                           keywords=list(f.get("keywords") or []), pinned=bool(f.get("pinned")),
+                           source=f.get("source", ""))
                       for i, f in enumerate(data.get("facts") or [])]
+        self._weights = None
 
     def save(self) -> None:
+        self._weights = None  # a fact changed, so how common each word is may have too
         self.path.parent.mkdir(parents=True, exist_ok=True)
         payload = {"employee": self.employee, **self.notes, "facts": [f.as_dict() for f in self.facts]}
         tmp = self.path.with_suffix(".json.tmp")
@@ -141,17 +213,40 @@ class FactStore:
     def search(self, question: str, top_k: int = TOP_K) -> list[Hit]:
         """The facts worth putting in front of this question, best first."""
         asked = {w for w in _words(question) if w not in STOP_WORDS}
+        if self.glossary is not None:
+            asked |= self.glossary.expand(question)
+        weight = self.weights()
+        minimum = MIN_WEIGHTED_SCORE if weight else MIN_SCORE
         hits = []
         for fact in self.facts:
             matched = sorted(asked & fact.terms())
             in_body = sorted(asked & fact.body_terms())
             # A hit on what the fact is about counts double: "price" naming the topic is
             # stronger evidence than "price" appearing somewhere in its sentence.
-            score = 2.0 * len(matched) + 1.0 * len(set(in_body) - set(matched))
-            if score >= MIN_SCORE:
+            score = (2.0 * sum(weight.get(w, 1.0) for w in matched)
+                     + 1.0 * sum(weight.get(w, 1.0) for w in set(in_body) - set(matched)))
+            if score >= minimum:
                 hits.append(Hit(fact, score, sorted(set(matched + in_body))))
         hits.sort(key=lambda h: (-h.score, h.fact.topic))
         return hits[:top_k]
+
+    def weights(self) -> dict[str, float]:
+        """How much a match on each word counts: 1 for a word in one fact, falling towards
+        log 2 / log(n + 1) (0.15 at 100 facts) for a word in all n of them.
+
+        Only above ALL_FACTS_BELOW, where retrieval decides what the model sees; a smaller
+        store is given whole, its scores only label matches on the dashboard, and they stay
+        the plain counts they have always been.
+        """
+        if len(self.facts) <= ALL_FACTS_BELOW:
+            return {}
+        if self._weights is None:
+            seen: Counter[str] = Counter()
+            for fact in self.facts:
+                seen.update(fact.terms() | fact.body_terms())
+            n = len(self.facts)
+            self._weights = {w: math.log(1 + n / count) / math.log(1 + n) for w, count in seen.items()}
+        return self._weights
 
     def given(self, question: str) -> list[Hit]:
         """The facts the model is shown for this question.
@@ -163,7 +258,10 @@ class FactStore:
         matched = {h.fact.id: h for h in self.search(question, top_k=max(TOP_K, len(self.facts)))}
         if len(self.facts) <= ALL_FACTS_BELOW:
             return [matched.get(f.id) or Hit(f, 0.0, []) for f in self.facts]
-        return sorted(matched.values(), key=lambda h: -h.score)[:TOP_K]
+        # Above that: the pinned facts, always, then the best matches for this question.
+        pinned = [matched.get(f.id) or Hit(f, 0.0, []) for f in self.facts if f.pinned]
+        picked = sorted((h for h in matched.values() if not h.fact.pinned), key=lambda h: -h.score)
+        return pinned + picked[:TOP_K]
 
     @property
     def gives_all(self) -> bool:
@@ -175,6 +273,10 @@ class FactStore:
         """The system message placed in front of the caller's turn."""
         if not hits:
             return NO_FACTS
+        if self.only_facts:
+            # As written and numbered, under the heading the employee's own prompt refers to
+            # ("Answer only from the FACTS"); that prompt says how to use them.
+            return DOCUMENT_FACTS_HEADER + "\n".join(f"{n}. {h.fact.text}" for n, h in enumerate(hits, 1))
         lines = "\n".join(f"- {h.fact.topic}: {h.fact.text}" for h in hits)
         return FACTS_HEADER.format(employee=self.employee, facts=lines)
 
@@ -225,6 +327,10 @@ FACTS_HEADER = """FACTS ABOUT {employee}. The only source for anything you say a
 Bring these up only when the caller asks about {employee}. Then say the one that answers the
 question, in the caller's language, in your own words, as one short spoken sentence."""
 
+# For an employee that answers from its business's facts alone (only_facts), whose own
+# prompt says what to do with them and what to say when the answer is not there.
+DOCUMENT_FACTS_HEADER = "# FACTS\n"
+
 NO_FACTS = """FACTS ABOUT THE BUSINESS: none of the stored facts match this question."""
 
 # Appended to every request, whether or not facts were found. The wording mirrors the
@@ -244,7 +350,6 @@ Live or changing information (news, weather, prices, scores, opening hours) come
 web search made in this turn; without one, say you can't check that right now. If you are not
 sure, say so plainly instead of guessing.
 Inventing a plausible number is the worst answer, because the caller will act on it."""
-
 
 def honesty(language: str | None = None, employee: str = "the business") -> str:
     """The honesty rule with the "I don't have that information" line in `language` only, or
