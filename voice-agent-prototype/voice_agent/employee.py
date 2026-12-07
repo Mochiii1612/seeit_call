@@ -123,6 +123,8 @@ class EmployeeConfig:
     # False: its language notes leave out Trana's refusal line ("I'm not able to do that yet"),
     # because its own prompt says what to answer instead.
     refusal_line: bool = True
+    # Its own lines for a language's style note, after the shared ones; none for Trana.
+    style_notes: dict[str, str] = field(default_factory=dict, compare=False)
 
     @property
     def clip_dir(self) -> Path:
@@ -146,7 +148,8 @@ class EmployeeConfig:
 
     def language_note(self, language: str) -> str:
         """How to sound in `language`, with this employee's own example lines."""
-        return language_note(language, self.examples, refusal=self.refusal_line)
+        return language_note(language, self.examples, refusal=self.refusal_line,
+                             extra=self.style_notes.get(language, ""))
 
 
 def default_employee(settings: Settings) -> EmployeeConfig:
@@ -245,6 +248,7 @@ def load_employee(settings: Settings, employee_id: str | None = None) -> Employe
         web_search=bool(template.get("web_search", False)),
         keeps_locality=bool(template.get("keeps_locality", False)),
         refusal_line=bool(template.get("refusal_line", True)),
+        style_notes=dict(template.get("style_notes") or {}),
         details=tuple(Detail(d["key"], d["label"], d["ask"]) for d in template.get("details", ())),
         # Its greeting names the business, so its clip lives with its other private files.
         greeting_path=folder / f"phone_greeting_{voice.backend}.wav",

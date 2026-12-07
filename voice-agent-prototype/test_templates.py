@@ -129,7 +129,8 @@ def the_solar_employee() -> None:
                                                    "a rooftop solar company in Sampletown."))
     check("the tracked prompt names no business and no city", "{business}" in HAND_WRITTEN and "{city}" in HAND_WRITTEN
           and "Nellore" not in HAND_WRITTEN and "Example Solar" not in HAND_WRITTEN)
-    check("outside its city: take the details", "- Outside Sampletown: take the details;" in p)
+    check("outside its city: the team confirms the area, then details",
+          '- Areas outside Sampletown: say "Our team will confirm whether we serve <place>."' in p)
     check("its four sections, in order", re.findall(r"^# (\w+)$", p, re.M) == ["Identity", "Style", "Task", "Guardrails"],
           re.findall(r"^# (\w+)$", p, re.M))
     check("nothing of Trana's prompt, brief or search rules",
@@ -138,13 +139,32 @@ def the_solar_employee() -> None:
     rules = {
         "answer only from the FACTS; the team confirms what is not there":
             "Answer only from the FACTS. If the answer is not there, say the team will confirm it on the callback.",
-        "subsidy figures only with eligibility and approval":
-            'always adding "subject to eligibility and approval; our team confirms it at the survey". '
-            "Never promise they will get it, how much, or when.",
+        "subsidy: the clauses only in a reply that gives figures":
+            'Only when you give subsidy figures: in the same reply say "subject to eligibility and approval", and '
+            "end that reply with \"our team confirms it at the survey\", in the caller's language. Never add this to "
+            "other replies. Never promise they will get it, how much, or when.",
         "no price, saving or percentage not in the FACTS":
             "Never quote a price, saving or percentage that is not in the FACTS.",
         "no promised results": "Never promise results such as a zero bill.",
-        "cannot book or transfer: the team calls back": "You cannot book anything or transfer the call. The team calls back.",
+        "cannot book: the team calls back to schedule, then details":
+            "If asked to book or fix a survey time: say you can't book on this call, the team will call back to "
+            "schedule it, then take their details.",
+        "cannot transfer: the team calls back, then details":
+            "If asked to talk to a person: say you can't transfer the call, the team will call back, then take "
+            "their details.",
+        "areas: the exact line, never \"mainly\"":
+            "Never say \"mainly\" or describe where the company works beyond the FACTS.",
+        "brands, warranty, timing: the exact line, nothing about brands or quality":
+            '- Brands, warranty, timing: say "Our team will confirm that on the callback.", in the caller\'s '
+            "language. Never describe brands or quality.",
+        "rented, in Guardrails: acknowledge, the survey checks it, continue":
+            "- If they say it's rented, acknowledge it in a few words, say the team will check it at the survey, "
+            "then continue.",
+        "read back exactly once, as one sentence, then one question":
+            "Read back name, locality and callback time exactly once, as one sentence, then ask \"Is that "
+            "correct?\", in the caller's language. Ask only one question per turn.",
+        "loans and other details on the callback":
+            "Loans and other details: the team explains them on the callback, as the FACTS say.",
         "never asks for Aadhaar, bank, card or OTP": "Never ask for Aadhaar, bank, card or OTP details.",
         "calls may be recorded": "calls may be recorded to improve the service",
     }

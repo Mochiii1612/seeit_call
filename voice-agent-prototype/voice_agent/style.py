@@ -127,13 +127,14 @@ EXAMPLE_LABELS = ("Greeting", "Weather asked, city not known yet")
 
 
 def language_note(language: str, examples: dict[str, tuple[tuple[str, str], ...]] | None = None,
-                  refusal: bool = True) -> str:
+                  refusal: bool = True, extra: str = "") -> str:
     """The style note, refusal line and examples for `language`; "" if there are none.
 
     `examples` is an employee's own (label, line) pairs per language; without them, Trana's.
     The examples name the agent, so another employee must not be shown Trana's.
     `refusal=False` leaves out the refusal line, for an employee whose own prompt says what
-    to answer instead (the solar line: "the team calls back").
+    to answer instead (the solar line: "the team calls back"). `extra` is an employee's own
+    lines for this language, after the shared ones (the solar line's Telugu: no "మరియు").
     """
     if language not in STYLE_NOTES:
         return ""
@@ -150,7 +151,8 @@ def language_note(language: str, examples: dict[str, tuple[tuple[str, str], ...]
     refuse = (f"Your refusal line, only for a request to do something such as book, send, call or "
               f"remind: \"{CANNOT_DO[language]}\" A question about a price, phone number, place or time "
               f"is not such a request: just answer it.\n") if refusal else ""
-    return f"HOW TO SOUND IN {name.upper()}\n{STYLE_NOTES[language]}\n{numbers}{refuse}{shown}".rstrip("\n")
+    own = f"{extra.strip()}\n" if extra.strip() else ""
+    return f"HOW TO SOUND IN {name.upper()}\n{STYLE_NOTES[language]}\n{own}{numbers}{refuse}{shown}".rstrip("\n")
 
 
 def english_fallbacks(language: str) -> dict[str, str]:
