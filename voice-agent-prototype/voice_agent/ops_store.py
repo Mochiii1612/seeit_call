@@ -33,7 +33,8 @@ KEEP_DAYS = 90  # call records are real people's words; they are not kept foreve
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS calls (
     id TEXT PRIMARY KEY, source TEXT, caller TEXT, callee TEXT,
-    started REAL, ended REAL, summary TEXT, languages TEXT, risk INTEGER DEFAULT 0
+    started REAL, ended REAL, summary TEXT, languages TEXT, risk INTEGER DEFAULT 0,
+    details TEXT DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS turns (
     call_id TEXT, n INTEGER, at REAL, transcript TEXT, stt_language TEXT, language TEXT,
@@ -56,6 +57,10 @@ class OpsStore:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
+        # A store made before the details column existed (the server's, since 4 Dec) gets it
+        # added in place; its calls keep everything they had and have no details.
+        if "details" not in {row["name"] for row in self.db.execute("PRAGMA table_info(calls)")}:
+            self.db.execute("ALTER TABLE calls ADD COLUMN details TEXT DEFAULT ''")
         self.db.commit()
 
     # ------------------------------------------------------------------ writing
@@ -65,12 +70,14 @@ class OpsStore:
         languages = sorted({t.get("language") or t.get("stt_language") or "" for t in turns} - {""})
         risk = any(RISK_GUARD in g for t in turns for g in (t.get("guards") or []))
         with self.db:
+            # REPLACE rewrites the whole row, so every column is written every time.
+            details = call.get("details")
             self.db.execute(
-                "REPLACE INTO calls (id, source, caller, callee, started, ended, summary, languages, risk)"
-                " VALUES (?,?,?,?,?,?,?,?,?)",
+                "REPLACE INTO calls (id, source, caller, callee, started, ended, summary, languages, risk, details)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (call["id"], call.get("source", ""), call.get("caller", ""), call.get("callee", ""),
                  call.get("started"), call.get("ended"), call.get("summary", ""),
-                 ",".join(languages), int(risk)))
+                 ",".join(languages), int(risk), json.dumps(details, ensure_ascii=False) if details else ""))
             self.db.executemany(
                 "REPLACE INTO turns (call_id, n, at, transcript, stt_language, language, reply, raw,"
                 " facts, used, guards, timings, no_llm) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -115,13 +122,13 @@ class OpsStore:
         rows = self.db.execute(
             f"SELECT c.*, (SELECT COUNT(*) FROM turns t WHERE t.call_id = c.id) AS turns"
             f" FROM calls c WHERE {' AND '.join(where)} ORDER BY started DESC LIMIT ?", (*args, limit))
-        return [dict(r) for r in rows]
+        return [_call(r) for r in rows]
 
     def get(self, call_id: str) -> dict | None:
         row = self.db.execute("SELECT * FROM calls WHERE id = ?", (call_id,)).fetchone()
         if row is None:
             return None
-        call = dict(row)
+        call = _call(row)
         call["turns"] = [_turn(r) for r in
                          self.db.execute("SELECT * FROM turns WHERE call_id = ? ORDER BY n", (call_id,))]
         return call
@@ -137,6 +144,16 @@ class OpsStore:
         for row in self.db.execute("SELECT languages FROM calls WHERE languages != ''"):
             seen.update(row["languages"].split(","))
         return sorted(seen)
+
+
+def _call(row: sqlite3.Row) -> dict:
+    """A calls row as a dict, with its details (what the caller told the agent) parsed."""
+    call = dict(row)
+    try:
+        call["details"] = json.loads(call.get("details") or "null")
+    except ValueError:
+        call["details"] = None
+    return call
 
 
 def _turn(row: sqlite3.Row) -> dict:

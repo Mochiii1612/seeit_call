@@ -76,6 +76,10 @@ class FakeLLM:
         self.last_finish_reason: str | None = None
         self.last_usage = None
         self.stopped_early = 0  # replies whose stream was closed before the end, as Groq's is
+        # The request after the call (voice_agent/details.py): what complete() returns, or an
+        # exception it raises; and the messages of each such request.
+        self.completion: str | BaseException = ""
+        self.completions: list[list[dict]] = []
 
     async def stream_reply(self, messages, tools=None):
         self.requests.append({"messages": [dict(m) for m in messages], "tools": tools})
@@ -96,6 +100,12 @@ class FakeLLM:
             self.last_tool_calls, self.last_finish_reason = [call], "tool_calls"
         else:
             self.last_finish_reason = "stop"
+
+    async def complete(self, messages, *, max_tokens=None, temperature=None) -> str:
+        self.completions.append([dict(m) for m in messages])
+        if isinstance(self.completion, BaseException):
+            raise self.completion
+        return self.completion
 
     async def aclose(self) -> None:
         pass

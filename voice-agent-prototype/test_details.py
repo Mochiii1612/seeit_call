@@ -1,0 +1,171 @@
+"""Checks for noting what the caller said after the call (voice_agent/details.py), storing it
+with the call (voice_agent/ops_store.py, ops.py) and the one-shot request it makes
+(GroqLLM.complete, against a fake Groq). No network, no API key.
+
+    python test_details.py
+"""
+
+import asyncio
+import json
+import sqlite3
+import sys
+import tempfile
+from pathlib import Path
+
+import httpx
+
+from voice_agent import details
+from voice_agent.details import Detail
+from voice_agent.llm import GroqLLM
+from voice_agent.ops import OpsBus
+from voice_agent.ops_store import OpsStore
+
+FIELDS = (Detail("name", "Name", "their name"), Detail("locality", "Area / locality", "the area"),
+          Detail("monthly_bill", "Monthly electricity bill", "their bill"),
+          Detail("subsidy_interest", "Interested in subsidy", "whether they want the subsidy"))
+CALL = {"id": "c1", "turns": [
+    {"n": 1, "transcript": "నా పేరు రవి, మేము వేదాయపాలెంలో ఉంటాము", "reply": "Thanks Ravi. What is your monthly bill?"},
+    {"n": 2, "transcript": "About 3000 rupees", "reply": "Noted."},
+    {"n": 3, "transcript": "okay bye", "reply": "(cached goodbye clip)"}]}
+failures = 0
+
+
+def check(label: str, ok: bool, detail: object = "") -> None:
+    global failures
+    failures += not ok
+    print(f"  {'ok  ' if ok else 'FAIL'} {label}{'  ' + repr(detail)[:300] if detail != '' and not ok else ''}")
+
+
+class Model:
+    def __init__(self, reply="", error=None, delay=0.0):
+        self.reply, self.error, self.delay, self.asked = reply, error, delay, []
+
+    async def complete(self, messages, *, max_tokens=None, temperature=None):
+        self.asked.append((messages, max_tokens, temperature))
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        if self.error:
+            raise self.error
+        return self.reply
+
+
+def parsing() -> None:
+    print("the model's answer")
+    good = details.parse('Here you go:\n```json\n{"name": "Ravi", "locality": "Vedayapalem", "monthly_bill": "3000 rupees",'
+                         ' "subsidy_interest": true, "phone": "98480 00000"}\n```', FIELDS)
+    check("JSON inside a code fence and chatter is found; exactly the expected keys come back",
+          good == {"name": "Ravi", "locality": "Vedayapalem", "monthly_bill": "3000 rupees", "subsidy_interest": "yes"}, good)
+    check("a key it was not asked for (a phone number) is dropped", "phone" not in good)
+    blanks = details.parse('{"name": null, "locality": "", "monthly_bill": "not mentioned", "subsidy_interest": "Unknown."}', FIELDS)
+    check("null, empty, 'not mentioned' and 'unknown' all mean not given", blanks == dict.fromkeys(blanks) and len(blanks) == 4, blanks)
+    check("a missing key means not given", details.parse('{"name": "Ravi"}', FIELDS)["locality"] is None)
+    check("a long value is cut", len(details.parse('{"name": "%s"}' % ("x" * 500), FIELDS)["name"]) == details.MAX_VALUE_CHARS)
+    check("whitespace is tidied", details.parse('{"name": "  Ravi \\n Kumar "}', FIELDS)["name"] == "Ravi Kumar")
+    check("no JSON at all: None", details.parse("Sorry, I cannot help with that.", FIELDS) is None)
+    check("broken JSON: None", details.parse('{"name": "Ravi",}', FIELDS) is None)
+    check("a JSON list, not an object: None", details.parse('["Ravi"]', FIELDS) is None)
+
+
+def transcript() -> None:
+    print("\nthe transcript it reads")
+    text = details.transcript_of(CALL, greeting="Hello, this is a demo assistant.")
+    check("the greeting, then each turn's caller words and reply",
+          text.splitlines()[:3] == ["Assistant: Hello, this is a demo assistant.",
+                                    "Caller: నా పేరు రవి, మేము వేదాయపాలెంలో ఉంటాము", "Assistant: Thanks Ravi. What is your monthly bill?"])
+    check("a goodbye clip is not a reply", "(cached goodbye clip)" not in text and "Caller: okay bye" in text)
+    long = {"turns": [{"transcript": f"turn {n} " + "words " * 40, "reply": "ok"} for n in range(100)]}
+    cut = details.transcript_of(long)
+    check("a long call keeps its start and its end, within the cap",
+          len(cut) <= details.MAX_TRANSCRIPT_CHARS + 10 and "turn 0 " in cut and "turn 99 " in cut and "[...]" in cut)
+    messages = details.messages(FIELDS, "Example Solar", text)
+    check("the request names the business and every key, and says never to guess",
+          "Example Solar" in messages[0]["content"] and all(f'"{d.key}"' in messages[0]["content"] for d in FIELDS)
+          and "Never guess" in messages[0]["content"] and messages[1]["content"] == text)
+
+
+async def extracting() -> None:
+    print("\nthe request")
+    model = Model('{"name": "Ravi", "locality": "Vedayapalem", "monthly_bill": "3000", "subsidy_interest": null}')
+    found = await details.extract(model, FIELDS, "Example Solar", CALL)
+    check("one request, at temperature 0, with a token cap; the details come back",
+          len(model.asked) == 1 and model.asked[0][2] == 0.0 and model.asked[0][1] == details.MAX_TOKENS
+          and found["locality"] == "Vedayapalem", found)
+    for label, m in (("an error", Model(error=RuntimeError("429 Too Many Requests"))),
+                     ("an answer that is not JSON", Model("I could not find anything."))):
+        check(f"{label}: None, and nothing raised", await details.extract(m, FIELDS, "Example Solar", CALL) is None)
+    details.TIMEOUT_S, saved = 0.05, details.TIMEOUT_S
+    try:
+        check("a request that takes too long: None", await details.extract(Model("{}", delay=1), FIELDS, "x", CALL) is None)
+    finally:
+        details.TIMEOUT_S = saved
+    quiet = Model("{}")
+    check("a caller who said nothing: no request",
+          await details.extract(quiet, FIELDS, "x", {"turns": [{"transcript": " ", "reply": "Hello?"}]}) is None and not quiet.asked)
+    check("an employee with no details: no request", await details.extract(quiet, (), "x", CALL) is None and not quiet.asked)
+
+
+def storing() -> None:
+    print("\nstored with the call")
+    folder = Path(tempfile.mkdtemp(prefix="test_details_"))
+    old = folder / "old.db"
+    db = sqlite3.connect(old)  # the calls table as it was before the details column (the server's)
+    db.executescript("""CREATE TABLE calls (id TEXT PRIMARY KEY, source TEXT, caller TEXT, callee TEXT,
+        started REAL, ended REAL, summary TEXT, languages TEXT, risk INTEGER DEFAULT 0);
+        INSERT INTO calls VALUES ('old-1', 'vobiz (agent)', '+910000000000', '+919000000001', 1, 2, 'stop', 'te', 0);""")
+    db.commit()
+    db.close()
+    store = OpsStore(old)
+    columns = [r[1] for r in store.db.execute("PRAGMA table_info(calls)")]
+    check("an existing call history gets the details column, in place", "details" in columns, columns)
+    check("and its calls are as they were, with no details",
+          store.get("old-1")["summary"] == "stop" and store.get("old-1")["details"] is None)
+    bus = OpsBus()
+    bus.persist_to(store)
+    bus.call_started("c2", source="test", caller="+910000000000")
+    bus.turn_started("c2", 1, transcript="hi")
+    bus.call_ended("c2", "caller hung up")
+    noted = [{"key": d.key, "label": d.label, "value": v} for d, v in zip(FIELDS, ("Ravi", None, "3000", "yes"))]
+    bus.call_details("c2", noted)
+    check("the bus keeps them on the call and saves them", bus.calls["c2"]["details"] == noted
+          and store.get("c2")["details"] == noted)
+    bus.turn_update("c2", 1, reply="hello")  # any later save rewrites the row: the details must survive it
+    check("a later save of the same call keeps them", store.get("c2")["details"] == noted)
+    check("the history list carries them too (for the details badge)",
+          next(c for c in store.search() if c["id"] == "c2")["details"] == noted)
+    check("a call without details is stored with none", store.get("old-1")["details"] is None)
+
+
+async def groq_complete() -> None:
+    print("\nGroqLLM.complete, against a fake Groq")
+    seen = []
+
+    def groq(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json={
+            "id": "x", "object": "chat.completion", "created": 0, "model": "openai/gpt-oss-120b",
+            "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": '{"name": "Ravi"}'}}],
+            "usage": {"prompt_tokens": 812, "completion_tokens": 96, "total_tokens": 908}})
+
+    llm = GroqLLM("groq-test", transport=httpx.MockTransport(groq))
+    text = await llm.complete([{"role": "user", "content": "hi"}], max_tokens=600, temperature=0.0)
+    await llm.aclose()
+    body = seen[0] if seen else {}
+    check("one request, not streamed, with the cap and temperature asked for, and low reasoning",
+          len(seen) == 1 and body.get("stream") is False and body.get("max_tokens") == 600
+          and body.get("temperature") == 0.0 and body.get("reasoning_effort") == "low", body)
+    check("the reply text and the token counts", text == '{"name": "Ravi"}' and llm.last_usage.prompt_tokens == 812
+          and llm.last_finish_reason == "stop")
+
+
+def main() -> None:
+    parsing()
+    transcript()
+    asyncio.run(extracting())
+    storing()
+    asyncio.run(groq_complete())
+    print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")
+    sys.exit(1 if failures else 0)
+
+
+if __name__ == "__main__":
+    main()

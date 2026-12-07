@@ -94,6 +94,15 @@ class OpsBus:
         call["ended"], call["summary"] = time.time(), summary
         self._publish(call_id)
 
+    def call_details(self, call_id: str, details: list[dict]) -> None:
+        """What the caller told the agent, noted after the call (voice_agent/details.py):
+        [{"key": "name", "label": "Name", "value": "Ravi"}, ...], a value None when not given."""
+        call = self.calls.get(call_id)
+        if call is None:
+            return
+        call["details"] = details
+        self._publish(call_id)
+
     def _turn(self, call_id: str, n: int) -> dict | None:
         call = self.calls.get(call_id)
         if call is None:
@@ -144,9 +153,13 @@ def _sse(data: str) -> str:
 bus = OpsBus()
 
 
-def mount_ops(app) -> None:
-    """Add the dashboard, the history and the fact-store API to a FastAPI app."""
-    store = default_store()
+def mount_ops(app, store=None) -> None:
+    """Add the dashboard, the history and the fact-store API to a FastAPI app.
+
+    `store`: the fact store the dashboard shows and edits, the answering employee's own
+    (voice_agent/employee.py, active_store); Trana's when not given.
+    """
+    store = store if store is not None else default_store()
     history = default_ops_store()
     dropped = history.prune()
     if dropped:

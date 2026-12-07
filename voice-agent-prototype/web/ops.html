@@ -44,6 +44,7 @@
   .badge.live { color: var(--ok); border-color: var(--ok); }
   .turn { padding: 12px 14px; border-bottom: 1px solid var(--line); display: grid; gap: 8px; }
   .turn:last-child { border-bottom: 0; }
+  .turn.noted .line { grid-template-columns: 170px minmax(0, 1fr); }
   .line { display: grid; grid-template-columns: 62px minmax(0, 1fr); gap: 10px; align-items: start; }
   .who { font: 500 11px/1.6 var(--mono); color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
   .caller .text { color: var(--caller); }
@@ -196,6 +197,20 @@ function turnBlock(t) {
   </div>`;
 }
 
+function detailsBlock(c) {
+  // What the caller told the agent, noted for the team after the call (an employee that collects details).
+  if (!c.details || !c.details.length) return "";
+  const rows = c.details.map((d) => `<div class="line"><div class="who">${esc(d.label)}</div>
+      <div class="text">${d.value == null ? '<span class="sub">not given</span>' : esc(d.value)}</div></div>`).join("");
+  return `<div class="turn noted"><div class="meta"><span class="pill">noted for the team</span></div>${rows}</div>`;
+}
+
+function detailCount(c) {
+  if (!c.details || !c.details.length) return "";
+  const given = c.details.filter((d) => d.value != null).length;
+  return `<span class="badge">${given}/${c.details.length} details</span>`;
+}
+
 function render() {
   const list = [...calls.values()].sort((a, b) => b.started - a.started);
   const box = el("calls");
@@ -210,7 +225,9 @@ function render() {
         <span class="badge">${clock(c.started)}</span>
         <span class="badge">${(c.turns || []).length} turns</span>
         <span class="badge">${esc(c.source)}</span>
+        ${detailCount(c)}
       </summary>
+      ${detailsBlock(c)}
       ${(c.turns || []).map(turnBlock).join("") || '<div class="empty">waiting for the first thing the caller says…</div>'}
     </details>`;
   }).join("");
@@ -273,6 +290,7 @@ function summaryRow(c) {
       <span class="badge">${c.turns} turns</span>
       ${c.languages ? `<span class="badge">${esc(c.languages)}</span>` : ""}
       ${c.risk ? '<span class="badge risk">unsourced claim</span>' : ""}
+      ${detailCount(c)}
       <a class="export" href="/ops/call/${encodeURIComponent(c.id)}/export" download>export JSON</a>
     </summary>
     <div class="detail"><div class="empty">loading…</div></div>
@@ -296,8 +314,8 @@ async function search(e) {
     if (!d.open || d.dataset.loaded) return;
     d.dataset.loaded = "1";
     const call = await (await fetch("/ops/call/" + encodeURIComponent(d.dataset.id))).json();
-    d.querySelector(".detail").innerHTML = (call.turns || []).map(turnBlock).join("")
-      || `<div class="empty">no turns recorded</div>`;
+    d.querySelector(".detail").innerHTML = detailsBlock(call) + ((call.turns || []).map(turnBlock).join("")
+      || `<div class="empty">no turns recorded</div>`);
   }));
 }
 

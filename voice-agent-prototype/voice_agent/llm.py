@@ -230,5 +230,22 @@ class GroqLLM:
                         yield choice.delta.content
         self.last_tool_calls = calls.calls()
 
+    async def complete(self, messages: Sequence[ChatCompletionMessageParam], *, max_tokens: int | None = None,
+                       temperature: float | None = None) -> str:
+        """The whole reply to `messages` as one string, not streamed: for work done after a
+        call, when nobody is waiting to hear it (voice_agent/details.py)."""
+        self.last_usage = None
+        response = await self._client.chat.completions.create(
+            model=self.model,
+            messages=list(messages),
+            temperature=self._temperature if temperature is None else temperature,
+            max_tokens=max_tokens or self.max_tokens,
+            stream=False,
+            **self._extra,
+        )
+        self.last_usage = response.usage
+        self.last_finish_reason = response.choices[0].finish_reason if response.choices else None
+        return (response.choices[0].message.content or "") if response.choices else ""
+
     async def aclose(self) -> None:
         await self._client.close()
