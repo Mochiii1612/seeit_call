@@ -38,6 +38,7 @@ voice-agent-prototype/
 ├── test_conversation.py # Per-call memory: request layout, cap, reset, no network
 ├── test_barge_in.py     # The caller talking over the agent on a fake Vobiz line, no network
 ├── test_barge_in_stuck.py # Silence after a barge-in (5 Dec) and its watchdog, no network
+├── test_prompt_cache.py # Which part of each phone request Groq's prompt cache can serve, no network
 ├── generate_goodbyes.py # One-off: synthesize the goodbye clips with Cartesia
 ├── voice_agent/
 │   ├── config.py        # Loads API keys from .env (the only place keys are read)
@@ -792,6 +793,27 @@ Tokens are estimated per script without a tokenizer dependency (Telugu costs abo
 English does for the same length of text). The ratios are fitted to Groq's reported counts for
 real replies, and err high by 0-30% so the budget is not overrun. An earlier fit on short
 sentences undercounted real Hindi replies by up to 16%.
+
+### What Groq's prompt cache serves
+
+Groq serves the longest prefix a request shares with an earlier one from its cache, at half
+price, and cached tokens do not count toward the per-minute limit
+([prompt caching](https://console.groq.com/docs/prompt-caching)). Everything after the first
+difference is paid in full. So a phone request is laid out as:
+
+1. the system prompt;
+2. the notes that stay the same all call (`call_notes` in `exotel_app.py`): the facts and the
+   honesty rule while the whole store is sent (up to 25 facts), and the language note;
+3. the call's history, then the caller's words;
+4. what changes every turn (`turn_instructions`): the time in India, the caller's city,
+   searches left, a cut-off reply, and the reply reminder, last. Above 25 facts, the facts
+   picked for the question and the honesty rule go here too, as they differ per question.
+
+The notes used to come after the caller's words, so they were never cached. Counted with
+tiktoken on a simulated Telugu call, the uncached part of each later request dropped from
+~1,000 tokens to ~210 (English: ~920 to ~210). When the caller changes language, the honesty
+rule and the language note change with it, so that one request is cached only up to the facts
+(the history after them is paid again). `python test_prompt_cache.py` checks the layout.
 
 ### Needs smarter truncation later
 

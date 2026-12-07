@@ -46,6 +46,8 @@ def streamed(label: str, text: str, language: str, expected: str) -> None:
 
 
 class NoFacts:
+    gives_all = True
+
     def prompt(self, hits):
         return "FACTS"
 
@@ -69,7 +71,8 @@ def main() -> None:
 
     print("\nonly the caller's language goes into a request")
     for code in SIX:
-        system = [m["content"] for m in exotel_app.turn_instructions(NoFacts(), [], code, SIX)]
+        system = exotel_app.call_notes(NoFacts(), [], code) + [
+            m["content"] for m in exotel_app.turn_instructions(NoFacts(), [], code, SIX)]
         text = "\n".join(system)
         check(f"{code}: its note, examples and both fixed lines",
               all(s in text for s in (STYLE_NOTES[code], *EXAMPLES[code], CANNOT_DO[code], NO_INFO[code])))

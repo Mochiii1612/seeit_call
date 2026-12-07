@@ -46,6 +46,11 @@ def main() -> None:
     check("earliest turn is still in context", later[1]["content"] == "I'm going to Jaipur next week")
     check("new utterance is last", later[-1] == {"role": "user", "content": "How far is it from Delhi?"})
     check("building a request does not record it", c.turns == 2, c.turns)
+    with_notes = c.messages("How far is it from Delhi?", ["FACTS", "", "STYLE"])
+    check("the call's notes go right after the system prompt, before the history (empty ones dropped)",
+          [m["content"] for m in with_notes[:4]] == ["SYS", "FACTS", "STYLE", "I'm going to Jaipur next week"]
+          and with_notes[3:] == later[1:], [m["content"][:20] for m in with_notes])
+    check("and are not recorded either", c.turns == 2 and "FACTS" not in str(c.messages("x")))
 
     print("\nreplies with no spoken text")
     c = Conversation(system_prompt="SYS")

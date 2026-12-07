@@ -165,6 +165,12 @@ class FactStore:
             return [matched.get(f.id) or Hit(f, 0.0, []) for f in self.facts]
         return sorted(matched.values(), key=lambda h: -h.score)[:TOP_K]
 
+    @property
+    def gives_all(self) -> bool:
+        """True while given() hands the model the whole store, the same for every question, so
+        the facts can sit in the part of the request that Groq's prompt cache serves."""
+        return 0 < len(self.facts) <= ALL_FACTS_BELOW
+
     def prompt(self, hits: list[Hit]) -> str:
         """The system message placed in front of the caller's turn."""
         if not hits:

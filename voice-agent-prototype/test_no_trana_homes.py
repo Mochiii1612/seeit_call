@@ -20,7 +20,7 @@ import tempfile
 from pathlib import Path
 
 import call_fakes  # noqa: F401  (fake keys and a throwaway database, before the app loads)
-from exotel_app import turn_instructions
+from exotel_app import call_notes, turn_instructions
 from voice_agent.config import load_settings
 from voice_agent.employee import default_employee
 from voice_agent.facts import FactStore
@@ -126,8 +126,9 @@ def model_input() -> None:
     check("the shipped facts are Trana's", store.employee == "Trana", store.employee)
     for language in employee.languages:
         for question in ("Hello, how are you?", "What does Trana do?", "How much does it cost?"):
-            notes = "\n".join(m["content"] for m in turn_instructions(
-                store, store.given(question), language, employee.languages, "context"))
+            hits = store.given(question)
+            notes = "\n".join(call_notes(store, hits, language) + [m["content"] for m in turn_instructions(
+                store, hits, language, employee.languages, "context")])
             bad = OLD_NAME.findall(notes) + OLD_BUSINESS.findall(notes)
             if bad:
                 check(f"{language}: {question}", False, bad)

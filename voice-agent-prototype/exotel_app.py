@@ -147,16 +147,42 @@ PHONE_MAX_SENTENCES = 2
 PHONE_SOFT_MAX_CHARS = 90
 
 
-def turn_instructions(store, hits, language: str, languages: tuple[str, ...], context: str = "") -> list[dict]:
-    """The system messages that go after the caller's words, on this request only: the facts,
-    the honesty rule, how to sound in the caller's language, this moment (the time in India,
-    the caller's city, searches left), and the reminder, read last.
+# Where the notes go in a request. Groq's prompt cache serves the longest prefix a request
+# shares with an earlier one, at half price, and cached tokens do not count toward the 8,000
+# tokens a minute. Everything after the first difference is paid in full. The notes used to
+# go after the caller's words, so all ~970 tokens of them (Telugu; ~890 English) were paid
+# for on every turn, though ~790 of those never change within a call. Now:
+#   * call_notes() go right after the system prompt, before the history: the facts and the
+#     honesty rule (while the whole store is sent) and the language note. They change only
+#     when the call's language does, or a fact is edited.
+#   * turn_instructions() go after the caller's words: the facts picked for this question and
+#     the honesty rule, when the store is too big to send whole (the rule says "the facts
+#     above", so it stays right after them); this moment (the time, the city, searches left,
+#     a cut-off reply); and the reply reminder, which stays last.
+# Counted with tiktoken (o200k) on turns 2-9 of a simulated Telugu call, the part of each
+# request that is not a prefix of the one before went from ~1,000 tokens to ~210.
 
-    They change every turn, so they come after the call's history: the system prompt and the
-    history before them stay the same from one request to the next, which is what Groq's
-    prompt cache needs."""
-    notes = (store.prompt(hits), honesty(language, getattr(store, "employee", "the business")),
-             language_note(language), context, reply_reminder(language, languages))
+
+def facts_and_honesty(store, hits, language: str) -> tuple[str, str]:
+    """The facts the model is given and the rule to say nothing about the business beyond them."""
+    return store.prompt(hits), honesty(language, getattr(store, "employee", "the business"))
+
+
+def call_notes(store, hits, language: str) -> list[str]:
+    """The notes that stay the same from one turn of a call to the next, for the part of the
+    request before the history (Conversation.messages): the facts and the honesty rule while
+    the whole store is sent, and how to sound in the caller's language."""
+    stable = facts_and_honesty(store, hits, language) if store.gives_all else ()
+    return [note for note in (*stable, language_note(language)) if note]
+
+
+def turn_instructions(store, hits, language: str, languages: tuple[str, ...], context: str = "") -> list[dict]:
+    """The system messages that go after the caller's words, on this request only: the facts
+    picked for this question and the honesty rule (only when the store is too big to be sent
+    whole; otherwise they are in call_notes), this moment (the time in India, the caller's
+    city, searches left), and the reminder, read last."""
+    picked = () if store.gives_all else facts_and_honesty(store, hits, language)
+    notes = (*picked, context, reply_reminder(language, languages))
     return [{"role": "system", "content": note} for note in notes if note]
 
 
@@ -1318,11 +1344,13 @@ class LoopbackCall:
                  + (": " + ", ".join(f"{h.fact.topic} ({h.score:g})" for h in matched) if matched else ""))
         bus.turn_update(self.call_id, n, facts=[self.stored_hit(h) for h in hits])
 
-        # These go on this request only; they are not part of the call's memory. The search
-        # tool is offered while this call has searches left (voice_agent/search.py).
+        # The notes go on this request only; they are not part of the call's memory. The ones
+        # that stay the same all call go before the history, where Groq's prompt cache serves
+        # them, the rest after the caller's words (see call_notes). The search tool is offered
+        # while this call has searches left (voice_agent/search.py).
         tools = self.search.tools()
-        messages = self.conversation.messages(transcript) + turn_instructions(
-            self.facts, hits, language, self.employee.languages, self.turn_context())
+        messages = self.conversation.messages(transcript, call_notes(self.facts, hits, language)) \
+            + turn_instructions(self.facts, hits, language, self.employee.languages, self.turn_context())
         self.say(f"LLM request: {self.conversation.turns} earlier turns of this call in context "
                  f"(~{self.conversation.history_tokens} tokens)"
                  + (f"; web search offered ({self.search.left} left in this call)" if tools else ""))

@@ -6,6 +6,7 @@ when a call starts and thrown away when it ends.
 """
 
 import math
+from collections.abc import Sequence
 
 from voice_agent.llm import SYSTEM_PROMPT
 
@@ -90,9 +91,17 @@ class Conversation:
         user, assistant = exchange
         return estimate_tokens(user) + (estimate_tokens(assistant) if assistant else 0)
 
-    def messages(self, user_text: str) -> list[dict[str, str]]:
-        """The full request for a new user utterance: system prompt, history, utterance."""
+    def messages(self, user_text: str, notes: Sequence[str] = ()) -> list[dict[str, str]]:
+        """The full request for a new user utterance: system prompt, the call's notes, history,
+        utterance.
+
+        `notes` are system messages that stay the same from one request of the call to the
+        next (exotel_app.call_notes). Before the history they are part of the prefix Groq's
+        prompt cache serves, so they are not paid for again on every turn; they are not part
+        of the call's memory, and trimming the history never touches them.
+        """
         messages = [{"role": "system", "content": self.system_prompt}]
+        messages += [{"role": "system", "content": note} for note in notes if note]
         for user, assistant in self._exchanges:
             messages.append({"role": "user", "content": user})
             if assistant:

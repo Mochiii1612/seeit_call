@@ -84,8 +84,9 @@ async def a_call() -> None:
     await caller_says(call, "Will it rain in Nellore tomorrow?")
 
     requests = [r["messages"] for r in llm.requests]
+    current = max(i for i, m in enumerate(requests[-1]) if m["role"] == "user")  # the question now
     check("the answer stays in the call's memory: a later request still has it",
-          any(m["role"] == "user" and m["content"] == "I'm in Nellore" for m in requests[-1][:-6]))
+          any(m["role"] == "user" and m["content"] == "I'm in Nellore" for m in requests[-1][:current]))
     later = "\n".join(m.get("content") or "" for m in requests[-1])
     check("and later turns are reminded, and told not to ask again",
           "Their answer was: \"I'm in Nellore\"" in later and "do not ask again" in later)
