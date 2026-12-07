@@ -22,7 +22,8 @@ from groq.types.chat import ChatCompletionMessageParam
 MODEL = "openai/gpt-oss-120b"
 
 # Lowest reasoning setting each model accepts. These are reasoning models, and reasoning
-# happens before the first reply token, i.e. before the agent can start speaking.
+# happens before the first reply token, i.e. before the agent can start speaking. "none"
+# turns Qwen's thinking off. LLM_MODEL in .env picks the model (voice_agent/config.py).
 MIN_REASONING_EFFORT = {
     "openai/gpt-oss-20b": "low",
     "openai/gpt-oss-120b": "low",

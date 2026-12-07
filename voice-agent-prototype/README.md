@@ -989,6 +989,8 @@ python test_llm.py --model qwen/qwen3.6-27b   # compare another Groq model
 
 Streams the reply to hardcoded code-mixed transcripts and prints time to first token, total time, and Groq's token stats. The system prompt lives in `voice_agent/llm.py`.
 
+`LLM_MODEL` in `.env` picks the model the agents use (default `openai/gpt-oss-120b`). Qwen models run with thinking off (`reasoning_effort: none`).
+
 ### Model choice
 
 `llama-3.1-8b-instant` was shut down on Groq on 2026-08-16. Comparison of the available models on the sample transcripts (Sep 2026, warm connection, lowest reasoning setting):

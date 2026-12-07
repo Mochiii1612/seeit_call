@@ -63,7 +63,7 @@ from voice_agent.language import SCRIPTS, LanguageTracker, base_language, script
 from voice_agent.search import TOOL_NAME, CallSearch, SearchOutcome, search_provider, tool_messages
 from voice_agent.style import (CALL_BACK, LANGUAGE_NAMES, NUDGE_TEXTS, SAY_AGAIN, SEARCH_FAILED, SEARCH_FILLER,
                                english_fallbacks, language_note)
-from voice_agent.llm import GroqLLM, ToolCall
+from voice_agent.llm import MODEL, GroqLLM, ToolCall
 from voice_agent.resample import resample_pcm
 from voice_agent.sanitize import ReplyFilter
 from voice_agent.tts_backend import VoiceConfig
@@ -619,7 +619,8 @@ class LoopbackCall:
 
             settings = load_settings()  # API keys only; everything else is the employee's
             self.facts = self.employee.facts
-            self.llm = GroqLLM(settings.groq_api_key, max_tokens=PHONE_MAX_TOKENS)
+            self.llm = GroqLLM(settings.groq_api_key, model=settings.llm_model or MODEL,
+                               max_tokens=PHONE_MAX_TOKENS)
             # The greeting clip the caller heard is the agent's first turn (voice_agent/conversation.py).
             self.conversation = Conversation(system_prompt=self.employee.system_prompt,
                                              greeting=self.employee.greeting_text)

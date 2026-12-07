@@ -23,6 +23,9 @@ class Settings:
     # Web search for the phone agent (voice_agent/search.py). Optional: empty means the agent
     # is never offered the search tool.
     tavily_api_key: str = field(default="", repr=False)
+    # The Groq model that writes the replies (voice_agent/llm.py). LLM_MODEL in .env; empty
+    # means the default, openai/gpt-oss-120b.
+    llm_model: str = ""
 
 
 def configured_tts_backend() -> str:
@@ -54,6 +57,7 @@ def load_settings() -> Settings:
         sarvam_tts_temperature=_number("SARVAM_TTS_TEMPERATURE", None),
         sarvam_tts_pauses=(os.getenv("SARVAM_TTS_PAUSES") or "tight").strip().lower(),
         tavily_api_key=(os.getenv("TAVILY_API_KEY") or "").strip(),
+        llm_model=(os.getenv("LLM_MODEL") or "").strip(),
     )
 
 

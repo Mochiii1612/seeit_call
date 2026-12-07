@@ -155,6 +155,13 @@ async def groq_complete() -> None:
           and body.get("temperature") == 0.0 and body.get("reasoning_effort") == "low", body)
     check("the reply text and the token counts", text == '{"name": "Ravi"}' and llm.last_usage.prompt_tokens == 812
           and llm.last_finish_reason == "stop")
+    seen.clear()
+    llm = GroqLLM("groq-test", model="qwen/qwen3.8-27b", transport=httpx.MockTransport(groq))
+    await llm.complete([{"role": "user", "content": "hi"}])
+    await llm.aclose()
+    body = seen[0] if seen else {}
+    check("LLM_MODEL=qwen/qwen3.8-27b: that model, with thinking off (reasoning_effort none)",
+          body.get("model") == "qwen/qwen3.8-27b" and body.get("reasoning_effort") == "none", body)
 
 
 def main() -> None:
