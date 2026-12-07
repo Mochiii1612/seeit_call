@@ -8,6 +8,11 @@
 #   ./deploy.sh status   services, certificate, and the public health check
 #   ./deploy.sh logs     follow the call log
 #   ./deploy.sh url      the URL for Exotel's Voicebot applet
+#   ./deploy.sh files    exactly the files push would copy (no network)
+#   ./deploy.sh preview  what push would change on the server: a dry run, nothing is changed
+#
+#   push copies only the files git tracks here, plus EXTRA_FILES: never this machine's call
+#   history, logs, recordings, venv or .env, nor any file git does not track.
 #
 #   push and env wait until no call is live before restarting anything (at most 15 min).
 #   Add --force (./deploy.sh push --force) to restart at once, dropping any call in progress.
@@ -28,7 +33,21 @@ OFFLINE_TESTS=(test_exit_intent test_language test_resample test_sanitize test_c
                test_mulaw test_vobiz test_style test_clock test_location test_search
                test_no_trana_homes test_playback test_groq_429 test_barge_in test_barge_in_stuck
                test_prompt_cache)
+# Run here only, before copying: they need this git checkout, which the server does not have.
+LOCAL_TESTS=(test_deploy_files)
 DRAIN_MAX_S=900   # how long push and env wait for live calls to end
+
+# What push copies: the files git tracks in this directory, as they are on disk (the files
+# the offline tests just ran on), plus EXTRA_FILES. Never a file git does not track.
+# Untracked files push must copy anyway, as paths relative to this directory. None today:
+# data/facts.json is tracked, and push installs it as the server's fact store only when the
+# server has none (/opt/trana/data/facts.json, which dashboard edits go to).
+EXTRA_FILES=()
+# Never copied, even if git tracked them by mistake, and never deleted on the server, where
+# the agent keeps its own (its call history is /opt/trana/data/calls.db, outside the code).
+# A name ending in / is a directory and a name without / matches at any depth; a path with
+# a / in it is from the top of this directory.
+NEVER_COPY=('.env' '.env.*' 'venv/' 'recordings/' 'logs/' '__pycache__/' '*.pyc' '.vscode/' 'data/calls.db*')
 
 FORCE=0
 if [ "${2:-}" = "--force" ]; then
@@ -37,14 +56,77 @@ elif [ -n "${2:-}" ]; then
   echo "unknown option ${2}; the only one is --force" >&2; exit 1
 fi
 
+never_copy() {
+  local path="$1" pattern
+  for pattern in "${NEVER_COPY[@]}"; do
+    case "$pattern" in
+      */) [[ "/$path" == *"/$pattern"* ]] && return 0 ;;   # a directory, at any depth
+      */*) [[ "$path" == $pattern ]] && return 0 ;;        # a path from the top
+      *) [[ "${path##*/}" == $pattern ]] && return 0 ;;    # a file name, at any depth
+    esac
+  done
+  return 1
+}
+
+code_files() {
+  # The files push copies, one per line, relative to $PROJECT: tracked ones that are on disk
+  # (a file deleted but not yet committed is not), and EXTRA_FILES.
+  local path
+  { git -C "$PROJECT" ls-files -z --cached -- .; printf '%s\0' ${EXTRA_FILES[@]+"${EXTRA_FILES[@]}"}; } |
+    while IFS= read -r -d '' path; do
+      if [ -n "$path" ] && [ -f "$PROJECT/$path" ] && ! never_copy "$path"; then printf '%s\n' "$path"; fi
+    done | LC_ALL=C sort -u
+}
+
+untracked_files() {
+  # Files here that git neither tracks nor ignores: the tests ran with them, the server would
+  # not get them.
+  git -C "$PROJECT" ls-files --others --exclude-standard -- .
+}
+
+refuse_untracked() {
+  local untracked
+  untracked="$(untracked_files)" || return 1
+  [ -z "$untracked" ] && return 0
+  echo "  files git does not track, which push would not copy (git add them, or move them out):" >&2
+  sed 's/^/    /' <<< "$untracked" >&2
+  return 1
+}
+
+stage_code() {
+  # A copy of exactly what push sends, in a new temporary directory (its path is printed).
+  local stage
+  stage="$(mktemp -d)" || return 1
+  if ! code_files | rsync -a --files-from=- "$PROJECT/" "$stage/"; then rm -rf "$stage"; return 1; fi
+  printf '%s\n' "$stage"
+}
+
+server_rsync() {
+  # Copies $1 (a staged copy) to $2 (the server's code directory), deleting what is no longer
+  # in it, except the NEVER_COPY paths: they are excluded, so the server's own .env, venv,
+  # recordings, logs and any call history in its code directory are left alone. Extra rsync
+  # options follow.
+  local stage="$1" target="$2" pattern; shift 2
+  local protect=()
+  for pattern in "${NEVER_COPY[@]}"; do
+    case "$pattern" in
+      */) protect+=(--exclude="$pattern") ;;    # a directory, at any depth
+      */*) protect+=(--exclude="/$pattern") ;;  # a path from the top
+      *) protect+=(--exclude="$pattern") ;;     # a file name, at any depth
+    esac
+  done
+  rsync -az --delete --no-owner --no-group --chmod=Dgo-w,Fgo-w "${protect[@]}" "$@" "$stage/" "$target/"
+}
+
 push_code() {
-  ssh "$HOST" "mkdir -p $APP"
-  # Excluded paths are also protected from --delete, so the server's .env, venv and
-  # recordings survive every push.
-  rsync -az --delete --no-owner --no-group --chmod=Dgo-w,Fgo-w \
-    --exclude='.env' --exclude='.env.*' --exclude='venv/' --exclude='recordings/' \
-    --exclude='logs/' --exclude='__pycache__/' --exclude='*.pyc' --exclude='.vscode/' \
-    "$PROJECT/" "$HOST:$APP/"
+  # Called as `push_code || ...`, where set -e is off, so every step is checked here.
+  local stage status=0
+  refuse_untracked || return 1
+  stage="$(stage_code)" || return 1
+  echo "  copying $(find "$stage" -type f | wc -l) files (./deploy.sh files lists them)"
+  ssh "$HOST" "mkdir -p $APP" && server_rsync "$stage" "$HOST:$APP" || status=$?
+  rm -rf "$stage"
+  return $status
 }
 
 push_env() {
@@ -59,7 +141,7 @@ run_tests() {
   [ -x "$PROJECT/venv/bin/python" ] || { echo "no venv/ in $PROJECT; create it first (see README)" >&2; return 1; }
   echo "offline tests ($("$PROJECT/venv/bin/python" --version 2>&1)):"
   local t out
-  for t in "${OFFLINE_TESTS[@]}"; do
+  for t in "${OFFLINE_TESTS[@]}" "${LOCAL_TESTS[@]}"; do
     if out="$(cd "$PROJECT" && venv/bin/python "$t.py" 2>&1)"; then
       echo "  ok    $t"
     else
@@ -102,14 +184,15 @@ secret() { grep '^EXOTEL_STREAM_SECRET=' "$PROJECT/.env" | cut -d= -f2-; }
 
 case "${1:-status}" in
   setup)
-    push_code
+    push_code || { echo "  Nothing was copied." >&2; exit 1; }
     push_env
     ssh "$HOST" "bash $APP/deploy/server_setup.sh"
     echo; "$0" status
     ;;
   push)
+    refuse_untracked || { echo "  Nothing was copied or restarted." >&2; exit 1; }
     run_tests
-    push_code
+    push_code || { echo "  Nothing was copied or restarted." >&2; exit 1; }
     # Everything that cannot drop a call: packages, the data directory, the unit file, and a
     # check of the new Caddyfile before it replaces the live one.
     ssh "$HOST" "cd $APP && venv/bin/pip install -q -r deploy/requirements-server.txt \
@@ -154,6 +237,21 @@ case "${1:-status}" in
       echo '           re-paste the URL from ./deploy.sh url into the Exotel Voicebot applet and save it' || true"
     ;;
   logs) ssh -t "$HOST" "journalctl -u trana-agent -f -n 60 -o cat" ;;
+  files)
+    stage="$(stage_code)"
+    (cd "$stage" && find . -type f | sed 's|^\./||' | LC_ALL=C sort)
+    echo "$(find "$stage" -type f | wc -l) files" >&2
+    rm -rf "$stage"
+    untracked="$(untracked_files)"
+    [ -z "$untracked" ] || { echo "push would refuse: files git does not track:" >&2; sed 's/^/  /' <<< "$untracked" >&2; }
+    ;;
+  preview)
+    # rsync's dry run: what push would send (>f) and delete (*deleting) on the server.
+    # DEPLOY_PREVIEW_TARGET points it at a local directory instead (test_deploy_files.py).
+    stage="$(stage_code)"
+    server_rsync "$stage" "${DEPLOY_PREVIEW_TARGET:-$HOST:$APP}" --dry-run --itemize-changes | grep -v '^\.' || true
+    rm -rf "$stage"
+    ;;
   url)
     s="$(secret)"
     echo "Exotel Voicebot applet URL (contains the secret; paste it, don't share it):"

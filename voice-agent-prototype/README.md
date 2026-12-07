@@ -39,6 +39,7 @@ voice-agent-prototype/
 ├── test_barge_in.py     # The caller talking over the agent on a fake Vobiz line, no network
 ├── test_barge_in_stuck.py # Silence after a barge-in (5 Dec) and its watchdog, no network
 ├── test_prompt_cache.py # Which part of each phone request Groq's prompt cache can serve, no network
+├── test_deploy_files.py # Exactly what ./deploy.sh push copies to the server, no network
 ├── generate_goodbyes.py # One-off: synthesize the goodbye clips with Cartesia
 ├── voice_agent/
 │   ├── config.py        # Loads API keys from .env (the only place keys are read)
@@ -455,7 +456,18 @@ no DNS) made no difference and is normally left empty.
 ./deploy.sh status   # services, public health check, certificate expiry
 ./deploy.sh logs     # follow the call log (journald)
 ./deploy.sh url      # the URL for the Voicebot applet; contains the secret, so paste, don't share
+./deploy.sh files    # exactly the files push copies (no network)
+./deploy.sh preview  # what push would send and delete on the server; a dry run
 ```
+
+- **What push copies**: only the files git tracks in `voice-agent-prototype/`, as they are on
+  disk (the files the offline tests just ran on), plus `EXTRA_FILES` in `deploy.sh` (empty).
+  Never this machine's call history (`data/calls.db*`), `logs/`, `recordings/`, `venv/`,
+  bytecode or `.env`, even if tracked by mistake, and the server's own copies of those are
+  never deleted. Push refuses while the folder has a file git neither tracks nor ignores, since
+  the tests ran with it and the server would not get it. Until 7 Dec 2026 push copied the whole
+  folder minus a list of excludes, so the laptop's `data/calls.db*` reached the server with
+  every deploy. `test_deploy_files.py` checks the list (run here only, before copying).
 
 - **Auth**: every websocket must carry `EXOTEL_STREAM_SECRET` (the last path segment, `?token=`,
   or Basic auth); anything else gets a 401 before any audio reaches Sarvam, Groq or Cartesia.
