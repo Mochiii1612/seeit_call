@@ -50,7 +50,7 @@ from voice_agent import barge_in, exotel, telephony, vobiz
 from voice_agent.barge_in import TalkOver
 from voice_agent.config import load_exotel_settings, load_settings, load_vobiz_settings
 from voice_agent.clock import time_note
-from voice_agent.conversation import Conversation
+from voice_agent.conversation import CUT_OFF_MARKER, Conversation
 from voice_agent import details as caller_details
 from voice_agent.employee import (GREETING_CLIP, GREETING_TEXT, NUDGE_CLIP, NUDGE_TEXT, EmployeeConfig,
                                   active_store, load_employee)
@@ -63,9 +63,9 @@ from voice_agent.language import SCRIPTS, LanguageTracker, base_language, script
 from voice_agent.search import TOOL_NAME, CallSearch, SearchOutcome, search_provider, tool_messages
 from voice_agent.style import (CALL_BACK, LANGUAGE_NAMES, NUDGE_TEXTS, SAY_AGAIN, SEARCH_FAILED, SEARCH_FILLER,
                                english_fallbacks, language_note)
-from voice_agent.llm import MIN_REASONING_EFFORT, MODEL, GroqLLM, ToolCall
+from voice_agent.llm import MIN_REASONING_EFFORT, MODEL, GroqLLM, ToolCall, describe_finish
 from voice_agent.resample import resample_pcm
-from voice_agent.sanitize import ReplyFilter
+from voice_agent.sanitize import ReplyFilter, whole_sentences
 from voice_agent.tts_backend import VoiceConfig
 
 HOST = "127.0.0.1"
@@ -152,6 +152,8 @@ def reply_reminder(language: str, languages: tuple[str, ...] = tuple(LANGUAGE_NA
             f"most one question. No lists.")
 
 PHONE_MAX_SENTENCES = 2
+# Requests for one turn's reply while they come back with nothing to say; then the say-again line.
+EMPTY_REPLY_TRIES = 2
 PHONE_SOFT_MAX_CHARS = 90
 PHONE_TAIL_CHARS = 60
 PHONE_END_AT_QUESTION = True
@@ -502,7 +504,7 @@ class LoopbackCall:
         whether the call's web searches are used up, and whether the caller cut the last
         reply short."""
         cut, self._cut_note = self._cut_note, ""
-        interrupted = (f"The caller interrupted your last reply; they heard only: \"{cut} …\". Answer what "
+        interrupted = (f"The caller interrupted your last reply; they heard only: \"{cut}\". Answer what "
                        f"they say now. Do not repeat what they heard; say the rest only if it still matters."
                        if cut else "")
         return "\n\n".join(note for note in (time_note(), self.location.prompt(), self.search.note(), interrupted)
@@ -1384,6 +1386,7 @@ class LoopbackCall:
         raw: list[str] = []
         spoken: list[str] = []
         cleaners: list[tuple[ReplyFilter, bool]] = []  # per LLM request: its filter, and whether it hit the token cap
+        empty = [0]  # how many of the turn's requests came back with nothing to say
         searched: list[SearchOutcome] = []
 
         async def reply_text(request: list[dict]):
@@ -1392,7 +1395,8 @@ class LoopbackCall:
                                        soft_max_chars=PHONE_SOFT_MAX_CHARS,
                                        tail_chars=PHONE_TAIL_CHARS, end_at_question=PHONE_END_AT_QUESTION,
                                        exact_lines=self.employee.exact_line_texts,
-                                       replacements=english_fallbacks(language))
+                                       replacements=english_fallbacks(language),
+                                       whole_sentences=True, never_say=(CUT_OFF_MARKER,))
             got: list[str] = []
             async with aclosing(self.llm.stream_reply(request, tools=tools)) as deltas:
                 async for delta in deltas:
@@ -1413,6 +1417,15 @@ class LoopbackCall:
             whole = "".join(got).strip()
             if whole or not self.llm.last_tool_calls:
                 self.say(f"LLM reply (raw): {whole!r}")
+            closed = ("at its first question" if reply_filter.ended_at_question
+                      else "at the length limit" if reply_filter.capped else "")
+            self.say("LLM finish: " + describe_finish(self.llm.last_finish_reason, self.llm.last_usage,
+                                                      getattr(self.llm, "last_reasoning", ""), closed_early=closed))
+            if reply_filter.dropped_unfinished and not truncated:
+                self.say(f"UNFINISHED ending dropped, not spoken (the reply stopped mid-sentence): "
+                         f"{reply_filter.dropped_unfinished!r}")
+            if reply_filter.removed_never_say:
+                self.say(f"the model repeated the memory's {CUT_OFF_MARKER!r} marker: cut out, not spoken")
             if reply_filter.ended_at_question:
                 cut = reply_filter.cut_text.strip()
                 self.say("reply ended at its first question and the LLM was stopped there"
@@ -1435,14 +1448,36 @@ class LoopbackCall:
         async def audio():
             # Closed explicitly, so that a reply the caller interrupts stops Groq, the TTS and
             # the search there and then, not when the garbage collector gets to them.
-            async with aclosing(self.speak(reply_text(messages), language, marks)) as first:
-                async for pcm in first:
-                    yield pcm
-            calls = self.llm.last_tool_calls if tools else []
-            if calls:
-                async with aclosing(self.search_and_answer(calls[0], messages, language, marks, reply_text,
-                                                           spoken, raw, searched)) as answer:
-                    async for pcm in answer:
+            # A reply with nothing to say (empty, or no finished sentence) is asked for once
+            # more; a second empty one gets the say-again line. On 8 Dec 2026 two empty Qwen
+            # replies in a row each left the caller in silence until they said "Hello."
+            for attempt in range(1, EMPTY_REPLY_TRIES + 1):
+                async with aclosing(self.speak(reply_text(messages), language, marks)) as first:
+                    async for pcm in first:
+                        yield pcm
+                calls = self.llm.last_tool_calls if tools else []
+                if calls:
+                    async with aclosing(self.search_and_answer(calls[0], messages, language, marks, reply_text,
+                                                               spoken, raw, searched)) as answer:
+                        async for pcm in answer:
+                            yield pcm
+                    break
+                if "".join(spoken).strip():
+                    break
+                empty[0] = attempt
+                if attempt < EMPTY_REPLY_TRIES:
+                    log.warning("[%6.2f s] EMPTY LLM REPLY to %s (nothing to say: %s); asking Groq once more",
+                                self.now(), name, describe_finish(self.llm.last_finish_reason, self.llm.last_usage,
+                                                                  getattr(self.llm, "last_reasoning", "")))
+            else:
+                line = SAY_AGAIN.get(language, SAY_AGAIN[FALLBACK_LANGUAGE])
+                log.warning("[%6.2f s] EMPTY LLM REPLY AGAIN to %s (%d tries): saying the say-again line "
+                            "instead (%s); the exchange is not kept in the call's memory",
+                            self.now(), name, EMPTY_REPLY_TRIES, language)
+                marks["no_memory"] = True  # the caller will say it again: nothing to remember
+                spoken.append(line)
+                async with aclosing(self.speak(_one(line), language, marks)) as again:
+                    async for pcm in again:
                         yield pcm
 
             said, whole = "".join(spoken).strip(), "".join(raw).strip()
@@ -1456,7 +1491,8 @@ class LoopbackCall:
             bus.turn_update(self.call_id, n, reply=self.location.redact(said), raw=self.location.redact(whole),
                             used=used,
                             guards=self.guards(said, cleaners, hits, used, language,
-                                               self.facts.undecidable(hits, said, transcript), searched))
+                                               self.facts.undecidable(hits, said, transcript), searched,
+                                               empty=empty[0]))
             if self.location.note_reply(said):
                 self.say("the agent asked which city the caller is in: the answer will not be logged or stored")
 
@@ -1558,10 +1594,19 @@ class LoopbackCall:
         return record
 
     def guards(self, said: str, cleaners, hits, used, language: str = "", undecidable: bool = False,
-               searched=()) -> list[str]:
+               searched=(), empty: int = 0) -> list[str]:
         """Which checks fired on this reply, in the words the dashboard shows. `cleaners` holds
-        (ReplyFilter, hit the token cap) for each LLM request of the turn."""
+        (ReplyFilter, hit the token cap) for each LLM request of the turn; `empty` is how many
+        of its requests came back with nothing to say."""
         guards = []
+        if empty >= EMPTY_REPLY_TRIES:
+            guards.append(f"LLM: empty reply {empty} times, said the say-again line")
+        elif empty:
+            guards.append("LLM: empty reply, asked again")
+        if any(f.dropped_unfinished and not truncated for f, truncated in cleaners):
+            guards.append("sanitizer: dropped an unfinished ending")
+        if any(f.removed_never_say for f, _ in cleaners):
+            guards.append("sanitizer: cut the memory's cut-off marker")
         spoken_in = script_of(said)
         if language and said.strip() and spoken_in != language:
             guards.append(f"language drift: answered in {spoken_in}, not {language}")
@@ -1610,18 +1655,25 @@ class LoopbackCall:
         if not marks:
             return
         said = "".join(marks["spoken"]).strip()
+        # The call's memory never holds an empty agent turn or one that is only a fragment: on
+        # 8 Dec 2026 Qwen copied the cut-off turns in its history until it said nothing at all.
+        # A turn answered with the say-again line (no_memory) is not kept either: the caller
+        # will say their words again.
         if heard is None:
-            if said:
-                self.conversation.record(marks["transcript_text"], said)
-                if self._sent_s.get(name):
-                    self._speech_rate.append((len(said), self._sent_s[name]))
+            if said and self._sent_s.get(name):
+                self._speech_rate.append((len(said), self._sent_s[name]))
+            if (kept := whole_sentences(said)) and not marks.get("no_memory"):
+                self.conversation.record(marks["transcript_text"], kept)
         else:
-            # The call's memory holds what the caller heard, marked as cut off; the model is
-            # told once, on the next request (turn_context). Heard nothing: their words join
-            # their next ones, as one question.
-            if heard:
-                self.conversation.record(marks["transcript_text"], f"{heard} …")
-                self._cut_note = heard
+            # The memory holds the whole sentences the caller heard, then CUT_OFF_MARKER, and the
+            # model is told once, on the next request (turn_context). Heard none (only part of
+            # the first sentence, or nothing): their words join their next ones, as one question.
+            kept = whole_sentences(heard)
+            if marks.get("no_memory"):
+                pass
+            elif kept:
+                self.conversation.record(marks["transcript_text"], f"{kept} {CUT_OFF_MARKER}")
+                self._cut_note = kept
             else:
                 self._carry = marks["transcript_text"]
             bus.turn_update(self.call_id, self.turn_number(name),

@@ -9,7 +9,8 @@ and a reply cut off by the token cap is never spoken mid-word.
 import sys
 
 from voice_agent import templates
-from voice_agent.sanitize import ReplyFilter, strip_markdown
+from voice_agent.conversation import CUT_OFF_MARKER
+from voice_agent.sanitize import ReplyFilter, strip_markdown, whole_sentences
 
 # Verbatim reply from gpt-oss-120b that hit max_tokens=300 and was voiced ending on a
 # bare "ఈ". Kept exactly as generated, invented beaches included.
@@ -104,6 +105,7 @@ def main() -> None:
     exact_lines()
     asides()
     repeats()
+    unfinished_endings()
 
     print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")
     sys.exit(1 if failures else 0)
@@ -481,6 +483,66 @@ def repeats() -> None:
     filt = ReplyFilter(max_tokens=300)
     first = filt.feed("I\u2019m ") + filt.feed("not ")
     check("the first sentence still streams word by word", first.strip() == "I\u2019m not", repr(first))
+
+
+def phone_filter(**kwargs) -> ReplyFilter:
+    """The filter as a phone reply gets it (exotel_app.reply_text)."""
+    return ReplyFilter(max_tokens=300, max_sentences=2, soft_max_chars=90, tail_chars=60, end_at_question=True,
+                       whole_sentences=True, never_say=(CUT_OFF_MARKER,), **kwargs)
+
+
+def unfinished_endings() -> None:
+    print("\nwhole_sentences(): up to the last finished sentence")
+    for text, expected, note in [
+        ("Could", "", "8 Dec: one word, no sentence"),
+        ("", "", "empty"),
+        ("I can't book it on this call; our team will call you back to schedule it. May I have",
+         "I can't book it on this call; our team will call you back to schedule it.", "8 Dec: '… May I have'"),
+        ("Sure.", "Sure.", "a whole short sentence is kept"),
+        ("What is your name?  ", "What is your name?", "a question, trailing space"),
+        ("He said \u201cyes.\u201d", "He said \u201cyes.\u201d", "closing quote after the stop"),
+        ("సరే అండి. మీ పేరు చెప్తారా", "సరే అండి.", "Telugu, unfinished question"),
+        ("ठीक है। आपका नाम", "ठीक है।", "Hindi danda"),
+        ("Call me at 6.30", "", "a decimal is not a sentence end"),
+        ("Options:\n- Solar\n- Wind", "Options:\n- Solar", "a line break is an end"),
+    ]:
+        got = whole_sentences(text)
+        check(f"{note:<36} {got!r}", got == expected, "" if got == expected else f"expected {expected!r}")
+
+    print("\na phone reply that stops mid-sentence (finish reason 'stop', not 'length')")
+    for reply, expected, dropped, note in [
+        ("I can't book it on this call; our team will call you back to schedule it. May I have",
+         "I can't book it on this call; our team will call you back to schedule it.", "May I have", "8 Dec reply-3"),
+        ("Could", "", "Could", "8 Dec reply-5: nothing left, so empty"),
+        ("Sure", "", "Sure", "no stop at all: empty too"),
+        ("Sure. What is your name?", "Sure. What is your name?", "", "finished: all of it"),
+        ("సరే అండి. మీ పేరు చెప్తారా", "సరే అండి.", "మీ పేరు చెప్తారా", "Telugu"),
+    ]:
+        for chunk in (1, 3, len(reply) or 1):
+            filt = phone_filter()
+            got = stream(reply, filt, truncated=False, chunk=chunk)
+            if chunk == 1 or got != expected or filt.dropped_unfinished != dropped:
+                check(f"{note:<38} fed {chunk:>2} at a time: {got!r}",
+                      got == expected and filt.dropped_unfinished == dropped,
+                      "" if got == expected and filt.dropped_unfinished == dropped
+                      else f"dropped {filt.dropped_unfinished!r}")
+    filt = phone_filter()
+    held = filt.feed("I can't ") + filt.feed("book it ") + filt.feed("on this call")
+    check("the first sentence is held until it ends, so a fragment is never passed on", held == "", repr(held))
+    check("  and goes out whole once it does", filt.feed(". Our ").strip() == "I can't book it on this call.")
+    filt = ReplyFilter(max_tokens=300)
+    check("without whole_sentences (the desk pipeline) the first sentence still streams",
+          (filt.feed("I can't ") + filt.feed("book")).strip() == "I can't")
+    check("  and an unfinished ending is spoken unless the reply hit the token cap",
+          stream("Sure. May I have", ReplyFilter(max_tokens=300), truncated=False) == "Sure. May I have")
+
+    print("\nthe memory's cut-off marker is never spoken")
+    filt = phone_filter()
+    got = stream(f"No worries. {CUT_OFF_MARKER} How can I help?", filt, truncated=False, chunk=4)
+    check("cut out of the reply", got == "No worries. How can I help?" and filt.removed_never_say, repr(got))
+    filt = phone_filter()
+    got = stream(CUT_OFF_MARKER, filt, truncated=False, chunk=5)
+    check("a reply that is only the marker is empty", got == "" and filt.removed_never_say, repr(got))
 
 
 if __name__ == "__main__":

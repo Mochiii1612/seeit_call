@@ -18,6 +18,12 @@ MAX_TURNS = 20
 # about 1,000 real tokens of history is what a fast call can sustain. Uncapped, the same
 # simulation was throttled from turn 15, with 31-37 s waits before the first token.
 MAX_HISTORY_TOKENS = 1200
+# After the part of a reply the caller heard before talking over it, in the call's memory:
+# "No worries. [cut off by the caller]". Only whole sentences are kept before it, and a reply
+# with none heard is not kept at all (exotel_app.LoopbackCall.finish_turn). The old marker,
+# " …", let fragments into the history, and on 8 Dec 2026 Qwen's replies after one shrank
+# turn by turn ("… May I have", "Sure.", "Could", "", "").
+CUT_OFF_MARKER = "[cut off by the caller]"
 
 
 def estimate_tokens(text: str) -> int:

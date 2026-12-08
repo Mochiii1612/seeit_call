@@ -156,6 +156,36 @@ async def log_rate_limit(response: httpx.Response) -> None:
     logger.warning("Groq 429 Too Many Requests: %s", _ORG_ID.sub("org_***", " ".join(body.split()))[:600])
 
 
+def describe_finish(finish_reason: str | None, usage, reasoning: str = "", *, closed_early: str = "") -> str:
+    """How an LLM reply ended, for the log: Groq's finish reason, the token counts, and any
+    reasoning text that came with it. `closed_early` says why we closed the stream ourselves,
+    in which case Groq sends neither a finish reason nor token counts.
+
+    On the 8 Dec 2026 Qwen call none of this was logged, so whether replies like "Could" were
+    cut by max_tokens, hidden reasoning or the model itself could not be told afterwards."""
+    if closed_early:
+        parts = [f"stream closed by us ({closed_early}): no finish reason or token counts from Groq"]
+    else:
+        parts = [f"finish reason {finish_reason or 'none sent'}"]
+        if usage is None:
+            parts.append("no token counts sent")
+        else:
+            out = f"{usage.completion_tokens} out"
+            details = getattr(usage, "completion_tokens_details", None)
+            if (spent := getattr(details, "reasoning_tokens", None)):
+                out += f" (of which {spent} reasoning)"
+            cached = getattr(getattr(usage, "prompt_tokens_details", None), "cached_tokens", None)
+            parts.append(f"tokens {usage.prompt_tokens} in" + (f" ({cached} cached)" if cached else "")
+                         + f" + {out} = {usage.total_tokens}")
+    if reasoning:
+        preview = " ".join(reasoning.split())
+        preview = preview if len(preview) <= 120 else preview[:117] + "..."
+        parts.append(f"REASONING text arrived ({len(reasoning)} chars, not spoken): {preview!r}")
+    else:
+        parts.append("no reasoning text")
+    return "; ".join(parts)
+
+
 class GroqLLMError(RuntimeError):
     """Groq stopped the response stream with an error."""
 
@@ -186,6 +216,9 @@ class GroqLLM:
         self.last_finish_reason: str | None = None
         # The tools the model called in the last reply that ran to the end ("tool_calls").
         self.last_tool_calls: list[ToolCall] = []
+        # Reasoning text Groq sent in its own field (delta.reasoning), never spoken. gpt-oss
+        # sends some on every reply; Qwen with reasoning "none" should send none.
+        self.last_reasoning = ""
 
     async def stream_reply(self, messages: Sequence[ChatCompletionMessageParam],
                            tools: Sequence[dict] | None = None) -> AsyncIterator[str]:
@@ -202,6 +235,7 @@ class GroqLLM:
         self.last_usage = None
         self.last_finish_reason = None
         self.last_tool_calls = []
+        self.last_reasoning = ""
         extra = dict(self._extra)
         if tools:
             extra.update(tools=list(tools), tool_choice="auto")
@@ -214,6 +248,7 @@ class GroqLLM:
             **extra,
         )
         calls = _ToolCallParts()
+        reasoning: list[str] = []
         async with stream:
             async for chunk in stream:
                 if chunk.x_groq is not None:
@@ -221,12 +256,17 @@ class GroqLLM:
                         raise GroqLLMError(chunk.x_groq.error)
                     if chunk.x_groq.usage is not None:
                         self.last_usage = chunk.x_groq.usage
+                if getattr(chunk, "usage", None) is not None:  # the OpenAI place, should Groq move it there
+                    self.last_usage = chunk.usage
                 if chunk.choices:
                     choice = chunk.choices[0]
                     if choice.finish_reason:
                         self.last_finish_reason = choice.finish_reason
                     if choice.delta.tool_calls:
                         calls.feed(choice.delta.tool_calls)
+                    if getattr(choice.delta, "reasoning", None):
+                        reasoning.append(choice.delta.reasoning)
+                        self.last_reasoning = "".join(reasoning)
                     if choice.delta.content:
                         yield choice.delta.content
         self.last_tool_calls = calls.calls()
@@ -246,6 +286,7 @@ class GroqLLM:
         )
         self.last_usage = response.usage
         self.last_finish_reason = response.choices[0].finish_reason if response.choices else None
+        self.last_reasoning = (getattr(response.choices[0].message, "reasoning", None) or "") if response.choices else ""
         return (response.choices[0].message.content or "") if response.choices else ""
 
     async def aclose(self) -> None:

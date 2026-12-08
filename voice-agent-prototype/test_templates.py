@@ -308,7 +308,7 @@ async def a_call() -> None:
     telugu.completion = "{}"  # nothing noted: this turn is about the request, not the details
     call = agent_call(telugu, employee=e, provider=None)
     call.search = CallSearch(None)
-    call._cut_note = "Sure, our team"  # what the barge-in code leaves when the caller talks over a reply
+    call._cut_note = "Sure, our team can help."  # the whole sentences heard of a reply the caller talked over
     question = "మూడు కిలోవాట్ సిస్టమ్ కి సబ్సిడీ ఎంత వస్తుంది?"
     await caller_says(call, question, language="te-IN")
     content = [m["content"] for m in telugu.requests[0]["messages"]]
@@ -327,7 +327,7 @@ async def a_call() -> None:
           and not any("पुष्टि" in e.language_note(code) for code in ("en", "te", "ta")))
     check("  the greeting, then the caller's Telugu words", content[3] == e.greeting_text and content[4] == question)
     check("  the time, then the reply they cut short", content[5].startswith(time_note())
-          and 'they heard only: "Sure, our team …"' in content[5], content[5])
+          and 'they heard only: "Sure, our team can help."' in content[5], content[5])
     check("  the reminder: Telugu, in the Telugu script", content[6] == exotel_app.reply_reminder("te", e.languages)
           and "Reply in Telugu, in the Telugu script" in content[6])
     check("  no second honesty rule, no Trana", not any("FACTUAL HONESTY" in c or NO_INFO["te"] in c or "Trana" in c

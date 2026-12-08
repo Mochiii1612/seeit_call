@@ -22,6 +22,7 @@ import exotel_app
 from call_fakes import LOG, FakeLLM, FakeTTS, agent_call, end_call, phone_call, tone
 from voice_agent import barge_in, telephony
 from voice_agent.barge_in import TalkOver
+from voice_agent.conversation import CUT_OFF_MARKER
 from voice_agent.ops import bus
 
 failures = 0
@@ -164,7 +165,6 @@ def rules() -> None:
     for text in ("Okay, but how much is it?", "Hmm, what?", "", "Yes please tell me"):
         check(f"not only an acknowledgement: {text!r}", not barge_in.only_acknowledgement(text, ("en",)))
 
-    print("\nwhat words over a reply mean")
     print("\nthe core words count on every call, whatever its language (8 Dec: 'Han.' on an English call)")
     calls = {code: barge_in.lists_for(code) for code in ("en", "hi", "te", "ta", "kn", "ml")}
     for text in ("Han.", "haan", "Ha.", "Avunu.", "sare", "Sari.", "Seri", "okay", "Hmm.", "Haan haan.",
@@ -185,6 +185,7 @@ def rules() -> None:
           "CORE_ACKNOWLEDGEMENTS: tuple[str, ...] = (  # NATIVE REVIEW NEEDED" in Path(barge_in.__file__).read_text()
           and "CORE_STOP_WORDS: tuple[str, ...] = (  # NATIVE REVIEW NEEDED" in Path(barge_in.__file__).read_text())
 
+    print("\nwhat words over a reply mean")
     ours = "Trana answers phone calls in six languages."
 
     def stops(text, paused=False, heard_ms=400, lists=("en",), **kw):
@@ -277,22 +278,42 @@ async def talk_over() -> None:
     await until(lambda: len(llm.requests) == 2 and call.state == "listening", timeout=10)
     check("no more of the reply went out after the pause", call._sent_s.get("reply-1", 0) == sent_then)
     check("nothing was sent between clearAudio and Vobiz's clearedAudio", wire.raced == 0, wire.raced)
-    check("the caller's words were answered as the next turn",
-          history(llm, 1)[-1]["content"] == "And how much does it cost?", history(llm, 1)[-1])
-    said = history(llm, 1)[-2]["content"]
-    check("memory: the reply as far as the caller heard it, marked as cut off",
-          said.endswith(" …") and REPLY.startswith(said[:-2]) and len(said) < len(REPLY), said)
-    heard_chars = len(said) - 2
+    # REPLY is one sentence, so the caller heard only part of it: a fragment never goes into
+    # the call's memory (8 Dec 2026: Qwen copied cut-off turns until it said nothing).
+    check("memory: no agent turn for a reply heard only in part; the caller's words are asked together",
+          history(llm, 1) == [{"role": "user", "content": "What does Trana do? And how much does it cost?"}],
+          history(llm, 1))
+    note = "\n".join(m["content"] for m in llm.requests[1]["messages"] if m["role"] == "system")
+    check("  and no note about a reply the model cannot see", "interrupted your last reply" not in note)
+    turn = [t for t in bus.calls[call.call_id]["turns"] if t["n"] == 1][0]
+    shown = turn["reply"]
+    heard_chars = len(shown) - 2
     started = first_reply_audio(wire, call)
     reply_played = cleared[0] - started if started and cleared else 0
-    check(f"and about as much as played (~{reply_played * PACE:.0f} characters; kept {heard_chars})",
+    check("the dashboard shows the reply as far as the caller heard it", shown.endswith(" …")
+          and REPLY.startswith(shown[:-2]) and len(shown) < len(REPLY), shown)
+    check(f"  about as much as played (~{reply_played * PACE:.0f} characters; shown {heard_chars})",
           abs(heard_chars - reply_played * PACE) <= 14, (heard_chars, reply_played * PACE))
-    note = "\n".join(m["content"] for m in llm.requests[1]["messages"] if m["role"] == "system")
-    check("the model is told, once, that it was interrupted", "interrupted your last reply" in note)
-    turn = [t for t in bus.calls[call.call_id]["turns"] if t["n"] == 1][0]
     check("the dashboard marks the turn as interrupted",
           turn.get("interrupted") and any(g.startswith("barge-in: interrupted after") for g in turn["guards"]),
           turn["guards"])
+    await hang_up(call, caller)
+
+
+async def talk_over_after_a_sentence() -> None:
+    print("\nthe caller talks over a reply after its first sentence (8 Dec's 'Han.' over 'No worries.')")
+    reply = "Happy to help. Trana answers phone calls in six languages, at any hour of the day."
+    call, wire, caller, llm = await greeted(reply, "It costs nothing to try.")
+    ask(call, "What does Trana do?")
+    await into_reply(call, "reply-1", 1.5)
+    await caller.say(1.0, "And how much does it cost?")
+    await until(lambda: len(llm.requests) == 2 and call.state == "listening", timeout=10)
+    check("memory: the whole sentence heard, then the cut-off marker, then the caller's words",
+          history(llm, 1) == [{"role": "user", "content": "What does Trana do?"},
+                              {"role": "assistant", "content": f"Happy to help. {CUT_OFF_MARKER}"},
+                              {"role": "user", "content": "And how much does it cost?"}], history(llm, 1))
+    note = "\n".join(m["content"] for m in llm.requests[1]["messages"] if m["role"] == "system")
+    check("  the model is told, once, what they heard", 'they heard only: "Happy to help."' in note, note[-300:])
     await hang_up(call, caller)
 
 
@@ -327,7 +348,7 @@ async def echo_noise() -> None:
     await hang_up(call, caller)
 
     print("\na leaky line: our own voice comes back at 400 (not measured on a real line yet)")
-    call, wire, caller, llm = await greeted(REPLY, REPLY, echo=400)
+    call, wire, caller, llm = await greeted(REPLY, REPLY, "English, Hindi and Telugu, among others.", echo=400)
     ask(call, "What does Trana do?")
     await until(lambda: call.state == "playing")
     await until(lambda: call.state == "listening", timeout=10)
@@ -339,6 +360,7 @@ async def echo_noise() -> None:
     cleared = wire.times("clearAudio")
     check("the caller's voice over the echo still does", len(cleared) == 1 and cleared[0] - onset <= 0.6,
           [c - onset for c in cleared])
+    await until(lambda: len(llm.requests) == 3 and call.state == "listening", timeout=10)
     await hang_up(call, caller)
 
 
@@ -353,6 +375,18 @@ async def acknowledgements() -> None:
     check("the reply played to the end and memory holds all of it",
           call.conversation.messages("x")[-2]["content"] == REPLY and wire.dropped_s == 0)
     check("'hmm' is not answered", len(llm.requests) == 1)
+    await hang_up(call, caller)
+
+    print("\n'Han.' over a reply on an English call: pauses it, then it carries on (8 Dec 2026)")
+    call, wire, caller, llm = await greeted(REPLY)
+    ask(call, "What does Trana do?")
+    await into_reply(call, "reply-1", 1.5)
+    await caller.say(0.7, "Han.")
+    await until(lambda: call.state == "listening", timeout=10)
+    check("the call is English", call.languages.current == "en", call.languages.current)
+    check("carried on, not answered", len(llm.requests) == 1 and call.barge_ins["carried on"] == 1
+          and call.barge_ins["interrupted"] == 0, call.barge_ins)
+    check("memory holds the whole reply", call.conversation.messages("x")[-2]["content"] == REPLY)
     await hang_up(call, caller)
 
     print("\n'okay okay' over a reply: long enough to pause it, then it carries on")
@@ -377,18 +411,6 @@ async def acknowledgements() -> None:
     onset = await caller.say(0.5)  # a cough: Sarvam returns nothing
     await until(lambda: call._pause is None and call._unpaused.is_set(), timeout=5)
     resumed = loop_time() - onset
-    print("\n'Han.' over a reply on an English call: pauses it, then it carries on (8 Dec 2026)")
-    call, wire, caller, llm = await greeted(REPLY)
-    ask(call, "What does Trana do?")
-    await into_reply(call, "reply-1", 1.5)
-    await caller.say(0.7, "Han.")
-    await until(lambda: call.state == "listening", timeout=10)
-    check("the call is English", call.languages.current == "en", call.languages.current)
-    check("carried on, not answered", len(llm.requests) == 1 and call.barge_ins["carried on"] == 1
-          and call.barge_ins["interrupted"] == 0, call.barge_ins)
-    check("memory holds the whole reply", call.conversation.messages("x")[-2]["content"] == REPLY)
-    await hang_up(call, caller)
-
     await until(lambda: call.state == "listening", timeout=10)
     check(f"paused, then carried on {resumed:.1f} s after the sound began",
           len(wire.times("clearAudio")) == 1 and 1.4 <= resumed <= 2.6, resumed)
@@ -423,9 +445,8 @@ async def stop_words() -> None:
     cleared = wire.times("clearAudio")
     check("stopped when the word came, not before",
           len(cleared) == 1 and cleared[0] - onset >= 0.3 + SARVAM_LAG_S - 0.05, [c - onset for c in cleared])
-    check("and the caller's 'wait' is answered", history(llm, 1)[-1]["content"] == "Wait.")
-    said = history(llm, 1)[-2]["content"]
-    check("memory: only what was heard", said.endswith(" …") and REPLY.startswith(said[:-2]), said)
+    check("and the caller's 'wait' is answered, with their question: they heard no whole sentence",
+          history(llm, 1) == [{"role": "user", "content": "What does Trana do? Wait."}], history(llm, 1))
     await hang_up(call, caller)
 
     print("\n'रुको' on a Hindi call")
@@ -436,7 +457,7 @@ async def stop_words() -> None:
     await caller.say(0.3, "रुको", language="hi-IN")
     await until(lambda: len(llm.requests) == 2, timeout=10)
     check("stopped, and answered", len(wire.times("clearAudio")) == 1 and len(llm.requests) == 2
-          and history(llm, 1)[-1]["content"] == "रुको")
+          and history(llm, 1)[-1]["content"].endswith("रुको"), history(llm, 1))
     check("'ruko' alone ends a call when the agent is quiet, but said over it, the call goes on",
           not wire.closed and call._hang_up_after is None)
     await until(lambda: call.state == "listening", timeout=10)
@@ -525,7 +546,7 @@ async def loud_own_words() -> None:
     check("not taken for echo", call.barge_ins["echo"] == 0, call.barge_ins)
     check("they stopped the reply, and were answered",
           call.barge_ins["interrupted"] == 1 and len(llm.requests) == 2
-          and history(llm, 1)[-1]["content"] == "Six languages?", (call.barge_ins, history(llm, 1)[-1:]))
+          and history(llm, 1)[-1]["content"].endswith("Six languages?"), (call.barge_ins, history(llm, 1)[-1:]))
     await hang_up(call, caller)
 
 
@@ -583,7 +604,7 @@ async def exotel() -> None:
 
 async def main() -> None:
     rules()
-    for scenario in (talk_over, blip, echo_noise, acknowledgements, stop_words, over_the_greeting,
+    for scenario in (talk_over, talk_over_after_a_sentence, blip, echo_noise, acknowledgements, stop_words, over_the_greeting,
                      echo_and_language, loud_own_words, heard_nothing, goodbye, exotel):
         await scenario()
     print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")

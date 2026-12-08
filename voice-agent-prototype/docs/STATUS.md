@@ -38,7 +38,8 @@ audio through the local mic and speaker.
 - [x] **Output sanitization** — what reaches TTS is cleaned in code, not by asking the prompt
   - Markdown (bullets, numbers, bold, headers, links) stripped before Cartesia
   - A reply cut off at the token cap is trimmed to the last complete sentence, never
-    spoken mid-word
+    spoken mid-word; on the phone, so is any reply that stops mid-sentence (8 Dec 2026)
+  - An empty phone reply is asked for once more, then the say-again line is spoken
   - Works on the stream, so first-audio latency is unchanged (196 → 214 ms)
 
 - [x] **Multi-turn memory** — one `Conversation` per call, reset on every Start

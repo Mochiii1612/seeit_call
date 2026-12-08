@@ -125,6 +125,27 @@ def last_sentence_end(text: str, line_start: bool = True) -> int:
     return 0
 
 
+# A finished sentence: a terminator, any closing quotes or brackets, then a space or the end.
+_FINISHED = re.compile(r"[.!?…।॥][\"'”’)\]»]*(?=\s|$)|\n")
+
+
+def whole_sentences(text: str, line_start: bool = True) -> str:
+    """`text` up to the end of its last finished sentence; the unfinished words after it are
+    dropped, and '' is left if no sentence finished. A closing quote after the terminator
+    ('…చదవడు!”') still ends a sentence. Line breaks count as ends, list numbers ("1.") and
+    decimals ("6.30") do not, as in last_sentence_end. `line_start` is as for strip_markdown.
+
+    On a real call on 8 Dec 2026, Qwen stopped mid-sentence with finish_reason "stop", not
+    "length" ("…our team will call you back to schedule it. May I have", then "Could"), and
+    the caller heard both fragments."""
+    body = text.rstrip()
+    for end in reversed(list(_FINISHED.finditer(body))):
+        if body[end.start()] == "." and _is_enumerator(body, end.start(), line_start):
+            continue
+        return body[:end.end()].rstrip()
+    return ""
+
+
 # Internal reasoning that gpt-oss sometimes writes into the reply itself. Seen on real
 # calls (2 of 49 replies on 19 Sep 2026): a proper answer, then -- glued on with no space
 # after the punctuation -- a note to itself, then the answer again, duplicated or rewritten:
@@ -491,12 +512,26 @@ class ReplyFilter:
     undercounted real usage by 18-60 tokens per reply and the margin was unreliable.
     The delta count remains only as a backstop for a first sentence so long that it
     alone approaches the cap.
+
+    With `whole_sentences` (the phone), the first sentence is held until it ends too, and an
+    unfinished ending is dropped whatever the reason the reply stopped (dropped_unfinished),
+    not only at the token cap: on 8 Dec 2026 Qwen ended replies mid-sentence with
+    finish_reason "stop" ("Could", "… May I have"). Holding the first sentence costs nothing
+    on the phone: Bulbul is sent whole sentences only (tts_sarvam.FIRST_SEND_CHARS). A reply
+    with no finished sentence comes out empty, for the caller to retry or replace.
+    `never_say` are texts of ours the model must not repeat aloud, such as the marker the
+    call's memory puts on a reply the caller cut off; they are removed wherever they appear.
     """
 
     def __init__(self, max_tokens: int, guard_tokens: int = 100, max_sentences: int | None = None,
                  soft_max_chars: int | None = None, replacements: dict[str, str] | None = None,
-                 tail_chars: int = 0, end_at_question: bool = False, exact_lines: tuple[str, ...] = ()) -> None:
+                 tail_chars: int = 0, end_at_question: bool = False, exact_lines: tuple[str, ...] = (),
+                 whole_sentences: bool = False, never_say: tuple[str, ...] = ()) -> None:
         self._guard_at = max(1, max_tokens - guard_tokens)
+        self._whole = whole_sentences
+        self._never_say = tuple(t for t in never_say if t)
+        self.dropped_unfinished = ""  # the unfinished ending dropped at the end, for the log
+        self.removed_never_say = False  # the model repeated one of `never_say`, and it was cut
         self._aside_cut = _AsideCut()
         self._screen = _ReasoningScreen(replacements)
         self._buf = ""
@@ -551,6 +586,7 @@ class ReplyFilter:
         """Take one LLM delta; return text that is safe to send to TTS now."""
         self._deltas += 1
         self._buf += self._screen.feed(self._aside_cut.feed(delta))
+        self._remove_never_say()
 
         cut, sentence_done = self._cut(self._buf)
         self._first_sentence_done |= sentence_done
@@ -564,19 +600,23 @@ class ReplyFilter:
         return self._limit(text + " ")
 
     def finish(self, truncated: bool) -> str:
-        """Flush the tail. If `truncated`, the unfinished remainder is dropped."""
+        """Flush the tail. If `truncated`, or always with `whole_sentences`, the unfinished
+        remainder is dropped."""
         self._buf += self._screen.feed(self._aside_cut.feed("", final=True), final=True)
+        self._remove_never_say()
         tail = self._buf
         self._buf = ""
-        if truncated:
-            tail = tail[: last_sentence_end(tail, self._line_start)]
+        if truncated or self._whole:
+            kept = whole_sentences(tail, self._line_start)
+            self.dropped_unfinished = tail[len(kept):].strip()
+            tail = kept
         clean = strip_markdown(tail, self._line_start)
         self.stripped_markdown |= clean.strip() != tail.strip()
         return self._limit(clean, final=True)
 
     def _cut(self, text: str) -> tuple[int, bool]:
         """Where `text` can be released up to, and whether that completes the first sentence."""
-        if self.in_guard_zone:
+        if self.in_guard_zone or self._whole:
             return last_sentence_end(text, self._line_start), False
         # Release whole words; hold the partial one so markdown markers and
         # line prefixes are never split across a sanitize call.
@@ -653,6 +693,12 @@ class ReplyFilter:
             self.cut_text += self._held
             self._held = ""
         return out
+
+    def _remove_never_say(self) -> None:
+        for text in self._never_say:
+            if text in self._buf:
+                self._buf = self._buf.replace(text, "")
+                self.removed_never_say = True
 
     def _is_exact_line(self, sentence: str) -> bool:
         return self._exact is not None and bool(self._exact.fullmatch(_normal_line(sentence)))

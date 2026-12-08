@@ -199,6 +199,25 @@ sentences or whole lines are released, so if the reply is cut off there is alway
 unfinished remainder still held back to discard. Measured cost: first-audio latency
 196 ms -> 214 ms median over five runs each.
 
+**On the phone, every unfinished ending is dropped, and so is an empty reply.** On a real
+call on 8 Dec 2026 Qwen stopped mid-sentence with finish reason "stop", not "length" ("…our
+team will call you back to schedule it. May I have", then "Could"), and then returned nothing
+twice, so the caller heard the fragments and then silence. Now:
+
+- The phone's filter (`whole_sentences=True`) holds the first sentence too, and drops the
+  unfinished ending whatever the reason the reply stopped. This costs nothing audible:
+  Bulbul is sent whole sentences only anyway. The log says `UNFINISHED ending dropped`, and
+  the dashboard says "sanitizer: dropped an unfinished ending".
+- A reply with nothing left (empty, or no finished sentence) is asked for once more, with
+  the same request (a WARNING, `EMPTY LLM REPLY`). If the second is empty too, the say-again
+  line is spoken in the caller's language (`EMPTY LLM REPLY AGAIN`), and that exchange is not
+  kept in the call's memory, because the caller will say it again.
+- Every reply logs how it ended: `LLM finish: finish reason stop; tokens 1203 in (1024
+  cached) + 12 out = 1215; no reasoning text`. Any reasoning text Groq sends in its own field
+  is noted there with its length and a short preview, and is never spoken. When we close the
+  stream ourselves (at the first question, or at the length limit), Groq sends neither the
+  reason nor the counts, and the line says so.
+
 Do not replace this with "hold back once near the token cap". An earlier version did
 exactly that, counting streamed deltas as tokens, and it was unsafe: `gpt-oss-120b` spends
 part of `max_tokens` on reasoning that is never streamed, so deltas undercounted real usage
@@ -739,14 +758,22 @@ detector watches it in 20 ms frames, because Sarvam's own voice detection report
 - **A shorter sound does not pause it.** If Sarvam's words then hold a stop word ("wait",
   "ruko", "vaddu"), the reply stops there; "hmm" and "okay" leave it talking. Three words or
   more stop it too: the sound was longer than the detector heard.
-- **The word lists** are per language: English on every call, plus the call's language; all of
-  them before the language is known. They need a native speaker's review (marked in the code).
+- **The word lists.** A core list counts on every call, whatever its language: haan, ha, han,
+  avunu, sare, sari, seri, okay, hmm as acknowledgements, and ruko, aagu, nillu, wait, stop as
+  stop words, in Latin letters and in their own scripts. On 8 Dec 2026 a caller's "Han." was
+  labelled English, was only on the Hindi list, and stopped a reply. Then English on every call,
+  plus the call's own language; all of them before the language is known. Every list needs a
+  native speaker's review (marked in the code).
 - **What is stopped.** Groq's stream, the TTS and any web search still making the reply are
-  closed. The call's memory keeps only the part the caller heard, ending in "…", estimated from
-  how long it played and the voice's pace (Sarvam's TTS gives no word timings), and the model is
-  told once that it was cut off. A reply cut off before any of it played leaves no trace: the
-  caller's words from that turn join their next ones as one question. The dashboard marks the
-  turn "barge-in: interrupted after N s".
+  closed. What the caller heard is estimated from how long it played and the voice's pace
+  (Sarvam's TTS gives no word timings). The call's memory keeps only the whole sentences they
+  heard, then "[cut off by the caller]" ("No worries. [cut off by the caller]"), and the model
+  is told once what they heard. If they heard no whole sentence (only part of the first one,
+  or none of it), the reply leaves no trace in memory: the caller's words from that turn join
+  their next ones as one question. The memory never holds an empty or fragment-only agent
+  turn: on 8 Dec 2026 Qwen copied the cut-off turns in its history until it said nothing. The
+  marker is never spoken, should the model repeat it. The dashboard shows what the caller heard
+  and marks the turn "barge-in: interrupted after N s".
 - **"Stop" and "ruko".** Said alone while the agent is quiet, they still end the call (see
   "Ending the call"). Said over a reply they mean "stop talking", so the reply stops and the call
   goes on. Strong phrases ("cut the call") and other end-call words ("bye") end it either way.
