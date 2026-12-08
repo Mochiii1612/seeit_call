@@ -758,12 +758,16 @@ detector watches it in 20 ms frames, because Sarvam's own voice detection report
 - **A shorter sound does not pause it.** If Sarvam's words then hold a stop word ("wait",
   "ruko", "vaddu"), the reply stops there; "hmm" and "okay" leave it talking. Three words or
   more stop it too: the sound was longer than the detector heard.
-- **The word lists.** A core list counts on every call, whatever its language: haan, ha, han,
-  avunu, sare, sari, seri, okay, hmm as acknowledgements, and ruko, aagu, nillu, wait, stop as
-  stop words, in Latin letters and in their own scripts. On 8 Dec 2026 a caller's "Han." was
-  labelled English, was only on the Hindi list, and stopped a reply. Then English on every call,
-  plus the call's own language; all of them before the language is known. Every list needs a
-  native speaker's review (marked in the code).
+- **The word lists.** Every acknowledgement and stop word counts on every call, whatever its
+  language, in Latin letters and in its own script: one shared core list of each. On 8 Dec 2026
+  a caller's "Han." was labelled English, was only on the Hindi list, and stopped a reply.
+  Acknowledgements: okay, hmm, yes; haan, ha, ji, accha, theek hai; avunu, sare; aamaa, seri;
+  haudu, sari; athe, sheri; and the polite forms avunandi, sare andi, haa andi, ok andi,
+  aamaanga, seringa, sari ri, aa. Stop words: wait, stop, no, one minute; ruko, nahi, ek minute;
+  aagu, vaddu; nillu, venaam; beda; nikku, venda. Hindi "आ" ("come") is left out. The
+  per-language lists stay: a word native review takes out of the core still counts on its own
+  language's calls (and before the language is known). Every list needs a native speaker's
+  review (marked in the code).
 - **What is stopped.** Groq's stream, the TTS and any web search still making the reply are
   closed. What the caller heard is estimated from how long it played and the voice's pace
   (Sarvam's TTS gives no word timings). The call's memory keeps only the whole sentences they

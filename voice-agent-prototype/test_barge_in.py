@@ -155,8 +155,6 @@ def rules() -> None:
                         ("रुको", hi), ("ruko", hi), ("नहीं नहीं", hi), ("एक minute", hi), ("ఆగు", te),
                         ("vaddu", te), ("நில்லு", every), ("ಬೇಡ", every), ("വേണ്ട", every)):
         check(f"stop word in {text!r}", barge_in.stop_word(text, lists) is not None)
-    check("a Telugu stop word that is not a core one does not count on a Hindi call",
-          barge_in.stop_word("వద్దు", hi) is None and barge_in.stop_word("vaddu", hi) is None)
     check("'I know' holds no 'no'", barge_in.stop_word("I know.", ("en",)) is None)
     for text, lists in (("Hmm.", ("en",)), ("Okay okay.", ("en",)), ("OK", ("en",)), ("Yes.", ("en",)),
                         ("हाँ जी", hi), ("Haan, theek hai.", hi), ("ठीक है", hi), ("అవును", te), ("సరే", te),
@@ -167,20 +165,53 @@ def rules() -> None:
 
     print("\nthe core words count on every call, whatever its language (8 Dec: 'Han.' on an English call)")
     calls = {code: barge_in.lists_for(code) for code in ("en", "hi", "te", "ta", "kn", "ml")}
-    for text in ("Han.", "haan", "Ha.", "Avunu.", "sare", "Sari.", "Seri", "okay", "Hmm.", "Haan haan.",
-                 "हाँ", "అవును", "సరే", "சரி", "ಸರಿ"):
+    for text in ("Han.", "haan", "Ha.", "Haa.", "Avunu.", "sare", "Sari.", "Seri", "okay", "OK", "Hmm.", "Yes.",
+                 "Haan haan.", "accha", "Achha.", "Ji.", "Theek hai.", "हाँ", "अच्छा", "हाँ जी", "ठीक है",
+                 "అవును", "సరే", "Aamaa.", "ஆமாம்", "சரி", "Haudu.", "Houdu.", "ಹೌದು", "ಸರಿ", "Athe.", "അതെ",
+                 "Sheri.", "ശരി"):
         missed = [code for code, lists in calls.items() if not barge_in.only_acknowledgement(text, lists)]
         check(f"acknowledgement on every call: {text!r}", not missed, missed)
-    check("'Hello.' is no acknowledgement on any call",
-          not any(barge_in.only_acknowledgement("Hello.", lists) for lists in calls.values()))
-    for text in ("Ruko.", "aagu", "Nillu!", "wait", "Stop.", "रुको", "ఆగు", "நில்லு", "ನಿಲ್ಲು"):
+    print("  the polite forms, in Latin letters and their own script")
+    for text in ("Avunandi.", "Avunu andi.", "అవునండి", "అవును అండి", "Sare andi.", "సరే అండి", "సరేనండి",
+                 "Haa andi.", "హా అండి", "Ok andi.", "Okay andi.", "ok అండి", "ఓకే అండి", "Aamaanga.", "ஆமாங்க",
+                 "Seringa.", "சரிங்க", "Sari ri.", "ಸರಿ ರೀ", "Aa.", "ఆ", "ಆ", "Sare sare andi.", "Aa, avunandi."):
+        missed = [code for code, lists in calls.items() if not barge_in.only_acknowledgement(text, lists)]
+        check(f"acknowledgement on every call: {text!r}", not missed, missed)
+    for text in ("Hello.", "Avunandi, cheppandi.", "Aa, how much is it?", "Seringa, enna price?", "andi", "ri"):
+        check(f"not only an acknowledgement on any call: {text!r}",
+              not any(barge_in.only_acknowledgement(text, lists) for lists in calls.values()))
+    for text in ("Ruko.", "aagu", "Nillu!", "wait", "Stop.", "No.", "One minute.", "nahi", "Ek minute.", "vaddu",
+                 "venaam", "Beda.", "nikku", "Venda.", "रुको", "नहीं", "एक मिनट", "ఆగు", "వద్దు", "நில்லு",
+                 "வேணாம்", "ನಿಲ್ಲು", "ಬೇಡ", "നിക്ക്", "വേണ്ട"):
         missed = [code for code, lists in calls.items() if barge_in.stop_word(text, lists) is None]
         check(f"stop word on every call: {text!r}", not missed, missed)
-    check("the per-language lists still count only on their own calls (or before one is known)",
-          barge_in.only_acknowledgement("accha", calls["hi"]) and not barge_in.only_acknowledgement("accha", calls["en"])
-          and barge_in.only_acknowledgement("accha", barge_in.lists_for(None)))
+    every_ack = {p for words in barge_in.ACKNOWLEDGEMENTS.values() for p in words}
+    every_stop = {p for words in barge_in.STOP_WORDS.values() for p in words}
+    check("every per-language acknowledgement is in the core",
+          every_ack <= set(barge_in.CORE_ACKNOWLEDGEMENTS), every_ack - set(barge_in.CORE_ACKNOWLEDGEMENTS))
+    check("every per-language stop word is in the core",
+          every_stop <= set(barge_in.CORE_STOP_WORDS), every_stop - set(barge_in.CORE_STOP_WORDS))
+    check("no word is both an acknowledgement and a stop word",
+          not {tuple(barge_in.words(p)) for p in barge_in.CORE_ACKNOWLEDGEMENTS}
+          & {tuple(barge_in.words(p)) for p in barge_in.CORE_STOP_WORDS})
+    check("Hindi 'आ' (come) is not an acknowledgement", not barge_in.only_acknowledgement("आ", calls["hi"]))
     check("'Han, but how much?' is more than an acknowledgement",
           not barge_in.only_acknowledgement("Han, but how much?", calls["en"]))
+    core_ack, core_stop = barge_in.CORE_ACKNOWLEDGEMENTS, barge_in.CORE_STOP_WORDS
+    barge_in.CORE_ACKNOWLEDGEMENTS = tuple(p for p in core_ack if p not in ("accha", "aa", "ఆ"))
+    barge_in.CORE_STOP_WORDS = tuple(p for p in core_stop if p not in ("vaddu", "వద్దు"))
+    try:
+        check("a word native review takes out of the core still counts on its own language's calls",
+              barge_in.only_acknowledgement("accha", calls["hi"]) and barge_in.only_acknowledgement("ఆ", calls["te"])
+              and barge_in.stop_word("వద్దు", calls["te"]) is not None)
+        check("  and before the call's language is known",
+              barge_in.only_acknowledgement("aa", barge_in.lists_for(None))
+              and barge_in.stop_word("vaddu", barge_in.lists_for(None)) is not None)
+        check("  but no longer on other languages' calls",
+              not barge_in.only_acknowledgement("accha", calls["en"]) and not barge_in.only_acknowledgement("ఆ", calls["ta"])
+              and barge_in.stop_word("vaddu", calls["hi"]) is None)
+    finally:
+        barge_in.CORE_ACKNOWLEDGEMENTS, barge_in.CORE_STOP_WORDS = core_ack, core_stop
     check("every core word is marked for native review in the code",
           "CORE_ACKNOWLEDGEMENTS: tuple[str, ...] = (  # NATIVE REVIEW NEEDED" in Path(barge_in.__file__).read_text()
           and "CORE_STOP_WORDS: tuple[str, ...] = (  # NATIVE REVIEW NEEDED" in Path(barge_in.__file__).read_text())

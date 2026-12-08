@@ -14,10 +14,12 @@ The rules (decided on 5 Dec 2026):
   * A longer sound pauses the agent at once. What Sarvam then transcribes decides: an
     acknowledgement only (or our own words, or nothing) and the reply carries on from where
     it paused; anything else stops it, and the caller's words are answered.
-  * The core words (CORE_ACKNOWLEDGEMENTS, CORE_STOP_WORDS) and English count on every call,
-    plus the call's own language. Until a language is known, every list counts. Callers mix
-    languages, and Sarvam's language label is often wrong for one word: on 8 Dec 2026 a "Han."
-    labelled English stopped a reply, because "han" was only on the Hindi list.
+  * Every acknowledgement and stop word, of every language and with the polite forms
+    ("avunandi", "seringa", "sari ri"), is on the shared core lists (CORE_ACKNOWLEDGEMENTS,
+    CORE_STOP_WORDS), which count on every call. Callers mix languages, and Sarvam's language
+    label is often wrong for one word: on 8 Dec 2026 a "Han." labelled English stopped a
+    reply, because "han" was only on the Hindi list. The per-language lists stay, for a word
+    native review takes out of the core: it then counts on its own language's calls only.
 
 Measured on the one real Vobiz call of 5 Dec (recordings/vobiz/20261205-050414_*, user's
 handset): while the agent played and the caller was silent, the line stayed at its noise
@@ -69,21 +71,14 @@ ACKNOWLEDGEMENTS: dict[str, tuple[str, ...]] = {  # NATIVE REVIEW NEEDED
     "en": ("okay", "ok", "hmm", "hm", "hmmm", "mm", "mhm", "yes"),
     "hi": ("haan", "han", "हाँ", "हां", "accha", "achha", "acha", "अच्छा", "ji", "जी",
            "theek hai", "thik hai", "ठीक है", "ठीक हैं"),
-    "te": ("avunu", "అవును", "sare", "సరే"),
-    "ta": ("aamaa", "aama", "ஆமா", "ஆமாம்", "seri", "சரி"),
-    "kn": ("haudu", "ಹೌದು", "sari", "ಸರಿ"),
+    "te": ("avunu", "అవును", "sare", "సరే", "avunandi", "avunu andi", "అవునండి", "అవును అండి",
+           "sare andi", "సరే అండి", "సరేనండి", "haa andi", "హా అండి", "ok andi", "okay andi",
+           "ok అండి", "okay అండి", "ఓకే అండి", "aa", "ఆ"),
+    "ta": ("aamaa", "aama", "ஆமா", "ஆமாம்", "seri", "சரி", "aamaanga", "aamanga", "ஆமாங்க",
+           "seringa", "சரிங்க"),
+    "kn": ("haudu", "houdu", "ಹೌದು", "sari", "ಸರಿ", "sari ri", "ಸರಿ ರೀ", "aa", "ಆ"),
     "ml": ("athe", "അതെ", "sheri", "ശരി"),
 }
-# Short words that mean the same in the languages callers mix, so they count on every call,
-# whatever its language: each in Latin letters (Sarvam writes them so on a call it labels
-# English) and in the scripts the per-language lists already have.
-CORE_ACKNOWLEDGEMENTS: tuple[str, ...] = (  # NATIVE REVIEW NEEDED
-    "haan", "ha", "han", "हाँ", "हां", "हा", "avunu", "అవును", "sare", "సరే", "sari", "సరి", "ಸರಿ",
-    "seri", "சரி", "okay", "hmm",
-)
-CORE_STOP_WORDS: tuple[str, ...] = (  # NATIVE REVIEW NEEDED
-    "ruko", "रुको", "aagu", "ఆగు", "nillu", "நில்லு", "ನಿಲ್ಲು", "wait", "stop",
-)
 STOP_WORDS: dict[str, tuple[str, ...]] = {  # NATIVE REVIEW NEEDED
     "en": ("wait", "stop", "no", "one minute"),
     "hi": ("ruko", "रुको", "nahi", "nahin", "नहीं", "नही", "ek minute", "एक minute", "एक मिनट"),
@@ -92,6 +87,46 @@ STOP_WORDS: dict[str, tuple[str, ...]] = {  # NATIVE REVIEW NEEDED
     "kn": ("nillu", "ನಿಲ್ಲು", "beda", "ಬೇಡ"),
     "ml": ("nikku", "നിക്ക്", "venda", "വേണ്ട"),
 }
+# The shared core: every word above, and a few more, counts on every call, whatever its
+# language. Callers mix languages, and Sarvam's label for a one-word transcript is often wrong:
+# on 8 Dec 2026 a "Han." labelled English stopped a reply. Each word is here in Latin letters
+# (Sarvam writes it so on a call it labels English) and in its own script. A word a native
+# reviewer finds risky on other languages' calls comes out of the core and stays on its own
+# language's list above, which then counts on that language's calls only (and before the
+# call's language is known). Hindi "आ" ("come") is deliberately not here: "aa" is a southern
+# "yes".
+CORE_ACKNOWLEDGEMENTS: tuple[str, ...] = (  # NATIVE REVIEW NEEDED
+    # English
+    "okay", "ok", "hmm", "hm", "hmmm", "mm", "mhm", "yes",
+    # Hindi
+    "haan", "ha", "han", "haa", "हाँ", "हां", "हा", "accha", "achha", "acha", "अच्छा", "ji", "जी",
+    "theek hai", "thik hai", "ठीक है", "ठीक हैं",
+    # Telugu, with the polite forms
+    "avunu", "అవును", "sare", "సరే", "సరి", "avunandi", "avunu andi", "అవునండి", "అవును అండి",
+    "sare andi", "సరే అండి", "సరేనండి", "haa andi", "హా", "హా అండి", "ok andi", "okay andi",
+    "ok అండి", "okay అండి", "ఓకే", "ఓకే అండి", "aa", "ఆ",
+    # Tamil, with the polite forms
+    "aamaa", "aama", "ஆமா", "ஆமாம்", "seri", "சரி", "aamaanga", "aamanga", "ஆமாங்க",
+    "seringa", "சரிங்க", "ஆ",
+    # Kannada, with the polite forms
+    "haudu", "houdu", "ಹೌದು", "sari", "ಸರಿ", "sari ri", "ಸರಿ ರೀ", "ಆ",
+    # Malayalam
+    "athe", "അതെ", "sheri", "ശരി", "ആ",
+)
+CORE_STOP_WORDS: tuple[str, ...] = (  # NATIVE REVIEW NEEDED
+    # English
+    "wait", "stop", "no", "one minute",
+    # Hindi
+    "ruko", "रुको", "nahi", "nahin", "नहीं", "नही", "ek minute", "एक minute", "एक मिनट",
+    # Telugu
+    "aagu", "ఆగు", "vaddu", "వద్దు",
+    # Tamil
+    "nillu", "நில்லு", "venaam", "வேணாம்",
+    # Kannada
+    "ನಿಲ್ಲು", "beda", "ಬೇಡ",
+    # Malayalam
+    "nikku", "നിക്ക്", "venda", "വേണ്ട",
+)
 
 
 # ---------------------------------------------------------------- the line's audio
@@ -208,7 +243,7 @@ def words(text: str) -> list[str]:
 
 def lists_for(language: str | None) -> tuple[str, ...]:
     """Which languages' lists apply: English always, plus the call's language; all of them
-    until the call's language is known. The core words apply on top, always."""
+    until the call's language is known. The core words (today every word) apply on top, always."""
     if not language:
         return tuple(ACKNOWLEDGEMENTS)
     return ("en", language) if language != "en" else ("en",)
