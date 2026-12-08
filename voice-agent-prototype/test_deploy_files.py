@@ -135,6 +135,7 @@ def main() -> None:
         shutil.rmtree(root)
 
     restarts()
+    arguments()
 
     print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")
     sys.exit(1 if failures else 0)
@@ -207,6 +208,23 @@ def restarts() -> None:
             check(f"{label}: restarts {', '.join(sorted(services)) or 'nothing'}", got == services, got)
     finally:
         shutil.rmtree(root)
+
+
+def arguments() -> None:
+    """The commands that take an argument of their own get it (8 Dec 2026: the --force check
+    refused them all, "unknown option on"). Each is given a wrong one, so it stops at its own
+    usage line, before any SSH."""
+    print("\ncommands with an argument of their own (stopped before SSH by a wrong one)")
+    for args, usage in [(("assistant", "maybe"), "usage: ./deploy.sh assistant on|off"),
+                        (("greeting-clips", "maybe"), "usage: ./deploy.sh greeting-clips on|off"),
+                        (("daily-limit", "0"), "usage: ./deploy.sh daily-limit"),
+                        (("calls-to-pg", "maybe"), "usage: ./deploy.sh calls-to-pg on|off"),
+                        (("routing", "maybe"), "usage: ./deploy.sh routing on|off"),
+                        (("import-employee", "a b"), "usage: ./deploy.sh import-employee"),
+                        (("assistant", "on", "now"), "takes one argument"),
+                        (("push", "--soon"), "unknown option --soon")]:
+        r = deploy(HERE, *args)
+        check(f"./deploy.sh {' '.join(args)}: {usage}", r.returncode != 0 and usage in r.stderr, r.stderr[-200:])
 
 
 if __name__ == "__main__":
