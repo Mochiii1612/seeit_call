@@ -1032,6 +1032,10 @@ reasoning text that still arrives (`delta.reasoning_content`) on its "LLM finish
 sends token counts only when asked (`stream_options.include_usage`), which the agent does. Its
 chat limit is per request (50 a minute on pay-as-you-go), separate from its STT and TTS limits.
 
+`LLM_TEMPERATURE` in `.env` (0 to 2) sets the reply sampling temperature. Empty means the
+provider's default: 0.7 on Groq, as always, and 0.3 on Sarvam, whose Qwen at 0.7 made up a
+rule and a stray word in the solar scenarios. The start-up log line `LLM: ...` shows it.
+
 ### Model choice
 
 `llama-3.1-8b-instant` was shut down on Groq on 2026-08-16. Comparison of the available models on the sample transcripts (Sep 2026, warm connection, lowest reasoning setting):

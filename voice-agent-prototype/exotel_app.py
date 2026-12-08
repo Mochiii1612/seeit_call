@@ -63,7 +63,7 @@ from voice_agent.language import SCRIPTS, LanguageTracker, base_language, script
 from voice_agent.search import TOOL_NAME, CallSearch, SearchOutcome, search_provider, tool_messages
 from voice_agent.style import (CALL_BACK, LANGUAGE_NAMES, NUDGE_TEXTS, SAY_AGAIN, SEARCH_FAILED, SEARCH_FILLER,
                                english_fallbacks, language_note)
-from voice_agent.llm import DEFAULT_MODELS, MIN_REASONING_EFFORT, GroqLLM, ToolCall, describe_finish, make_llm
+from voice_agent.llm import DEFAULT_MODELS, DEFAULT_TEMPERATURES, MIN_REASONING_EFFORT, GroqLLM, ToolCall, describe_finish, make_llm
 from voice_agent.resample import resample_pcm
 from voice_agent.sanitize import ReplyFilter, whole_sentences
 from voice_agent.tts_backend import VoiceConfig
@@ -621,7 +621,7 @@ class LoopbackCall:
 
             settings = load_settings()  # API keys only; everything else is the employee's
             self.facts = self.employee.facts
-            self.llm = make_llm(settings, max_tokens=PHONE_MAX_TOKENS)  # LLM_PROVIDER, LLM_MODEL
+            self.llm = make_llm(settings, max_tokens=PHONE_MAX_TOKENS)  # LLM_PROVIDER, LLM_MODEL, LLM_TEMPERATURE
             # The greeting clip the caller heard is the agent's first turn (voice_agent/conversation.py).
             self.conversation = Conversation(system_prompt=self.employee.system_prompt,
                                              greeting=self.employee.greeting_text)
@@ -1998,10 +1998,12 @@ def build_app(mode: str = "loopback") -> FastAPI:
         employee = state["employee"] = load_employee(settings)
         log.info("employee: %s (%s), %d facts, languages %s", employee.id, employee.business,
                  len(employee.facts.facts), ",".join(employee.languages))
-        # What each call's LLM is (make_llm): LLM_PROVIDER and LLM_MODEL in .env.
+        # What each call's LLM is (make_llm): LLM_PROVIDER, LLM_MODEL and LLM_TEMPERATURE in .env.
         model = settings.llm_model or DEFAULT_MODELS[settings.llm_provider]
-        log.info("LLM: %s %s, reasoning %s", {"groq": "Groq", "sarvam": "Sarvam"}[settings.llm_provider], model,
-                 MIN_REASONING_EFFORT.get(model, "the model's default"))
+        temperature = (DEFAULT_TEMPERATURES[settings.llm_provider] if settings.llm_temperature is None
+                       else settings.llm_temperature)
+        log.info("LLM: %s %s, reasoning %s, temperature %g", {"groq": "Groq", "sarvam": "Sarvam"}[settings.llm_provider],
+                 model, MIN_REASONING_EFFORT.get(model, "the model's default"), temperature)
         voice = employee.voice
         if mode == "agent":
             prompt_clip, prompt_text = employee.greeting_clip, employee.greeting_text

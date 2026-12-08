@@ -3,6 +3,8 @@ stand-in that records what it was sent.
 
   * the setting: groq unless LLM_PROVIDER says sarvam; anything else refused at start-up;
   * make_llm: the provider's client, key and default model; LLM_MODEL overrides the model;
+  * LLM_TEMPERATURE: 0-2, else refused at start-up; unset means 0.7 on Groq (as before) and
+    0.3 on Sarvam; set, it is what both send;
   * Sarvam's request: its address and key header, qwen38-27b with thinking off, streaming, and
     the token counts asked for; Groq's request is as before;
   * Sarvam's stream: the reply text, its reasoning_content kept apart and never spoken, the
@@ -25,7 +27,7 @@ import exotel_app
 from call_fakes import LOG, FakeTTS, agent_call, caller_says, end_call
 from voice_agent import config
 from voice_agent.config import Settings, load_settings
-from voice_agent.llm import MODEL, GroqLLM, SarvamLLM, describe_finish, make_llm
+from voice_agent.llm import DEFAULT_TEMPERATURES, MODEL, GroqLLM, SarvamLLM, describe_finish, make_llm
 
 failures = 0
 
@@ -74,7 +76,7 @@ class Fake:
 
 
 def settings(**env: str) -> Settings:
-    for name in ("LLM_PROVIDER", "LLM_MODEL"):
+    for name in ("LLM_PROVIDER", "LLM_MODEL", "LLM_TEMPERATURE"):
         os.environ.pop(name, None)
     os.environ.update(env)
     try:
@@ -112,6 +114,27 @@ def the_setting() -> None:
           and make_llm(settings(LLM_MODEL="qwen/qwen3.8-27b")).model == "qwen/qwen3.8-27b")
     check("the providers' names, for the logs", GroqLLM.provider == "Groq" and SarvamLLM.provider == "Sarvam")
 
+    print("\nLLM_TEMPERATURE: the provider's default unless set")
+    check("unset: None (the provider's default)", settings().llm_temperature is None)
+    check("'0.3', with spaces", settings(LLM_TEMPERATURE=" 0.3 ").llm_temperature == 0.3)
+    check("0 and 2 are allowed", settings(LLM_TEMPERATURE="0").llm_temperature == 0.0
+          and settings(LLM_TEMPERATURE="2").llm_temperature == 2.0)
+    for raw, why in (("warm", "is not a number"), ("2.5", "is outside 0-2"), ("-0.1", "is outside 0-2")):
+        try:
+            settings(LLM_TEMPERATURE=raw)
+            check(f"{raw!r} is refused at start-up", False)
+        except RuntimeError as e:
+            check(f"{raw!r} is refused at start-up", "LLM_TEMPERATURE=" in str(e) and why in str(e), str(e))
+    check("the defaults: Groq 0.7 (unchanged), Sarvam 0.3", DEFAULT_TEMPERATURES == {"groq": 0.7, "sarvam": 0.3})
+    check("unset: Groq 0.7", make_llm(settings()).temperature == 0.7)
+    check("unset: Sarvam 0.3", make_llm(settings(LLM_PROVIDER="sarvam")).temperature == 0.3)
+    check("set: used on either", make_llm(settings(LLM_TEMPERATURE="0.2")).temperature == 0.2
+          and make_llm(settings(LLM_PROVIDER="sarvam", LLM_TEMPERATURE="0.5")).temperature == 0.5)
+    check("set to 0: 0, not the default", make_llm(settings(LLM_PROVIDER="sarvam", LLM_TEMPERATURE="0")).temperature == 0.0)
+    check("a temperature the caller passes wins",
+          make_llm(settings(LLM_TEMPERATURE="0.2"), temperature=0.9).temperature == 0.9)
+    check("the classes' own defaults match", GroqLLM("k").temperature == 0.7 and SarvamLLM("k").temperature == 0.3)
+
 
 async def sarvam_stream() -> None:
     print("\nSarvam: what is sent")
@@ -132,8 +155,8 @@ async def sarvam_stream() -> None:
     check("qwen38-27b, thinking off, streamed, token counts asked for",
           body["model"] == "qwen38-27b" and body["reasoning_effort"] == "none" and body["stream"] is True
           and body["stream_options"] == {"include_usage": True}, body)
-    check("max_tokens and temperature as set; the messages as given",
-          body["max_tokens"] == 200 and body["temperature"] == 0.7
+    check("max_tokens as set, temperature 0.3 (Sarvam's default); the messages as given",
+          body["max_tokens"] == 200 and body["temperature"] == 0.3
           and body["messages"][1] == {"role": "user", "content": "How much?"}, body)
     check("nothing else is sent", set(body) == {"model", "messages", "temperature", "max_tokens", "stream",
                                                 "stream_options", "reasoning_effort"}, sorted(body))
@@ -208,8 +231,9 @@ async def groq_unchanged() -> None:
           str(request.url) == "https://api.groq.com/openai/v1/chat/completions", str(request.url))
     check("Bearer key only, no Sarvam header", request.headers.get("authorization") == "Bearer groq-key"
           and "api-subscription-key" not in request.headers)
-    check("gpt-oss-120b, reasoning low, no stream_options",
+    check("gpt-oss-120b, reasoning low, temperature 0.7, no stream_options",
           fake.body()["model"] == MODEL and fake.body()["reasoning_effort"] == "low"
+          and fake.body()["temperature"] == 0.7
           and "stream_options" not in fake.body() and text == "Sure.", fake.body())
     await llm.aclose()
 

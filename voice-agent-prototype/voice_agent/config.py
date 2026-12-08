@@ -8,6 +8,7 @@ from dotenv import load_dotenv
 REQUIRED_KEYS = ("SARVAM_API_KEY", "GROQ_API_KEY")  # plus CARTESIA_API_KEY when TTS_BACKEND=cartesia
 TTS_BACKENDS = ("cartesia", "sarvam")
 LLM_PROVIDERS = ("groq", "sarvam")  # voice_agent/llm.py PROVIDERS
+LLM_TEMPERATURE_RANGE = (0.0, 2.0)
 
 
 @dataclass(frozen=True)
@@ -26,9 +27,11 @@ class Settings:
     tavily_api_key: str = field(default="", repr=False)
     # Who writes the replies (voice_agent/llm.py make_llm): LLM_PROVIDER in .env, "groq" (the
     # default) or "sarvam", and LLM_MODEL, the model; empty means the provider's default,
-    # openai/gpt-oss-120b on Groq, qwen38-27b on Sarvam.
+    # openai/gpt-oss-120b on Groq, qwen38-27b on Sarvam. LLM_TEMPERATURE: empty means the
+    # provider's default, 0.7 on Groq, 0.3 on Sarvam (voice_agent/llm.py DEFAULT_TEMPERATURES).
     llm_model: str = ""
     llm_provider: str = "groq"
+    llm_temperature: float | None = None
 
 
 def configured_tts_backend() -> str:
@@ -62,6 +65,7 @@ def load_settings() -> Settings:
         tavily_api_key=(os.getenv("TAVILY_API_KEY") or "").strip(),
         llm_model=(os.getenv("LLM_MODEL") or "").strip(),
         llm_provider=configured_llm_provider(),
+        llm_temperature=configured_llm_temperature(),
     )
 
 
@@ -71,6 +75,15 @@ def configured_llm_provider() -> str:
     if provider not in LLM_PROVIDERS:
         raise RuntimeError(f"LLM_PROVIDER={provider!r} is not one of {', '.join(LLM_PROVIDERS)}.")
     return provider
+
+
+def configured_llm_temperature() -> float | None:
+    """LLM_TEMPERATURE from .env or the environment, 0-2; None (unset) for the provider's default."""
+    temperature = _number("LLM_TEMPERATURE", None)
+    low, high = LLM_TEMPERATURE_RANGE
+    if temperature is not None and not low <= temperature <= high:
+        raise RuntimeError(f"LLM_TEMPERATURE={temperature:g} is outside {low:g}-{high:g}.")
+    return temperature
 
 
 def _number(name: str, default: float | None) -> float | None:

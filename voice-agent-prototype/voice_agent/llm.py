@@ -42,6 +42,9 @@ MIN_REASONING_EFFORT = {
 PROVIDERS = ("groq", "sarvam")
 # The model each provider uses when LLM_MODEL is empty.
 DEFAULT_MODELS = {"groq": MODEL, "sarvam": "qwen38-27b"}
+# Sampling temperature when LLM_TEMPERATURE is unset: Groq's as it always was; lower on Sarvam's
+# Qwen, which at 0.7 invented a rule ("a rented house can still get solar") and a stray word.
+DEFAULT_TEMPERATURES = {"groq": 0.7, "sarvam": 0.3}
 SARVAM_BASE_URL = "https://api.sarvam.ai"
 SARVAM_CHAT_PATH = "/v2/chat/completions"  # OpenAI-compatible; v1 serves only sarvam-105b
 
@@ -215,7 +218,7 @@ class GroqLLM:
         api_key: str,
         *,
         model: str = MODEL,
-        temperature: float = 0.7,
+        temperature: float = DEFAULT_TEMPERATURES["groq"],
         max_tokens: int = 500,  # Includes reasoning tokens on reasoning models
         reasoning_effort: Literal["none", "default", "low", "medium", "high"] | None = None,
         transport: httpx.AsyncBaseTransport | None = None,  # tests only: a fake Groq
@@ -224,7 +227,7 @@ class GroqLLM:
         self._client = self._make_client(api_key, DefaultAsyncHttpxClient(
             transport=transport, event_hooks={"response": [log_rate_limit]}))
         self.model = model
-        self._temperature = temperature
+        self.temperature = temperature
         self.max_tokens = max_tokens
         reasoning_effort = reasoning_effort or MIN_REASONING_EFFORT.get(model)
         self._extra = {"reasoning_effort": reasoning_effort} if reasoning_effort else {}
@@ -272,7 +275,7 @@ class GroqLLM:
         stream = await self._create(
             model=self.model,
             messages=list(messages),
-            temperature=self._temperature,
+            temperature=self.temperature,
             max_tokens=self.max_tokens,
             stream=True,
             **extra,
@@ -309,7 +312,7 @@ class GroqLLM:
         response = await self._create(
             model=self.model,
             messages=list(messages),
-            temperature=self._temperature if temperature is None else temperature,
+            temperature=self.temperature if temperature is None else temperature,
             max_tokens=max_tokens or self.max_tokens,
             stream=False,
             **self._extra,
@@ -340,8 +343,9 @@ class SarvamLLM(GroqLLM):
     provider = "Sarvam"
     _REASONING_FIELD = "reasoning_content"
 
-    def __init__(self, api_key: str, *, model: str = DEFAULT_MODELS["sarvam"], **kwargs) -> None:
-        super().__init__(api_key, model=model, **kwargs)
+    def __init__(self, api_key: str, *, model: str = DEFAULT_MODELS["sarvam"],
+                 temperature: float = DEFAULT_TEMPERATURES["sarvam"], **kwargs) -> None:
+        super().__init__(api_key, model=model, temperature=temperature, **kwargs)
 
     def _make_client(self, api_key: str, http_client: httpx.AsyncClient) -> AsyncGroq:
         return AsyncGroq(api_key=api_key, base_url=SARVAM_BASE_URL, http_client=http_client,
@@ -357,11 +361,14 @@ class SarvamLLM(GroqLLM):
 
 
 def make_llm(settings, **kwargs) -> GroqLLM:
-    """The LLM the settings name: LLM_PROVIDER (groq, the default, or sarvam) with LLM_MODEL,
-    or that provider's default model. Groq uses GROQ_API_KEY, Sarvam the SARVAM_API_KEY its
-    speech services already use."""
+    """The LLM the settings name: LLM_PROVIDER (groq, the default, or sarvam) with LLM_MODEL and
+    LLM_TEMPERATURE, or that provider's defaults. Groq uses GROQ_API_KEY, Sarvam the
+    SARVAM_API_KEY its speech services already use."""
     provider = getattr(settings, "llm_provider", "groq") or "groq"
     model = settings.llm_model or DEFAULT_MODELS[provider]
+    if "temperature" not in kwargs:
+        temperature = getattr(settings, "llm_temperature", None)
+        kwargs["temperature"] = DEFAULT_TEMPERATURES[provider] if temperature is None else temperature
     if provider == "sarvam":
         return SarvamLLM(settings.sarvam_api_key, model=model, **kwargs)
     return GroqLLM(settings.groq_api_key, model=model, **kwargs)

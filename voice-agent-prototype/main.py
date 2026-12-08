@@ -330,10 +330,10 @@ async def run_turn(emit: EventSink | None = None, conversation: Conversation | N
     stt = SarvamSTT(
         settings.sarvam_api_key, sample_rate=MIC_SAMPLE_RATE, silence_duration_ms=SILENCE_DURATION_MS
     )
-    llm = make_llm(settings)  # LLM_PROVIDER, LLM_MODEL
+    llm = make_llm(settings)  # LLM_PROVIDER, LLM_MODEL, LLM_TEMPERATURE
     print(
         f"STT: Sarvam {stt.model} ({stt.mode}, silence {stt.silence_duration_ms} ms) | "
-        f"LLM: {llm.provider} {llm.model} | TTS: {make_tts(settings).label}"
+        f"LLM: {llm.provider} {llm.model} (temperature {llm.temperature:g}) | TTS: {make_tts(settings).label}"
     )
 
     try:
