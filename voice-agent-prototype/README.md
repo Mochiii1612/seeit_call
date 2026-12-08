@@ -1024,6 +1024,14 @@ Streams the reply to hardcoded code-mixed transcripts and prints time to first t
 
 `LLM_MODEL` in `.env` picks the model the agents use (default `openai/gpt-oss-120b`). Qwen models run with thinking off (`reasoning_effort: none`).
 
+`LLM_PROVIDER` in `.env` picks who serves it: `groq` (the default) or `sarvam`, Sarvam's
+OpenAI-compatible chat API (`POST https://api.sarvam.ai/v2/chat/completions`) on the same
+`SARVAM_API_KEY` as speech, default model `qwen38-27b`. Sarvam's Qwen thinks by default, at
+length, billed as output tokens; the agent sends `reasoning_effort: "none"`, and logs any
+reasoning text that still arrives (`delta.reasoning_content`) on its "LLM finish" line. Sarvam
+sends token counts only when asked (`stream_options.include_usage`), which the agent does. Its
+chat limit is per request (50 a minute on pay-as-you-go), separate from its STT and TTS limits.
+
 ### Model choice
 
 `llama-3.1-8b-instant` was shut down on Groq on 2026-08-16. Comparison of the available models on the sample transcripts (Sep 2026, warm connection, lowest reasoning setting):

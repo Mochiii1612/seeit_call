@@ -1,4 +1,8 @@
-"""Response generation via Groq, streamed token by token.
+"""Response generation, streamed token by token: Groq (the default) or Sarvam's chat API.
+
+LLM_PROVIDER in .env picks the provider (voice_agent/config.py), LLM_MODEL the model; make_llm
+builds the client from them. Both speak OpenAI's chat format, so SarvamLLM is GroqLLM with
+another address, key header, reasoning field and usage request.
 
 Tool calls use OpenAI's chat format (a `tools` list in, `delta.tool_calls` pieces out), which
 Groq and most other providers speak, so the web search (voice_agent/search.py) does not depend
@@ -13,9 +17,9 @@ from dataclasses import dataclass
 from typing import Literal
 
 import httpx
-from groq import AsyncGroq, DefaultAsyncHttpxClient
+from groq import AsyncGroq, AsyncStream, DefaultAsyncHttpxClient
 from groq.types import CompletionUsage
-from groq.types.chat import ChatCompletionMessageParam
+from groq.types.chat import ChatCompletion, ChatCompletionChunk, ChatCompletionMessageParam
 
 # llama-3.1-8b-instant was shut down on Groq on 2026-08-16. Chosen after comparing Groq's
 # available models on Hindi/Telugu/English code-mixed prompts (see README).
@@ -29,7 +33,17 @@ MIN_REASONING_EFFORT = {
     "openai/gpt-oss-120b": "low",
     "qwen/qwen3.6-27b": "none",
     "qwen/qwen3.8-27b": "none",
+    # Sarvam's Qwen thinks by default, at length; "none" turns it off (docs.sarvam.ai, Qwen 3.8
+    # 27B: "Turns thinking off; the model answers directly"). Its thinking would be billed as
+    # output tokens and spent from max_tokens.
+    "qwen38-27b": "none",
 }
+
+PROVIDERS = ("groq", "sarvam")
+# The model each provider uses when LLM_MODEL is empty.
+DEFAULT_MODELS = {"groq": MODEL, "sarvam": "qwen38-27b"}
+SARVAM_BASE_URL = "https://api.sarvam.ai"
+SARVAM_CHAT_PATH = "/v2/chat/completions"  # OpenAI-compatible; v1 serves only sarvam-105b
 
 _PROMPT = """You are a friendly, helpful voice assistant talking with someone in real time.
 
@@ -153,7 +167,8 @@ async def log_rate_limit(response: httpx.Response) -> None:
     if response.status_code != 429:
         return
     body = (await response.aread()).decode("utf-8", "replace")  # kept: the SDK reads it again
-    logger.warning("Groq 429 Too Many Requests: %s", _ORG_ID.sub("org_***", " ".join(body.split()))[:600])
+    who = "Sarvam" if response.request.url.host.endswith("sarvam.ai") else "Groq"
+    logger.warning("%s 429 Too Many Requests: %s", who, _ORG_ID.sub("org_***", " ".join(body.split()))[:600])
 
 
 def describe_finish(finish_reason: str | None, usage, reasoning: str = "", *, closed_early: str = "") -> str:
@@ -164,7 +179,7 @@ def describe_finish(finish_reason: str | None, usage, reasoning: str = "", *, cl
     On the 8 Dec 2026 Qwen call none of this was logged, so whether replies like "Could" were
     cut by max_tokens, hidden reasoning or the model itself could not be told afterwards."""
     if closed_early:
-        parts = [f"stream closed by us ({closed_early}): no finish reason or token counts from Groq"]
+        parts = [f"stream closed by us ({closed_early}): no finish reason or token counts from the LLM"]
     else:
         parts = [f"finish reason {finish_reason or 'none sent'}"]
         if usage is None:
@@ -191,6 +206,10 @@ class GroqLLMError(RuntimeError):
 
 
 class GroqLLM:
+    provider = "Groq"
+    # Where a reply's reasoning text arrives, apart from the reply: Groq's field.
+    _REASONING_FIELD = "reasoning"
+
     def __init__(
         self,
         api_key: str,
@@ -202,7 +221,7 @@ class GroqLLM:
         transport: httpx.AsyncBaseTransport | None = None,  # tests only: a fake Groq
     ) -> None:
         # The SDK's own HTTP client and settings, with a hook that logs why a request got a 429.
-        self._client = AsyncGroq(api_key=api_key, http_client=DefaultAsyncHttpxClient(
+        self._client = self._make_client(api_key, DefaultAsyncHttpxClient(
             transport=transport, event_hooks={"response": [log_rate_limit]}))
         self.model = model
         self._temperature = temperature
@@ -219,6 +238,17 @@ class GroqLLM:
         # Reasoning text Groq sent in its own field (delta.reasoning), never spoken. gpt-oss
         # sends some on every reply; Qwen with reasoning "none" should send none.
         self.last_reasoning = ""
+
+    def _make_client(self, api_key: str, http_client: httpx.AsyncClient) -> AsyncGroq:
+        return AsyncGroq(api_key=api_key, http_client=http_client)
+
+    async def _create(self, **params):
+        """One chat completions request: a stream of chunks, or the whole completion."""
+        return await self._client.chat.completions.create(**params)
+
+    @classmethod
+    def _reasoning(cls, part) -> str:
+        return getattr(part, cls._REASONING_FIELD, None) or ""
 
     async def stream_reply(self, messages: Sequence[ChatCompletionMessageParam],
                            tools: Sequence[dict] | None = None) -> AsyncIterator[str]:
@@ -239,7 +269,7 @@ class GroqLLM:
         extra = dict(self._extra)
         if tools:
             extra.update(tools=list(tools), tool_choice="auto")
-        stream = await self._client.chat.completions.create(
+        stream = await self._create(
             model=self.model,
             messages=list(messages),
             temperature=self._temperature,
@@ -264,8 +294,8 @@ class GroqLLM:
                         self.last_finish_reason = choice.finish_reason
                     if choice.delta.tool_calls:
                         calls.feed(choice.delta.tool_calls)
-                    if getattr(choice.delta, "reasoning", None):
-                        reasoning.append(choice.delta.reasoning)
+                    if (thought := self._reasoning(choice.delta)):
+                        reasoning.append(thought)
                         self.last_reasoning = "".join(reasoning)
                     if choice.delta.content:
                         yield choice.delta.content
@@ -276,7 +306,7 @@ class GroqLLM:
         """The whole reply to `messages` as one string, not streamed: for work done after a
         call, when nobody is waiting to hear it (voice_agent/details.py)."""
         self.last_usage = None
-        response = await self._client.chat.completions.create(
+        response = await self._create(
             model=self.model,
             messages=list(messages),
             temperature=self._temperature if temperature is None else temperature,
@@ -286,8 +316,52 @@ class GroqLLM:
         )
         self.last_usage = response.usage
         self.last_finish_reason = response.choices[0].finish_reason if response.choices else None
-        self.last_reasoning = (getattr(response.choices[0].message, "reasoning", None) or "") if response.choices else ""
+        self.last_reasoning = self._reasoning(response.choices[0].message) if response.choices else ""
         return (response.choices[0].message.content or "") if response.choices else ""
 
     async def aclose(self) -> None:
         await self._client.close()
+
+
+class SarvamLLM(GroqLLM):
+    """Sarvam's chat API (POST https://api.sarvam.ai/v2/chat/completions), through the same
+    OpenAI-format client as Groq: same streaming, tool calls, usage and finish reasons.
+
+    The differences, from docs.sarvam.ai (8 Dec 2026):
+      * the key, the existing SARVAM_API_KEY, goes in api-subscription-key (Bearer is sent too);
+      * reasoning is on by default for qwen38-27b, and turned off with reasoning_effort "none"
+        (MIN_REASONING_EFFORT); reasoning text, if any, arrives in delta.reasoning_content;
+      * token counts come in a last chunk with no choices, only when asked for with
+        stream_options {"include_usage": true}.
+    Rate limits are per request (50 a minute on pay-as-you-go for the "default models", qwen
+    included), separate from Sarvam's speech-to-text and text-to-speech limits.
+    """
+
+    provider = "Sarvam"
+    _REASONING_FIELD = "reasoning_content"
+
+    def __init__(self, api_key: str, *, model: str = DEFAULT_MODELS["sarvam"], **kwargs) -> None:
+        super().__init__(api_key, model=model, **kwargs)
+
+    def _make_client(self, api_key: str, http_client: httpx.AsyncClient) -> AsyncGroq:
+        return AsyncGroq(api_key=api_key, base_url=SARVAM_BASE_URL, http_client=http_client,
+                         default_headers={"api-subscription-key": api_key})
+
+    async def _create(self, **params):
+        body = {k: v for k, v in params.items() if v is not None}
+        stream = bool(body.get("stream"))
+        if stream:
+            body["stream_options"] = {"include_usage": True}
+        return await self._client.post(SARVAM_CHAT_PATH, body=body, cast_to=ChatCompletion,
+                                       stream=stream, stream_cls=AsyncStream[ChatCompletionChunk])
+
+
+def make_llm(settings, **kwargs) -> GroqLLM:
+    """The LLM the settings name: LLM_PROVIDER (groq, the default, or sarvam) with LLM_MODEL,
+    or that provider's default model. Groq uses GROQ_API_KEY, Sarvam the SARVAM_API_KEY its
+    speech services already use."""
+    provider = getattr(settings, "llm_provider", "groq") or "groq"
+    model = settings.llm_model or DEFAULT_MODELS[provider]
+    if provider == "sarvam":
+        return SarvamLLM(settings.sarvam_api_key, model=model, **kwargs)
+    return GroqLLM(settings.groq_api_key, model=model, **kwargs)

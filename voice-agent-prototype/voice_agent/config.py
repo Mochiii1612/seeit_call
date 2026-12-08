@@ -7,6 +7,7 @@ from dotenv import load_dotenv
 
 REQUIRED_KEYS = ("SARVAM_API_KEY", "GROQ_API_KEY")  # plus CARTESIA_API_KEY when TTS_BACKEND=cartesia
 TTS_BACKENDS = ("cartesia", "sarvam")
+LLM_PROVIDERS = ("groq", "sarvam")  # voice_agent/llm.py PROVIDERS
 
 
 @dataclass(frozen=True)
@@ -23,9 +24,11 @@ class Settings:
     # Web search for the phone agent (voice_agent/search.py). Optional: empty means the agent
     # is never offered the search tool.
     tavily_api_key: str = field(default="", repr=False)
-    # The Groq model that writes the replies (voice_agent/llm.py). LLM_MODEL in .env; empty
-    # means the default, openai/gpt-oss-120b.
+    # Who writes the replies (voice_agent/llm.py make_llm): LLM_PROVIDER in .env, "groq" (the
+    # default) or "sarvam", and LLM_MODEL, the model; empty means the provider's default,
+    # openai/gpt-oss-120b on Groq, qwen38-27b on Sarvam.
     llm_model: str = ""
+    llm_provider: str = "groq"
 
 
 def configured_tts_backend() -> str:
@@ -58,7 +61,16 @@ def load_settings() -> Settings:
         sarvam_tts_pauses=(os.getenv("SARVAM_TTS_PAUSES") or "tight").strip().lower(),
         tavily_api_key=(os.getenv("TAVILY_API_KEY") or "").strip(),
         llm_model=(os.getenv("LLM_MODEL") or "").strip(),
+        llm_provider=configured_llm_provider(),
     )
+
+
+def configured_llm_provider() -> str:
+    """LLM_PROVIDER from .env or the environment: "groq" (default) or "sarvam"."""
+    provider = (os.getenv("LLM_PROVIDER") or "groq").strip().lower()
+    if provider not in LLM_PROVIDERS:
+        raise RuntimeError(f"LLM_PROVIDER={provider!r} is not one of {', '.join(LLM_PROVIDERS)}.")
+    return provider
 
 
 def _number(name: str, default: float | None) -> float | None:

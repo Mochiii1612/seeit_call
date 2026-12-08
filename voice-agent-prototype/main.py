@@ -21,7 +21,7 @@ from voice_agent.conversation import Conversation
 from voice_agent.exit_intent import ExitMatch, detect_exit_intent
 from voice_agent.facts import HONESTY, default_store
 from voice_agent.goodbye import load_goodbye, pick_language, preload_goodbyes
-from voice_agent.llm import MODEL, GroqLLM
+from voice_agent.llm import GroqLLM, make_llm
 from voice_agent.sanitize import ReplyFilter
 from voice_agent.stt import SarvamSTT, STTEvent
 from voice_agent.tts import CartesiaTTS
@@ -330,10 +330,10 @@ async def run_turn(emit: EventSink | None = None, conversation: Conversation | N
     stt = SarvamSTT(
         settings.sarvam_api_key, sample_rate=MIC_SAMPLE_RATE, silence_duration_ms=SILENCE_DURATION_MS
     )
-    llm = GroqLLM(settings.groq_api_key, model=settings.llm_model or MODEL)
+    llm = make_llm(settings)  # LLM_PROVIDER, LLM_MODEL
     print(
         f"STT: Sarvam {stt.model} ({stt.mode}, silence {stt.silence_duration_ms} ms) | "
-        f"LLM: Groq {llm.model} | TTS: {make_tts(settings).label}"
+        f"LLM: {llm.provider} {llm.model} | TTS: {make_tts(settings).label}"
     )
 
     try:
