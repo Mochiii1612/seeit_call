@@ -151,7 +151,7 @@ def restarts() -> None:
         "voice_agent/llm.py": "agent dashboard", "deploy/requirements-server.txt": "agent dashboard",
         "deploy/Caddyfile": "caddy",
         "README.md": "none", "docs/STATUS.md": "none", "test_vobiz.py": "none", "dev/compose.yaml": "none",
-        "deploy.sh": "none", "deploy/dashboard_setup.sh": "none",
+        "deploy.sh": "none", "deploy/dashboard_setup.sh": "none", "deploy/calls_setup.sh": "none",
         "site/index.html": "none", "site/landing.css": "none", "deploy/install_site.sh": "none",
     }
     run = deploy(HERE, "owners", *expected)
@@ -161,6 +161,18 @@ def restarts() -> None:
     listed = deploy(HERE, "files").stdout.split()
     owned = dict(reversed(line.split("\t")) for line in deploy(HERE, "owners", *listed).stdout.splitlines())
     check(f"every file push copies ({len(listed)}) has an owner", len(owned) == len(listed) and all(owned.values()))
+
+    print("\nwhat each unit may reach (Phase 2)")
+    agent = (HERE / "deploy/trana-agent.service").read_text()
+    dashboard = (HERE / "deploy/callvilo-dashboard.service").read_text()
+    check("the agent reads the Postgres flags file, and starts without it",
+          "EnvironmentFile=-/opt/trana/data/agent-db.env" in agent)
+    hidden = next((line for line in dashboard.splitlines() if line.startswith("InaccessiblePaths=")), "")
+    check("the dashboard cannot see the agent's data or .env", "/opt/trana/data" in hidden and "/opt/trana/app/.env" in hidden,
+          hidden)
+    check("the dashboard reads recordings, read-only",
+          "ReadOnlyPaths=-/opt/trana/app/recordings" in dashboard and "recordings" not in hidden
+          and "ReadWritePaths=-/opt/trana/app/recordings" not in dashboard)
 
     print("\nwhat a change restarts (each service's hash of its own files)")
     root = Path(tempfile.mkdtemp())

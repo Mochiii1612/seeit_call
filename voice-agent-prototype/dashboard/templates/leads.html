@@ -1,0 +1,66 @@
+{% extends "app.html" %}
+{% block title %}Callvilo · Leads{% endblock %}
+{% block main %}
+<div class="page-head page-head-row">
+  <div>
+    <h1>Leads</h1>
+    <p class="page-sub">Everyone your AI employee spoke to, with the details they gave.</p>
+  </div>
+  <a class="btn btn-quiet" href="/leads.csv{% if search or outcome %}?q={{ search | urlencode }}&amp;outcome={{ outcome }}{% endif %}" download>Download CSV</a>
+</div>
+
+<section class="stats" aria-label="The last 7 days">
+  <div class="stat"><span class="stat-label">New this week</span><span class="stat-value">{{ week_total }}</span></div>
+  <div class="stat"><span class="stat-label">Booked</span><span class="stat-value">{{ week.get("booked", 0) }}</span></div>
+  <div class="stat"><span class="stat-label">Want a call back</span><span class="stat-value">{{ week.get("call_back", 0) }}</span></div>
+  <div class="stat"><span class="stat-label">Not interested</span><span class="stat-value">{{ week.get("not_interested", 0) }}</span></div>
+</section>
+
+<div class="filters">
+  <form method="get" action="/leads" class="search" role="search">
+    {% if outcome %}<input type="hidden" name="outcome" value="{{ outcome }}">{% endif %}
+    <label class="sr-only" for="lead-search">Search leads</label>
+    <input id="lead-search" class="field" type="search" name="q" value="{{ search }}" maxlength="60"
+           placeholder="Search name, phone or area">
+  </form>
+  <nav class="segments" aria-label="Filter by outcome">
+    <a href="/leads{% if search %}?q={{ search | urlencode }}{% endif %}"{% if not outcome %} aria-current="page"{% endif %}>All</a>
+    {% for code, label in OUTCOMES.items() %}
+    <a href="/leads?outcome={{ code }}{% if search %}&amp;q={{ search | urlencode }}{% endif %}"{% if outcome == code %} aria-current="page"{% endif %}>{{ label }}</a>
+    {% endfor %}
+  </nav>
+</div>
+
+{% if leads %}
+<div class="table-wrap">
+<table class="table">
+  <thead><tr>
+    <th scope="col">Name</th><th scope="col">Phone</th>
+    {% for f in columns %}<th scope="col">{{ f.label }}</th>{% endfor %}
+    <th scope="col">Outcome</th><th scope="col">When</th>
+  </tr></thead>
+  <tbody>
+  {% for l in leads %}
+  <tr{% if l.done %} class="is-done"{% endif %}>
+    <td class="cell-name">
+      {% if l.call_id %}<a href="/conversations/{{ l.call_id }}">{{ l.fields.get("name") or "Caller" }}</a>{% else %}{{ l.fields.get("name") or "Caller" }}{% endif %}
+      {% if l.done %}<span class="done-mark">Done</span>{% endif %}
+    </td>
+    <td class="cell-phone">{{ l.caller_number | mask }}</td>
+    {% for f in columns %}<td>{{ l.fields.get(f.key) or "" }}{% if not l.fields.get(f.key) %}<span class="not-given">Not given</span>{% endif %}</td>{% endfor %}
+    <td>{% if l.outcome %}<span class="chip chip-{{ l.outcome }}">{{ l.outcome | outcome }}</span>{% else %}<span class="not-given">Not noted</span>{% endif %}</td>
+    <td class="cell-when">{{ when(l.started_at or l.created_at, tz) }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% elif search or outcome %}
+<section class="empty"><h2>No leads match</h2><p><a class="btn-link" href="/leads">Show all leads</a></p></section>
+{% else %}
+<section class="empty">
+  <h2>No leads yet</h2>
+  <p>When your AI employee answers a call, the caller and what they asked for show up here.</p>
+</section>
+{% endif %}
+{% endblock %}

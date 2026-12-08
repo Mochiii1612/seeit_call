@@ -1,0 +1,46 @@
+"""The workspace's activity log: who did what, for its owner (the Activity page). Append-only:
+rows are added and read, never changed (migrations/0004).
+
+    await activity.add(q, session, "workspace.renamed", before="Asha's workspace", after="Asha Opticals", ip=ip)
+    rows = await activity.recent(db, session)
+
+Added in the same transaction as the change it records, so the log never says something
+happened that did not, or misses something that did.
+"""
+
+from __future__ import annotations
+
+from dashboard.auth import Session
+from dashboard.db import Database, Scoped
+
+# What each action is called on the page. An action not named here is shown by its code.
+ACTIONS = {
+    "signed_in": "Signed in",
+    "workspace.renamed": "Renamed the workspace",
+    "lead.done": "Marked a lead done",
+    "lead.reopened": "Marked a lead not done",
+    "employee.imported": "Moved an employee into Callvilo",
+    "employee.edited": "Edited an employee",
+}
+TEXT_CHARS = 200
+
+
+def actor(session: Session) -> str:
+    return (session.name or session.email or session.who or "Someone")[:120]
+
+
+async def add(q: Scoped, session: Session, action: str, *, target: str = "", before: str = "", after: str = "",
+              ip: str | None = None) -> None:
+    await q.execute("INSERT INTO activity_log (workspace_id, user_id, actor, action, target, before, after, ip)"
+                    " VALUES (%(ws)s, %(user)s, %(actor)s, %(action)s, %(target)s, %(before)s, %(after)s, %(ip)s)",
+                    user=session.user_id, actor=actor(session), action=action, target=target[:TEXT_CHARS],
+                    before=before[:TEXT_CHARS], after=after[:TEXT_CHARS], ip=ip)
+
+
+async def recent(db: Database, session: Session, limit: int = 200) -> list[dict]:
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        rows = await q.all("SELECT actor, action, target, before, after, ip, at FROM activity_log"
+                           " WHERE workspace_id = %(ws)s ORDER BY at DESC, id DESC LIMIT %(limit)s", limit=limit)
+    for row in rows:
+        row["what"] = ACTIONS.get(row["action"], row["action"])
+    return rows

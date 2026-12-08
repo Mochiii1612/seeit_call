@@ -72,6 +72,7 @@ def make_workspace(conn, name: str, phone: str) -> dict:
     conn.execute("INSERT INTO credit_ledger (workspace_id, kind, amount_paise) VALUES (%s, 'topup', 50000)", (ws,))
     conn.execute("INSERT INTO credit_ledger (workspace_id, kind, amount_paise, call_id) VALUES (%s, 'call_charge', -500, %s)",
                  (ws, ids["call"]))
+    conn.execute("INSERT INTO activity_log (workspace_id, user_id, action) VALUES (%s, %s, 'signed_in')", (ws, ids["user"]))
     return ids
 
 
@@ -88,7 +89,7 @@ def refused(conn, sql: str, args=()) -> bool:
     try:
         with conn.transaction():
             conn.execute(sql, args)
-    except (psycopg.errors.InsufficientPrivilege, psycopg.errors.CheckViolation):
+    except (psycopg.errors.InsufficientPrivilege, psycopg.errors.CheckViolation, psycopg.errors.RaiseException):
         return True
     return False
 
@@ -180,10 +181,34 @@ def main() -> None:
         check("and B's membership only", seen == {b["ws"]}, seen)
         conn.close()
 
-        print("\nthe agent role (its grants come in Phase 2)")
-        conn = psycopg.connect(urls.agent)
-        check("cannot read calls yet", refused(conn, "SELECT * FROM calls"))
+        print("\nthe agent role (Phase 2: routing and call records)")
+        conn = psycopg.connect(urls.agent, autocommit=True)
+        check("with no workspace set it sees no calls", conn.execute("SELECT count(*) FROM calls").fetchone()[0] == 0)
+        with psycopg.connect(urls.admin) as admin_conn:
+            a_number = admin_conn.execute("SELECT e164 FROM phone_numbers WHERE id = %s", (a["number"],)).fetchone()[0]
+        route = conn.execute("SELECT workspace_id, employee_id FROM number_route(%s)", (a_number,)).fetchone()
+        check("number_route() tells it whose number was dialled, and nothing else across workspaces",
+              route == (a["ws"], a["employee"]), route)
+        conn.execute("SELECT set_config('app.workspace_id', %s, false)", (str(a["ws"]),))
+        seen = {r[0] for r in conn.execute("SELECT workspace_id FROM calls").fetchall()}
+        check("in workspace A it reads A's calls only", seen == {a["ws"]}, seen)
+        check("it cannot write B's calls", refused(conn, "INSERT INTO calls (workspace_id, provider, provider_call_id,"
+                                                   " direction, started_at) VALUES (%s, 'x', 'y', 'inbound', now())",
+                                                   (b["ws"],)))
+        for sql in ("SELECT * FROM users", "SELECT * FROM sessions", "SELECT * FROM activity_log",
+                    "UPDATE calls SET summary = 'x'", "DELETE FROM leads", "SELECT * FROM credit_ledger"):
+            check(f"it may not: {sql}", refused(conn, sql))
         conn.close()
+        conn = psycopg.connect(urls.dashboard, autocommit=True)
+        conn.execute("SELECT set_config('app.workspace_id', %s, false)", (str(a["ws"]),))
+        check("the dashboard cannot call number_route()", refused(conn, "SELECT * FROM number_route('+1')"))
+        check("nor prune call data", refused(conn, "SELECT * FROM prune_call_data(90)"))
+        check("the activity log cannot be changed", refused(conn, "UPDATE activity_log SET action = 'x'")
+              and refused(conn, "DELETE FROM activity_log"))
+        conn.close()
+        with psycopg.connect(urls.admin, autocommit=True) as conn:
+            check("not even by the table's owner (a trigger refuses)",
+                  refused(conn, "UPDATE activity_log SET action = 'x'"))
 
         print("\nthe query layer (dashboard/db.py)")
         asyncio.run(query_layer(urls.dashboard, a, b))

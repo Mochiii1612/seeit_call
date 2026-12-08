@@ -15,6 +15,9 @@ dev/run_dashboard.sh sets them.
     DASHBOARD_URL    where people open the dashboard: https://app.callvilo.tech in production,
                      http://127.0.0.1:8090 on a laptop. Google sends people back to
                      DASHBOARD_URL/login/google/callback.
+    RECORDINGS_DIR   where the phone agent writes call recordings, read for the Conversation
+                     page's player: /opt/trana/app/recordings on the server (readable through
+                     the callvilo-rec group, deploy/calls_setup.sh), recordings/ on a laptop
     GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
                      "Continue with Google": both or neither (then the button is not shown).
                      The secret lives in /opt/callvilo/dashboard.env (./deploy.sh google-signin
@@ -28,6 +31,7 @@ import os
 import re
 import secrets
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from dashboard.phones import normalize_phone
 
@@ -37,6 +41,8 @@ ENVIRONMENTS = ("production", "development")
 OTP_SENDERS = ("dev", "allowlist", "disabled")
 MIN_SECRET_CHARS = 32
 DEFAULT_URLS = {"production": "https://app.callvilo.tech", "development": "http://127.0.0.1:8090"}
+DEFAULT_RECORDINGS = {"production": Path("/opt/trana/app/recordings"),
+                      "development": Path(__file__).resolve().parent.parent / "recordings"}
 GOOGLE_CLIENT_ID_RE = re.compile(r"[0-9]+-[0-9a-z]+\.apps\.googleusercontent\.com")
 GOOGLE_SECRET_RE = re.compile(r"[A-Za-z0-9_-]{20,100}")
 
@@ -56,6 +62,7 @@ class DashboardSettings:
     google_client_id: str = ""
     google_client_secret: str = field(default="", repr=False)
     otp_allowlist: frozenset[str] = frozenset()
+    recordings_dir: Path = DEFAULT_RECORDINGS["development"]
 
     @property
     def production(self) -> bool:
@@ -120,4 +127,5 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
     return DashboardSettings(env=env, database_url=database_url, secret=secret.encode(),
                              otp_sender=sender, cookie_secure=secure, dashboard_url=url,
                              google_client_id=google_id, google_client_secret=google_secret,
-                             otp_allowlist=allowlist)
+                             otp_allowlist=allowlist,
+                             recordings_dir=Path((e.get("RECORDINGS_DIR") or "").strip() or DEFAULT_RECORDINGS[env]))

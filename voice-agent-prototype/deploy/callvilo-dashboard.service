@@ -3,7 +3,8 @@
 # Its own service, apart from the phone agent (trana-agent): ./deploy.sh push restarts it only
 # when its own files change, and restarting it never touches a call.
 #
-#   * runs as "callvilo", which cannot read the agent's .env (its API keys) or recordings
+#   * runs as "callvilo", which cannot read the agent's .env (its API keys) or its data; it
+#     reads call recordings only, read-only, through the callvilo-rec group (deploy/calls_setup.sh)
 #   * its settings (database password, secret) are in /opt/callvilo/dashboard.env, root:callvilo
 #     640, written by deploy/dashboard_setup.sh and never by deploy.sh env
 #   * writes nothing to disk: everything it keeps is in Postgres
@@ -35,7 +36,10 @@ ProtectControlGroups=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 # The agent's private data: never needed here.
-InaccessiblePaths=-/opt/trana/data -/opt/trana/app/recordings -/opt/trana/app/.env
+InaccessiblePaths=-/opt/trana/data -/opt/trana/app/.env
+# Call recordings, for the Conversation page's player: read-only (ProtectSystem=strict already
+# makes them so; the group gives read and nothing more).
+ReadOnlyPaths=-/opt/trana/app/recordings
 
 [Install]
 WantedBy=multi-user.target

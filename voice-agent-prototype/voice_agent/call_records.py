@@ -1,0 +1,295 @@
+"""Calls into Postgres for the customer dashboard (CALLS_TO_PG=1, voice_agent/agent_db.py).
+
+    writer = CallWriter(url); writer.start()          # in the app's lifespan
+    writer.submit(record_from(call, ...))             # when a call has ended: never waits
+    await writer.stop()
+
+One record per call, written once, after the caller has hung up and the post-call request
+(voice_agent/details.py) is done: the call, its transcript turns, a lead with the details the
+caller gave and the call's outcome, and the questions the employee had no fact for. The
+record is built from the same dict the ops dashboard keeps (voice_agent/ops.py), so what the
+customer sees is what /ops shows, with the caller's city blanked the same way.
+
+submit() only puts the record on a queue. A worker task writes it, in one transaction, with a
+connection of its own and a time limit; if Postgres is down, slow or refuses it, the record is
+logged as dropped and the next one is tried. Nothing here can hold up a call: the audio loop
+never waits on Postgres. The call is still in the ops history (SQLite) and its recordings are
+on disk either way.
+
+The workspace is the one whose number was dialled (number_route() in migrations/0004), or the
+route the call was answered by when ROUTING=db picked it. A call to a number Postgres does not
+know is not written.
+
+Retention (prune): every day, call data older than KEEP_DAYS goes from Postgres
+(prune_call_data()) and recordings older than that from disk, as the ops history does.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+
+from voice_agent import agent_db
+from voice_agent.goodbye import GOODBYES
+
+log = logging.getLogger(__name__)
+KEEP_DAYS = 90
+QUEUE_MAX = 100  # records waiting to be written; beyond this they are dropped, and logged
+WRITE_TIMEOUT_S = 15.0
+PRUNE_EVERY_S = 24 * 3600
+NO_FACT_GUARD = "said it doesn't have that fact"  # exotel_app.LoopbackCall.guards
+OUTCOMES = ("booked", "call_back", "just_asking", "not_interested", "wrong_number")
+
+
+@dataclass(frozen=True)
+class Route:
+    """Whose number was dialled, and which employee and version answer it."""
+
+    workspace_id: object
+    phone_number_id: object = None
+    employee_id: object = None
+    version_id: object = None
+
+
+@dataclass(frozen=True)
+class Turn:
+    speaker: str  # caller or agent
+    text: str
+    language: str = ""
+    at_ms: int = 0
+    interrupted: bool = False
+    guards: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class CallRecord:
+    provider: str
+    provider_call_id: str
+    direction: str
+    from_number: str
+    to_number: str
+    started_at: float  # epoch seconds
+    ended_at: float | None
+    language: str
+    languages: tuple[str, ...]
+    end_reason: str
+    recording_path: str  # under the recordings folder, without _in.wav / _out.wav
+    summary: str
+    outcome: str
+    turns: tuple[Turn, ...]
+    details: dict = field(default_factory=dict)  # key -> what the caller said; only what they gave
+    caller_spoke: bool = False
+    questions: tuple[tuple[int, str, str], ...] = ()  # (turn n, question, language)
+    route: Route | None = None  # None: found from to_number when written
+    version_used: bool = False  # True: the route's version answered (ROUTING=db), not EMPLOYEE
+
+
+def record_from(call: dict, *, provider: str, greeting: str, language: str, end_reason: str,
+                recording_path: str = "", summary: str = "", outcome: str = "", route: Route | None = None,
+                version_used: bool = False, direction: str = "inbound") -> CallRecord:
+    """The record of a finished call, from its ops dict (OpsBus.calls[call_id])."""
+    started = float(call.get("started") or time.time())
+    turns: list[Turn] = [Turn("agent", greeting, at_ms=0)] if greeting else []
+    questions: list[tuple[int, str, str]] = []
+    for t in call.get("turns") or []:
+        at_ms = max(0, int(((t.get("at") or started) - started) * 1000))
+        said_in = t.get("language") or t.get("stt_language") or ""
+        heard = (t.get("transcript") or "").strip()
+        if heard:
+            turns.append(Turn("caller", heard, said_in, at_ms))
+            if any(NO_FACT_GUARD in g for g in t.get("guards") or []):
+                questions.append((len(turns) - 1, heard, said_in))
+        reply = (t.get("reply") or "").strip()
+        total = (t.get("timings") or {}).get("total_ms")
+        reply_at = at_ms + int(total) if isinstance(total, (int, float)) else at_ms
+        interrupted = bool(t.get("interrupted"))
+        if reply == "(cached goodbye clip)":
+            reply = GOODBYES.get(said_in.split("-")[0], GOODBYES["en"])
+        elif reply.startswith("(interrupted"):
+            reply = ""
+        elif reply.startswith("("):
+            continue  # a note for /ops, not something the caller heard
+        if reply or interrupted:
+            turns.append(Turn("agent", reply.removesuffix(" …").strip(), said_in, reply_at, interrupted,
+                              tuple(t.get("guards") or ())))
+    details = {d["key"]: d["value"] for d in call.get("details") or [] if d.get("value") is not None}
+    languages = sorted({t.language.split("-")[0] for t in turns if t.language})
+    return CallRecord(
+        provider=provider, provider_call_id=str(call["id"]), direction=direction,
+        from_number=agent_db.e164(call.get("caller", "")) or (call.get("caller") or "")[:20],
+        to_number=agent_db.e164(call.get("callee", "")) or (call.get("callee") or "")[:20],
+        started_at=started, ended_at=call.get("ended"), language=language.split("-")[0],
+        languages=tuple(languages), end_reason=end_reason[:200], recording_path=recording_path,
+        summary=summary, outcome=outcome if outcome in OUTCOMES else "", turns=tuple(turns), details=details,
+        caller_spoke=any(t.speaker == "caller" for t in turns), questions=tuple(questions), route=route,
+        version_used=version_used)
+
+
+def _ts(epoch: float | None) -> datetime | None:
+    return datetime.fromtimestamp(epoch, timezone.utc) if epoch else None
+
+
+async def route_of(conn, dialled: str) -> Route | None:
+    """Whose number this is, from number_route(); None if Postgres does not know it."""
+    row = await (await conn.execute("SELECT * FROM number_route(%s)", (dialled,))).fetchone()
+    await conn.commit()
+    if row is None:
+        return None
+    return Route(row["workspace_id"], row["phone_number_id"], row["employee_id"], row["version_id"])
+
+
+async def write(url: str, record: CallRecord) -> str:
+    """Writes one record; returns what happened, for the log. Raises on a database error."""
+    conn = await agent_db.connect(url)
+    try:
+        route = record.route or await route_of(conn, record.to_number)
+        if route is None:
+            return f"not written: no workspace has the dialled number {record.to_number or '(none)'}"
+        async with conn.transaction():
+            await agent_db.enter_workspace(conn, route.workspace_id)
+            duration = (max(0, round(record.ended_at - record.started_at)) if record.ended_at else None)
+            row = await (await conn.execute(
+                "INSERT INTO calls (workspace_id, employee_id, employee_version_id, phone_number_id, provider,"
+                " provider_call_id, direction, from_number, to_number, started_at, ended_at, duration_s, language,"
+                " languages, end_reason, recording_path, summary, outcome)"
+                " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"
+                " ON CONFLICT (provider, provider_call_id) DO NOTHING RETURNING id",
+                (route.workspace_id, route.employee_id, route.version_id if record.version_used else None,
+                 route.phone_number_id, record.provider, record.provider_call_id, record.direction,
+                 record.from_number, record.to_number, _ts(record.started_at), _ts(record.ended_at), duration,
+                 record.language, list(record.languages), record.end_reason, record.recording_path,
+                 record.summary, record.outcome))).fetchone()
+            if row is None:
+                return "already written"
+            call_id = row["id"]
+            async with conn.cursor() as cur:
+                await cur.executemany(
+                    "INSERT INTO transcript_turns (workspace_id, call_id, n, speaker, text, language, at_ms,"
+                    " interrupted, guards) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                    [(route.workspace_id, call_id, n, t.speaker, t.text, t.language, t.at_ms, t.interrupted,
+                      json.dumps(list(t.guards), ensure_ascii=False)) for n, t in enumerate(record.turns)])
+                if record.caller_spoke:
+                    await cur.execute(
+                        "INSERT INTO leads (workspace_id, call_id, employee_id, caller_number, fields, outcome)"
+                        " VALUES (%s,%s,%s,%s,%s,%s)",
+                        (route.workspace_id, call_id, route.employee_id, record.from_number,
+                         json.dumps(record.details, ensure_ascii=False), record.outcome))
+                await cur.executemany(
+                    "INSERT INTO unanswered_questions (workspace_id, employee_id, call_id, turn_n, question, language)"
+                    " VALUES (%s,%s,%s,%s,%s,%s)",
+                    [(route.workspace_id, route.employee_id, call_id, n, q[:500], language)
+                     for n, q, language in record.questions])
+        return (f"written: {len(record.turns)} turn(s), {'a lead' if record.caller_spoke else 'no lead'}, "
+                f"{len(record.questions)} unanswered question(s)")
+    finally:
+        await conn.close()
+
+
+class CallWriter:
+    """Writes call records to Postgres in the background. submit() never waits."""
+
+    def __init__(self, url: str, *, queue_max: int = QUEUE_MAX, timeout_s: float = WRITE_TIMEOUT_S) -> None:
+        self.url = url
+        self.timeout_s = timeout_s
+        self.queue: asyncio.Queue[CallRecord] = asyncio.Queue(maxsize=queue_max)
+        self.written = 0
+        self.dropped = 0
+        self._task: asyncio.Task | None = None
+
+    def start(self) -> None:
+        self._task = asyncio.create_task(self._run(), name="call records")
+
+    def submit(self, record: CallRecord) -> bool:
+        if self._task is None or self._task.done():
+            self.dropped += 1
+            log.warning("call record %s dropped: the writer is not running", record.provider_call_id)
+            return False
+        try:
+            self.queue.put_nowait(record)
+            return True
+        except asyncio.QueueFull:
+            self.dropped += 1
+            log.warning("call record %s dropped: %d already waiting for Postgres", record.provider_call_id,
+                        self.queue.qsize())
+            return False
+
+    async def _run(self) -> None:
+        while True:
+            record = await self.queue.get()
+            try:
+                outcome = await asyncio.wait_for(write(self.url, record), self.timeout_s)
+                self.written += outcome.startswith("written")
+                log.info("call record %s: %s", record.provider_call_id, outcome)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - Postgres down or refusing: log, drop, carry on
+                self.dropped += 1
+                log.warning("call record %s dropped: %s: %s", record.provider_call_id, type(exc).__name__,
+                            str(exc)[:200])
+            finally:
+                self.queue.task_done()
+
+    async def stop(self, wait_s: float = 5.0) -> None:
+        """Writes what is waiting, for at most `wait_s`, then stops."""
+        if self._task is None:
+            return
+        try:
+            await asyncio.wait_for(self.queue.join(), wait_s)
+        except TimeoutError:
+            log.warning("%d call record(s) not written before shutdown", self.queue.qsize())
+        self._task.cancel()
+        try:
+            await self._task
+        except (asyncio.CancelledError, Exception):  # noqa: BLE001
+            pass
+        self._task = None
+
+
+# ---------------------------------------------------------------------- retention
+
+
+async def prune_database(url: str, days: int = KEEP_DAYS) -> dict:
+    conn = await agent_db.connect(url)
+    try:
+        row = await (await conn.execute("SELECT * FROM prune_call_data(%s)", (days,))).fetchone()
+        await conn.commit()
+        return dict(row)
+    finally:
+        await conn.close()
+
+
+def prune_recordings(root: Path, days: int = KEEP_DAYS, now: float | None = None) -> int:
+    """Deletes the WAV files (and their timelines) under `root` older than `days`, by when they
+    were written. Returns how many files went."""
+    cutoff = (now or time.time()) - days * 86400
+    gone = 0
+    for path in root.glob("*/*"):
+        if path.suffix in (".wav", ".json") and path.is_file():
+            try:
+                if path.stat().st_mtime < cutoff:
+                    path.unlink()
+                    gone += 1
+            except OSError as exc:
+                log.warning("could not delete %s: %s", path.name, exc)
+    return gone
+
+
+async def prune_forever(url: str, recordings: Path, days: int = KEEP_DAYS, every_s: float = PRUNE_EVERY_S) -> None:
+    """Prunes now, then once every `every_s`. Failures are logged and retried next time."""
+    while True:
+        try:
+            counts = await asyncio.wait_for(prune_database(url, days), 60)
+            log.info("retention: deleted from Postgres %s, older than %d days", counts, days)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("retention: Postgres prune failed: %s: %s", type(exc).__name__, str(exc)[:200])
+        try:
+            files = await asyncio.to_thread(prune_recordings, recordings, days)
+            log.info("retention: deleted %d recording file(s) older than %d days", files, days)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("retention: recordings prune failed: %s", exc)
+        await asyncio.sleep(every_s)

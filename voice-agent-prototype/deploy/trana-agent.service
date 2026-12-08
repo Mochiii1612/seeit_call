@@ -43,6 +43,11 @@ Environment=OPS_DB=/opt/trana/data/calls.db
 # Outside the code, and never deployed by push: they hold a business's own documents.
 Environment=EMPLOYEES_DIR=/opt/trana/data/employees
 ReadWritePaths=/opt/trana/data
+# Postgres (voice_agent/agent_db.py): the callvilo_agent role's password, and the two switches,
+# CALLS_TO_PG and ROUTING, both off until ./deploy.sh calls-to-pg on / routing on. Written by
+# deploy/dashboard_setup.sh and deploy/calls_setup.sh, root:trana 640; never by ./deploy.sh env.
+# Optional ("-"): without it the agent runs exactly as before.
+EnvironmentFile=-/opt/trana/data/agent-db.env
 
 [Install]
 WantedBy=multi-user.target

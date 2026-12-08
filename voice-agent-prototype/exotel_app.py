@@ -52,6 +52,9 @@ from voice_agent.config import load_exotel_settings, load_settings, load_vobiz_s
 from voice_agent.clock import time_note
 from voice_agent.conversation import CUT_OFF_MARKER, Conversation
 from voice_agent import details as caller_details
+from voice_agent.agent_db import load_agent_db_settings
+from voice_agent.call_records import CallWriter, prune_forever, record_from
+from voice_agent.routing import Router
 from voice_agent.employee import (GREETING_CLIP, GREETING_TEXT, NUDGE_CLIP, NUDGE_TEXT, EmployeeConfig,
                                   active_store, load_employee)
 from voice_agent.exit_intent import detect_exit_intent
@@ -388,8 +391,20 @@ class LoopbackCall:
 
     def __init__(self, ws: WebSocket, prompt: bytes, mode: str = "loopback", nudge: bytes = b"", *,
                  employee: EmployeeConfig, telephony: telephony.Telephony,
-                 nudges: dict[str, bytes] | None = None) -> None:
+                 nudges: dict[str, bytes] | None = None, records: CallWriter | None = None,
+                 router: Router | None = None) -> None:
         self.ws = ws
+        # Postgres (voice_agent/agent_db.py), both None unless switched on: where the call's
+        # record goes when it ends (CALLS_TO_PG=1), and who picks the employee (ROUTING=db).
+        self.records = records
+        self.router = router
+        self.route = None  # the dialled number's workspace, when the router found it
+        self.routed = False  # True: an employee version from Postgres answered, not EMPLOYEE
+        self.call_summary = ""  # from the post-call request, with CALLS_TO_PG=1
+        self.outcome = ""
+        self.recording_stem = ""  # recordings/<provider>/<time>_<call id>, once written
+        self._out_segments: list[tuple[int, float]] = []  # (byte offset in outbound, call time it plays at)
+        self._out_next = -1.0
         self.telephony = telephony  # Exotel or Vobiz: all wire JSON goes through it
         self.employee = employee  # who answers this call: prompt, voice, languages, facts
         self._prompt_24k = prompt
@@ -605,6 +620,8 @@ class LoopbackCall:
         self.say(f"{self.telephony.label}: start  {i.summary}")
         for line in i.details:
             self.say(line)
+        if self.router is not None and self.mode == "agent":
+            await self.pick_employee(i.to_number)
 
         self.call_id = i.call_id or i.stream_id or f"call-{int(time.time())}"
         # callee is the dialled number: what routing to a business will key on.
@@ -643,6 +660,23 @@ class LoopbackCall:
         self.play("prompt", prompt)
         if self.mode == "agent" and self._nudge_24k:
             self.spawn(self.watch_silence(), "silence watchdog")
+
+    async def pick_employee(self, dialled: str) -> None:
+        """ROUTING=db: the dialled number's employee, from Postgres; EMPLOYEE when it cannot be
+        had in time (voice_agent/routing.py). Before anything of the employee's is used."""
+        try:
+            picked = await self.router.pick(dialled)
+        except Exception as exc:  # noqa: BLE001 - the router falls back by itself; this is a last guard
+            self.say(f"routing: failed ({type(exc).__name__}: {exc}); {self.employee.id} answers")
+            return
+        self.route = picked.route
+        if picked.from_database:
+            self.routed = True
+            self.employee = picked.employee
+            self._prompt_24k = picked.prompt
+            self.languages = LanguageTracker(supported=self.employee.languages)
+            self.location = CallerLocation(private=not self.employee.keeps_locality)
+        self.say(f"routing: {self.employee.id} answers ({picked.how})")
 
     def on_media(self, audio: telephony.Audio) -> None:
         if self.info is None:
@@ -880,12 +914,13 @@ class LoopbackCall:
             if not sent:
                 self.first_audio_out = self.now()
             # Counted before it goes, so that a pause while it is on its way includes it.
-            self._play_until = max(self._play_until, loop.time()) + per_chunk
+            starts = max(self._play_until, loop.time())
+            self._play_until = starts + per_chunk
             self._recent_out.append((chunk, self._play_until))
             self._sent_s[name] = self._sent_s.get(name, 0.0) + per_chunk
             await self.ws.send_text(self.telephony.play_audio(chunk))
             self._barged_at = None  # the caller hears the agent again
-            self.outbound.extend(chunk)
+            self.record_out(chunk, starts)
             self.out_chunks += 1
             sent += 1
 
@@ -905,6 +940,16 @@ class LoopbackCall:
         self.say(f"sent {name!r}: {duration:.2f} s in {sent} x {chunker.chunk_bytes}-byte chunks, "
                  f"then {self.telephony.marker_word}")
         await self.send_marker(name)
+
+    def record_out(self, chunk: bytes, starts: float) -> None:
+        """Keep what was sent for the _out.wav, and when it plays (`starts`, event-loop time):
+        the outbound recording has no gaps in it, so the dashboard needs these times to lay it
+        over the caller's audio (the recording's timeline, written with CALLS_TO_PG=1)."""
+        at = self.now() + (starts - asyncio.get_running_loop().time())
+        if abs(at - self._out_next) > 0.005:  # after a gap, or a clear that dropped what was queued
+            self._out_segments.append((len(self.outbound), round(at, 3)))
+        self.outbound.extend(chunk)
+        self._out_next = at + self.seconds(len(chunk))
 
     async def send_marker(self, name: str) -> None:
         """Ask the provider to report once everything sent so far has played, with a timer in
@@ -1027,11 +1072,12 @@ class LoopbackCall:
             if pause.tail:
                 await self.cleared()
                 for chunk in pause.tail:
-                    self._play_until = max(self._play_until, loop.time()) + self.seconds(len(chunk))
+                    starts = max(self._play_until, loop.time())
+                    self._play_until = starts + self.seconds(len(chunk))
                     self._recent_out.append((chunk, self._play_until))
                     await self.ws.send_text(self.telephony.play_audio(chunk))
                     self._barged_at = None
-                    self.outbound.extend(chunk)
+                    self.record_out(chunk, starts)
                     self.out_chunks += 1
             if pause.marker:  # voided by the clear: the end of the reply needs a new one
                 await self.send_marker(pause.name)
@@ -1781,6 +1827,25 @@ class LoopbackCall:
                 await task
         self.write_recordings()
         self.summarize()
+        self.submit_record()
+
+    def submit_record(self) -> None:
+        """CALLS_TO_PG=1: the call's record to the writer's queue (voice_agent/call_records.py).
+        Never waits on Postgres, and nothing here can fail the call's teardown."""
+        if self.records is None or self.mode != "agent" or not self.call_id:
+            return
+        try:
+            call = bus.calls.get(self.call_id)
+            if call is None:
+                self.say("call record: not in the ops view any more; not written to Postgres")
+                return
+            self.records.submit(record_from(
+                call, provider=self.telephony.name, greeting=self.employee.greeting_text,
+                language=self.languages.language or "", end_reason=self.stop_reason,
+                recording_path=self.recording_stem, summary=self.call_summary, outcome=self.outcome,
+                route=self.route, version_used=self.routed))
+        except Exception as exc:  # noqa: BLE001
+            self.say(f"call record: could not be made ({type(exc).__name__}: {exc}); not written to Postgres")
 
     async def note_details(self) -> None:
         """After the call, what the caller told an employee that collects details (name, area,
@@ -1791,8 +1856,15 @@ class LoopbackCall:
         call = bus.calls.get(self.call_id)
         if not call or not caller_details.caller_spoke(call):
             return
-        found = await caller_details.extract(self.llm, self.employee.details, self.employee.business, call,
-                                             greeting=self.employee.greeting_text)
+        if self.records is not None:  # CALLS_TO_PG=1: the same request, with a summary and an outcome
+            notes = await caller_details.extract_notes(self.llm, self.employee.details, self.employee.business,
+                                                       call, greeting=self.employee.greeting_text)
+            found = notes.details if notes else None
+            if notes:
+                self.call_summary, self.outcome = notes.summary, notes.outcome
+        else:
+            found = await caller_details.extract(self.llm, self.employee.details, self.employee.business, call,
+                                                 greeting=self.employee.greeting_text)
         if found is None:
             self.errors.append("details: could not be noted after the call (see the warning above)")
             return
@@ -1810,6 +1882,15 @@ class LoopbackCall:
         folder = RECORDINGS_ROOT / self.telephony.name
         folder.mkdir(parents=True, exist_ok=True)
         stem = f"{datetime.now():%Y%m%d-%H%M%S}_{self.info.call_id if self.info else 'unknown'}"
+        self.recording_stem = f"{self.telephony.name}/{stem}"
+        if self.records is not None:
+            # When the agent's audio played, for the dashboard to mix the two files (record_out).
+            # The caller's audio is continuous, so it began its own length before the last of it
+            # arrived; the first frame's arrival is no anchor, as frames wait while a call starts.
+            starts = ((self.last_media_at or 0.0) - self.seconds(len(self.inbound))) if self.inbound else 0.0
+            (folder / f"{stem}_timeline.json").write_text(json.dumps({
+                "rate": self.rate, "in_starts_at": round(starts, 3),
+                "out": [[offset, at] for offset, at in self._out_segments]}))
         for suffix, pcm in (("in", self.inbound), ("out", self.outbound)):
             path = folder / f"{stem}_{suffix}.wav"
             with wave.open(str(path), "wb") as w:
@@ -1817,7 +1898,7 @@ class LoopbackCall:
                 w.setsampwidth(2)
                 w.setframerate(self.rate)
                 w.writeframes(bytes(pcm))
-            self.say(f"wrote {path.relative_to(ROOT)} ({self.seconds(len(pcm)):.1f} s)")
+            self.say(f"wrote {shown_path(path)} ({self.seconds(len(pcm)):.1f} s)")
 
     def gap_report(self) -> str:
         """Delivery jitter: how late each media event was compared with the one before."""
@@ -1942,6 +2023,18 @@ def load_or_make_clip(path: Path, text: str, voice: VoiceConfig) -> bytes:
     return pcm
 
 
+def recorded_clip(path: Path) -> bytes | None:
+    """A recorded greeting at `path`, as load_or_make_clip reads it; None if it is not there or
+    not 16-bit mono 24 kHz. Never synthesizes: routing must not wait for, or pay for, speech."""
+    try:
+        with wave.open(str(path), "rb") as w:
+            if (w.getnchannels(), w.getsampwidth(), w.getframerate()) == (1, 2, PROMPT_RATE):
+                return w.readframes(w.getnframes())
+    except (OSError, EOFError, wave.Error):
+        pass
+    return None
+
+
 async def _synthesize_prompt(text: str, voice: VoiceConfig) -> bytes:
     from voice_agent.goodbye import _trim_silence
     from voice_agent.tts_backend import make_tts
@@ -2029,10 +2122,28 @@ def build_app(mode: str = "loopback") -> FastAPI:
             log.warning("VOICE MISMATCH: replies use %s, but the greeting and goodbye clips were "
                         "recorded with %s. Run generate_goodbyes.py so the whole call is one voice.",
                         speaking, recorded or "an unrecorded voice")
+        # Postgres (voice_agent/agent_db.py): both off unless switched on in agent-db.env.
+        pg = load_agent_db_settings()
+        state["records"] = state["router"] = None
+        background: list[asyncio.Task] = []
+        if mode == "agent" and pg.calls_to_pg:
+            state["records"] = CallWriter(pg.url)
+            state["records"].start()
+            background.append(asyncio.create_task(prune_forever(pg.url, RECORDINGS_ROOT), name="retention"))
+        if mode == "agent" and pg.routing:
+            state["router"] = Router(pg.url, fallback=employee, fallback_prompt=state["prompt"], settings=settings,
+                                     clip=recorded_clip)
+        log.info("postgres: calls written %s; routing %s", "on (CALLS_TO_PG=1)" if state["records"] else "off",
+                 f"by the dialled number, {employee.id} as the fallback (ROUTING=db)" if state["router"]
+                 else f"off: {employee.id} answers every call")
         log.info("auth: %d credential(s) accepted, via Basic auth or ?token=", len(accepted))
         log.info("vobiz: %s", f"answer URL {VOBIZ_ANSWER_PATH}/<secret> enabled" if state["vobiz_secret"]
                  else "off (no VOBIZ_STREAM_SECRET); its endpoints refuse everything")
         yield
+        if state["records"] is not None:
+            await state["records"].stop()
+        for task in background:
+            task.cancel()
 
     app = FastAPI(lifespan=lifespan)
     # The internal dashboard: /ops (not reachable from the internet, see README). It shows and
@@ -2083,7 +2194,8 @@ def build_app(mode: str = "loopback") -> FastAPI:
         state["live"] += 1
         try:
             await LoopbackCall(ws, state["prompt"], mode, state["nudge"], employee=state["employee"],
-                               telephony=provider, nudges=state["nudges"]).run()
+                               telephony=provider, nudges=state["nudges"], records=state["records"],
+                               router=state["router"]).run()
         finally:
             state["live"] -= 1
         with suppress(Exception):

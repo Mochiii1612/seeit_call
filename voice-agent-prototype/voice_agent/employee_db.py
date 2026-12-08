@@ -1,0 +1,99 @@
+"""An employee from Postgres: a published version (employee_versions) made into the same
+EmployeeConfig the files make (voice_agent/employee.py), so the call code does not change.
+
+    settings, prompt, facts = from_files("examplesolar")     # what a version freezes
+    employee = from_version(load_settings(), version, facts) # what answers the call
+
+A version freezes, in its settings column:
+
+    {"template", "business", "city", "greeting", "languages", "details": [{"key", "label", "ask"}],
+     "web_search", "keeps_locality", "refusal_line"}
+
+and beside it the whole system prompt (system_prompt), which facts it may state (fact_ids, in
+order) and its greeting clip (greeting_clip: a path under EMPLOYEES_DIR, "{backend}" standing
+for the voice's TTS backend, as the clip is recorded once per voice). The template's example
+lines, exact lines, style notes and glossary are read from the template it names, with the
+business and city filled in, exactly as load_employee does: they are code, in git.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from voice_agent import templates
+from voice_agent.config import Settings
+from voice_agent.details import Detail
+from voice_agent.employee import NUDGE_TEXT, EmployeeConfig, EmployeeNotFound, _read, employees_dir
+from voice_agent.facts import Fact, FactStore
+from voice_agent.tts_backend import voice_from
+
+GREETING_CLIP = "{folder}/phone_greeting_{{backend}}.wav"  # as load_employee names it
+
+
+def from_files(employee_id: str) -> tuple[dict, str, list[Fact]]:
+    """What publishing the employee in EMPLOYEES_DIR/<employee_id>/ as a version freezes: its
+    settings, its whole system prompt and its facts, in order."""
+    config, template, folder = _read(employee_id)
+    business, city = config["business"], (config.get("city") or "").strip()
+    settings = {
+        "template": config["template"],
+        "business": business,
+        "city": city,
+        "greeting": templates.fill(template["greeting"], business, city),
+        "languages": list(template["languages"]),
+        "details": [{"key": d["key"], "label": d["label"], "ask": d["ask"]} for d in template.get("details", ())],
+        "web_search": bool(template.get("web_search", False)),
+        "keeps_locality": bool(template.get("keeps_locality", False)),
+        "refusal_line": bool(template.get("refusal_line", True)),
+    }
+    prompt = templates.system_prompt(template, business, city)
+    store = FactStore(folder / "facts.json")
+    if not store.facts:
+        raise EmployeeNotFound(f"{employee_id}: {folder / 'facts.json'} has no facts")
+    return settings, prompt, list(store.facts)
+
+
+def greeting_clip_of(employee_id: str) -> str:
+    return GREETING_CLIP.format(folder=employee_id)
+
+
+def from_version(settings: Settings, version: dict, facts: list[Fact], *, label: str = "",
+                 clips: Path | None = None) -> EmployeeConfig:
+    """The EmployeeConfig of a published version: `version` holds its settings, system_prompt
+    and greeting_clip; `facts` are its facts in fact_ids order. ValueError if it is unusable."""
+    s = version["settings"]
+    try:
+        template = templates.load(s["template"])
+        business, city = s["business"], s.get("city", "")
+        languages = tuple(s["languages"])
+        details = tuple(Detail(d["key"], d["label"], d["ask"]) for d in s.get("details", ()))
+    except (KeyError, TypeError, OSError) as exc:
+        raise ValueError(f"version settings unusable: {type(exc).__name__}: {exc}") from None
+    if not version.get("system_prompt") or not s.get("greeting") or not languages:
+        raise ValueError("version has no prompt, greeting or languages")
+    voice = voice_from(settings)
+    clip = (version.get("greeting_clip") or "").replace("{backend}", voice.backend)
+    return EmployeeConfig(
+        id=label or f"db:{business}",
+        system_prompt=version["system_prompt"],
+        greeting_text=s["greeting"],
+        nudge_text=NUDGE_TEXT,
+        voice=voice,
+        languages=languages,
+        facts=FactStore.from_facts(facts, employee=business, glossary=templates.glossary(template), only_facts=True),
+        business=business,
+        examples=templates.examples(template, business, city),
+        web_search=bool(s.get("web_search", False)),
+        keeps_locality=bool(s.get("keeps_locality", False)),
+        refusal_line=bool(s.get("refusal_line", True)),
+        style_notes=dict(template.get("style_notes") or {}),
+        exact_lines=templates.exact_lines(template, business, city),
+        details=details,
+        greeting_path=((clips or employees_dir()) / clip) if clip else None,
+    )
+
+
+def fact_from_row(row: dict) -> Fact:
+    """A facts row as the Fact the call uses: its file id when it has one."""
+    return Fact(id=row["fact_key"] or str(row["id"])[:8], topic=row["topic"], text=row["text"],
+                keywords=list(row["keywords"] or []), pinned=bool(row["pinned"]), source=row["source_note"])

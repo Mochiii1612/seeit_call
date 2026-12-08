@@ -1,0 +1,27 @@
+{% extends "app.html" %}
+{% block title %}Callvilo · Activity{% endblock %}
+{% block main %}
+<div class="page-head">
+  <h1>Activity</h1>
+  <p class="page-sub">Who did what in this workspace. Nothing here can be edited or removed.</p>
+</div>
+{% if rows %}
+<div class="table-wrap">
+<table class="table">
+  <thead><tr><th scope="col">When</th><th scope="col">Who</th><th scope="col">What</th><th scope="col">Details</th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+  <tr>
+    <td class="cell-when">{{ when(r.at, tz) }}{% if when(r.at, tz) == "Yesterday" or "today" not in when(r.at, tz) %}, {{ r.at.astimezone(tz).strftime("%I:%M %p").lstrip("0").lower() }}{% endif %}</td>
+    <td>{{ r.actor }}</td>
+    <td>{{ r.what }}{% if r.target %}: {{ r.target }}{% endif %}</td>
+    <td class="cell-change">{% if r.before or r.after %}{% if r.before %}{{ r.before }} → {% endif %}{{ r.after }}{% endif %}{% if r.ip %}<span class="ip"> from {{ r.ip }}</span>{% endif %}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<section class="empty"><h2>Nothing yet</h2><p>Sign-ins and changes in this workspace will be listed here.</p></section>
+{% endif %}
+{% endblock %}

@@ -149,9 +149,11 @@ class Glossary:
 class FactStore:
     """Facts for one agent ("employee"), kept in a JSON file and editable from the dashboard."""
 
-    def __init__(self, path: Path | str = DEFAULT_PATH, *, glossary: Glossary | None = None,
+    def __init__(self, path: Path | str | None = DEFAULT_PATH, *, glossary: Glossary | None = None,
                  only_facts: bool = False) -> None:
-        self.path = Path(path)
+        # None: a store with no file behind it, a published version's facts from Postgres
+        # (from_facts); it cannot be edited, because a version never changes.
+        self.path = Path(path) if path is not None else None
         self.employee = "Trana"
         self.facts: list[Fact] = []
         self.notes: dict = {}  # other top-level keys (e.g. a review note), kept as they are
@@ -166,7 +168,18 @@ class FactStore:
 
     # ------------------------------------------------------------------ storage
 
+    @classmethod
+    def from_facts(cls, facts: list[Fact], *, employee: str, glossary: Glossary | None = None,
+                   only_facts: bool = False) -> "FactStore":
+        """A read-only store of `facts`, in their order, for `employee` (the business)."""
+        store = cls(None, glossary=glossary, only_facts=only_facts)
+        store.employee = employee
+        store.facts = list(facts)
+        return store
+
     def load(self) -> None:
+        if self.path is None:
+            return
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -180,6 +193,8 @@ class FactStore:
         self._weights = None
 
     def save(self) -> None:
+        if self.path is None:
+            raise RuntimeError("these facts belong to a published version and cannot be edited here")
         self._weights = None  # a fact changed, so how common each word is may have too
         self.path.parent.mkdir(parents=True, exist_ok=True)
         payload = {"employee": self.employee, **self.notes, "facts": [f.as_dict() for f in self.facts]}

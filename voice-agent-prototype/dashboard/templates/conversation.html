@@ -1,0 +1,72 @@
+{% extends "app.html" %}
+{% set name = (lead.fields.get("name") if lead else None) or (call.from_number | pretty) or "Unknown caller" %}
+{% block title %}Callvilo · {{ name }}{% endblock %}
+{% block main %}
+<div class="conversation">
+<a class="back" href="{{ back }}">← {{ "Leads" if back == "/leads" else "Conversations" }}</a>
+<div class="page-head page-head-row">
+  <div>
+    <h1>{{ name }}</h1>
+    <p class="page-sub">
+      {{ "Incoming" if call.direction == "inbound" else "Outgoing" }} · {{ when(call.started_at, tz) }}
+      {% if call.duration_s is not none %} · {{ call.duration_s | length }}{% endif %}
+      {% if call.language %} · {{ call.language | language }}{% endif %}
+      {% if call.employee_name %} · answered by {{ call.employee_name }}{% endif %}
+    </p>
+  </div>
+  <div class="head-actions">
+    {% if lead and session.can("owner", "manager") %}
+    <form method="post" action="/conversations/{{ call.id }}/done">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      {% if lead.done %}
+      <input type="hidden" name="done" value="0">
+      <button class="btn btn-quiet" type="submit">Done · mark as not done</button>
+      {% else %}
+      <input type="hidden" name="done" value="1">
+      <button class="btn btn-quiet" type="submit">Mark as done</button>
+      {% endif %}
+    </form>
+    {% endif %}
+    {% if call.from_number %}<a class="btn btn-primary" href="tel:{{ call.from_number }}">Call back now</a>{% endif %}
+  </div>
+</div>
+
+<div class="conversation-grid">
+  <section class="transcript-card" aria-label="The call">
+    {% if playable %}
+    <audio class="player" controls preload="metadata" src="/conversations/{{ call.id }}/recording.wav">
+      <a href="/conversations/{{ call.id }}/recording.wav">Download the recording</a>
+    </audio>
+    {% else %}
+    <p class="player-missing">No recording for this call.</p>
+    {% endif %}
+    <ol class="transcript">
+      {% for t in turns %}
+      <li class="turn turn-{{ t.speaker }}{% if t.interrupted %} turn-cut{% endif %}">
+        <span class="turn-who">{{ call.employee_name or "AI employee" if t.speaker == "agent" else "Caller" }} · {{ t.clock }}</span>
+        {% if t.text %}<div class="turn-text">{{ t.text }}</div>{% endif %}
+        {% if t.note %}<span class="turn-note">{{ t.note }}</span>{% endif %}
+      </li>
+      {% endfor %}
+    </ol>
+  </section>
+
+  <aside class="conversation-side">
+    <section class="side-card">
+      <span class="side-label">Summary</span>
+      <p class="summary">{{ call.summary or "No summary for this call." }}</p>
+      {% if call.outcome %}<span class="chip chip-{{ call.outcome }}">{{ call.outcome | outcome }}</span>{% endif %}
+    </section>
+    <section class="side-card">
+      <span class="side-label">Details collected</span>
+      <dl class="details">
+        {% for f in fields %}
+        <div><dt>{{ f.label }}</dt><dd>{% if lead and lead.fields.get(f.key) %}{{ lead.fields.get(f.key) }}{% else %}<span class="not-given">Not given</span>{% endif %}</dd></div>
+        {% endfor %}
+        <div><dt>Phone</dt><dd>{{ (call.from_number | pretty) or "Not known" }}</dd></div>
+      </dl>
+    </section>
+  </aside>
+</div>
+</div>
+{% endblock %}

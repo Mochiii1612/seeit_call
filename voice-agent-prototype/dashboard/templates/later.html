@@ -5,7 +5,12 @@
   <h1>{{ title }}</h1>
 </div>
 <section class="empty">
+  {% if owner_only %}
+  <h2>For the workspace's owner</h2>
+  <p>Only the owner of this workspace can see its activity.</p>
+  {% else %}
   <h2>Not built yet</h2>
   <p>This part of the dashboard comes in {{ phase }}.</p>
+  {% endif %}
 </section>
 {% endblock %}

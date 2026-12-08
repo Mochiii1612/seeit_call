@@ -1,0 +1,261 @@
+"""The dashboard's Phase 2 pages: Leads (counts, search, outcome filter, CSV), a Conversation
+(transcript with interruptions, summary, details, mark done, the recording mixed on demand)
+and Activity, for its owner. Drives the real app over HTTP against a throwaway database, with
+calls written the way the agent writes them (voice_agent/call_records.py). Needs the laptop's
+Postgres (dev/compose.yaml). No network, no API key.
+
+    python test_dashboard_leads.py
+"""
+
+import asyncio
+import csv
+import io
+import json
+import os
+import sys
+import tempfile
+import time
+import warnings
+import wave
+from pathlib import Path
+
+import numpy as np
+import psycopg
+
+warnings.filterwarnings("ignore", message="Using `httpx` with `starlette.testclient`")
+from fastapi.testclient import TestClient  # noqa: E402
+
+from dashboard import import_employee, recording  # noqa: E402
+from dashboard.leads import mask, when  # noqa: E402
+from dashboard.otp import FakeSender  # noqa: E402
+from dashboard.testdb import throwaway_database  # noqa: E402
+from dashboard.web import create_app  # noqa: E402
+from test_dashboard_auth import post, settings, sign_in  # noqa: E402
+from test_employee_import import example_employee  # noqa: E402
+from voice_agent import call_records  # noqa: E402
+from voice_agent.call_records import record_from  # noqa: E402
+
+failures = 0
+NUMBER = "+918000000001"
+RATE = 8000
+
+
+def check(label: str, ok: bool, detail: object = "") -> None:
+    global failures
+    failures += not ok
+    print(f"  {'ok  ' if ok else 'FAIL'} {label}" + (f"  {str(detail)[:300]}" if detail != "" and not ok else ""))
+
+
+def call(cid: str, caller: str, minutes_ago: float, turns: list, details: dict) -> dict:
+    t0 = time.time() - minutes_ago * 60
+    return {"id": cid, "caller": caller, "callee": NUMBER, "started": t0, "ended": t0 + 95,
+            "turns": [{**t, "at": t0 + t.get("at", 0)} for t in turns],
+            "details": [{"key": k, "label": k, "value": v} for k, v in details.items()]}
+
+
+CALLS = [
+    (call("CALL-ANIL", "+919800000567", 30, [
+        {"at": 6, "transcript": "Can I put panels on my terrace", "language": "en", "reply": "Sure. What is your bill?"},
+        {"at": 14, "transcript": "Do you give a warranty on inverters?", "language": "en",
+         "reply": "I don't have that information.", "guards": ["said it doesn't have that fact"]},
+        {"at": 25, "transcript": "Saturday morning works", "language": "en", "reply": "Good, then Saturday …",
+         "interrupted": True},
+        {"at": 33, "transcript": "Anil Rao, Lake View Colony", "language": "en", "reply": "Thank you Anil."}],
+        {"name": "Anil Rao", "locality": "Lake View Colony", "monthly_bill": "1,900 rupees"}),
+     "Asked about panels for the terrace; agreed to a site survey on Saturday morning.", "booked", "vobiz/r1"),
+    (call("CALL-MEENA", "+919900000031", 90, [{"at": 5, "transcript": "Call me back later", "language": "te",
+                                                 "reply": "Okay."}], {"name": "Meena", "locality": "Station Road"}),
+     "Asked for a call back in the evening.", "call_back", ""),
+    (call("CALL-FORMULA", "+917000000552", 200, [{"at": 5, "transcript": "Just asking the price", "language": "hi",
+                                                   "reply": "Okay."}], {"name": "=HYPERLINK(\"x\")"}),
+     "Asked the price only.", "just_asking", ""),
+    (call("CALL-SILENT", "+919000000000", 300, [], {}), "", "", ""),
+]
+
+
+def recordings(root: Path) -> None:
+    """recordings/vobiz/r1_*: the caller talking for 3 s, the agent's two replies at 1 s and 2.5 s,
+    the first cut short at 2.5 s by the second (a barge-in clear)."""
+    (root / "vobiz").mkdir(parents=True)
+    caller = np.full(3 * RATE, 1000, "<i2")
+    agent = np.concatenate([np.full(2 * RATE, 2000, "<i2"), np.full(RATE, 3000, "<i2")])
+    for suffix, pcm in (("in", caller), ("out", agent)):
+        with wave.open(str(root / "vobiz" / f"r1_{suffix}.wav"), "wb") as w:
+            w.setnchannels(1), w.setsampwidth(2), w.setframerate(RATE)
+            w.writeframes(pcm.tobytes())
+    (root / "vobiz" / "r1_timeline.json").write_text(json.dumps(
+        {"rate": RATE, "in_starts_at": 0.5, "out": [[0, 1.5], [2 * RATE * 2, 3.0]]}))
+
+
+def mixing(root: Path) -> None:
+    print("the recording, mixed on demand")
+    wav = recording.mixed(root, "vobiz/r1")
+    with wave.open(io.BytesIO(wav)) as w:
+        pcm = np.frombuffer(w.readframes(w.getnframes()), "<i2")
+    at = lambda s: int(pcm[int(s * RATE)])  # noqa: E731
+    check("before the agent speaks: the caller alone", at(0.5) == 1000, at(0.5))
+    check("the agent's first reply 1 s into the caller's audio, mixed with it", at(1.2) == 3000, at(1.2))
+    check("cut where its second reply starts (2.5 s), which then plays", at(2.6) == 4000, at(2.6))
+    check("and runs past the caller's audio", len(pcm) == int(3.5 * RATE) and at(3.2) == 3000, len(pcm))
+    for stem in ("../etc/passwd", "vobiz/../../x", "other/r1", "vobiz/a/b", "", "vobiz/r1\x00"):
+        check(f"a stem like {stem!r} is refused", recording.files(root, stem) is None)
+    check("a call with no timeline has no recording", recording.mixed(root, "vobiz/missing") is None)
+
+
+def pages(urls, root: Path, ids: dict) -> None:
+    sender = FakeSender()
+    def app():
+        return create_app(settings(urls.dashboard, RECORDINGS_DIR=str(root)), sender=sender)
+    with psycopg.connect(urls.admin, autocommit=True) as admin:
+        admin.execute("UPDATE users SET phone = '+919800000001' WHERE id = %s", (ids["user_id"],))
+        viewer = admin.execute("INSERT INTO users (phone) VALUES ('+919800000002') RETURNING id").fetchone()[0]
+        admin.execute("INSERT INTO memberships (workspace_id, user_id, role) VALUES (%s, %s, 'viewer')",
+                      (ids["workspace_id"], viewer))
+        call_ids = {r[0]: r[1] for r in admin.execute("SELECT provider_call_id, id FROM calls")}
+    with TestClient(app(), follow_redirects=False) as client:
+        sign_in(client, sender, "9800000001")
+
+        print("\nLeads")
+        r = client.get("/leads")
+        text = r.text
+        check("the page, under Leads in the sidebar", r.status_code == 200 and 'href="/leads" aria-current="page"' in text)
+        check("a lead for each caller who spoke, newest first (no lead for the silent call)",
+              text.index("Anil Rao") < text.index("Meena") < text.index("=HYPERLINK") and "+91 90" not in text)
+        check("phone numbers masked in the list", "+91 98••• ••567" in text and "+919800000567" not in text)
+        check("columns from the employee's fields; a missing value says so",
+              "Area / locality" in text and "Monthly electricity bill" in text and "Not given" in text)
+        check("this week's counts: 3 new, 1 booked, 1 call back, 0 not interested",
+              [s.split("</span>")[0] for s in text.split('class="stat-value">')[1:]] == ["3", "1", "1", "0"])
+        check("outcomes as chips", 'chip chip-booked">Booked' in text and 'chip chip-call_back">Call back' in text)
+        for q, who in (("lake view", "Anil Rao"), ("99000", "Meena"), ("survey", "Anil Rao")):
+            found = client.get("/leads", params={"q": q}).text
+            check(f"search {q!r} finds {who} only", who in found and found.count('class="cell-name"') == 1)
+        check("search treats % as a character", "No leads match" in client.get("/leads", params={"q": "%"}).text)
+        booked = client.get("/leads", params={"outcome": "call_back"}).text
+        check("the outcome filter", "Meena" in booked and "Anil Rao" not in booked
+              and 'href="/leads?outcome=call_back" aria-current="page"' in booked)
+        check("an unknown outcome shows all", client.get("/leads", params={"outcome": "x' OR 1=1"}).text.count(
+            'class="cell-name"') == 3)
+
+        r = client.get("/leads.csv")
+        rows = list(csv.reader(io.StringIO(r.text)))
+        check("CSV: a download with every field, the outcome and the summary",
+              r.headers["content-type"].startswith("text/csv") and "attachment" in r.headers["content-disposition"]
+              and rows[0][:3] == ["When", "Phone", "Name"] and rows[0][-3:] == ["Outcome", "Summary", "Done"]
+              and len(rows) == 4, rows[:2])
+        check("CSV: full phone numbers, for calling back", rows[1][1] == "+919800000567", rows[1])
+        check("CSV: a value that starts like a formula is made harmless",
+              any(row[2] == "'=HYPERLINK(\"x\")" for row in rows), [row[2] for row in rows])
+        check("CSV: the filter applies", len(list(csv.reader(io.StringIO(
+            client.get("/leads.csv", params={"outcome": "booked"}).text)))) == 2)
+
+        print("\na Conversation")
+        anil = call_ids["CALL-ANIL"]
+        r = client.get(f"/conversations/{anil}")
+        text = r.text
+        check("its page: name, incoming, length, language, who answered",
+              r.status_code == 200 and "<h1>Anil Rao</h1>" in text and "Incoming" in text and "1 min 35 s" in text
+              and "English" in text and "answered by Enquiry assistant" in text)
+        check("the transcript: the greeting, then caller and agent in turn",
+              text.count('class="turn turn-agent') == 5 and text.count('class="turn turn-caller') == 4)
+        check("an interruption is marked", "turn-cut" in text and "talked over this" in text and "Good, then Saturday" in text)
+        check("a question it had no fact for is marked", "It had no fact for this" in text)
+        check("the summary, the outcome and the details",
+              "agreed to a site survey" in text and 'chip chip-booked' in text and "1,900 rupees" in text)
+        check("call back: a tel: link with the full number", 'href="tel:+919800000567"' in text)
+        check("the player, from this app (the Content-Security-Policy allows it)",
+              f'src="/conversations/{anil}/recording.wav"' in text)
+        wav = client.get(f"/conversations/{anil}/recording.wav")
+        check("the recording: one WAV of both sides", wav.status_code == 200 and wav.headers["content-type"] == "audio/wav"
+              and wav.content == recording.mixed(root, "vobiz/r1"))
+        part = client.get(f"/conversations/{anil}/recording.wav", headers={"Range": "bytes=100-199"})
+        check("a byte range, for seeking", part.status_code == 206 and len(part.content) == 100
+              and part.content == wav.content[100:200], part.status_code)
+        suresh = call_ids["CALL-MEENA"]
+        check("a call without a recording says so", "No recording for this call." in client.get(f"/conversations/{suresh}").text
+              and client.get(f"/conversations/{suresh}/recording.wav").status_code == 404)
+        check("a made-up id is not found", client.get("/conversations/not-a-uuid").status_code == 404
+              and client.get("/conversations/00000000-0000-4000-8000-000000000000").status_code == 404)
+        silent = client.get(f"/conversations/{call_ids['CALL-SILENT']}").text
+        check("a call with no lead: in Conversations, no mark-done", "Mark as done" not in silent
+              and client.get("/conversations").text.count('class="cell-name"') == 4)
+
+        r = post(client, f"/conversations/{anil}/done", {"done": "1"})
+        check("mark as done", r.status_code == 303 and "Done · mark as not done" in client.get(f"/conversations/{anil}").text)
+        check("shown as done in the list", 'class="done-mark">Done' in client.get("/leads").text)
+        check("mark done without the form's token is refused",
+              post(client, f"/conversations/{anil}/done", {"done": "0"}, csrf=False).status_code == 403)
+        post(client, f"/conversations/{anil}/done", {"done": "0"})
+        post(client, "/settings/workspace", {"name": "Example Solar Sampletown"})
+
+        print("\nActivity")
+        r = client.get("/activity")
+        text = r.text
+        check("the owner sees it, under Workspace", r.status_code == 200 and 'href="/activity" aria-current="page"' in text)
+        check("sign-ins, with where from", "Signed in" in text and " from " in text)
+        check("the lead marked done, and not done again", "Marked a lead done: Anil Rao" in text
+              and "Marked a lead not done: Anil Rao" in text)
+        check("the rename, before and after", "Example Solar → Example Solar Sampletown" in text)
+        check("the import that made the workspace", "Moved an employee into Callvilo" in text)
+        check("newest first", text.index("Renamed the workspace") < text.index("Marked a lead done"))
+
+    with TestClient(app(), follow_redirects=False) as viewer_client:
+        sign_in(viewer_client, sender, "9800000002")
+        print("\na viewer")
+        check("sees the leads and conversations", "Anil Rao" in viewer_client.get("/leads").text
+              and viewer_client.get(f"/conversations/{anil}").status_code == 200)
+        check("cannot mark a lead done (no button, and the POST is refused)",
+              "Mark as done" not in viewer_client.get(f"/conversations/{anil}").text
+              and post(viewer_client, f"/conversations/{anil}/done", {"done": "1"}).status_code == 403)
+        check("no Activity link, and the page is refused", 'href="/activity"' not in viewer_client.get("/").text
+              and viewer_client.get("/activity").status_code == 403)
+
+    with psycopg.connect(urls.admin, autocommit=True) as admin:
+        admin.execute("INSERT INTO users (phone) VALUES ('+919800000003')")
+    with TestClient(app(), follow_redirects=False) as outsider:
+        sign_in(outsider, sender, "9800000003")  # gets their own, empty workspace
+        print("\nsomeone from another workspace")
+        check("sees no leads", "No leads yet" in outsider.get("/leads").text)
+        check("cannot open the conversation, its recording or the CSV's rows",
+              outsider.get(f"/conversations/{anil}").status_code == 404
+              and outsider.get(f"/conversations/{anil}/recording.wav").status_code == 404
+              and len(outsider.get("/leads.csv").text.strip().splitlines()) == 1)
+        check("cannot mark it done", post(outsider, f"/conversations/{anil}/done", {"done": "1"}).status_code == 403)
+    with TestClient(app(), follow_redirects=False) as nobody:
+        check("signed out: the recording is refused", nobody.get(f"/conversations/{anil}/recording.wav").status_code == 401)
+
+
+def times() -> None:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo("Asia/Kolkata")
+    now = datetime(2026, 12, 8, 15, 0, tzinfo=tz)
+    print("\nhow times and numbers are shown")
+    check("today", when(datetime(2026, 12, 8, 9, 5, tzinfo=tz), tz, now) == "9:05 am today")
+    check("yesterday", when(datetime(2026, 12, 7, 22, 0, tzinfo=tz), tz, now) == "Yesterday")
+    check("this year", when(datetime(2026, 12, 6, 9, 0, tzinfo=tz), tz, now) == "6 Dec")
+    check("another year", when(datetime(2025, 12, 6, 9, 0, tzinfo=tz), tz, now) == "6 Dec 2025")
+    check("a masked number", mask("+919800000567") == "+91 98••• ••567")
+
+
+def main() -> None:
+    times()
+    with throwaway_database() as urls, tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "recordings"
+        recordings(root)
+        mixing(root)
+        example_employee(Path(tmp) / "employees")
+        os.environ["EMPLOYEES_DIR"] = str(Path(tmp) / "employees")
+        ids = import_employee.load(urls.admin, import_employee.export("examplesolar"), owner_email="owner@example.com",
+                                   number=NUMBER)
+        for c, summary, outcome, stem in CALLS:
+            asyncio.run(call_records.write(urls.agent, record_from(
+                c, provider="vobiz", greeting="Hello, this is Example Solar.", language="en", end_reason="hung up",
+                recording_path=stem, summary=summary, outcome=outcome)))
+        pages(urls, root, ids)
+    print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")
+    sys.exit(1 if failures else 0)
+
+
+if __name__ == "__main__":
+    main()

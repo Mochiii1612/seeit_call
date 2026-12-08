@@ -1,0 +1,122 @@
+"""Who answers a call, by the number that was dialled (ROUTING=db, voice_agent/agent_db.py).
+
+    router = Router(url, fallback=employee, fallback_prompt=pcm, settings=settings, clip=load_clip)
+    picked = await router.pick("+918000000000")    # at the call's start
+    picked.employee, picked.prompt, picked.route, picked.how
+
+The dialled number's workspace and live employee version come from Postgres (number_route(),
+then the version and its facts, as callvilo_agent under row-level security), and are made into
+an EmployeeConfig (voice_agent/employee_db.py) with its recorded greeting.
+
+Whatever goes wrong, EMPLOYEE answers, exactly as with routing off:
+  * Postgres takes longer than TIMEOUT_S, is down, or refuses;
+  * the number is not in Postgres, or has no employee, or its employee is not live;
+  * the version cannot be built, or its greeting has not been recorded (a call never waits
+    for, or pays for, speech synthesis).
+Each answer is cached for CACHE_S, so a busy line asks Postgres about once a minute; a failure
+is cached for FAILED_CACHE_S, so while Postgres is down calls do not each wait TIMEOUT_S.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from voice_agent import agent_db
+from voice_agent.call_records import Route, route_of
+from voice_agent.employee import EmployeeConfig
+from voice_agent.employee_db import fact_from_row, from_version
+
+log = logging.getLogger(__name__)
+TIMEOUT_S = 1.5
+CACHE_S = 60.0
+FAILED_CACHE_S = 15.0
+
+
+@dataclass(frozen=True)
+class Picked:
+    employee: EmployeeConfig
+    prompt: bytes  # the greeting at 24 kHz, as the app's state["prompt"]
+    route: Route | None  # the dialled number's workspace, even when EMPLOYEE answers
+    how: str  # for the log: "database" or why it fell back
+
+    @property
+    def from_database(self) -> bool:
+        return self.how == "database"
+
+
+class Router:
+    def __init__(self, url: str, *, fallback: EmployeeConfig, fallback_prompt: bytes, settings,
+                 clip: Callable[[Path], bytes | None], timeout_s: float = TIMEOUT_S, cache_s: float = CACHE_S,
+                 failed_cache_s: float = FAILED_CACHE_S) -> None:
+        self.url = url
+        self.fallback = fallback
+        self.fallback_prompt = fallback_prompt
+        self.settings = settings
+        self.clip = clip  # the greeting clip at a path, or None if it is not there; never synthesizes
+        self.timeout_s = timeout_s
+        self.cache_s = cache_s
+        self.failed_cache_s = failed_cache_s
+        self._cache: dict[str, tuple[float, Picked]] = {}
+        self.lookups = 0  # trips to Postgres, for the tests
+
+    def _fall_back(self, why: str, route: Route | None = None) -> Picked:
+        return Picked(self.fallback, self.fallback_prompt, route, why)
+
+    async def pick(self, dialled: str) -> Picked:
+        number = agent_db.e164(dialled)
+        now = time.monotonic()
+        cached = self._cache.get(number)
+        if cached and cached[0] > now:
+            return cached[1]
+        try:
+            picked = await asyncio.wait_for(self._look_up(number), self.timeout_s)
+            keep = self.cache_s
+        except Exception as exc:  # noqa: BLE001 - timeout, Postgres down: EMPLOYEE answers
+            why = "timed out" if isinstance(exc, TimeoutError) else f"{type(exc).__name__}"
+            picked, keep = self._fall_back(f"Postgres {why}"), self.failed_cache_s
+        if not picked.from_database:
+            log.warning("routing: %s -> %s answers (%s)", number or "(no number)", self.fallback.id, picked.how)
+        else:
+            log.info("routing: %s -> %s", number, picked.employee.id)
+        self._cache[number] = (now + keep, picked)
+        return picked
+
+    async def _look_up(self, number: str) -> Picked:
+        if not number:
+            return self._fall_back("no dialled number")
+        self.lookups += 1
+        conn = await agent_db.connect(self.url, self.timeout_s)
+        try:
+            route = await route_of(conn, number)
+            if route is None:
+                return self._fall_back("number not in Postgres")
+            if route.employee_id is None or route.version_id is None:
+                return self._fall_back("no live employee on the number", route)
+            async with conn.transaction():
+                await agent_db.enter_workspace(conn, route.workspace_id)
+                employee = await (await conn.execute(
+                    "SELECT status FROM employees WHERE id = %s", (route.employee_id,))).fetchone()
+                version = await (await conn.execute(
+                    "SELECT id, n, settings, system_prompt, fact_ids, greeting_clip FROM employee_versions "
+                    "WHERE id = %s", (route.version_id,))).fetchone()
+                facts = await (await conn.execute(
+                    "SELECT f.* FROM unnest(%s::uuid[]) WITH ORDINALITY AS v(id, n) JOIN facts f ON f.id = v.id "
+                    "WHERE f.enabled ORDER BY v.n", (version["fact_ids"] if version else [],))).fetchall()
+        finally:
+            await conn.close()
+        if employee is None or employee["status"] != "live" or version is None:
+            return self._fall_back("employee not live", route)
+        try:
+            config = from_version(self.settings, version, [fact_from_row(f) for f in facts],
+                                  label=f"db:{str(route.employee_id)[:8]}:v{version['n']}")
+        except ValueError as exc:
+            return self._fall_back(f"version unusable ({exc})", route)
+        prompt = await asyncio.to_thread(self.clip, config.greeting_clip) if config.greeting_path else None
+        if not prompt:
+            return self._fall_back("its greeting is not recorded", route)
+        return Picked(config, prompt, route, "database")

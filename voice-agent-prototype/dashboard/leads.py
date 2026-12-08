@@ -1,0 +1,193 @@
+"""Leads, conversations and the lead list's CSV, read under row-level security (dashboard/db.py).
+
+A lead is a caller the employee spoke to: what they said about themselves (leads.fields, by
+the employee's field keys), the call's outcome and whether the team has dealt with it (done).
+Each lead has its call: when, how long, the transcript, the summary and the recording.
+Written by the phone agent after each call (voice_agent/call_records.py).
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import uuid
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from dashboard import activity
+from dashboard.auth import Session
+from dashboard.db import Database
+from voice_agent.style import LANGUAGE_NAMES
+
+OUTCOMES = {"booked": "Booked", "call_back": "Call back", "just_asking": "Just asking",
+            "not_interested": "Not interested", "wrong_number": "Wrong number"}
+LIST_LIMIT = 200
+LIST_FIELDS = 3  # the fields after the name shown as columns in the list
+SEARCH_CHARS = 60
+
+
+def outcome_label(code: str) -> str:
+    return OUTCOMES.get(code, "Not noted")
+
+
+def mask(phone: str) -> str:
+    """+919800000567 -> +91 98••• ••567: enough to tell callers apart in a list."""
+    if phone.startswith("+91") and len(phone) == 13:
+        return f"+91 {phone[3:5]}••• ••{phone[-3:]}"
+    return phone[:-4] + "••••" if len(phone) > 6 else phone
+
+
+def pretty(phone: str) -> str:
+    if phone.startswith("+91") and len(phone) == 13:
+        return f"+91 {phone[3:8]} {phone[8:]}"
+    return phone
+
+
+def when(at: datetime | None, tz: ZoneInfo, now: datetime | None = None) -> str:
+    """9:05 am today, Yesterday, 6 Dec, 6 Dec 2025."""
+    if at is None:
+        return ""
+    now = (now or datetime.now(tz)).astimezone(tz)
+    at = at.astimezone(tz)
+    clock = f"{at:%I:%M}".lstrip("0") + f" {at:%p}".lower()
+    if at.date() == now.date():
+        return f"{clock} today"
+    if at.date() == (now - timedelta(days=1)).date():
+        return "Yesterday"
+    return f"{at.day} {at:%b}" + ("" if at.year == now.year else f" {at.year}")
+
+
+def length(seconds: int | None) -> str:
+    if seconds is None:
+        return ""
+    minutes, s = divmod(int(seconds), 60)
+    return f"{minutes} min {s} s" if minutes else f"{s} s"
+
+
+def clock(ms: int) -> str:
+    s = max(0, int(ms)) // 1000
+    return f"{s // 60}:{s % 60:02d}"
+
+
+def language(code: str) -> str:
+    return LANGUAGE_NAMES.get(code, code.upper() if code else "")
+
+
+def _like(text: str) -> str:
+    text = text.strip()[:SEARCH_CHARS]
+    return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
+async def fields_of(q) -> list[dict]:
+    """The workspace's detail fields, each key once, in its employees' order."""
+    rows = await q.all("SELECT f.key, f.label FROM employee_fields f JOIN employees e ON e.id = f.employee_id"
+                       " WHERE f.workspace_id = %(ws)s ORDER BY e.created_at, f.position")
+    seen: dict[str, dict] = {}
+    for row in rows:
+        seen.setdefault(row["key"], row)
+    return list(seen.values())
+
+
+async def lead_list(db: Database, session: Session, *, search: str = "", outcome: str = "",
+                    limit: int = LIST_LIMIT) -> dict:
+    """The leads, newest first, with the columns to show and this week's counts."""
+    outcome = outcome if outcome in OUTCOMES else ""
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        fields = await fields_of(q)
+        rows = await q.all(
+            "SELECT l.id, l.call_id, l.caller_number, l.fields, l.outcome, l.done, l.created_at, c.summary,"
+            " c.started_at, c.duration_s FROM leads l LEFT JOIN calls c ON c.id = l.call_id"
+            " WHERE l.workspace_id = %(ws)s AND (%(outcome)s = '' OR l.outcome = %(outcome)s)"
+            " AND (%(search)s = '' OR l.caller_number ILIKE %(like)s OR l.fields::text ILIKE %(like)s"
+            "      OR c.summary ILIKE %(like)s)"
+            " ORDER BY coalesce(c.started_at, l.created_at) DESC LIMIT %(limit)s",
+            outcome=outcome, search=search.strip(), like=_like(search), limit=limit)
+        week = await q.all("SELECT outcome, count(*) AS n FROM leads WHERE workspace_id = %(ws)s"
+                           " AND created_at > now() - interval '7 days' GROUP BY outcome")
+    counts = {row["outcome"]: row["n"] for row in week}
+    return {"leads": rows, "columns": [f for f in fields if f["key"] != "name"][:LIST_FIELDS],
+            "all_fields": fields, "week_total": sum(counts.values()), "week": counts}
+
+
+async def conversation(db: Database, session: Session, call_id: str) -> dict | None:
+    """One call: its row, transcript, lead (if the caller spoke), fields, and who answered."""
+    try:
+        call_uuid = uuid.UUID(call_id)
+    except ValueError:
+        return None
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        call = await q.one("SELECT c.*, e.name AS employee_name FROM calls c LEFT JOIN employees e ON e.id = c.employee_id"
+                           " WHERE c.workspace_id = %(ws)s AND c.id = %(id)s", id=call_uuid)
+        if call is None:
+            return None
+        turns = await q.all("SELECT n, speaker, text, language, at_ms, interrupted, guards FROM transcript_turns"
+                            " WHERE workspace_id = %(ws)s AND call_id = %(id)s ORDER BY n", id=call_uuid)
+        lead = await q.one("SELECT * FROM leads WHERE workspace_id = %(ws)s AND call_id = %(id)s", id=call_uuid)
+        asked = await q.all("SELECT turn_n FROM unanswered_questions WHERE workspace_id = %(ws)s AND call_id = %(id)s",
+                            id=call_uuid)
+        fields = await fields_of(q)
+    unanswered = {row["turn_n"] for row in asked}
+    for turn in turns:
+        turn["clock"] = clock(turn["at_ms"])
+        if turn["speaker"] == "agent" and turn["interrupted"]:
+            turn["note"] = ("The caller talked over this; it stopped and listened" if turn["text"]
+                            else "The caller talked over this before it began; it stopped and listened")
+        elif turn["n"] in unanswered:
+            turn["note"] = "It had no fact for this, so it said it didn't know"
+        else:
+            turn["note"] = ""
+    return {"call": call, "turns": turns, "lead": lead, "fields": fields}
+
+
+async def set_done(db: Database, session: Session, call_id: str, done: bool, ip: str | None) -> bool:
+    """Marks the call's lead done (or not); logged. False if there is no such lead, or the
+    user may not (viewers only look)."""
+    if not session.can("owner", "manager"):
+        return False
+    try:
+        call_uuid = uuid.UUID(call_id)
+    except ValueError:
+        return False
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        lead = await q.one("SELECT id, done, caller_number, fields FROM leads WHERE workspace_id = %(ws)s"
+                           " AND call_id = %(id)s FOR UPDATE", id=call_uuid)
+        if lead is None:
+            return False
+        if lead["done"] == done:
+            return True
+        await q.execute("UPDATE leads SET done = %(done)s, done_at = CASE WHEN %(done)s THEN now() END,"
+                        " done_by = CASE WHEN %(done)s THEN %(user)s::uuid END"
+                        " WHERE workspace_id = %(ws)s AND id = %(id)s", done=done, user=session.user_id, id=lead["id"])
+        name = (lead["fields"] or {}).get("name") or mask(lead["caller_number"])
+        await activity.add(q, session, "lead.done" if done else "lead.reopened", target=name, ip=ip)
+    return True
+
+
+async def calls_list(db: Database, session: Session, limit: int = LIST_LIMIT) -> list[dict]:
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        return await q.all(
+            "SELECT c.id, c.from_number, c.started_at, c.duration_s, c.language, c.outcome, c.summary,"
+            " l.fields->>'name' AS name FROM calls c LEFT JOIN leads l ON l.call_id = c.id"
+            " WHERE c.workspace_id = %(ws)s ORDER BY c.started_at DESC LIMIT %(limit)s", limit=limit)
+
+
+def _cell(value: object) -> str:
+    """A CSV cell that a spreadsheet will not run as a formula."""
+    text = "" if value is None else str(value)
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+
+
+def csv_text(listing: dict, tz: ZoneInfo) -> str:
+    out = io.StringIO()
+    writer = csv.writer(out)
+    fields = listing["all_fields"]
+    writer.writerow(["When", "Phone"] + [f["label"] for f in fields] + ["Outcome", "Summary", "Done"])
+    for lead in listing["leads"]:
+        at = (lead["started_at"] or lead["created_at"]).astimezone(tz)
+        values = lead["fields"] or {}
+        # The phone number is E.164 from the agent (+ and digits only), so it is written as it is.
+        writer.writerow([f"{at:%Y-%m-%d %H:%M}", lead["caller_number"]]
+                        + [_cell(values.get(f["key"], "")) for f in fields]
+                        + [outcome_label(lead["outcome"]) if lead["outcome"] else "", _cell(lead["summary"] or ""),
+                           "yes" if lead["done"] else "no"])
+    return out.getvalue()

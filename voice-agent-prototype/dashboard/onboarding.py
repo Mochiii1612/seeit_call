@@ -15,6 +15,7 @@ import re
 import unicodedata
 import uuid
 
+from dashboard import activity
 from dashboard.auth import Session
 from dashboard.db import Database
 
@@ -58,13 +59,16 @@ async def ensure_workspace(db: Database, user_id: uuid.UUID, name: str) -> uuid.
         return q.workspace_id
 
 
-async def rename_workspace(db: Database, session: Session, name: str) -> str | None:
-    """Renames the session's workspace; owners only. Returns an error to show, or None."""
+async def rename_workspace(db: Database, session: Session, name: str, ip: str | None = None) -> str | None:
+    """Renames the session's workspace; owners only; logged. Returns an error to show, or None."""
     if not session.can("owner"):
         return "Only the workspace's owner can rename it."
     name = clean(name)
     if error := check_name(name):
         return error
     async with db.workspace(session.workspace_id, session.user_id) as q:
-        await q.execute("UPDATE workspaces SET name = %(name)s WHERE id = %(ws)s", name=name)
+        before = await q.one("SELECT name FROM workspaces WHERE id = %(ws)s FOR UPDATE")
+        if before and before["name"] != name:
+            await q.execute("UPDATE workspaces SET name = %(name)s WHERE id = %(ws)s", name=name)
+            await activity.add(q, session, "workspace.renamed", before=before["name"], after=name, ip=ip)
     return None

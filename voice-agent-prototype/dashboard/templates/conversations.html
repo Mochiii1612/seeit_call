@@ -1,0 +1,33 @@
+{% extends "app.html" %}
+{% block title %}Callvilo · Conversations{% endblock %}
+{% block main %}
+<div class="page-head">
+  <h1>Conversations</h1>
+  <p class="page-sub">Every call your AI employee answered, newest first.</p>
+</div>
+{% if calls %}
+<div class="table-wrap">
+<table class="table">
+  <thead><tr><th scope="col">Caller</th><th scope="col">Summary</th><th scope="col">Length</th>
+    <th scope="col">Language</th><th scope="col">Outcome</th><th scope="col">When</th></tr></thead>
+  <tbody>
+  {% for c in calls %}
+  <tr>
+    <td class="cell-name"><a href="/conversations/{{ c.id }}">{{ c.name or (c.from_number | mask) or "Unknown number" }}</a></td>
+    <td class="cell-summary">{{ c.summary }}{% if not c.summary %}<span class="not-given">No summary</span>{% endif %}</td>
+    <td>{{ c.duration_s | length }}</td>
+    <td>{{ c.language | language }}</td>
+    <td>{% if c.outcome %}<span class="chip chip-{{ c.outcome }}">{{ c.outcome | outcome }}</span>{% endif %}</td>
+    <td class="cell-when">{{ when(c.started_at, tz) }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<section class="empty">
+  <h2>No conversations yet</h2>
+  <p>Calls your AI employee answers show up here, with their transcript and recording.</p>
+</section>
+{% endif %}
+{% endblock %}

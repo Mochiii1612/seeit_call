@@ -9,7 +9,9 @@ are Secure and __Host- prefixed.
 
 Phase 1 builds the sign-in (Google: google.py, or a phone code) and the shell. Sign-up asks
 nothing: the first sign-in makes the user's own workspace (onboarding.py) and goes to Home.
-Settings renames it. The other sections behind the sidebar links say which phase builds them.
+Settings renames it. Phase 2: Leads, Conversations (leads.py, with the recording mixed on
+demand by recording.py) and, for the owner, Activity (activity.py). The other sections behind
+the sidebar links say which phase builds them.
 """
 
 from __future__ import annotations
@@ -31,7 +33,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from psycopg_pool import PoolTimeout
 
-from dashboard import auth, google, onboarding
+from dashboard import activity, auth, google, leads, onboarding, recording
 from dashboard.config import DashboardSettings
 from dashboard.db import Database
 from dashboard.otp import OtpSender, make_sender
@@ -46,14 +48,13 @@ NAV = (
     (None, (("/", "Home"),)),
     ("AI employees", (("/employees", "All employees"), ("/hire", "Hire an employee"))),
     ("Results", (("/leads", "Leads"), ("/conversations", "Conversations"), ("/performance", "Performance"))),
-    ("Workspace", (("/billing", "Numbers & credits"), ("/settings", "Settings"))),
+    ("Workspace", (("/billing", "Numbers & credits"), ("/activity", "Activity"), ("/settings", "Settings"))),
 )
+OWNER_ONLY = {"/activity"}
 # The sections not built yet, and the phase of the plan that builds each.
 LATER = {
     "/employees": ("All employees", "Phase 3"),
     "/hire": ("Hire an employee", "Phase 3"),
-    "/leads": ("Leads", "Phase 2"),
-    "/conversations": ("Conversations", "Phase 2"),
     "/performance": ("Performance", "Phase 4"),
     "/billing": ("Numbers & credits", "Phase 5"),
 }
@@ -181,6 +182,23 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         except ValueError:
             return None
 
+    def ranged(request: Request, body: bytes, media_type: str) -> Response:
+        """`body`, or the one byte range asked for (an audio player seeking)."""
+        size = len(body)
+        spec = request.headers.get("range", "")
+        if spec.startswith("bytes=") and "," not in spec:
+            first, _, last = spec[6:].partition("-")
+            try:
+                start = int(first) if first else max(0, size - int(last))
+                end = min(int(last), size - 1) if first and last else size - 1
+            except ValueError:
+                start, end = 0, -1
+            if 0 <= start <= end < size:
+                return Response(body[start:end + 1], status_code=206, media_type=media_type,
+                                headers={"Content-Range": f"bytes {start}-{end}/{size}", "Accept-Ranges": "bytes"})
+            return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
+        return Response(body, media_type=media_type, headers={"Accept-Ranges": "bytes"})
+
     async def signed_in(request: Request) -> auth.Session | None:
         return await auth.load_session(db, request.cookies.get(SESSION))
 
@@ -191,9 +209,11 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             balance = await q.one("SELECT coalesce(sum(amount_paise), 0) AS paise FROM credit_ledger "
                                   "WHERE workspace_id = %(ws)s")
         now = datetime.now(ZoneInfo(workspace["timezone"]))
+        nav = tuple((group, tuple(link for link in links if link[0] not in OWNER_ONLY or session.can("owner")))
+                    for group, links in NAV)
         return {"session": session, "workspace": workspace, "initials": initials(workspace["name"]),
-                "first_name": (session.name.split() or [""])[0],
-                "balance_paise": balance["paise"], "nav": NAV, "path": path,
+                "first_name": (session.name.split() or [""])[0], "tz": ZoneInfo(workspace["timezone"]),
+                "balance_paise": balance["paise"], "nav": nav, "path": path,
                 "today": f"{now:%A}, {now.day} {now:%B}"}
 
     async def app_session(request: Request) -> auth.Session | None:
@@ -292,6 +312,10 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         # A new user's own workspace first, so the session opens in it and Home is the next page.
         await onboarding.ensure_workspace(db, user_id, onboarding.workspace_name(first_name))
         token = await auth.create_session(db, user_id, client_ip(request), request.headers.get("user-agent", ""))
+        session = await auth.load_session(db, token)
+        if session is not None and session.workspace_id is not None:
+            async with db.workspace(session.workspace_id, session.user_id) as q:
+                await activity.add(q, session, "signed_in", ip=client_ip(request))
         response = RedirectResponse("/", status_code=303)
         cookie(response, SESSION, token, auth.SESSION_DAYS * 86400)
         drop_cookie(response, LOGIN, "strict")
@@ -377,11 +401,102 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         session = await app_session(request)
         if session is None:
             return RedirectResponse("/login", status_code=303)
-        error = await onboarding.rename_workspace(db, session, fields.get("name", ""))
+        error = await onboarding.rename_workspace(db, session, fields.get("name", ""), client_ip(request))
         if error:
             return await page(request, "/settings", "settings.html",
                               {"error": error, "name_input": fields.get("name", "")[:100]}, 400)
         return RedirectResponse("/settings?saved=1", status_code=303)
+
+    # ------------------------------------------------------------------ leads and conversations
+
+    templates.env.filters["mask"] = leads.mask
+    templates.env.filters["pretty"] = leads.pretty
+    templates.env.filters["length"] = leads.length
+    templates.env.filters["language"] = leads.language
+    templates.env.filters["outcome"] = leads.outcome_label
+    templates.env.globals["OUTCOMES"] = leads.OUTCOMES
+
+    @app.get("/leads")
+    async def leads_page(request: Request) -> Response:
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        search = request.query_params.get("q", "")[:leads.SEARCH_CHARS]
+        outcome = request.query_params.get("outcome", "")
+        listing = await leads.lead_list(db, session, search=search, outcome=outcome)
+        return render(request, "leads.html", {**await shell(request, session, "/leads"), **listing,
+                                               "search": search, "outcome": outcome if outcome in leads.OUTCOMES else "",
+                                               "when": leads.when})
+
+    @app.get("/leads.csv")
+    async def leads_csv(request: Request) -> Response:
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        listing = await leads.lead_list(db, session, search=request.query_params.get("q", "")[:leads.SEARCH_CHARS],
+                                        outcome=request.query_params.get("outcome", ""), limit=10_000)
+        context = await shell(request, session, "/leads")
+        day = datetime.now(context["tz"])
+        return Response(leads.csv_text(listing, context["tz"]), media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="leads-{day:%Y-%m-%d}.csv"'})
+
+    @app.get("/conversations")
+    async def conversations_page(request: Request) -> Response:
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        calls = await leads.calls_list(db, session)
+        return render(request, "conversations.html", {**await shell(request, session, "/conversations"),
+                                                      "calls": calls, "when": leads.when})
+
+    @app.get("/conversations/{call_id}")
+    async def conversation_page(request: Request, call_id: str) -> Response:
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        found = await leads.conversation(db, session, call_id)
+        if found is None:
+            return Response("No such conversation in this workspace.\n", status_code=404, media_type="text/plain")
+        playable = recording.files(settings.recordings_dir, found["call"]["recording_path"])
+        return render(request, "conversation.html", {
+            **await shell(request, session, "/conversations"), **found, "when": leads.when,
+            "playable": bool(playable and all(p.exists() for p in playable)),
+            "back": "/leads" if found["lead"] else "/conversations"})
+
+    @app.post("/conversations/{call_id}/done")
+    async def conversation_done(request: Request, call_id: str) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        if not await leads.set_done(db, session, call_id, fields.get("done") == "1", client_ip(request)):
+            return Response("You can't change this lead.\n", status_code=403, media_type="text/plain")
+        return RedirectResponse(f"/conversations/{call_id}", status_code=303)
+
+    @app.get("/conversations/{call_id}/recording.wav")
+    async def conversation_recording(request: Request, call_id: str) -> Response:
+        session = await app_session(request)
+        if session is None:
+            return Response("Sign in first.\n", status_code=401, media_type="text/plain")
+        found = await leads.conversation(db, session, call_id)
+        wav = recording.mixed(settings.recordings_dir, found["call"]["recording_path"]) if found else None
+        if wav is None:
+            return Response("No recording for this call.\n", status_code=404, media_type="text/plain")
+        return ranged(request, wav, "audio/wav")
+
+    @app.get("/activity")
+    async def activity_page(request: Request) -> Response:
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        if not session.can("owner"):
+            return await page(request, "/activity", "later.html",
+                              {"title": "Activity", "phase": None, "owner_only": True}, 403)
+        rows = await activity.recent(db, session)
+        return render(request, "activity.html", {**await shell(request, session, "/activity"), "rows": rows,
+                                                 "when": leads.when})
 
     for path, (title, phase) in LATER.items():
         app.get(path)(later(path, title, phase))

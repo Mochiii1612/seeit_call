@@ -104,6 +104,38 @@ async def extracting() -> None:
     check("an employee with no details: no request", await details.extract(quiet, (), "x", CALL) is None and not quiet.asked)
 
 
+async def summary_and_outcome() -> None:
+    print("\nthe summary and the outcome (CALLS_TO_PG=1): the same one request")
+    plain, noted = details.messages(FIELDS, "Example Solar", "T"), details.messages(FIELDS, "Example Solar", "T", True)
+    check("without notes the request is exactly as before: no summary, no outcome",
+          '"summary"' not in plain[0]["content"] and '"outcome"' not in plain[0]["content"]
+          and plain[0]["content"].endswith("Return only the JSON object."))
+    check("with notes it asks for both, and names every outcome",
+          '"summary"' in noted[0]["content"] and all(f'"{k}"' in noted[0]["content"] for k in details.OUTCOMES))
+    model = Model('{"name": "Ravi", "locality": null, "monthly_bill": "3000", "subsidy_interest": "yes",'
+                  ' "summary": "Wants rooftop solar  for his home; agreed to a site survey.", "outcome": "booked"}')
+    notes = await details.extract_notes(model, FIELDS, "Example Solar", CALL)
+    check("one request; the details, the summary and the outcome come back",
+          len(model.asked) == 1 and notes.details["name"] == "Ravi" and notes.details["locality"] is None
+          and notes.summary == "Wants rooftop solar for his home; agreed to a site survey." and notes.outcome == "booked",
+          notes)
+    check("summary and outcome are not details", set(notes.details) == {d.key for d in FIELDS})
+    check("a little more room for the two keys", model.asked[0][1] == details.NOTES_MAX_TOKENS)
+    for raw, want in (("Call back", "call_back"), ("not-interested", "not_interested"), ("sold", ""), (None, "")):
+        got = details.parse_notes(json.dumps({"name": "x", "outcome": raw}), FIELDS)
+        check(f"outcome {raw!r} -> {want!r}", got.outcome == want, got)
+    check("no summary given: empty", details.parse_notes('{"summary": null}', FIELDS).summary == "")
+    check("a long summary is cut", len(details.parse_notes(json.dumps({"summary": "w " * 400}), FIELDS).summary)
+          == details.MAX_SUMMARY_CHARS)
+    check("failures are still None", await details.extract_notes(Model(error=RuntimeError("x")), FIELDS, "x", CALL) is None
+          and await details.extract_notes(Model("nothing"), FIELDS, "x", CALL) is None)
+    clash = (Detail("summary", "Summary", "x"),)
+    asked = Model('{"summary": "a detail"}')
+    got = await details.extract_notes(asked, clash, "x", CALL)
+    check("a detail named summary: asked for the details only", got.details == {"summary": "a detail"}
+          and got.outcome == "" and '"outcome"' not in asked.asked[0][0][0]["content"], got)
+
+
 def storing() -> None:
     print("\nstored with the call")
     folder = Path(tempfile.mkdtemp(prefix="test_details_"))
@@ -168,6 +200,7 @@ def main() -> None:
     parsing()
     transcript()
     asyncio.run(extracting())
+    asyncio.run(summary_and_outcome())
     storing()
     asyncio.run(groq_complete())
     print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")

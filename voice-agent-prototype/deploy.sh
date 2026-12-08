@@ -14,6 +14,15 @@
 #                        asks here for the numbers, sets OTP_SENDER=allowlist and OTP_ALLOWLIST
 #                        in the server's /opt/callvilo/dashboard.env, restarts the dashboard only
 #   ./deploy.sh codes    the sign-in codes the allowlist sender wrote in the last 15 minutes
+#   ./deploy.sh setup-calls  once, after the push that brings Phase 2: recordings readable by the
+#                        dashboard, and the CALLS_TO_PG / ROUTING switches (off) in agent-db.env
+#   ./deploy.sh import-employee <id>  once: the employee in the server's /opt/trana/data/employees/<id>/
+#                        into Postgres as a workspace owned by a Google address, on its number (both
+#                        asked here, never on a command line or in a file)
+#   ./deploy.sh calls-to-pg on|off  write each call to Postgres for the dashboard (and the summary,
+#                        outcome and 90-day retention that go with it); restarts the agent when quiet
+#   ./deploy.sh routing on|off  pick who answers by the dialled number, EMPLOYEE as the fallback;
+#                        restarts the agent when quiet
 #   ./deploy.sh env      after changing .env: copy it, restart the agent
 #   ./deploy.sh status   services, certificates, and the public health checks
 #   ./deploy.sh logs     follow the call log
@@ -54,7 +63,8 @@ OFFLINE_TESTS=(test_exit_intent test_language test_resample test_sanitize test_c
                test_reply_end test_llm_provider)
 # Run here only, before copying: they need this git checkout, which the server does not have.
 # The dashboard's need the laptop's Postgres (docker compose -f dev/compose.yaml up -d --wait).
-LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashboard_google)
+LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashboard_google test_dashboard_leads
+             test_employee_import test_call_records test_routing test_two_calls)
 DRAIN_MAX_S=900   # how long push and env wait for live calls to end
 
 # What push copies: the files git tracks in this directory, as they are on disk (the files
@@ -153,6 +163,7 @@ owners() {
     voice_agent/*|deploy/requirements-server.txt) echo "agent dashboard" ;;
     deploy/Caddyfile) echo caddy ;;
     test_*.py|call_fakes.py|*.md|docs/*|dev/*|deploy.sh|deploy/server_setup.sh|deploy/dashboard_setup.sh \
+      |deploy/calls_setup.sh \
       |deploy/db_roles.sql|.gitignore|.env.example|requirements.txt) echo none ;;
     site/*|deploy/install_site.sh) echo none ;;  # the landing page: static, installed by every push
     *) echo agent ;;
@@ -364,6 +375,40 @@ case "${1:-status}" in
     echo "  codes go to $allowlist only, in the dashboard's journal (./deploy.sh codes); the agent did not restart"
     "$0" status
     ;;
+  setup-calls)
+    ssh "$HOST" "[ -f $APP/deploy/calls_setup.sh ]" \
+      || { echo "  push the code first (./deploy.sh push); setup-calls runs the copy on the server" >&2; exit 1; }
+    ssh "$HOST" "bash $APP/deploy/calls_setup.sh"
+    ;;
+  import-employee)
+    # The owner's address and the number are typed here and sent over SSH on stdin: never on a
+    # command line (ps), in shell history or in a file. The employee's files stay on the server.
+    id="${2:-}"
+    [[ "$id" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "  usage: ./deploy.sh import-employee <employee id>" >&2; exit 1; }
+    read -r -p "  Owner's Google address: " owner_email
+    read -r -p "  The number it answers (as dialled): " number
+    [[ "$owner_email" =~ ^[^@[:space:]]+@[^@[:space:]]+$ ]] || { echo "  not an email address; nothing changed" >&2; exit 1; }
+    [[ "$number" =~ ^[+0-9\ -]{8,20}$ ]] || { echo "  not a phone number; nothing changed" >&2; exit 1; }
+    printf '%s\n%s\n' "$owner_email" "$number" | ssh "$HOST" "cd $APP && read -r email && read -r number && \
+      EMPLOYEES_DIR=/opt/trana/data/employees PYTHONDONTWRITEBYTECODE=1 venv/bin/python -m dashboard.import_employee export '$id' \
+      | sudo -u postgres env PYTHONDONTWRITEBYTECODE=1 venv/bin/python -m dashboard.import_employee load \
+          --owner-email \"\$email\" --number \"\$number\""
+    ;;
+  calls-to-pg|routing)
+    case "${2:-}" in on|off) ;; *) echo "  usage: ./deploy.sh $1 on|off" >&2; exit 1 ;; esac
+    if [ "$1" = calls-to-pg ]; then line="CALLS_TO_PG=$([ "$2" = on ] && echo 1 || echo 0)"; key=CALLS_TO_PG
+    else line="ROUTING=$([ "$2" = on ] && echo db || echo off)"; key=ROUTING; fi
+    ssh "$HOST" "[ -f /opt/trana/data/agent-db.env ] && grep -q '^$key=' /opt/trana/data/agent-db.env" \
+      || { echo "  run ./deploy.sh setup-calls first" >&2; exit 1; }
+    ssh "$HOST" "set -e; f=/opt/trana/data/agent-db.env; umask 077; \
+      { grep -v '^$key=' \$f; echo '$line'; } > \$f.new; chown root:trana \$f.new; chmod 640 \$f.new; mv \$f.new \$f"
+    echo "  $line saved; the agent picks it up when it restarts"
+    if ! wait_for_quiet; then
+      echo "  Not restarted yet: run the same command again when the line is quiet."; exit 1
+    fi
+    ssh "$HOST" "systemctl restart trana-agent && sleep 3 && journalctl -u trana-agent --since '-10s' -o cat | grep -F 'postgres:' | tail -1"
+    "$0" status
+    ;;
   codes)
     ssh "$HOST" "journalctl -u callvilo-dashboard --since '-15min' -o cat | grep -F '[allowlist sign-in code]' | tail -n 5" \
       || echo "  no sign-in codes in the last 15 minutes"
@@ -385,7 +430,8 @@ case "${1:-status}" in
       pg=\$(ss -ltnH 'sport = :5432' | awk '{print \$4}'); \
       if [ -z \"\$pg\" ]; then echo '  -        Postgres not listening'; \
       elif echo \"\$pg\" | grep -vqE '^(127\.0\.0\.1|\[::1\]):5432\$'; then echo '  CHECK    Postgres listens beyond this machine'; \
-      else echo '  ok       Postgres listens on this machine only'; fi"
+      else echo '  ok       Postgres listens on this machine only'; fi; \
+      f=/opt/trana/data/agent-db.env; [ -f \$f ] && printf '  %-8s %s\n' flags \"\$(grep -E '^(CALLS_TO_PG|ROUTING)=' \$f | tr '\n' ' ')\" || true"
     for addr in "$DOMAIN" "$APP_DOMAIN" "$IP"; do
       if curl -s -m 10 "https://$addr/health" | grep -q '"ok":true'; then
         echo "  ok       https://$addr/health from here (certificate valid)"
