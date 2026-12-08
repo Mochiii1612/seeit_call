@@ -140,7 +140,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     templates.env.globals["google_enabled"] = settings.google_enabled
     templates.env.globals["catalogue"] = catalogue
     templates.env.globals["assistant_mode"] = assistant.mode
-    # Voice previews: recorded once per voice (dashboard/make_previews.py), the same for everyone.
+    # Voice previews: recorded once per voice (dev/make_voice_previews.py), the same for everyone.
     templates.env.globals["previews"] = {v.key: f"/static/voices/{v.key}.wav" for v in catalogue.VOICES
                                          if (HERE / "static" / "voices" / f"{v.key}.wav").is_file()}
     templates.env.filters["language_name"] = catalogue.language_name
