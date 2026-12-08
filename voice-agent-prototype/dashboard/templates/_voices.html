@@ -1,0 +1,21 @@
+{# The voice choice, inside a form. A voice's preview plays when it has been recorded
+   (dashboard/make_previews.py: once per voice, the same for every workspace). #}
+<fieldset class="voices" {% if not editable %}disabled{% endif %}>
+  <legend class="sr-only">Voice</legend>
+  {% for v in catalogue.VOICES %}
+  <label class="voice{% if v.key == voice.key %} voice-on{% endif %}" data-gender="{{ v.gender }}">
+    <input type="radio" name="voice" value="{{ v.key }}" {% if v.key == voice.key %}checked{% endif %}>
+    {% if previews.get(v.key) %}
+    <button class="voice-play" type="button" data-src="{{ previews[v.key] }}" aria-label="Hear {{ v.name }}">▶</button>
+    {% else %}
+    <span class="voice-play voice-play-off" aria-hidden="true">▶</span>
+    {% endif %}
+    <span class="voice-text"><span class="voice-name">{{ v.name }}</span><span class="voice-desc">{{ v.description }}</span></span>
+  </label>
+  {% endfor %}
+</fieldset>
+{% if previews %}
+<p class="card-sub">Press ▶ to hear a voice. The same voice says your opening line when it answers.</p>
+{% else %}
+<p class="card-sub">Listening to each voice comes soon: the previews aren't recorded yet.</p>
+{% endif %}

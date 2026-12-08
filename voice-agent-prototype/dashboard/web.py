@@ -10,12 +10,15 @@ are Secure and __Host- prefixed.
 Phase 1 builds the sign-in (Google: google.py, or a phone code) and the shell. Sign-up asks
 nothing: the first sign-in makes the user's own workspace (onboarding.py) and goes to Home.
 Settings renames it. Phase 2: Leads, Conversations (leads.py, with the recording mixed on
-demand by recording.py) and, for the owner, Activity (activity.py). The other sections behind
-the sidebar links say which phase builds them.
+demand by recording.py) and, for the owner, Activity (activity.py). Phase 3: hiring an
+employee (Home, then "your business" and "review") and its page with tabs (employees.py,
+knowledge.py, assistant.py, compose.py). The other sections behind the sidebar links say which
+phase builds them.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import ipaddress
 import logging
@@ -33,14 +36,22 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from psycopg_pool import PoolTimeout
 
-from dashboard import activity, auth, google, leads, onboarding, recording
+from email.parser import BytesParser
+from email.policy import HTTP
+
+from dashboard import activity, auth, catalogue, employees, google, knowledge, leads, onboarding, recording
+from dashboard.assistant import NotAvailable, make_assistant
+from dashboard.clips import Recorder, make_speaker
 from dashboard.config import DashboardSettings
 from dashboard.db import Database
 from dashboard.otp import OtpSender, make_sender
+from dashboard.usage import LimitReached, Meter
 
 log = logging.getLogger(__name__)
 HERE = Path(__file__).resolve().parent
 MAX_FORM_BYTES = 8192
+BIG_FORM_BYTES = 512 * 1024  # the facts list and the call script, all at once
+MAX_UPLOAD_BYTES = knowledge.MAX_FILE_BYTES + 64 * 1024
 LOGIN_COOKIE_S = 900  # the number being signed in, between sending the code and entering it
 
 # The sidebar: (path, label) per group; a group of None has no heading.
@@ -53,8 +64,6 @@ NAV = (
 OWNER_ONLY = {"/activity"}
 # The sections not built yet, and the phase of the plan that builds each.
 LATER = {
-    "/employees": ("All employees", "Phase 3"),
-    "/hire": ("Hire an employee", "Phase 3"),
     "/performance": ("Performance", "Phase 4"),
     "/billing": ("Numbers & credits", "Phase 5"),
 }
@@ -89,8 +98,18 @@ def initials(name: str) -> str:
 
 
 def create_app(settings: DashboardSettings, *, db: Database | None = None, sender: OtpSender | None = None,
-               google_exchange: google.TokenExchange | None = None) -> FastAPI:
+               google_exchange: google.TokenExchange | None = None, assistant=None, fetch=None,
+               recorder: Recorder | None = None) -> FastAPI:
     db = db or Database(settings.database_url)
+    assistant = assistant or make_assistant(settings.assistant, api_key=settings.sarvam_api_key,
+                                            model=settings.assistant_model)
+    recorder = recorder or Recorder(make_speaker(settings.greeting_clips, settings.sarvam_api_key), settings.clips_dir)
+
+    def meter(session: auth.Session) -> Meter:
+        """Counts this workspace's paid requests against ASSISTANT_DAILY_LIMIT (dashboard/usage.py)."""
+        return Meter(db, session, settings.daily_limit)
+    fetch = fetch or knowledge.fetch
+    reading: set[asyncio.Task] = set()  # websites being read, kept so they are not collected
     sender = sender or make_sender(settings)
     if settings.google_enabled and google_exchange is None:
         google_exchange = google.HttpTokenExchange(settings)
@@ -105,9 +124,12 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             await auth.prune(db)
         except (psycopg.Error, PoolTimeout):
             log.warning("could not prune old sessions and codes: the database is not reachable yet")
-        log.info("dashboard: %s, sign-in codes sent by %s, Google sign-in %s", settings.env, sender.name,
-                 "on" if settings.google_enabled else "off")
+        log.info("dashboard: %s, sign-in codes sent by %s, Google sign-in %s, assistant %s, greeting clips %s,"
+                 " %d paid requests a workspace a day", settings.env, sender.name,
+                 "on" if settings.google_enabled else "off", assistant.mode, recorder.mode, settings.daily_limit)
         yield
+        for task in list(reading):
+            task.cancel()
         await db.close()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -116,6 +138,12 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     templates.env.filters["rupees"] = rupees
     templates.env.filters["pretty_phone"] = auth.pretty_phone
     templates.env.globals["google_enabled"] = settings.google_enabled
+    templates.env.globals["catalogue"] = catalogue
+    templates.env.globals["assistant_mode"] = assistant.mode
+    # Voice previews: recorded once per voice (dashboard/make_previews.py), the same for everyone.
+    templates.env.globals["previews"] = {v.key: f"/static/voices/{v.key}.wav" for v in catalogue.VOICES
+                                         if (HERE / "static" / "voices" / f"{v.key}.wav").is_file()}
+    templates.env.filters["language_name"] = catalogue.language_name
 
     @app.middleware("http")
     async def headers(request: Request, call_next):
@@ -154,19 +182,53 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             cookie(response, CSRF, token, None, samesite="strict")
         return response
 
-    async def form(request: Request) -> dict[str, str] | None:
-        """The POSTed form, or None if it is too big or fails the CSRF and origin checks."""
+    def same_origin(request: Request) -> bool:
         origin = request.headers.get("origin")
-        if origin and origin != "null" and urlsplit(origin).netloc != request.headers.get("host"):
+        return not (origin and origin != "null" and urlsplit(origin).netloc != request.headers.get("host"))
+
+    async def form(request: Request, limit: int = MAX_FORM_BYTES) -> dict[str, str] | None:
+        """The POSTed form, or None if it is too big or fails the CSRF and origin checks."""
+        if not same_origin(request):
             return None
         body = await request.body()
-        if len(body) > MAX_FORM_BYTES:
+        if len(body) > limit:
             return None
         fields = dict(parse_qsl(body.decode("utf-8", "replace"), keep_blank_values=True))
         expected = request.cookies.get(CSRF, "")
         if not expected or not hmac.compare_digest(fields.get("csrf", "").encode(), expected.encode()):
             return None
         return fields
+
+    async def upload(request: Request) -> tuple[dict[str, str], str, bytes] | None:
+        """A multipart form with one file: (its other fields, the file's name, its bytes); None if
+        it is too big, not multipart, or fails the CSRF and origin checks. Read with a limit,
+        and parsed by the standard library."""
+        kind = request.headers.get("content-type", "")
+        if not same_origin(request) or not kind.lower().startswith("multipart/form-data"):
+            return None
+        if int(request.headers.get("content-length") or 0) > MAX_UPLOAD_BYTES:
+            return None
+        body = bytearray()
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > MAX_UPLOAD_BYTES:
+                return None
+        message = BytesParser(policy=HTTP).parsebytes(b"Content-Type: " + kind.encode("latin-1") + b"\r\n\r\n" + bytes(body))
+        if not message.is_multipart():
+            return None
+        fields: dict[str, str] = {}
+        filename, data = "", b""
+        for part in message.iter_parts():
+            name = part.get_param("name", header="content-disposition") or ""
+            payload = part.get_payload(decode=True) or b""
+            if part.get_filename() is not None:
+                filename, data = part.get_filename() or "", payload
+            elif name:
+                fields[name] = payload.decode("utf-8", "replace")[:1000]
+        expected = request.cookies.get(CSRF, "")
+        if not expected or not hmac.compare_digest(fields.get("csrf", "").encode(), expected.encode()):
+            return None
+        return fields, filename, data
 
     def drop_cookie(response: Response, name: str, samesite: str = "lax") -> None:
         response.delete_cookie(name, path="/", secure=settings.cookie_secure, httponly=True, samesite=samesite)
@@ -381,7 +443,25 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
 
     @app.get("/")
     async def home(request: Request) -> Response:
-        return await page(request, "/", "home.html")
+        return await home_page(request, "/")
+
+    @app.get("/hire")
+    async def hire(request: Request) -> Response:
+        return await home_page(request, "/hire")
+
+    async def home_page(request: Request, path: str, extra: dict | None = None, status: int = 200) -> Response:
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        context = await shell(request, session, path)
+        chosen = request.query_params.get("industry", "solar")
+        chosen = chosen if catalogue.industry(chosen) else "solar"
+        stats = await leads.today(db, session, context["tz"]) if path == "/" else None
+        return render(request, "home.html", {
+            **context, "stats": stats, "industry": catalogue.industry(chosen), "jobs": catalogue.jobs_for(chosen),
+            "employees": await employees.employee_list(db, session) if path == "/" else [],
+            "solar_languages": catalogue.languages(catalogue.job("solar_enquiry")),
+            "language": request.query_params.get("language", ""), **(extra or {})}, status)
 
     def later(path: str, title: str, phase: str):
         async def view(request: Request) -> Response:
@@ -497,6 +577,318 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         rows = await activity.recent(db, session)
         return render(request, "activity.html", {**await shell(request, session, "/activity"), "rows": rows,
                                                  "when": leads.when})
+
+    # ------------------------------------------------------------------ hiring and employees
+
+    def refused(message: str, status: int = 403) -> Response:
+        return Response(message + "\n", status_code=status, media_type="text/plain")
+
+    async def editor(request: Request) -> auth.Session | Response:
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        if not employees.can_edit(session):
+            return refused("Only the workspace's owner or a manager can change its employees.")
+        return session
+
+    @app.post("/hire/start")
+    async def hire_start(request: Request) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await editor(request)
+        if isinstance(session, Response):
+            return session
+        try:
+            employee_id = await employees.create(db, session, fields.get("job", ""), fields.get("language", ""))
+        except employees.Refused as exc:
+            return await home_page(request, "/", {"hire_error": str(exc)}, 400)
+        return RedirectResponse(f"/hire/{employee_id}/business", status_code=303)
+
+    @app.post("/hire/describe")
+    async def hire_describe(request: Request) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await editor(request)
+        if isinstance(session, Response):
+            return session
+        words = fields.get("words", "").strip()
+        if len(words) < 10:
+            return await home_page(request, "/", {"describe_error": "Say in a sentence or two what the job is.",
+                                                  "words": words[:1000]}, 400)
+        job = catalogue.job("solar_enquiry")
+        context = await shell(request, session, "/")
+        try:
+            draft = await assistant.draft_job(words, context["workspace"]["name"], context["workspace"]["city"],
+                                              catalogue.starting_point(job), meter(session))
+            employee_id = await employees.create(db, session, job.key, fields.get("language", ""), draft=draft,
+                                                 words=words)
+        except (NotAvailable, LimitReached, employees.Refused) as exc:
+            return await home_page(request, "/", {"describe_error": str(exc), "words": words[:1000]}, 400)
+        return RedirectResponse(f"/hire/{employee_id}/business", status_code=303)
+
+    async def employee_context(request: Request, session: auth.Session, employee_id: str, path: str) -> dict | None:
+        found = await employees.load(db, session, employee_id)
+        if found is None:
+            return None
+        return {**await shell(request, session, path), **found, "editable": employees.can_edit(session),
+                "error": request.query_params.get("error", "")[:300], "saved": request.query_params.get("saved") == "1"}
+
+    @app.get("/hire/{employee_id}/{step}")
+    async def hire_step(request: Request, employee_id: str, step: str) -> Response:
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        if step not in ("business", "review"):
+            return refused("Not found", 404)
+        context = await employee_context(request, session, employee_id, "/hire")
+        if context is None:
+            return refused("No such employee in this workspace.", 404)
+        if context["employee"]["hire_step"] == "done":
+            return RedirectResponse(f"/employees/{employee_id}", status_code=303)
+        return render(request, f"hire_{step}.html", {**context, "step": step})
+
+    def back_to(employee_id: str, where: str, tab: str = "", **query: str) -> str:
+        """Where a form goes back to: its hire step, or a tab of the employee's page."""
+        params = "&".join(f"{k}={v}" for k, v in query.items() if v)
+        if where in ("business", "review"):
+            return f"/hire/{employee_id}/{where}" + (f"?{params}" if params else "")
+        tab = tab if tab in EMPLOYEE_TABS else "script"
+        return f"/employees/{employee_id}?tab={tab}" + (f"&{params}" if params else "")
+
+    def with_error(url: str, message: str) -> RedirectResponse:
+        from urllib.parse import quote
+        return RedirectResponse(url + ("&" if "?" in url else "?") + "error=" + quote(message[:300]), status_code=303)
+
+    @app.post("/hire/{employee_id}/business/about")
+    async def hire_about(request: Request, employee_id: str) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await editor(request)
+        if isinstance(session, Response):
+            return session
+        try:
+            await employees.save_business(db, session, fields.get("name", ""), fields.get("city", ""), client_ip(request))
+        except employees.Refused as exc:
+            return with_error(back_to(employee_id, "business"), str(exc))
+        return RedirectResponse(back_to(employee_id, "business"), status_code=303)
+
+    async def read_website(session: auth.Session, source_id, url: str) -> None:
+        try:
+            pages = await asyncio.to_thread(knowledge.read_site, url, fetch)
+            passages = await asyncio.to_thread(knowledge.site_passages, pages)
+            drafts = await assistant.facts(passages, meter(session))
+            await employees.finish_source(db, session, source_id, drafts, len(pages))
+        except knowledge.ReadError as exc:
+            await employees.fail_source(db, session, source_id, str(exc))
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - the owner sees a message; the log has the reason
+            log.exception("reading a website failed")
+            await employees.fail_source(db, session, source_id, "Something went wrong reading the website. Try again.")
+
+    @app.post("/employees/{employee_id}/website")
+    async def employee_website(request: Request, employee_id: str) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await editor(request)
+        if isinstance(session, Response):
+            return session
+        back = back_to(employee_id, fields.get("from", ""), "knowledge")
+        try:
+            url = knowledge.site_url(fields.get("url", ""))
+            source_id = await employees.new_source(db, session, employee_id, "website", url=url)
+        except (knowledge.ReadError, employees.Refused) as exc:
+            return with_error(back, str(exc))
+        task = asyncio.create_task(read_website(session, source_id, url))
+        reading.add(task)
+        task.add_done_callback(reading.discard)
+        return RedirectResponse(back, status_code=303)
+
+    @app.post("/employees/{employee_id}/upload")
+    async def employee_upload(request: Request, employee_id: str) -> Response:
+        sent = await upload(request)
+        if sent is None:
+            return refused("That file is over 20 MB, or this form has expired. Go back, reload the page and try again.", 413)
+        fields, filename, data = sent
+        session = await editor(request)
+        if isinstance(session, Response):
+            return session
+        back = back_to(employee_id, fields.get("from", ""), "knowledge")
+        try:
+            passages = await asyncio.to_thread(knowledge.file_passages, filename, data)
+            source_id = await employees.new_source(db, session, employee_id, "file", filename=filename)
+            drafts = await assistant.facts(passages, meter(session))
+            await employees.finish_source(db, session, source_id, drafts)
+        except (knowledge.ReadError, employees.Refused) as exc:
+            return with_error(back, str(exc))
+        return RedirectResponse(back, status_code=303)
+
+    @app.post("/employees/{employee_id}/facts")
+    async def employee_facts(request: Request, employee_id: str) -> Response:
+        fields = await form(request, BIG_FORM_BYTES)
+        if fields is None:
+            return forbidden()
+        session = await editor(request)
+        if isinstance(session, Response):
+            return session
+        where = fields.get("from", "")
+        try:
+            await employees.save_facts(db, session, employee_id, fields)
+            if where == "business" and fields.get("action") == "next":
+                await employees.set_step(db, session, employee_id, "review")
+                return RedirectResponse(back_to(employee_id, "review"), status_code=303)
+        except employees.Refused as exc:
+            return with_error(back_to(employee_id, where, "knowledge"), str(exc))
+        return RedirectResponse(back_to(employee_id, where, "knowledge", saved="1"), status_code=303)
+
+    @app.post("/employees/{employee_id}/facts/add")
+    async def employee_fact_add(request: Request, employee_id: str) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await editor(request)
+        if isinstance(session, Response):
+            return session
+        back = back_to(employee_id, fields.get("from", ""), "knowledge")
+        try:
+            await employees.add_fact(db, session, employee_id, fields.get("text", ""))
+        except employees.Refused as exc:
+            return with_error(back, str(exc))
+        return RedirectResponse(back, status_code=303)
+
+    @app.post("/employees/{employee_id}/save/{section}")
+    async def employee_save(request: Request, employee_id: str, section: str) -> Response:
+        fields = await form(request, BIG_FORM_BYTES)
+        if fields is None:
+            return forbidden()
+        session = await editor(request)
+        if isinstance(session, Response):
+            return session
+        tab = {"review": "", "script": "script", "rules": "rules", "details": "details", "voice": "voice",
+               "settings": "settings"}.get(section, "script")
+        where = "review" if section == "review" else ""
+        try:
+            await employees.save(db, session, employee_id, section, fields)
+            if section == "review" and fields.get("action") == "back":
+                await employees.set_step(db, session, employee_id, "business")
+                return RedirectResponse(back_to(employee_id, "business"), status_code=303)
+            if section == "review" and fields.get("action") == "live":
+                await employees.publish(db, session, employee_id, client_ip(request), recorder=recorder,
+                                        meter=meter(session))
+                return RedirectResponse(f"/employees/{employee_id}?tab=script&live=1", status_code=303)
+        except employees.Refused as exc:
+            return with_error(back_to(employee_id, where, tab), str(exc))
+        anchor = fields.get("action") in ("add_step",) or "remove_step" in fields or "remove_rule" in fields
+        return RedirectResponse(back_to(employee_id, where, tab, saved="" if anchor else "1"), status_code=303)
+
+    EMPLOYEE_TABS = {"script": "Call script", "knowledge": "Knowledge", "details": "Details to collect",
+                     "voice": "Voice & language", "rules": "Calling rules", "settings": "Settings"}
+
+    @app.get("/employees")
+    async def employees_page(request: Request) -> Response:
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        return render(request, "employees.html", {**await shell(request, session, "/employees"),
+                                                  "employees": await employees.employee_list(db, session)})
+
+    @app.get("/employees/{employee_id}")
+    async def employee_page(request: Request, employee_id: str) -> Response:
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        context = await employee_context(request, session, employee_id, "/employees")
+        if context is None:
+            return refused("No such employee in this workspace.", 404)
+        if context["employee"]["hire_step"] != "done":
+            return RedirectResponse(f"/hire/{employee_id}/{context['employee']['hire_step']}", status_code=303)
+        tab = request.query_params.get("tab", "script")
+        tab = tab if tab in EMPLOYEE_TABS else "script"
+        return render(request, "employee.html", {**context, "tab": tab, "tabs": EMPLOYEE_TABS,
+                                                 "went_live": request.query_params.get("live") == "1", "when": leads.when,
+                                                 "published": request.query_params.get("published", "")})
+
+    @app.post("/employees/{employee_id}/rewrite")
+    async def employee_rewrite(request: Request, employee_id: str) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await editor(request)
+        if isinstance(session, Response):
+            return session
+        back = back_to(employee_id, "", "script")
+        instruction = fields.get("instruction", "").strip()
+        if len(instruction) < 5:
+            return with_error(back, "Say what to change, in a sentence.")
+        found = await employees.load(db, session, employee_id)
+        if found is None:
+            return refused("No such employee in this workspace.", 404)
+        try:
+            steps, note = await assistant.rewrite(list(found["employee"]["steps"]), instruction, meter(session))
+            await employees.propose(db, session, employee_id, steps, note)
+        except (NotAvailable, LimitReached, employees.Refused) as exc:
+            return with_error(back, str(exc))
+        return RedirectResponse(back, status_code=303)
+
+    @app.post("/employees/{employee_id}/proposal")
+    async def employee_proposal(request: Request, employee_id: str) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await editor(request)
+        if isinstance(session, Response):
+            return session
+        await employees.settle_proposal(db, session, employee_id, fields.get("keep") == "1")
+        return RedirectResponse(back_to(employee_id, "", "script"), status_code=303)
+
+    @app.post("/employees/{employee_id}/publish")
+    async def employee_publish(request: Request, employee_id: str) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await editor(request)
+        if isinstance(session, Response):
+            return session
+        tab = fields.get("tab", "script")
+        try:
+            n = await employees.publish(db, session, employee_id, client_ip(request), recorder=recorder,
+                                        meter=meter(session))
+        except employees.Refused as exc:
+            return with_error(back_to(employee_id, "", tab), str(exc))
+        return RedirectResponse(back_to(employee_id, "", tab, published=str(n)), status_code=303)
+
+    @app.post("/employees/{employee_id}/status")
+    async def employee_status(request: Request, employee_id: str) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await editor(request)
+        if isinstance(session, Response):
+            return session
+        status = "paused" if fields.get("status") == "paused" else "live"
+        try:
+            await employees.set_status(db, session, employee_id, status, client_ip(request))
+        except employees.Refused as exc:
+            return with_error(back_to(employee_id, "", fields.get("tab", "script")), str(exc))
+        return RedirectResponse(back_to(employee_id, "", fields.get("tab", "script")), status_code=303)
+
+    @app.post("/employees/{employee_id}/delete")
+    async def employee_delete(request: Request, employee_id: str) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await editor(request)
+        if isinstance(session, Response):
+            return session
+        try:
+            await employees.delete_draft(db, session, employee_id, client_ip(request))
+        except employees.Refused as exc:
+            return with_error(back_to(employee_id, "", "settings"), str(exc))
+        return RedirectResponse("/employees", status_code=303)
 
     for path, (title, phase) in LATER.items():
         app.get(path)(later(path, title, phase))

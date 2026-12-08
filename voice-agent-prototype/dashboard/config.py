@@ -18,6 +18,24 @@ dev/run_dashboard.sh sets them.
     RECORDINGS_DIR   where the phone agent writes call recordings, read for the Conversation
                      page's player: /opt/trana/app/recordings on the server (readable through
                      the callvilo-rec group, deploy/calls_setup.sh), recordings/ on a laptop
+    ASSISTANT        who drafts facts, jobs and script changes in the hire flow (dashboard/assistant.py):
+                     off (the default in production: facts are the website's own passages,
+                     flagged by rules; nothing is drafted), fake (the default on a laptop: fixed
+                     rules, no request; refused in production), sarvam (Sarvam's chat API, the
+                     model the phone agent uses: every request is paid, so it is turned on only
+                     when chosen: ./deploy.sh assistant on)
+    ASSISTANT_MODEL  for sarvam: the model (qwen38-27b, the agent's, if empty)
+    ASSISTANT_DAILY_LIMIT
+                     how many paid requests (assistant and greeting recordings) one workspace may
+                     make a day, India time: 50 if unset (dashboard/usage.py)
+    GREETING_CLIPS   who records an employee's greeting when it goes live (dashboard/clips.py):
+                     off (the default in production: no clip, so routing falls back to EMPLOYEE),
+                     fake (the default on a laptop: a short tone, no request; refused in
+                     production), sarvam (Bulbul, paid: ./deploy.sh greeting-clips on)
+    CLIPS_DIR        where the greeting clips go: /opt/callvilo-clips on the server (written by the
+                     dashboard, readable by the agent: deploy/dashboard_setup.sh), data/clips on a laptop
+    SARVAM_API_KEY   the dashboard's own Sarvam key, for sarvam above: in /opt/callvilo/dashboard.env
+                     (./deploy.sh sarvam-key asks for it), never in a tracked file
     GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
                      "Continue with Google": both or neither (then the button is not shown).
                      The secret lives in /opt/callvilo/dashboard.env (./deploy.sh google-signin
@@ -39,10 +57,15 @@ log = logging.getLogger(__name__)
 
 ENVIRONMENTS = ("production", "development")
 OTP_SENDERS = ("dev", "allowlist", "disabled")
+ASSISTANTS = ("off", "fake", "sarvam")
+CLIP_MAKERS = ("off", "fake", "sarvam")
+DEFAULT_DAILY_LIMIT = 50
 MIN_SECRET_CHARS = 32
 DEFAULT_URLS = {"production": "https://app.callvilo.tech", "development": "http://127.0.0.1:8090"}
 DEFAULT_RECORDINGS = {"production": Path("/opt/trana/app/recordings"),
                       "development": Path(__file__).resolve().parent.parent / "recordings"}
+DEFAULT_CLIPS = {"production": Path("/opt/callvilo-clips"),
+                 "development": Path(__file__).resolve().parent.parent / "data" / "clips"}
 GOOGLE_CLIENT_ID_RE = re.compile(r"[0-9]+-[0-9a-z]+\.apps\.googleusercontent\.com")
 GOOGLE_SECRET_RE = re.compile(r"[A-Za-z0-9_-]{20,100}")
 
@@ -63,6 +86,12 @@ class DashboardSettings:
     google_client_secret: str = field(default="", repr=False)
     otp_allowlist: frozenset[str] = frozenset()
     recordings_dir: Path = DEFAULT_RECORDINGS["development"]
+    assistant: str = "fake"
+    assistant_model: str = ""
+    daily_limit: int = DEFAULT_DAILY_LIMIT
+    greeting_clips: str = "fake"
+    clips_dir: Path = DEFAULT_CLIPS["development"]
+    sarvam_api_key: str = field(default="", repr=False)
 
     @property
     def production(self) -> bool:
@@ -124,8 +153,30 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
         raise ConfigError("GOOGLE_CLIENT_ID is not a Google OAuth client ID (…apps.googleusercontent.com)")
     if google_secret and not GOOGLE_SECRET_RE.fullmatch(google_secret):
         raise ConfigError("GOOGLE_CLIENT_SECRET does not look like a Google client secret")
+    assistant = (e.get("ASSISTANT") or ("off" if production else "fake")).strip()
+    if assistant not in ASSISTANTS:
+        raise ConfigError(f"ASSISTANT must be one of {ASSISTANTS}")
+    if assistant == "fake" and production:
+        raise ConfigError("ASSISTANT=fake makes up drafts by fixed rules, so it is refused in production")
+    sarvam_key = (e.get("SARVAM_API_KEY") or "").strip()
+    if assistant == "sarvam" and not sarvam_key:
+        raise ConfigError("ASSISTANT=sarvam needs SARVAM_API_KEY")
+    clips = (e.get("GREETING_CLIPS") or ("off" if production else "fake")).strip()
+    if clips not in CLIP_MAKERS:
+        raise ConfigError(f"GREETING_CLIPS must be one of {CLIP_MAKERS}")
+    if clips == "fake" and production:
+        raise ConfigError("GREETING_CLIPS=fake records a tone instead of speech, so it is refused in production")
+    if clips == "sarvam" and not sarvam_key:
+        raise ConfigError("GREETING_CLIPS=sarvam needs SARVAM_API_KEY")
+    limit = (e.get("ASSISTANT_DAILY_LIMIT") or str(DEFAULT_DAILY_LIMIT)).strip()
+    if not limit.isdigit() or not 1 <= int(limit) <= 10000:
+        raise ConfigError("ASSISTANT_DAILY_LIMIT must be a whole number from 1 to 10000")
     return DashboardSettings(env=env, database_url=database_url, secret=secret.encode(),
                              otp_sender=sender, cookie_secure=secure, dashboard_url=url,
                              google_client_id=google_id, google_client_secret=google_secret,
                              otp_allowlist=allowlist,
-                             recordings_dir=Path((e.get("RECORDINGS_DIR") or "").strip() or DEFAULT_RECORDINGS[env]))
+                             recordings_dir=Path((e.get("RECORDINGS_DIR") or "").strip() or DEFAULT_RECORDINGS[env]),
+                             assistant=assistant, assistant_model=(e.get("ASSISTANT_MODEL") or "").strip(),
+                             daily_limit=int(limit), greeting_clips=clips,
+                             clips_dir=Path((e.get("CLIPS_DIR") or "").strip() or DEFAULT_CLIPS[env]),
+                             sarvam_api_key=sarvam_key)

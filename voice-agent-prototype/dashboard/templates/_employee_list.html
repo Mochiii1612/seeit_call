@@ -1,0 +1,27 @@
+{% if employees %}
+<ul class="employee-list">
+  {% for e in employees %}
+  <li class="employee-row">
+    <span class="avatar" aria-hidden="true">{{ e.name[:1] | upper }}</span>
+    <span class="employee-text">
+      <a class="employee-name" href="{{ '/employees/' ~ e.id if e.hire_step == 'done' else '/hire/' ~ e.id ~ '/' ~ e.hire_step }}">{{ e.name }}</a>
+      <span class="employee-sub">{{ e.job.title if e.job else e.job_type }} · {% for code in e.languages %}{{ code | language_name }}{% if not loop.last %}, {% endif %}{% endfor %}</span>
+    </span>
+    <span class="employee-state">
+      {% if e.hire_step != "done" %}
+      <span class="chip chip-draft">Draft</span>
+      <a class="btn-link" href="/hire/{{ e.id }}/{{ e.hire_step }}">Continue hiring</a>
+      {% else %}
+      <span class="chip {{ 'chip-live' if e.status == 'live' else 'chip-paused' }}">{{ "Live" if e.status == "live" else "Paused" }}</span>
+      <span class="employee-number">{{ e.number | pretty if e.number else "No phone number yet" }}</span>
+      {% endif %}
+    </span>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<div class="empty">
+  <h2>No employees yet</h2>
+  <p>Pick a job above to hire your first AI employee. It takes a few minutes.</p>
+</div>
+{% endif %}

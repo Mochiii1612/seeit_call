@@ -1,0 +1,18 @@
+{# The never-say rules, inside a form: chips with a remove button, and one to add. #}
+<ul class="rules">
+  {% for rule in employee.never_say %}
+  <li class="rule">
+    <input type="hidden" name="rule_{{ loop.index0 }}" value="{{ rule }}">
+    <span>{{ rule }}</span>
+    {% if editable %}<button class="rule-x" type="submit" name="remove_rule" value="{{ loop.index0 }}"
+      aria-label="Remove: {{ rule }}">×</button>{% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% if editable %}
+<div class="add-rule">
+  <label class="sr-only" for="new-rule">Something it must never say or promise</label>
+  <input id="new-rule" name="new_rule" class="field field-small" maxlength="120" placeholder="e.g. Discounts on old panels">
+  <button class="btn btn-quiet btn-small" type="submit" name="action" value="save">+ Add a rule</button>
+</div>
+{% endif %}

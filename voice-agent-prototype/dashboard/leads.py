@@ -191,3 +191,16 @@ def csv_text(listing: dict, tz: ZoneInfo) -> str:
                         + [outcome_label(lead["outcome"]) if lead["outcome"] else "", _cell(lead["summary"] or ""),
                            "yes" if lead["done"] else "no"])
     return out.getvalue()
+
+
+async def today(db: Database, session: Session, tz: ZoneInfo) -> dict:
+    """Home's counts: calls since midnight, leads since midnight, call-backs not done yet."""
+    start = datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0)
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        calls = await q.one("SELECT count(*) AS n FROM calls WHERE workspace_id = %(ws)s AND started_at >= %(start)s",
+                            start=start)
+        new = await q.one("SELECT count(*) AS n FROM leads WHERE workspace_id = %(ws)s AND created_at >= %(start)s",
+                          start=start)
+        back = await q.one("SELECT count(*) AS n FROM leads WHERE workspace_id = %(ws)s AND outcome = 'call_back'"
+                           " AND NOT done")
+    return {"calls": calls["n"], "leads": new["n"], "call_back": back["n"]}

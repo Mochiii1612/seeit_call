@@ -1,4 +1,5 @@
-// Small touches on top of pages that work without it: the phone menu, the six code boxes,
+// Small touches on top of pages that work without it: the phone menu, the six code boxes, voice
+// previews, suggested names,
 // and the resend countdown. Loaded from here only (the Content-Security-Policy allows no inline script).
 document.documentElement.classList.add("js");
 
@@ -66,4 +67,54 @@ if (resend) {
     setTimeout(tick, 1000);
   };
   tick();
+}
+
+// An employee's tabs on a phone scroll sideways: bring the open one into view.
+for (const tab of document.querySelectorAll('.tabs a[aria-current="page"]')) {
+  const bar = tab.parentElement;
+  bar.scrollLeft = tab.offsetLeft - (bar.clientWidth - tab.offsetWidth) / 2;
+}
+
+// Voice previews: ▶ plays the voice's recorded sample (one at a time); pressing it again stops it.
+let playing = null;
+for (const button of document.querySelectorAll("button.voice-play[data-src]")) {
+  button.addEventListener("click", (event) => {
+    event.preventDefault();
+    if (playing && playing.button === button) {
+      playing.audio.pause(); button.classList.remove("playing"); playing = null; return;
+    }
+    if (playing) { playing.audio.pause(); playing.button.classList.remove("playing"); }
+    const audio = new Audio(button.dataset.src);
+    playing = { audio, button };
+    button.classList.add("playing");
+    audio.addEventListener("ended", () => { button.classList.remove("playing"); playing = null; });
+    audio.play().catch(() => { button.classList.remove("playing"); playing = null; });
+  });
+}
+
+// Review's suggested names: a click fills the name in (no reload), and the names offered follow
+// the voice chosen. A suggested name left as it was changes with the voice, as the server does.
+const nameInput = document.getElementById("employee-name");
+const nameSets = Array.from(document.querySelectorAll(".name-set"));
+if (nameInput && nameSets.length) {
+  const mark = () => {
+    for (const chip of document.querySelectorAll(".name-chip")) {
+      chip.classList.toggle("name-chip-on", chip.value === nameInput.value.trim());
+    }
+  };
+  for (const chip of document.querySelectorAll(".name-chip")) {
+    chip.addEventListener("click", (event) => { event.preventDefault(); nameInput.value = chip.value; mark(); });
+  }
+  nameInput.addEventListener("input", mark);
+  for (const radio of document.querySelectorAll('.voices input[name="voice"]')) {
+    radio.addEventListener("change", () => {
+      const gender = radio.closest(".voice").dataset.gender;
+      const shown = nameSets.find((set) => !set.hidden);
+      const wasSuggested = shown && Array.from(shown.querySelectorAll(".name-chip")).some((c) => c.value === nameInput.value.trim());
+      for (const set of nameSets) set.hidden = set.dataset.gender !== gender;
+      const next = nameSets.find((set) => !set.hidden);
+      if (wasSuggested && shown !== next && next) nameInput.value = next.querySelector(".name-chip").value;
+      mark();
+    });
+  }
 }

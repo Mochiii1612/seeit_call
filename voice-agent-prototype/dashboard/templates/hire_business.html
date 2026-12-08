@@ -1,0 +1,49 @@
+{% extends "hire_base.html" %}
+{% block head %}{% if reading %}<meta http-equiv="refresh" content="3">{% endif %}{% endblock %}
+{% block hire %}
+<div class="hire-head">
+  <span class="eyebrow eyebrow-muted">Step 2 of 3</span>
+  <h1>Teach {{ employee.name }} about your business</h1>
+  <p class="page-sub">Add your website, brochure or price list. {{ employee.name }} answers callers only from the facts you keep here. Anything missing, it says your team will confirm.</p>
+</div>
+
+<section class="about-card" aria-labelledby="about-heading">
+  <h3 id="about-heading">Your business</h3>
+  {% if session.can("owner") %}
+  <form method="post" action="/hire/{{ employee.id }}/business/about" class="about-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label class="field-label">Business name
+      <input name="name" class="field" maxlength="80" required value="{{ workspace_name }}" autocomplete="organization"></label>
+    <label class="field-label">City
+      <input name="city" class="field" maxlength="60" required value="{{ workspace_city }}" placeholder="Where the business is"></label>
+    <button class="btn btn-quiet" type="submit">Save</button>
+  </form>
+  {% else %}
+  <p class="read-only">{{ workspace_name }}{% if workspace_city %} · {{ workspace_city }}{% endif %}</p>
+  {% endif %}
+  <p class="card-sub">{{ employee.name }} tells callers it works for {{ workspace_name }}{% if workspace_city %}, in {{ workspace_city }}{% endif %}.</p>
+</section>
+
+{% with origin = "business" %}{% include "_knowledge.html" %}{% endwith %}
+
+<div class="hire-foot">
+  <a class="btn btn-quiet" href="/hire">Back</a>
+  {% if facts %}
+  <button class="btn btn-primary" type="submit" form="facts-form" name="action" value="next">Next: review</button>
+  {% else %}
+  <span class="hire-foot-note">Add at least one fact to go on.</span>
+  {% endif %}
+</div>
+{% endblock %}
+{% block side %}
+<section class="try-card" aria-labelledby="try-heading">
+  <span class="side-eyebrow">Try it</span>
+  <h3 id="try-heading">Ask what a caller would ask</h3>
+  <p class="try-note">Coming later: you'll be able to type a caller's question here and see how {{ employee.name }} answers from these facts.</p>
+  <input class="field field-dark" disabled placeholder="Type a question…" aria-label="A caller's question (coming later)">
+</section>
+<section class="side-card">
+  <h3 class="side-title">Always on</h3>
+  <p class="side-text">{{ employee.name }} never makes up prices, never promises a subsidy or a time, and says it is an AI when asked. You can add your own rules in the next step.</p>
+</section>
+{% endblock %}

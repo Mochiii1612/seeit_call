@@ -1,0 +1,270 @@
+{% extends "app.html" %}
+{% block title %}Callvilo · {{ employee.name }}{% endblock %}
+{% block main %}
+<div class="employee-head">
+  <span class="avatar avatar-big" aria-hidden="true">{{ employee.name[:1] | upper }}</span>
+  <div class="employee-title">
+    <div class="employee-name-row">
+      <h1>{{ employee.name }}</h1>
+      <span class="chip {{ 'chip-live' if employee.status == 'live' else 'chip-paused' }}">{{ "Live" if employee.status == "live" else "Paused" }}</span>
+    </div>
+    <p class="page-sub">{{ job.title if job else employee.job_type }} · {{ number | pretty if number else "No phone number yet" }} · {{ voice.name }} voice</p>
+  </div>
+  <div class="head-actions">
+    <button class="btn btn-quiet" type="button" disabled title="Coming later">Chat with {{ employee.name }}</button>
+    {% if editable %}
+    <form method="post" action="/employees/{{ employee.id }}/status">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="tab" value="{{ tab }}">
+      {% if employee.status == "paused" %}
+      <button class="btn btn-quiet" type="submit" name="status" value="live">Resume</button>
+      {% else %}
+      <button class="btn btn-quiet" type="submit" name="status" value="paused">Pause</button>
+      {% endif %}
+    </form>
+    {% endif %}
+    <button class="btn btn-primary" type="button" disabled title="Coming later">Test call my phone</button>
+  </div>
+</div>
+
+{% if went_live %}<div class="alert alert-notice" role="status">{{ employee.name }} is live as version {{ live.n }}. It starts answering once a phone number is connected to it.</div>{% endif %}
+{% if published %}<div class="alert alert-notice" role="status">Published: version {{ published }} is now live.</div>{% endif %}
+{% if saved %}<div class="alert alert-notice" role="status">Saved.{% if unpublished %} Publish to put the change live.{% endif %}</div>{% endif %}
+{% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+{% if unpublished and editable %}
+<form method="post" action="/employees/{{ employee.id }}/publish" class="publish-bar">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="tab" value="{{ tab }}">
+  <span>You have changes that aren't live yet. Calls use version {{ live.n }} until you publish.</span>
+  <button class="btn btn-teal btn-small" type="submit">Publish changes</button>
+</form>
+{% endif %}
+
+<nav class="tabs" aria-label="{{ employee.name }}">
+  {% for key, label in tabs.items() %}
+  <a href="/employees/{{ employee.id }}?tab={{ key }}"{% if key == tab %} aria-current="page"{% endif %}>{{ label }}</a>
+  {% endfor %}
+</nav>
+
+{% if tab == "script" %}
+<div class="tab-grid">
+  <div class="tab-main">
+    <form method="post" action="/employees/{{ employee.id }}/save/script" class="panel">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label class="side-label" for="opening">Opens with · said word for word</label>
+      <textarea id="opening" name="opening_line" class="field opening" rows="2" maxlength="300" required
+                {% if not editable %}readonly{% endif %}>{{ employee.opening_line }}</textarea>
+      {% if editable %}<div class="form-foot"><button class="btn btn-quiet btn-small" type="submit">Save opening line</button></div>{% endif %}
+    </form>
+
+    {% if employee.proposed_steps is not none %}
+    <section class="panel proposal" aria-labelledby="proposal-heading">
+      <h2 id="proposal-heading" class="panel-title">The assistant's new script</h2>
+      {% if employee.proposal_note %}<p class="card-sub">{{ employee.proposal_note }}</p>{% endif %}
+      <ol class="steps steps-read">
+        {% for s in employee.proposed_steps %}
+        <li class="step"><span class="step-n">{{ loop.index }}</span><span><strong>{{ s.title }}</strong><br>{{ s.body }}</span></li>
+        {% endfor %}
+      </ol>
+      {% if editable %}
+      <form method="post" action="/employees/{{ employee.id }}/proposal" class="proposal-actions">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button class="btn btn-teal btn-small" type="submit" name="keep" value="1">Use this script</button>
+        <button class="btn btn-quiet btn-small" type="submit" name="keep" value="0">Discard</button>
+      </form>
+      {% endif %}
+    </section>
+    {% endif %}
+
+    <form method="post" action="/employees/{{ employee.id }}/save/script" class="panel" id="steps">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="sr-only" type="submit" name="action" value="save" tabindex="-1">Save</button>
+      <div class="panel-head"><h2 class="panel-title">How the call goes</h2><span class="facts-hint">Edit a step, then save</span></div>
+      <ol class="steps">
+        {% for s in employee.steps %}
+        <li class="step">
+          <span class="step-n">{{ loop.index }}</span>
+          <span class="step-edit">
+            <label class="sr-only" for="title-{{ loop.index0 }}">Step {{ loop.index }} title</label>
+            <input id="title-{{ loop.index0 }}" name="step_title_{{ loop.index0 }}" class="field field-small step-title" maxlength="60"
+                   value="{{ s.title }}" {% if not editable %}readonly{% endif %}>
+            <label class="sr-only" for="body-{{ loop.index0 }}">Step {{ loop.index }}: what it does</label>
+            <textarea id="body-{{ loop.index0 }}" name="step_body_{{ loop.index0 }}" class="field field-small" rows="2" maxlength="400"
+                      {% if not editable %}readonly{% endif %}>{{ s.body }}</textarea>
+          </span>
+          {% if editable %}<button class="rule-x" type="submit" name="remove_step" value="{{ loop.index0 }}" aria-label="Remove step {{ loop.index }}">×</button>{% endif %}
+        </li>
+        {% endfor %}
+      </ol>
+      {% if editable %}
+      <div class="form-foot form-foot-split">
+        <button class="btn btn-quiet btn-small" type="submit" name="action" value="add_step">+ Add a step</button>
+        <button class="btn btn-quiet btn-small" type="submit" name="action" value="save">Save script</button>
+      </div>
+      {% endif %}
+    </form>
+
+    <form method="post" action="/employees/{{ employee.id }}/save/script" class="panel">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <h2 class="panel-title">Never say or promise</h2>
+      {% include "_rules.html" %}
+    </form>
+  </div>
+
+  <aside class="tab-side">
+    <form method="post" action="/employees/{{ employee.id }}/rewrite" class="change-card">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <span class="side-eyebrow">Change it in your words</span>
+      <p>Type a change, and the assistant rewrites the script for you to check.</p>
+      <label class="sr-only" for="instruction">The change</label>
+      <textarea id="instruction" name="instruction" class="field field-dark" rows="3" maxlength="400"
+                placeholder="e.g. Ask if it's a home, shop or factory before anything else."
+                {% if not editable or assistant_mode == "off" %}disabled{% endif %}></textarea>
+      <button class="btn btn-primary" type="submit" {% if not editable or assistant_mode == "off" %}disabled{% endif %}>Update script</button>
+      {% if assistant_mode == "off" %}<span class="describe-note">Comes when the assistant is turned on. You can edit the steps yourself.</span>
+      {% elif assistant_mode == "fake" %}<span class="describe-note">Stand-in assistant on this laptop: its changes are placeholders.</span>{% endif %}
+    </form>
+    <form method="post" action="/employees/{{ employee.id }}/save/script" class="side-card">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <h3 class="side-title">How closely {{ employee.name }} follows it</h3>
+      <fieldset class="strictness" {% if not editable %}disabled{% endif %}>
+        <legend class="sr-only">How closely it follows the script</legend>
+        {% for key, (label, desc) in catalogue.STRICTNESS.items() %}
+        <label class="strict{% if employee.script_strictness == key %} strict-on{% endif %}">
+          <input type="radio" name="strictness" value="{{ key }}" {% if employee.script_strictness == key %}checked{% endif %}>
+          <span><span class="strict-name">{{ label }}</span><span class="strict-desc">{{ desc }}</span></span>
+        </label>
+        {% endfor %}
+      </fieldset>
+      {% if editable %}<button class="btn btn-quiet btn-small" type="submit">Save</button>{% endif %}
+    </form>
+    <section class="side-card">
+      <h3 class="side-title">Collects on every call</h3>
+      <p class="side-text">{% for f in fields if f.required %}{{ f.label }}{% if not loop.last %} · {% endif %}{% else %}Nothing required{% endfor %}</p>
+      <a class="btn-link" href="/employees/{{ employee.id }}?tab=details">Change the details</a>
+      <a class="btn-link" href="/leads">See collected leads</a>
+    </section>
+  </aside>
+</div>
+
+{% elif tab == "knowledge" %}
+{% with origin = "" %}{% include "_knowledge.html" %}{% endwith %}
+
+{% elif tab == "details" %}
+<form method="post" action="/employees/{{ employee.id }}/save/details" class="panel">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <button class="sr-only" type="submit" tabindex="-1">Save</button>
+  <h2 class="panel-title">Details to collect</h2>
+  <p class="card-sub">What {{ employee.name }} asks every caller for, one at a time. They appear as columns in Leads.</p>
+  <div class="details-edit">
+    <div class="details-row details-row-head" aria-hidden="true"><span>Detail</span><span>How to ask for it</span><span>When</span></div>
+    {% for f in fields %}
+    <div class="details-row">
+      <label class="sr-only" for="label-{{ f.key }}">Detail</label>
+      <input id="label-{{ f.key }}" name="label_{{ f.key }}" class="field field-small" maxlength="60" value="{{ f.label }}" {% if not editable %}readonly{% endif %}>
+      <label class="sr-only" for="ask-{{ f.key }}">How to ask for {{ f.label }}</label>
+      <input id="ask-{{ f.key }}" name="ask_{{ f.key }}" class="field field-small" maxlength="200" value="{{ f.ask }}" {% if not editable %}readonly{% endif %}>
+      <label class="sr-only" for="mode-{{ f.key }}">When to collect {{ f.label }}</label>
+      <select id="mode-{{ f.key }}" name="mode_{{ f.key }}" class="mode" {% if not editable %}disabled{% endif %}>
+        <option value="required"{% if f.required %} selected{% endif %}>Required</option>
+        <option value="optional"{% if not f.required %} selected{% endif %}>If they share</option>
+        <option value="off">Don't collect</option>
+      </select>
+    </div>
+    {% endfor %}
+    {% if editable %}
+    <div class="details-row details-row-new">
+      <label class="sr-only" for="new-label">A new detail</label>
+      <input id="new-label" name="new_label" class="field field-small" maxlength="60" placeholder="New detail, e.g. Roof size">
+      <label class="sr-only" for="new-ask">How to ask for it</label>
+      <input id="new-ask" name="new_ask" class="field field-small" maxlength="200" placeholder="e.g. roughly how big the roof is">
+      <label class="sr-only" for="new-mode">When</label>
+      <select id="new-mode" name="new_mode" class="mode"><option value="optional">If they share</option><option value="required">Required</option></select>
+    </div>
+    {% endif %}
+  </div>
+  {% if editable %}<div class="form-foot"><button class="btn btn-quiet" type="submit">Save details</button></div>{% endif %}
+</form>
+
+{% elif tab == "voice" %}
+<form method="post" action="/employees/{{ employee.id }}/save/voice" class="tab-stack">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <section class="panel">
+    <h2 class="panel-title">Voice</h2>
+    {% include "_voices.html" %}
+  </section>
+  <section class="panel">
+    <h2 class="panel-title">Languages</h2>
+    <p class="card-sub">{{ employee.name }} answers in the caller's language, among these. It opens in the first one.</p>
+    <fieldset class="languages" {% if not editable %}disabled{% endif %}>
+      <legend class="sr-only">Languages it speaks</legend>
+      {% for code in catalogue.languages(job) %}
+      <label class="language"><input type="checkbox" name="lang_{{ code }}" value="1" {% if code in employee.languages %}checked{% endif %}> {{ code | language_name }}</label>
+      {% endfor %}
+    </fieldset>
+    <label class="field-label field-narrow">Opens in
+      <select name="primary" class="mode" {% if not editable %}disabled{% endif %}>
+        {% for code in catalogue.languages(job) %}
+        <option value="{{ code }}"{% if code == employee.languages[0] %} selected{% endif %}>{{ code | language_name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <p class="card-sub">Changing the language it opens in doesn't change the opening line: write that in the same language, under Call script.</p>
+  </section>
+  {% if editable %}<div class="form-foot"><button class="btn btn-quiet" type="submit">Save voice and languages</button></div>{% endif %}
+</form>
+
+{% elif tab == "rules" %}
+<div class="tab-stack">
+  <form method="post" action="/employees/{{ employee.id }}/save/rules" class="panel">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <h2 class="panel-title">Never says or promises</h2>
+    <p class="card-sub">Your own rules, on top of the ones below.</p>
+    {% include "_rules.html" %}
+  </form>
+  <section class="panel">
+    <h2 class="panel-title">Always on</h2>
+    <ul class="always">
+      <li>Answers only from the facts you keep under Knowledge, and never makes up a price, saving or figure.</li>
+      <li>Says the subsidy depends on eligibility and approval, and never promises it, an amount or a date.</li>
+      <li>Can't book a time, transfer the call or take payments: it says the team will call back.</li>
+      <li>Never asks for Aadhaar, bank, card or OTP details.</li>
+      <li>Says it is an AI when asked, and that calls may be recorded.</li>
+      <li>Asked something it doesn't know, it says the team will confirm, and notes the question for you.</li>
+    </ul>
+  </section>
+</div>
+
+{% elif tab == "settings" %}
+<div class="tab-stack">
+  <form method="post" action="/employees/{{ employee.id }}/save/settings" class="panel">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <h2 class="panel-title">Name</h2>
+    <div class="inline-form">
+      <label class="field-label">Its name
+        <input name="name" class="field" maxlength="40" required value="{{ employee.name }}" {% if not editable %}readonly{% endif %}></label>
+      {% if editable %}<button class="btn btn-quiet" type="submit">Rename</button>{% endif %}
+    </div>
+  </form>
+  <section class="panel">
+    <h2 class="panel-title">Versions</h2>
+    <p class="card-sub">Each time it goes live or you publish changes, a version is saved. Calls use the live one.</p>
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th scope="col">Version</th><th scope="col">Published</th><th scope="col">By</th><th scope="col"></th></tr></thead>
+        <tbody>
+          {% for v in versions %}
+          <tr><td>Version {{ v.n }}</td><td class="cell-when">{{ when(v.published_at, tz) }}</td>
+            <td>{{ v.by_name or v.by_email or "" }}</td><td>{% if live and v.id == live.id %}<span class="chip chip-live">Live</span>{% endif %}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+  <section class="panel">
+    <h2 class="panel-title">Phone number</h2>
+    <p class="card-sub">{% if number %}{{ number | pretty }}{% else %}No phone number yet. Connecting a number comes with Numbers &amp; credits.{% endif %}</p>
+  </section>
+</div>
+{% endif %}
+{% endblock %}

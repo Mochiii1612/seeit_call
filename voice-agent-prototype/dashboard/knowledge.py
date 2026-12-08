@@ -1,0 +1,288 @@
+"""What an employee knows: reading the business's website or a file into passages, which the
+assistant (dashboard/assistant.py) turns into facts for the owner to tick, edit and add to.
+
+    pages = read_site("examplesolar.in")               # {url: html}, robots.txt honoured
+    passages = site_passages(pages)                    # [{"text", "source": "From: About page"}]
+    passages = file_passages("brochure.pdf", data)     # PDF, Word (.docx) or plain text
+
+The dashboard runs on the server, so what it fetches is chosen by whoever types the address.
+fetch() therefore only goes out to the public internet:
+  - http or https, on port 80 or 443 only;
+  - the name is looked up once, every address it has must be public (not this machine, not a
+    private network, not link-local or reserved), and the connection is made to that address
+    (so a name that changes its answer between the check and the connection gets nowhere);
+  - each redirect is checked the same way, at most MAX_REDIRECTS;
+  - at most MAX_PAGE_BYTES a page, MAX_PAGES pages, FETCH_DELAY_S between them, and robots.txt
+    is honoured, under a generic name.
+The passages are cut by voice_agent/ingest.py, as for the files-based employees.
+"""
+
+from __future__ import annotations
+
+import http.client
+import ipaddress
+import re
+import socket
+import ssl
+import subprocess
+import tempfile
+import time
+import zipfile
+from html.parser import HTMLParser
+from pathlib import Path
+from urllib.parse import urljoin, urlsplit
+from xml.etree import ElementTree
+
+from voice_agent import ingest
+
+MAX_PAGES = 8
+MAX_PAGE_BYTES = 2_000_000
+MAX_REDIRECTS = 4
+FETCH_DELAY_S = 1.0
+TIMEOUT_S = 15
+MAX_FILE_BYTES = 20 * 1024 * 1024
+MAX_DOCX_XML_BYTES = 20 * 1024 * 1024
+FILE_KINDS = {".pdf": "PDF", ".docx": "Word", ".txt": "text", ".md": "text"}
+USER_AGENT = ingest.USER_AGENT
+
+
+class ReadError(RuntimeError):
+    """Why a website or file could not be read, in words for the owner."""
+
+
+# ------------------------------------------------------------------ fetching, public internet only
+
+
+def site_url(typed: str) -> str:
+    """The site's root as https://host/ from what the owner typed ("examplesolar.in",
+    "www.examplesolar.in/about"); ReadError if it is not a web address."""
+    typed = (typed or "").strip()
+    if not re.match(r"^https?://", typed, re.I):
+        typed = "https://" + typed
+    parts = urlsplit(typed)
+    host = (parts.hostname or "").lower().rstrip(".")
+    if parts.scheme.lower() not in ("http", "https") or not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", host):
+        raise ReadError("That doesn't look like a website address. Try something like examplesolar.in.")
+    if re.fullmatch(r"[0-9.]+", host):
+        raise ReadError("Use the website's name, like examplesolar.in, not a numeric address.")
+    if parts.port not in (None, 80, 443) or parts.username or parts.password:
+        raise ReadError("Use the website's ordinary address, with no port or password in it.")
+    return f"{parts.scheme.lower()}://{host}/"
+
+
+def public_address(host: str, port: int) -> str:
+    """One of `host`'s addresses, if every one of them is public; ReadError otherwise."""
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError:
+        raise ReadError(f"Couldn't find {host}. Check the address.") from None
+    addresses = {info[4][0] for info in infos}
+    for address in addresses:
+        ip = ipaddress.ip_address(address.split("%")[0])
+        if not ip.is_global or ip.is_multicast or getattr(ip, "ipv4_mapped", None):
+            raise ReadError(f"{host} isn't a public website.")
+    if not addresses:
+        raise ReadError(f"Couldn't find {host}. Check the address.")
+    return sorted(addresses)[0]
+
+
+class _Pinned(http.client.HTTPConnection):
+    def __init__(self, host: str, port: int, address: str, timeout: float) -> None:
+        super().__init__(host, port, timeout=timeout)
+        self._address = address
+
+    def connect(self) -> None:
+        self.sock = socket.create_connection((self._address, self.port), self.timeout)
+
+
+class _PinnedTLS(http.client.HTTPSConnection):
+    def __init__(self, host: str, port: int, address: str, timeout: float) -> None:
+        super().__init__(host, port, timeout=timeout, context=ssl.create_default_context())
+        self._address = address
+
+    def connect(self) -> None:
+        sock = socket.create_connection((self._address, self.port), self.timeout)
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+def _one(url: str, resolve=public_address) -> tuple[int, str, str]:
+    """(status, body, Location) of one GET, to a public address only."""
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    port = parts.port or (443 if scheme == "https" else 80)
+    if scheme not in ("http", "https") or port not in (80, 443) or not parts.hostname:
+        raise ReadError("Only ordinary web pages can be read.")
+    address = resolve(parts.hostname, port)
+    conn = (_PinnedTLS if scheme == "https" else _Pinned)(parts.hostname, port, address, TIMEOUT_S)
+    try:
+        conn.request("GET", (parts.path or "/") + (f"?{parts.query}" if parts.query else ""),
+                     headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml,text/plain,*/*;q=0.5"})
+        response = conn.getresponse()
+        body = response.read(MAX_PAGE_BYTES + 1)
+        if len(body) > MAX_PAGE_BYTES:
+            body = body[:MAX_PAGE_BYTES]
+        charset = response.headers.get_content_charset() or "utf-8"
+        return response.status, body.decode(charset, errors="replace"), response.headers.get("Location", "")
+    finally:
+        conn.close()
+
+
+def fetch(url: str, resolve=public_address) -> tuple[int, str]:
+    """(status, text) of `url`, following redirects that stay on the public internet. A page
+    that cannot be reached is (0, "")."""
+    for _ in range(MAX_REDIRECTS + 1):
+        try:
+            status, text, location = _one(url, resolve)
+        except ReadError:
+            raise
+        except (OSError, http.client.HTTPException, ssl.SSLError, ValueError):
+            return 0, ""
+        if status in (301, 302, 303, 307, 308) and location:
+            url = urljoin(url, location)
+            continue
+        return status, text
+    return 0, ""
+
+
+class _Links(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.links: list[str] = []
+
+    def handle_starttag(self, tag, attrs) -> None:
+        if tag == "a":
+            href = dict(attrs).get("href") or ""
+            if href and not href.startswith(("#", "mailto:", "tel:", "javascript:")):
+                self.links.append(href)
+
+
+def same_site_links(html: str, base: str, limit: int) -> list[str]:
+    """The page's links to other pages of the same site, in order, without files and anchors."""
+    parser = _Links()
+    parser.feed(html)
+    host = urlsplit(base).hostname
+    found: list[str] = []
+    for href in parser.links:
+        url = urljoin(base, href).split("#")[0]
+        parts = urlsplit(url)
+        if parts.hostname != host or parts.scheme not in ("http", "https"):
+            continue
+        if re.search(r"\.(?:jpe?g|png|gif|webp|svg|pdf|zip|mp4|mp3|docx?|xlsx?)$", parts.path, re.I):
+            continue
+        if url not in found:
+            found.append(url)
+        if len(found) >= limit:
+            break
+    return found
+
+
+def read_site(typed: str, get=fetch, sleep=time.sleep) -> dict[str, str]:
+    """{url: html} of up to MAX_PAGES of the site's pages: its sitemap's, else the home page and
+    the pages it links to. robots.txt is honoured. ReadError if nothing could be read."""
+    site = site_url(typed)
+    robots = ingest.robots_for(site, get)
+    pages = ingest.sitemap_pages(site, robots.site_maps(), get, limit=MAX_PAGES)
+    fetched: dict[str, str] = {}
+    if not pages:
+        if not robots.can_fetch(USER_AGENT, site):
+            raise ReadError("The website asks not to be read by tools like this one (robots.txt).")
+        status, html = get(site)
+        if status != 200 or not html:
+            raise ReadError("Couldn't open the website. Check the address, or upload a brochure instead.")
+        fetched[site] = html
+        pages = same_site_links(html, site, MAX_PAGES * 3)
+    for url in pages:
+        if len(fetched) >= MAX_PAGES:
+            break
+        if url in fetched or not robots.can_fetch(USER_AGENT, url):
+            continue
+        if fetched:
+            sleep(FETCH_DELAY_S)
+        status, html = get(url)
+        if status == 200 and html:
+            fetched[url] = html
+    if not fetched:
+        raise ReadError("Couldn't read any page of the website. Upload a brochure instead.")
+    return fetched
+
+
+def page_label(url: str) -> str:
+    """"From: About us page" for https://example.in/about-us/, "From: Home page" for the root."""
+    path = urlsplit(url).path.strip("/").split("/")[-1] if urlsplit(url).path.strip("/") else ""
+    path = re.sub(r"\.(?:html?|php|aspx?)$", "", path)
+    words = re.sub(r"[-_]+", " ", path).strip()
+    return f"From: {words[:1].upper() + words[1:]} page" if words else "From: Home page"
+
+
+def site_passages(pages: dict[str, str]) -> list[dict]:
+    lines = {url: ingest.html_lines(html) for url, html in pages.items()}
+    found, _report = ingest.build_facts(lines, {})
+    return [{"text": f["text"], "source": page_label(f["source"])} for f in found]
+
+
+# ------------------------------------------------------------------ files
+
+
+def _docx_lines(data: bytes) -> list[str]:
+    """A Word file's paragraphs, headings as "## " lines; the standard library only."""
+    import io
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            info = z.getinfo("word/document.xml")
+            if info.file_size > MAX_DOCX_XML_BYTES:
+                raise ReadError("That Word file is too big to read.")
+            xml = z.read(info)
+    except (zipfile.BadZipFile, KeyError):
+        raise ReadError("That doesn't look like a Word (.docx) file.") from None
+    w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    try:
+        root = ElementTree.fromstring(xml)
+    except ElementTree.ParseError:
+        raise ReadError("That Word file couldn't be read.") from None
+    lines = []
+    for paragraph in root.iter(f"{w}p"):
+        text = "".join(t.text or "" for t in paragraph.iter(f"{w}t")).strip()
+        if not text:
+            continue
+        style = paragraph.find(f"{w}pPr/{w}pStyle")
+        heading = style is not None and "heading" in (style.get(f"{w}val") or "").lower()
+        lines.append(f"## {text}" if heading else text)
+    return lines
+
+
+def _pdf_lines(data: bytes) -> list[str]:
+    if not data.startswith(b"%PDF"):
+        raise ReadError("That doesn't look like a PDF.")
+    with tempfile.NamedTemporaryFile(suffix=".pdf") as tmp:
+        tmp.write(data)
+        tmp.flush()
+        try:
+            return ingest.pdf_lines(tmp.name)
+        except RuntimeError:
+            raise ReadError("PDFs can't be read on this server yet. Upload a Word file, or add the facts yourself.") \
+                from None
+        except (subprocess.SubprocessError, OSError, ValueError):
+            raise ReadError("That PDF couldn't be read. If it is a scan, add the facts yourself.") from None
+
+
+def file_passages(filename: str, data: bytes) -> list[dict]:
+    """The passages in an uploaded file; ReadError if it is not one we read."""
+    suffix = Path(filename or "").suffix.lower()
+    if suffix not in FILE_KINDS:
+        raise ReadError("Upload a PDF, a Word (.docx) file or a text file. Photos can't be read yet.")
+    if len(data) > MAX_FILE_BYTES:
+        raise ReadError("That file is over 20 MB.")
+    if not data:
+        raise ReadError("That file is empty.")
+    if suffix == ".pdf":
+        lines = _pdf_lines(data)
+    elif suffix == ".docx":
+        lines = _docx_lines(data)
+    else:
+        lines = [line.strip() for line in data.decode("utf-8", errors="replace").splitlines() if line.strip()]
+    found, _report = ingest.build_facts({filename: lines}, {})
+    label = f"From: {Path(filename).name[:80]}"
+    passages = [{"text": f["text"], "source": label} for f in found]
+    if not passages:
+        raise ReadError("Found no sentences to use in that file. If it is a scan or photos, add the facts yourself.")
+    return passages

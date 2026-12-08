@@ -1,0 +1,12 @@
+{% extends "app.html" %}
+{% block title %}Callvilo · All employees{% endblock %}
+{% block main %}
+<div class="page-head page-head-row">
+  <div>
+    <h1>All employees</h1>
+    <p class="page-sub">Who answers your calls, and the ones still being hired.</p>
+  </div>
+  {% if session.can("owner", "manager") %}<a class="btn btn-primary" href="/hire">Hire an employee</a>{% endif %}
+</div>
+{% include "_employee_list.html" %}
+{% endblock %}

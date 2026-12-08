@@ -14,6 +14,13 @@
 #                        asks here for the numbers, sets OTP_SENDER=allowlist and OTP_ALLOWLIST
 #                        in the server's /opt/callvilo/dashboard.env, restarts the dashboard only
 #   ./deploy.sh codes    the sign-in codes the allowlist sender wrote in the last 15 minutes
+#   ./deploy.sh sarvam-key  the dashboard's own Sarvam API key (for the assistant and greeting
+#                        clips): asks here (hidden), writes it into the server's
+#                        /opt/callvilo/dashboard.env over SSH, restarts the dashboard only
+#   ./deploy.sh assistant on|off  the hire flow's assistant on Sarvam (paid) or off; dashboard only
+#   ./deploy.sh greeting-clips on|off  record each employee's greeting with Bulbul when it goes
+#                        live (paid) or not; dashboard only
+#   ./deploy.sh daily-limit <n>  paid requests (assistant and greetings) one workspace may make a day
 #   ./deploy.sh setup-calls  once, after the push that brings Phase 2: recordings readable by the
 #                        dashboard, and the CALLS_TO_PG / ROUTING switches (off) in agent-db.env
 #   ./deploy.sh import-employee <id>  once: the employee in the server's /opt/trana/data/employees/<id>/
@@ -63,7 +70,7 @@ OFFLINE_TESTS=(test_exit_intent test_language test_resample test_sanitize test_c
                test_reply_end test_llm_provider)
 # Run here only, before copying: they need this git checkout, which the server does not have.
 # The dashboard's need the laptop's Postgres (docker compose -f dev/compose.yaml up -d --wait).
-LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashboard_google test_dashboard_leads
+LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashboard_google test_dashboard_leads test_dashboard_hire
              test_employee_import test_call_records test_routing test_two_calls)
 DRAIN_MAX_S=900   # how long push and env wait for live calls to end
 
@@ -374,6 +381,42 @@ case "${1:-status}" in
       systemctl restart callvilo-dashboard'
     echo "  codes go to $allowlist only, in the dashboard's journal (./deploy.sh codes); the agent did not restart"
     "$0" status
+    ;;
+  sarvam-key)
+    # Never on a command line (printf is a shell builtin), never echoed, never in a file here.
+    ssh "$HOST" "[ -f /opt/callvilo/dashboard.env ]" \
+      || { echo "  set the dashboard up first (./deploy.sh setup-dashboard)" >&2; exit 1; }
+    read -r -s -p "  The dashboard's Sarvam API key (hidden): " sarvam_key; echo
+    [[ "$sarvam_key" =~ ^[A-Za-z0-9_.-]{16,200}$ ]] \
+      || { echo "  that does not look like a Sarvam API key; nothing changed" >&2; exit 1; }
+    printf 'SARVAM_API_KEY=%s\n' "$sarvam_key" | ssh "$HOST" '
+      set -e; f=/opt/callvilo/dashboard.env; umask 077
+      { grep -v "^SARVAM_API_KEY=" "$f" || true; cat; } > "$f.new"
+      chown root:callvilo "$f.new"; chmod 640 "$f.new"; mv "$f.new" "$f"
+      systemctl restart callvilo-dashboard'
+    unset sarvam_key
+    echo "  saved in /opt/callvilo/dashboard.env; the dashboard restarted (the agent did not)"
+    ;;
+  assistant|greeting-clips|daily-limit)
+    if [ "$1" = daily-limit ]; then
+      [[ "${2:-}" =~ ^[0-9]{1,5}$ ]] && [ "$2" -ge 1 ] && [ "$2" -le 10000 ] \
+        || { echo "  usage: ./deploy.sh daily-limit <1-10000>" >&2; exit 1; }
+      key=ASSISTANT_DAILY_LIMIT; value="$2"
+    else
+      case "${2:-}" in on|off) ;; *) echo "  usage: ./deploy.sh $1 on|off" >&2; exit 1 ;; esac
+      key="$([ "$1" = assistant ] && echo ASSISTANT || echo GREETING_CLIPS)"
+      value="$([ "$2" = on ] && echo sarvam || echo off)"
+      if [ "$2" = on ]; then
+        ssh "$HOST" "grep -q '^SARVAM_API_KEY=.' /opt/callvilo/dashboard.env" \
+          || { echo "  the dashboard has no Sarvam key: run ./deploy.sh sarvam-key first" >&2; exit 1; }
+      fi
+    fi
+    ssh "$HOST" "set -e; f=/opt/callvilo/dashboard.env; umask 077; \
+      { grep -v '^$key=' \$f || true; echo '$key=$value'; } > \$f.new; \
+      chown root:callvilo \$f.new; chmod 640 \$f.new; mv \$f.new \$f; \
+      systemctl restart callvilo-dashboard; sleep 3; \
+      journalctl -u callvilo-dashboard --since '-10s' -o cat | grep -F 'dashboard: ' | tail -1"
+    echo "  $key=$value saved; the dashboard restarted (the agent did not)"
     ;;
   setup-calls)
     ssh "$HOST" "[ -f $APP/deploy/calls_setup.sh ]" \

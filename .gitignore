@@ -20,3 +20,5 @@ logs/
 # Audio dumps, except the cached clips the agent plays (greeting, goodbye, nudge)
 *.wav
 !voice-agent-prototype/voice_agent/assets/**/*.wav
+**/data/clips/
+!voice-agent-prototype/dashboard/static/voices/*.wav

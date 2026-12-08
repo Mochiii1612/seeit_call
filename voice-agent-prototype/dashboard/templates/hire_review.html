@@ -1,0 +1,86 @@
+{% extends "hire_base.html" %}
+{% block hire %}
+<div class="hire-head">
+  <span class="eyebrow eyebrow-muted">Step 3 of 3</span>
+  <h1>Meet {{ employee.name }} before going live</h1>
+  <p class="page-sub">Check how {{ employee.name }} answers, what it collects and what it won't say. You can change any of it later.</p>
+</div>
+
+<form method="post" action="/employees/{{ employee.id }}/save/review" class="review-form" id="review-form">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <button class="sr-only" type="submit" name="action" value="save" tabindex="-1">Save</button>
+
+  <section class="panel">
+    <div class="pair">
+      <div class="name-pick">
+        <label class="field-label">Its name
+          <input name="name" id="employee-name" class="field" maxlength="40" required value="{{ employee.name }}" {% if not editable %}disabled{% endif %}></label>
+        {% if editable %}
+        <div class="name-suggestions" role="group" aria-label="Suggested names">
+          {% for gender, names in name_options.items() %}
+          <span class="name-set" data-gender="{{ gender }}"{% if gender != voice.gender %} hidden{% endif %}>
+            {% for n in names %}<button class="name-chip{% if n == employee.name %} name-chip-on{% endif %}" type="submit"
+              name="pick_name" value="{{ n }}">{{ n }}</button>{% endfor %}
+          </span>
+          {% endfor %}
+        </div>
+        <p class="name-note">Pick a name that suits the voice, or type your own.</p>
+        {% endif %}
+      </div>
+      <label class="field-label field-wide">Opening line · said word for word
+        <textarea name="opening_line" class="field opening" rows="2" maxlength="300" required {% if not editable %}disabled{% endif %}>{{ employee.opening_line }}</textarea></label>
+    </div>
+  </section>
+
+  <section class="panel" aria-labelledby="voice-heading">
+    <h2 id="voice-heading" class="panel-title">Voice</h2>
+    {% include "_voices.html" %}
+  </section>
+
+  <div class="panel-pair">
+    <section class="panel" aria-labelledby="collect-heading">
+      <h2 id="collect-heading" class="panel-title">Details it collects</h2>
+      <ul class="collect">
+        {% for f in fields %}
+        <li class="collect-row">
+          <label for="mode-{{ f.key }}">{{ f.label }}</label>
+          <select id="mode-{{ f.key }}" name="mode_{{ f.key }}" class="mode" {% if not editable %}disabled{% endif %}>
+            <option value="required"{% if f.required %} selected{% endif %}>Required</option>
+            <option value="optional"{% if not f.required %} selected{% endif %}>If they share</option>
+            <option value="off">Don't collect</option>
+          </select>
+        </li>
+        {% endfor %}
+      </ul>
+    </section>
+    <section class="panel" aria-labelledby="never-heading">
+      <h2 id="never-heading" class="panel-title">It never says or promises</h2>
+      {% include "_rules.html" %}
+      <p class="card-sub">Asked something it doesn't know, it says your team will confirm, and notes the question for you.</p>
+    </section>
+  </div>
+
+  {% if missing %}
+  <div class="alert alert-notice" role="status">Before it can go live, it needs {{ missing | join(", ") }}.</div>
+  {% endif %}
+  <div class="hire-foot">
+    <button class="btn btn-quiet" type="submit" name="action" value="back">Back</button>
+    {% if editable %}
+    <button class="btn btn-teal" type="submit" name="action" value="live" {% if missing %}disabled{% endif %}>Go live</button>
+    {% endif %}
+  </div>
+</form>
+{% endblock %}
+{% block side %}
+<section class="try-card" aria-labelledby="call-heading">
+  <span class="side-eyebrow">Hear it on a real call</span>
+  <h3 id="call-heading">Call my phone</h3>
+  <p class="try-note">Coming later: we'll call your phone so you can talk to {{ employee.name }} like a customer would.</p>
+  <button class="btn btn-primary" type="button" disabled>Call my phone</button>
+</section>
+<section class="side-card">
+  <h3 class="side-title">When it goes live</h3>
+  <p class="side-text">Going live saves this setup as version 1. {{ employee.name }} starts answering once a phone number is
+    connected to it, which comes with Numbers &amp; credits. Each new lead appears under Leads.</p>
+</section>
+{% endblock %}

@@ -1,0 +1,575 @@
+"""A workspace's AI employees: hiring one, what it knows, editing it, and putting it live.
+
+All under row-level security (dashboard/db.py), in the signed-in user's workspace. Owners and
+managers change things; viewers look. Every change is logged (dashboard/activity.py).
+
+An employee is edited freely; what calls use is its live version (employee_versions), which
+"Go live" and then "Publish changes" add, built by dashboard/compose.py. Versions are never
+changed: the dashboard role may only add them. An employee whose row changed after its live
+version was published has changes not yet live.
+
+Going live records the employee's greeting (dashboard/clips.py) when GREETING_CLIPS is on;
+paid requests count against the workspace's daily limit (dashboard/usage.py). Nothing here
+puts an employee on a phone number (Phase 5) or places a call.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import uuid
+
+from dashboard import activity, catalogue, compose
+from dashboard.assistant import FactDraft, risk
+from dashboard.clips import ClipError, Recorder
+from dashboard.auth import Session
+from dashboard.compose import clean_line
+from dashboard.db import Database, Scoped
+from dashboard.usage import LimitReached, Meter
+
+EDITORS = ("owner", "manager")
+MANUAL_SOURCE = "Added by you"
+STALE_READ_MINUTES = 10  # a website read still "reading" after this was lost (a restart): failed
+
+
+class Refused(Exception):
+    """Why the change was not made, in words for the person who asked."""
+
+
+def _uuid(value: str) -> uuid.UUID | None:
+    try:
+        return uuid.UUID(str(value))
+    except ValueError:
+        return None
+
+
+def can_edit(session: Session) -> bool:
+    return session.can(*EDITORS)
+
+
+def field_key(label: str, taken: set[str]) -> str:
+    """A field's key from its label: "Roof type" -> roof_type, unique among `taken`."""
+    base = re.sub(r"[^a-z0-9]+", "_", label.lower()).strip("_")[:32] or "detail"
+    if not base[0].isalpha():
+        base = "d_" + base
+    key, n = base, 2
+    while key in taken:
+        key, n = f"{base[:36]}_{n}", n + 1
+    return key
+
+
+async def _employee(q: Scoped, employee_id: uuid.UUID, lock: bool = False) -> dict | None:
+    return await q.one("SELECT * FROM employees WHERE workspace_id = %(ws)s AND id = %(id)s"
+                       + (" FOR UPDATE" if lock else ""), id=employee_id)
+
+
+async def _touch(q: Scoped, employee_id: uuid.UUID) -> None:
+    await q.execute("UPDATE employees SET updated_at = clock_timestamp() WHERE workspace_id = %(ws)s AND id = %(id)s",
+                    id=employee_id)
+
+
+def _editable(session: Session, employee_id: str) -> uuid.UUID:
+    if not can_edit(session):
+        raise Refused("Only the workspace's owner or a manager can change its employees.")
+    eid = _uuid(employee_id)
+    if eid is None:
+        raise Refused("No such employee in this workspace.")
+    return eid
+
+
+# ------------------------------------------------------------------ reading
+
+
+async def employee_list(db: Database, session: Session) -> list[dict]:
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        rows = await q.all(
+            "SELECT e.id, e.name, e.status, e.hire_step, e.job_type, e.languages, e.voice, e.created_at,"
+            " (SELECT p.e164 FROM phone_numbers p WHERE p.workspace_id = %(ws)s AND p.employee_id = e.id"
+            "    AND p.status = 'active' ORDER BY p.created_at LIMIT 1) AS number,"
+            " (SELECT count(*) FROM facts f WHERE f.workspace_id = %(ws)s AND f.employee_id = e.id AND f.enabled) AS facts"
+            " FROM employees e WHERE e.workspace_id = %(ws)s ORDER BY e.created_at")
+    for row in rows:
+        row["job"] = catalogue.job(row["job_type"])
+    return rows
+
+
+async def load(db: Database, session: Session, employee_id: str) -> dict | None:
+    """One employee with everything its pages show; None if it is not in this workspace."""
+    eid = _uuid(employee_id)
+    if eid is None:
+        return None
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        employee = await _employee(q, eid)
+        if employee is None:
+            return None
+        await q.execute("UPDATE knowledge_sources SET status = 'failed',"
+                        " error = 'Reading stopped part-way. Try again.' WHERE workspace_id = %(ws)s"
+                        " AND employee_id = %(id)s AND status = 'pending'"
+                        " AND created_at < now() - make_interval(mins => %(stale)s)", id=eid, stale=STALE_READ_MINUTES)
+        fields = await q.all("SELECT * FROM employee_fields WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
+                             " ORDER BY position, key", id=eid)
+        facts = await q.all("SELECT * FROM facts WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
+                            " ORDER BY position, created_at", id=eid)
+        sources = await q.all("SELECT * FROM knowledge_sources WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
+                              " ORDER BY created_at DESC", id=eid)
+        versions = await q.all("SELECT v.id, v.n, v.published_at, v.greeting_clip, u.name AS by_name, u.email AS by_email"
+                               " FROM employee_versions v LEFT JOIN users u ON u.id = v.published_by"
+                               " WHERE v.workspace_id = %(ws)s AND v.employee_id = %(id)s ORDER BY v.n DESC", id=eid)
+        number = await q.one("SELECT e164 FROM phone_numbers WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
+                             " AND status = 'active' ORDER BY created_at LIMIT 1", id=eid)
+        workspace = await q.one("SELECT name, city FROM workspaces WHERE id = %(ws)s")
+        taken = await _names_taken(q, eid)
+    live = next((v for v in versions if v["id"] == employee["live_version_id"]), None)
+    enabled = sum(1 for f in facts if f["enabled"])
+    return {
+        "employee": employee, "fields": fields, "facts": facts, "sources": sources, "versions": versions,
+        "live": live, "number": number["e164"] if number else None, "job": catalogue.job(employee["job_type"]),
+        "voice": catalogue.voice((employee["voice"] or {}).get("speaker", "")),
+        "enabled_facts": enabled, "flagged_facts": sum(1 for f in facts if f["flagged"] and f["enabled"]),
+        "reading": any(s["status"] == "pending" for s in sources),
+        "unpublished": bool(live and employee["updated_at"] > live["published_at"]),
+        "missing": compose.check(employee, fields, workspace, enabled),
+        "workspace_name": workspace["name"], "workspace_city": workspace["city"],
+        "name_options": name_options(taken),
+    }
+
+
+# ------------------------------------------------------------------ hiring
+
+
+async def create(db: Database, session: Session, job_key: str, language: str, *,
+                 draft: catalogue.Draft | None = None, words: str = "") -> uuid.UUID:
+    """A draft employee doing `job_key` in `language`, from the job's starting point (or the
+    assistant's draft of the owner's own words). Its next step is "your business"."""
+    if not can_edit(session):
+        raise Refused("Only the workspace's owner or a manager can hire an employee.")
+    job = catalogue.job(job_key)
+    if job is None or not job.available:
+        raise Refused("That job can't be hired yet.")
+    spoken = catalogue.languages(job)
+    if language not in spoken:
+        language = spoken[0]
+    draft = draft or catalogue.starting_point(job)
+    voice = catalogue.VOICES[0]
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        workspace = await q.one("SELECT name, city FROM workspaces WHERE id = %(ws)s")
+        name = catalogue.name_suggestions(voice.key, await _names_taken(q))[0]
+        row = await q.one(
+            "INSERT INTO employees (workspace_id, name, template_key, job_type, direction, languages, voice,"
+            " opening_line, steps, never_say, status, industry, description, hire_step)"
+            " VALUES (%(ws)s, %(name)s, %(template)s, %(job)s, 'inbound', %(languages)s, %(voice)s, %(opening)s,"
+            " %(steps)s, %(never)s, 'draft', %(industry)s, %(words)s, 'business') RETURNING id",
+            name=name, template=job.template, job=job.key,
+            languages=[language] + [code for code in spoken if code != language],
+            voice=json.dumps({"backend": voice.backend, "speaker": voice.key}),
+            opening=catalogue.opening_line(job, language, workspace["name"], workspace["city"]),
+            steps=json.dumps(draft.steps), never=draft.never_say[:catalogue.LIMITS["rules"]],
+            industry=job.industry, words=clean_line(words, catalogue.LIMITS["description"]))
+        taken: set[str] = set()
+        for n, field in enumerate(draft.fields[:catalogue.LIMITS["fields"]]):
+            key = field.get("key") or field_key(field["label"], taken)
+            taken.add(key)
+            await q.execute("INSERT INTO employee_fields (workspace_id, employee_id, key, label, ask, required, position)"
+                            " VALUES (%(ws)s, %(id)s, %(key)s, %(label)s, %(ask)s, %(required)s, %(n)s)",
+                            id=row["id"], key=key, label=field["label"], ask=field.get("ask", ""),
+                            required=bool(field.get("required")), n=n)
+        await activity.add(q, session, "employee.started", target=name, after=job.title)
+    return row["id"]
+
+
+async def _names_taken(q: Scoped, but=None) -> set[str]:
+    """The names the workspace's other employees have."""
+    rows = await q.all("SELECT name FROM employees WHERE workspace_id = %(ws)s AND id IS DISTINCT FROM %(but)s", but=but)
+    return {row["name"] for row in rows}
+
+
+def name_options(taken: set[str]) -> dict[str, list[str]]:
+    """Three names per kind of voice, none of them taken: what Review offers."""
+    return {g: catalogue.name_suggestions(next(v.key for v in catalogue.VOICES if v.gender == g), taken)
+            for g in catalogue.NAMES}
+
+
+async def set_step(db: Database, session: Session, employee_id: str, step: str) -> None:
+    eid = _editable(session, employee_id)
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        await q.execute("UPDATE employees SET hire_step = %(step)s WHERE workspace_id = %(ws)s AND id = %(id)s"
+                        " AND hire_step <> 'done'", step=step, id=eid)
+
+
+async def save_business(db: Database, session: Session, name: str, city: str, ip: str | None) -> None:
+    """The business's name and city (the workspace's): what callers hear it called, and where."""
+    if not session.can("owner"):
+        raise Refused("Only the workspace's owner can change the business's name and city.")
+    name, city = clean_line(name, 80), clean_line(city, 60)
+    if len(name) < 2:
+        raise Refused("Enter the business's name.")
+    if len(city) < 2:
+        raise Refused("Enter the city the business is in.")
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        before = await q.one("SELECT name, city FROM workspaces WHERE id = %(ws)s FOR UPDATE")
+        await q.execute("UPDATE workspaces SET name = %(name)s, city = %(city)s WHERE id = %(ws)s", name=name, city=city)
+        if before["name"] != name:
+            await activity.add(q, session, "workspace.renamed", before=before["name"], after=name, ip=ip)
+        if before["city"] != city:
+            await activity.add(q, session, "workspace.city", before=before["city"], after=city, ip=ip)
+
+
+# ------------------------------------------------------------------ knowledge
+
+
+async def new_source(db: Database, session: Session, employee_id: str, kind: str, *, url: str = "",
+                     filename: str = "") -> uuid.UUID:
+    eid = _editable(session, employee_id)
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        if await _employee(q, eid) is None:
+            raise Refused("No such employee in this workspace.")
+        if kind == "website" and await q.one("SELECT 1 AS busy FROM knowledge_sources WHERE workspace_id = %(ws)s"
+                                             " AND employee_id = %(id)s AND status = 'pending'"
+                                             " AND created_at > now() - make_interval(mins => %(stale)s)",
+                                             id=eid, stale=STALE_READ_MINUTES):
+            raise Refused("It is still reading. Wait for it to finish, then try again.")
+        row = await q.one("INSERT INTO knowledge_sources (workspace_id, employee_id, kind, url, filename)"
+                          " VALUES (%(ws)s, %(id)s, %(kind)s, %(url)s, %(filename)s) RETURNING id",
+                          id=eid, kind=kind, url=url[:300], filename=filename[:120])
+    return row["id"]
+
+
+async def finish_source(db: Database, session: Session, source_id: uuid.UUID, drafts: list[FactDraft],
+                        pages: int = 0) -> int:
+    """Adds the facts read from a source, after the ones already there; returns how many."""
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        source = await q.one("SELECT employee_id FROM knowledge_sources WHERE workspace_id = %(ws)s AND id = %(id)s",
+                             id=source_id)
+        if source is None:
+            return 0
+        eid = source["employee_id"]
+        existing = {row["t"] for row in await q.all(
+            "SELECT lower(text) AS t FROM facts WHERE workspace_id = %(ws)s AND employee_id = %(id)s", id=eid)}
+        count = (await q.one("SELECT count(*) AS n, coalesce(max(position), 0) AS last FROM facts"
+                             " WHERE workspace_id = %(ws)s AND employee_id = %(id)s", id=eid))
+        room = catalogue.LIMITS["facts"] - count["n"]
+        added, position = 0, count["last"]
+        for draft in drafts:
+            if added >= room or draft.text.lower() in existing:
+                continue
+            existing.add(draft.text.lower())
+            position += 1
+            added += 1
+            await q.execute("INSERT INTO facts (workspace_id, employee_id, source_id, text, enabled, flagged, flag_reason,"
+                            " source_note, position, created_by) VALUES (%(ws)s, %(id)s, %(source)s, %(text)s, %(on)s,"
+                            " %(flagged)s, %(why)s, %(note)s, %(position)s, %(user)s)",
+                            id=eid, source=source_id, text=draft.text, on=draft.enabled, flagged=bool(draft.flag),
+                            why=draft.flag, note=draft.source, position=position, user=session.user_id)
+        await q.execute("UPDATE knowledge_sources SET status = 'ready', fetched_at = now(), pages_read = %(pages)s,"
+                        " facts_found = %(n)s, error = '' WHERE workspace_id = %(ws)s AND id = %(id)s",
+                        pages=pages, n=added, id=source_id)
+        await _touch(q, eid)
+    return added
+
+
+async def fail_source(db: Database, session: Session, source_id: uuid.UUID, error: str) -> None:
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        await q.execute("UPDATE knowledge_sources SET status = 'failed', error = %(error)s"
+                        " WHERE workspace_id = %(ws)s AND id = %(id)s", error=error[:300], id=source_id)
+
+
+async def save_facts(db: Database, session: Session, employee_id: str, form: dict[str, str]) -> None:
+    """The facts list as submitted: on_<id> ticked, text_<id> its (possibly edited) words."""
+    eid = _editable(session, employee_id)
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        facts = await q.all("SELECT id, text, enabled FROM facts WHERE workspace_id = %(ws)s AND employee_id = %(id)s",
+                            id=eid)
+        changed = False
+        for fact in facts:
+            key = str(fact["id"])
+            if f"text_{key}" not in form:
+                continue  # not on the page that was sent
+            text = clean_line(form[f"text_{key}"], catalogue.LIMITS["fact"]) or fact["text"]
+            on = form.get(f"on_{key}") == "1"
+            if text == fact["text"] and on == fact["enabled"]:
+                continue
+            changed = True
+            if text != fact["text"]:
+                why, _ = risk(text)
+                await q.execute("UPDATE facts SET text = %(text)s, enabled = %(on)s, flagged = %(flagged)s,"
+                                " flag_reason = %(why)s, updated_at = now() WHERE workspace_id = %(ws)s AND id = %(fid)s",
+                                text=text, on=on, flagged=bool(why), why=why, fid=fact["id"])
+            else:
+                await q.execute("UPDATE facts SET enabled = %(on)s, updated_at = now()"
+                                " WHERE workspace_id = %(ws)s AND id = %(fid)s", on=on, fid=fact["id"])
+        if changed:
+            await _touch(q, eid)
+            name = (await _employee(q, eid))["name"]
+            await activity.add(q, session, "employee.edited", target=f"{name}: knowledge")
+
+
+async def add_fact(db: Database, session: Session, employee_id: str, text: str) -> None:
+    eid = _editable(session, employee_id)
+    text = clean_line(text, catalogue.LIMITS["fact"])
+    if len(text) < 5:
+        raise Refused("Write the fact as a sentence.")
+    why, _ = risk(text)
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        employee = await _employee(q, eid, lock=True)
+        if employee is None:
+            raise Refused("No such employee in this workspace.")
+        count = await q.one("SELECT count(*) AS n, coalesce(max(position), 0) AS last FROM facts"
+                            " WHERE workspace_id = %(ws)s AND employee_id = %(id)s", id=eid)
+        if count["n"] >= catalogue.LIMITS["facts"]:
+            raise Refused(f"An employee can have at most {catalogue.LIMITS['facts']} facts.")
+        await q.execute("INSERT INTO facts (workspace_id, employee_id, text, enabled, flagged, flag_reason, source_note,"
+                        " position, created_by) VALUES (%(ws)s, %(id)s, %(text)s, true, %(flagged)s, %(why)s, %(note)s,"
+                        " %(position)s, %(user)s)", id=eid, text=text, flagged=bool(why), why=why, note=MANUAL_SOURCE,
+                        position=count["last"] + 1, user=session.user_id)
+        await _touch(q, eid)
+        await activity.add(q, session, "employee.edited", target=f"{employee['name']}: knowledge", after=text)
+
+
+# ------------------------------------------------------------------ editing
+
+
+def _rules(form: dict[str, str], current: list[str]) -> list[str]:
+    """The never-say rules as submitted: rule_<n> kept (unless remove_rule=<n>), new_rule added."""
+    removed = form.get("remove_rule", "")
+    rules = []
+    for n, rule in enumerate(current):
+        if str(n) == removed:
+            continue
+        rules.append(clean_line(form.get(f"rule_{n}", rule), catalogue.LIMITS["rule"]))
+    new = clean_line(form.get("new_rule", ""), catalogue.LIMITS["rule"])
+    if new:
+        rules.append(new)
+    seen: list[str] = []
+    for rule in rules:
+        if rule and rule.lower() not in (r.lower() for r in seen):
+            seen.append(rule)
+    return seen[:catalogue.LIMITS["rules"]]
+
+
+def _steps(form: dict[str, str], current: list[dict]) -> list[dict]:
+    removed = form.get("remove_step", "")
+    steps = []
+    for n in range(len(current)):
+        if str(n) == removed:
+            continue
+        title = clean_line(form.get(f"step_title_{n}", current[n].get("title", "")), catalogue.LIMITS["title"])
+        body = clean_line(form.get(f"step_body_{n}", current[n].get("body", "")), catalogue.LIMITS["body"])
+        steps.append({"title": title, "body": body})
+    if form.get("action") == "add_step":
+        steps.append({"title": "", "body": ""})
+    else:
+        steps = [s for s in steps if s["title"] or s["body"]]
+    return steps[:catalogue.LIMITS["steps"]]
+
+
+async def _fields(q: Scoped, eid: uuid.UUID, form: dict[str, str]) -> bool:
+    """mode_<key>: required, optional or off (removed); label_<key>, ask_<key>; new_label adds one."""
+    fields = await q.all("SELECT key, label, ask, required FROM employee_fields WHERE workspace_id = %(ws)s"
+                         " AND employee_id = %(id)s ORDER BY position, key", id=eid)
+    changed = False
+    keep = []
+    for field in fields:
+        mode = form.get(f"mode_{field['key']}")
+        if mode is None:
+            keep.append(field)
+            continue
+        if mode == "off":
+            await q.execute("DELETE FROM employee_fields WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
+                            " AND key = %(key)s", id=eid, key=field["key"])
+            changed = True
+            continue
+        label = clean_line(form.get(f"label_{field['key']}", field["label"]), catalogue.LIMITS["label"]) or field["label"]
+        ask = clean_line(form.get(f"ask_{field['key']}", field["ask"]), catalogue.LIMITS["ask"])
+        required = mode == "required"
+        if (label, ask, required) != (field["label"], field["ask"], field["required"]):
+            await q.execute("UPDATE employee_fields SET label = %(label)s, ask = %(ask)s, required = %(required)s"
+                            " WHERE workspace_id = %(ws)s AND employee_id = %(id)s AND key = %(key)s",
+                            label=label, ask=ask, required=required, id=eid, key=field["key"])
+            changed = True
+        keep.append(field)
+    label = clean_line(form.get("new_label", ""), catalogue.LIMITS["label"])
+    if label:
+        if len(keep) >= catalogue.LIMITS["fields"]:
+            raise Refused(f"An employee can collect at most {catalogue.LIMITS['fields']} details.")
+        key = field_key(label, {f["key"] for f in fields})
+        await q.execute("INSERT INTO employee_fields (workspace_id, employee_id, key, label, ask, required, position)"
+                        " VALUES (%(ws)s, %(id)s, %(key)s, %(label)s, %(ask)s, %(required)s, %(n)s)",
+                        id=eid, key=key, label=label, ask=clean_line(form.get("new_ask", ""), catalogue.LIMITS["ask"]),
+                        required=form.get("new_mode") == "required", n=len(fields) + 1)
+        changed = True
+    return changed
+
+
+SECTIONS = {"review": "review", "script": "call script", "rules": "calling rules", "details": "details to collect",
+            "voice": "voice and language", "settings": "settings"}
+
+
+async def save(db: Database, session: Session, employee_id: str, section: str, form: dict[str, str]) -> None:
+    """Saves one form: the review step, or a tab of the employee's page."""
+    eid = _editable(session, employee_id)
+    if section not in SECTIONS:
+        raise Refused("Nothing to save there.")
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        employee = await _employee(q, eid, lock=True)
+        if employee is None:
+            raise Refused("No such employee in this workspace.")
+        updates: dict[str, object] = {}
+        if form.get("pick_name"):  # one of Review's suggested names
+            form = {**form, "name": form["pick_name"]}
+        if "name" in form:
+            name = clean_line(form["name"], catalogue.LIMITS["name"])
+            if not name:
+                raise Refused("Give the employee a name.")
+            updates["name"] = name
+        if "opening_line" in form:
+            opening = clean_line(form["opening_line"], catalogue.LIMITS["opening"])
+            if not opening:
+                raise Refused("Write the opening line it says when it answers.")
+            updates["opening_line"] = opening
+        if "voice" in form:
+            updates["voice"] = json.dumps({"backend": "sarvam", "speaker": catalogue.voice(form["voice"]).key})
+            # A suggested name the owner left as it was follows the voice: a male voice gets a
+            # man's name. A name they typed or picked is theirs, whatever the voice.
+            old = catalogue.voice((employee["voice"] or {}).get("speaker", "")).gender
+            new = catalogue.voice(form["voice"]).gender
+            if (section == "review" and new != old and not form.get("pick_name")
+                    and updates.get("name", employee["name"]) == employee["name"]
+                    and catalogue.suggested_name(employee["name"]) == old):
+                updates["name"] = catalogue.name_suggestions(form["voice"], await _names_taken(q, eid))[0]
+        if section in ("review", "script", "rules") and ("new_rule" in form or "remove_rule" in form
+                                                        or any(k.startswith("rule_") for k in form)):
+            updates["never_say"] = _rules(form, list(employee["never_say"]))
+        if section == "script" and (any(k.startswith("step_") for k in form) or form.get("action") == "add_step"):
+            updates["steps"] = json.dumps(_steps(form, list(employee["steps"])))
+        if form.get("strictness") in catalogue.STRICTNESS:
+            updates["script_strictness"] = form["strictness"]
+        if section == "voice":
+            spoken = catalogue.languages(catalogue.job(employee["job_type"])) or tuple(employee["languages"])
+            chosen = [code for code in spoken if form.get(f"lang_{code}") == "1"]
+            primary = form.get("primary") if form.get("primary") in chosen else (chosen[0] if chosen else "")
+            if not chosen:
+                raise Refused("Choose at least one language.")
+            updates["languages"] = [primary] + [code for code in chosen if code != primary]
+        fields_changed = await _fields(q, eid, form) if section in ("review", "details") else False
+        before = {key: employee[key] for key in updates}
+        normal = {k: (json.loads(v) if isinstance(v, str) and k in ("voice", "steps") else v) for k, v in updates.items()}
+        if any(normal[k] != before[k] for k in updates):
+            sets = ", ".join(f"{key} = %({key})s" for key in updates)
+            await q.execute(f"UPDATE employees SET {sets}, updated_at = clock_timestamp()"
+                            " WHERE workspace_id = %(ws)s AND id = %(id)s", id=eid, **updates)
+        elif fields_changed:
+            await _touch(q, eid)
+        else:
+            return
+        if employee["hire_step"] == "done":
+            await activity.add(q, session, "employee.edited", target=f"{normal.get('name', employee['name'])}: "
+                                                                     f"{SECTIONS[section]}")
+
+
+async def propose(db: Database, session: Session, employee_id: str, steps: list[dict], note: str) -> None:
+    eid = _editable(session, employee_id)
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        await q.execute("UPDATE employees SET proposed_steps = %(steps)s, proposal_note = %(note)s"
+                        " WHERE workspace_id = %(ws)s AND id = %(id)s", steps=json.dumps(steps), note=note[:1000], id=eid)
+
+
+async def settle_proposal(db: Database, session: Session, employee_id: str, keep: bool) -> None:
+    eid = _editable(session, employee_id)
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        employee = await _employee(q, eid, lock=True)
+        if employee is None or employee["proposed_steps"] is None:
+            return
+        if keep:
+            await q.execute("UPDATE employees SET steps = proposed_steps, proposed_steps = NULL, proposal_note = '',"
+                            " updated_at = clock_timestamp() WHERE workspace_id = %(ws)s AND id = %(id)s", id=eid)
+            if employee["hire_step"] == "done":
+                await activity.add(q, session, "employee.edited", target=f"{employee['name']}: call script",
+                                   after=employee["proposal_note"])
+        else:
+            await q.execute("UPDATE employees SET proposed_steps = NULL, proposal_note = ''"
+                            " WHERE workspace_id = %(ws)s AND id = %(id)s", id=eid)
+
+
+# ------------------------------------------------------------------ going live
+
+
+async def _composed(q, eid) -> tuple[dict, dict, list[dict]]:
+    """(the employee, its version settings and prompt, its enabled facts); Refused if not ready."""
+    employee = await _employee(q, eid, lock=True)
+    if employee is None:
+        raise Refused("No such employee in this workspace.")
+    workspace = await q.one("SELECT name, city FROM workspaces WHERE id = %(ws)s")
+    fields = await q.all("SELECT key, label, ask, required FROM employee_fields WHERE workspace_id = %(ws)s"
+                         " AND employee_id = %(id)s ORDER BY position, key", id=eid)
+    facts = await q.all("SELECT id FROM facts WHERE workspace_id = %(ws)s AND employee_id = %(id)s AND enabled"
+                        " ORDER BY position, created_at", id=eid)
+    try:
+        settings, prompt = compose.compose(employee, fields, workspace, len(facts))
+    except compose.NotReady as exc:
+        raise Refused(str(exc)) from None
+    return employee, {"settings": settings, "prompt": prompt}, facts
+
+
+async def publish(db: Database, session: Session, employee_id: str, ip: str | None, *,
+                  recorder: Recorder | None = None, meter: Meter | None = None) -> int:
+    """Freezes the employee as a new version and makes it the live one; returns its number.
+    Refused, saying what is missing, if it is not ready. With a recorder, the version names
+    its greeting clip, recorded first (outside the transaction) if its line or voice is new."""
+    eid = _editable(session, employee_id)
+    clip = ""
+    if recorder is not None and recorder.mode != "off":
+        async with db.workspace(session.workspace_id, session.user_id) as q:
+            _, version, _ = await _composed(q, eid)
+        try:
+            clip = await recorder.clip_for(eid, version["settings"], meter)
+        except (LimitReached, ClipError) as exc:
+            raise Refused(str(exc)) from None
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        employee, version, facts = await _composed(q, eid)
+        settings, prompt = version["settings"], version["prompt"]
+        if recorder is not None and recorder.mode != "off":
+            path, stored = recorder.paths(eid, settings)
+            if stored != clip or not path.exists():  # changed while its greeting was recorded
+                raise Refused("The employee changed while it was being published. Publish again.")
+        n = (await q.one("SELECT coalesce(max(n), 0) + 1 AS n FROM employee_versions WHERE workspace_id = %(ws)s"
+                         " AND employee_id = %(id)s", id=eid))["n"]
+        # With no clip (GREETING_CLIPS=off), routing (ROUTING=db) answers its number with the
+        # EMPLOYEE fallback.
+        row = await q.one("INSERT INTO employee_versions (workspace_id, employee_id, n, settings, system_prompt,"
+                          " fact_ids, greeting_clip, published_by) VALUES (%(ws)s, %(id)s, %(n)s, %(settings)s,"
+                          " %(prompt)s, %(facts)s, %(clip)s, %(user)s) RETURNING id, published_at",
+                          id=eid, n=n, settings=json.dumps(settings), prompt=prompt,
+                          facts=[f["id"] for f in facts], clip=clip, user=session.user_id)
+        await q.execute("UPDATE employees SET live_version_id = %(version)s, hire_step = 'done', updated_at = %(at)s,"
+                        " status = CASE WHEN status = 'paused' THEN 'paused' ELSE 'live' END"
+                        " WHERE workspace_id = %(ws)s AND id = %(id)s", version=row["id"], at=row["published_at"],
+                        id=eid)
+        await activity.add(q, session, "employee.live" if n == 1 else "employee.published", target=employee["name"],
+                           after=f"version {n}", ip=ip)
+    return n
+
+
+async def set_status(db: Database, session: Session, employee_id: str, status: str, ip: str | None) -> None:
+    eid = _editable(session, employee_id)
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        employee = await _employee(q, eid, lock=True)
+        if employee is None or employee["live_version_id"] is None:
+            raise Refused("Only an employee that has gone live can be paused or resumed.")
+        if employee["status"] == status:
+            return
+        await q.execute("UPDATE employees SET status = %(status)s WHERE workspace_id = %(ws)s AND id = %(id)s",
+                        status=status, id=eid)
+        await activity.add(q, session, "employee.paused" if status == "paused" else "employee.resumed",
+                           target=employee["name"], ip=ip)
+
+
+async def delete_draft(db: Database, session: Session, employee_id: str, ip: str | None) -> None:
+    eid = _editable(session, employee_id)
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        employee = await _employee(q, eid, lock=True)
+        if employee is None:
+            return
+        if employee["live_version_id"] is not None:
+            raise Refused("An employee that has gone live can't be deleted here; pause it instead.")
+        await q.execute("DELETE FROM employees WHERE workspace_id = %(ws)s AND id = %(id)s", id=eid)
+        await activity.add(q, session, "employee.deleted", target=employee["name"], ip=ip)

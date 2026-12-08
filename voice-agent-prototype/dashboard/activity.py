@@ -21,6 +21,13 @@ ACTIONS = {
     "lead.reopened": "Marked a lead not done",
     "employee.imported": "Moved an employee into Callvilo",
     "employee.edited": "Edited an employee",
+    "employee.started": "Started hiring an employee",
+    "employee.live": "Put an employee live",
+    "employee.published": "Published changes to an employee",
+    "employee.paused": "Paused an employee",
+    "employee.resumed": "Resumed an employee",
+    "employee.deleted": "Deleted a draft employee",
+    "workspace.city": "Changed the workspace's city",
 }
 TEXT_CHARS = 200
 

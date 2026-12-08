@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Callvilo · Hire an employee{% endblock %}
+{% block body %}
+<header class="hire-top">
+  <a href="/" class="hire-brand" aria-label="Callvilo home">{% include "_brand.html" %}<span class="hire-crumb">/ Hire an employee</span></a>
+  <a class="hire-exit" href="/employees">Save and exit</a>
+</header>
+<div class="hire-layout">
+  <nav class="hire-steps" aria-label="Hiring steps">
+    <ol>
+      <li class="hire-step hire-step-done">
+        <span class="hire-dot" aria-hidden="true">✓</span>
+        <span><span class="hire-step-name">The job</span>
+          <span class="hire-step-sub">Solar · {{ job.title if job else employee.job_type }} · {{ employee.languages[0] | language_name }}</span></span>
+      </li>
+      <li class="hire-step {{ 'hire-step-now' if step == 'business' else 'hire-step-done' }}"{% if step == "business" %} aria-current="step"{% endif %}>
+        <span class="hire-dot" aria-hidden="true">{{ "2" if step == "business" else "✓" }}</span>
+        <span>{% if step == "review" %}<a class="hire-step-name" href="/hire/{{ employee.id }}/business">Your business</a>
+          {% else %}<span class="hire-step-name">Your business</span>{% endif %}
+          <span class="hire-step-sub">{% if step == "business" %}What {{ employee.name }} should know{% else %}{{ enabled_facts }} fact{{ "" if enabled_facts == 1 else "s" }} to use{% endif %}</span></span>
+      </li>
+      <li class="hire-step {{ 'hire-step-now' if step == 'review' else '' }}"{% if step == "review" %} aria-current="step"{% endif %}>
+        <span class="hire-dot" aria-hidden="true">3</span>
+        <span><span class="hire-step-name">Review and go live</span>
+          <span class="hire-step-sub">Name, voice, details, rules</span></span>
+      </li>
+    </ol>
+    {% if editable %}
+    <form method="post" action="/employees/{{ employee.id }}/delete" class="hire-discard">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="btn-link btn-link-quiet" type="submit">Discard this draft</button>
+    </form>
+    {% endif %}
+  </nav>
+  <main class="hire-main" id="main">
+    {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+    {% block hire %}{% endblock %}
+  </main>
+  <aside class="hire-side">
+    {% block side %}{% endblock %}
+  </aside>
+</div>
+{% endblock %}

@@ -14,6 +14,10 @@
 #                     No seed data: Example Solar is for laptops only (dev/run_dashboard.sh);
 #                     the server's first workspace is made when its owner first signs in.
 #   service           callvilo-dashboard on 127.0.0.1:8090, as the callvilo user
+#   poppler-utils     pdftotext, for reading an uploaded PDF brochure (dashboard/knowledge.py)
+#   greeting clips    /opt/callvilo-clips, callvilo:trana 2750: the dashboard records an employee's
+#                     greeting there when it goes live (dashboard/clips.py); the agent's user may
+#                     read it (for ROUTING=db), nobody else may look in
 set -euo pipefail
 
 APP=/opt/trana/app
@@ -96,6 +100,14 @@ if [ ! -f /opt/trana/data/agent-db.env ]; then
 else
   echo "  /opt/trana/data/agent-db.env exists; kept"
 fi
+
+step "poppler-utils (PDF uploads)"
+apt-get -o DPkg::Lock::Timeout=600 install -y -q poppler-utils
+command -v pdftotext | sed 's/^/  /'
+
+step "greeting clips folder"
+install -d -o callvilo -g trana -m 2750 /opt/callvilo-clips
+stat -c '  %A %U:%G %n' /opt/callvilo-clips
 
 step "schema"
 as_postgres env PYTHONDONTWRITEBYTECODE=1 MIGRATE_DATABASE_URL=postgresql:///callvilo "$APP/venv/bin/python" -m dashboard.migrate

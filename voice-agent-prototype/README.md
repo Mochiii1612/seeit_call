@@ -855,7 +855,7 @@ its AI employees, calls, leads and credits. It is **its own process** (`dashboar
 the `callvilo-dashboard` service on 127.0.0.1:8090, user `callvilo`), apart from the phone
 agent: restarting or breaking it never touches a call, and it cannot read the agent's `.env`
 or data (it reads call recordings, read-only, for the player). Phase 1 (8 Dec 2026) built the
-database, sign-in and the app shell; Phase 2 the calls (below); the sections behind the
+database, sign-in and the app shell; Phase 2 the calls and Phase 3 hiring employees (below); the sections behind the
 sidebar say which phase builds them.
 
 - **Postgres 16.** On the server, from apt.postgresql.org, listening on 127.0.0.1 only. On a
@@ -1020,6 +1020,93 @@ network and no paid API.
   largest; that is not done.
 - **Not testable offline:** the LLM's and Sarvam's rate and stream limits with two calls, and
   how many calls Vobiz gives one number.
+
+### Phase 3: hiring an AI employee, and editing it
+
+Dashboard only: no file the agent runs was changed, so a push restarts the dashboard and not
+the agent. Migration 0005 only adds columns.
+
+- **Home** (`/`, `/hire`): today's counts, the industries (Solar open, the rest "coming soon"),
+  Solar's ready-made jobs (`dashboard/catalogue.py`: "Answer enquiry calls" is built from the
+  `solar_inbound` template; the two outbound jobs wait for outbound calling), "describe the job
+  in your own words", and the workspace's employees.
+- **Hiring** is three steps; a draft keeps its place (`employees.hire_step`):
+  1. the job and the language it opens in;
+  2. **your business** (`/hire/<id>/business`): the business's name and city (the prompt needs
+     the city), a website to read, a file to upload (PDF, Word, text; 20 MB; photos not yet),
+     and the facts found. Each fact can be ticked, edited or added. Risky claims are flagged
+     (`dashboard/assistant.py`, `risk()`): savings, guarantees, a zero bill, time promises and
+     "best/cheapest" start **unticked**; prices and amounts start ticked, marked "check this";
+  3. **review** (`/hire/<id>/review`): name (three suggestions that suit the chosen voice,
+     `catalogue.NAMES`, none the workspace already uses; or the owner's own), opening line,
+     voice (with its preview, once recorded), which details to collect, never-say rules, then
+     **Go live**. A draft starts with the first free name for its voice, not always the same one.
+- **Go live and Publish** insert a new `employee_versions` row and point `live_version_id` at
+  it (versions are insert-only). The prompt is **built, not generated** (`dashboard/compose.py`):
+  Identity from the job, the template's Style and Guardrails word for word, a Task from the
+  owner's steps, details and strictness, and the owner's never-say rules after the Guardrails.
+  Everything the owner types becomes one plain line, so it cannot start a section or a list.
+  `voice_agent/employee_db.py from_version` loads the version (tested). Not yet honoured
+  by the agent: the per-employee voice (it uses the global voice settings); that comes with
+  routing.
+- **Greeting clips** (`dashboard/clips.py`, `GREETING_CLIPS`): Go live, and a Publish that
+  changes the opening line, its language or the voice, records the greeting with Bulbul v3 in
+  the employee's voice (16-bit mono 24 kHz, as the agent plays recorded clips). A clip is named
+  by a hash of what it says and how, so publishing the same greeting again reuses it. It goes in
+  `CLIPS_DIR/<employee>/` (`/opt/callvilo-clips` on the server, callvilo:trana 2750: the
+  dashboard writes, the agent reads); the version stores the path with `{backend}`, so an agent
+  on another TTS backend falls back instead of greeting in another voice. If recording fails,
+  nothing is published and the owner is told to try again. `off` (production's default until
+  switched on) records nothing; `fake` (laptops) writes a chime.
+- **Paid requests are limited and logged** (`dashboard/usage.py`, migration 0006 `usage_log`,
+  append-only): every assistant request (with its tokens) and every greeting recording (with its
+  characters) is a row. A workspace may make `ASSISTANT_DAILY_LIMIT` (50) a day, India time.
+  Past it, drafting and rewriting say so, facts fall back to the rules, and a Publish that needs
+  a new greeting is refused until midnight.
+- **Voice previews**: one sample per voice, the same for every workspace, in
+  `dashboard/static/voices/<speaker>.wav` (tracked, so a push serves them).
+  `dev/make_voice_previews.py` records the missing ones (paid: it shows the cost and asks first).
+  Until a voice has its file, its ▶ is greyed out.
+- **An employee's page** (`/employees/<id>`): Call script (with "change it in your words",
+  which proposes a new script to keep or discard), Knowledge, Details to collect, Voice &
+  language, Calling rules, Settings (rename, versions, number). An edit shows "changes that
+  aren't live yet" until it is published. Pause and resume; a draft can be discarded, an
+  employee that has been live cannot be deleted. Owners and managers edit; viewers only see.
+- **Reading a website** (`dashboard/knowledge.py`) runs in the background, and the page
+  refreshes itself until it is done. It reads only the public internet:
+  - http(s) on ports 80/443, no credentials in the address, no numeric address;
+  - every address the name resolves to must be public, and the connection goes to the address
+    that was checked;
+  - redirects are checked the same way (at most 4);
+  - robots.txt is obeyed; at most 8 pages of 2 MB each, 1 s apart.
+
+  Uploaded files are read and not stored. PDFs need `pdftotext` (poppler-utils) or `pypdf` on
+  the machine.
+- **The assistant** (`ASSISTANT` in the dashboard's environment) drafts a job from the owner's
+  words, rewrites a script, and turns pages into facts:
+  - `off` (production's default): facts are the page's passages, with the risk rules; drafting
+    and rewriting say they are not turned on;
+  - `fake` (a laptop's default; refused in production): a stand-in with placeholder drafts;
+  - `sarvam` (paid): Sarvam's chat API with the phone agent's model (qwen38-27b, thinking off;
+    `ASSISTANT_MODEL` to change it) and the dashboard's own `SARVAM_API_KEY`. Every answer is
+    checked as JSON; a fact must name a passage it was given, and a bad answer falls back to
+    the rules. (Groq is not offered: its daily tokens are the phone line's.)
+- **The dashboard's Sarvam key** is its own line in `/opt/callvilo/dashboard.env`, typed into
+  `./deploy.sh sarvam-key` (hidden, sent over SSH on stdin): never in a tracked file or a
+  command line.
+- **Not built yet**: "Try it", "Chat with", test calls ("Call my phone") and assigning a number.
+  Their buttons are there and disabled.
+
+```bash
+python test_dashboard_hire.py              # the hire flow over HTTP, the prompt, the website guard, files, the assistant's
+                                           # checks, greeting clips, the daily limit, names
+./deploy.sh setup-dashboard                # again, once: poppler-utils and /opt/callvilo-clips
+./deploy.sh sarvam-key                     # the dashboard's own Sarvam key, typed in your terminal
+./deploy.sh assistant on|off               # ASSISTANT=sarvam|off; restarts the dashboard only
+./deploy.sh greeting-clips on|off          # GREETING_CLIPS=sarvam|off; the same
+./deploy.sh daily-limit 50                 # paid requests per workspace per day
+python dev/make_voice_previews.py --dry-run  # which previews are missing, and what recording them costs
+```
 
 ## The ops dashboard
 

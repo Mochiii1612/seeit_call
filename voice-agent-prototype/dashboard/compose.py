@@ -1,0 +1,153 @@
+"""An employee as the phone agent runs it: the settings and the whole system prompt that "Go
+live" (and every "Publish changes") freezes into a new employee_version.
+
+    settings, prompt = compose(employee, fields, workspace)
+
+The prompt is built, not generated: its template's hand-written Style and Guardrails sections
+are kept word for word (they hold the exact lines and the rules tested on real calls), and the
+owner's choices go around them:
+
+    # Identity    the job's identity, with the employee's name, the business and its city
+    # Style       the template's, as written
+    # Task        how closely to follow the steps, the owner's steps, the details to collect
+    # Guardrails  the template's, as written, then each thing the owner said never to say
+
+Everything the owner typed is one line of plain text by the time it is here (clean_line):
+it cannot start a section of its own or break the prompt's layout.
+
+The settings are what voice_agent/employee_db.py's from_version reads, plus the owner's
+choices (name, voice, steps, never_say, strictness, job) kept for the record.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+
+from dashboard import catalogue
+from voice_agent import templates
+
+SECTION = re.compile(r"^# (\w+)\s*$", re.M)
+STRICTNESS_LINES = {
+    "flexible": "Use these steps as a guide: follow the caller's lead, and come back to them when it fits.",
+    "balanced": "Keep to these steps, in order. Answer a question when it comes, then go back to the step you were on.",
+    "strict": "Go through these steps in order, one at a time, and keep to them.",
+}
+
+
+class NotReady(ValueError):
+    """What the employee still needs before it can go live, in words for the owner."""
+
+
+def clean_line(text: str, limit: int) -> str:
+    """One line of plain text: no control characters, no line breaks, single spaces, no
+    leading markdown that would make it a heading or a list item, at most `limit` characters."""
+    text = re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text or ""))
+    text = "".join(ch for ch in text if unicodedata.category(ch)[0] != "C").strip()
+    return text.lstrip("#>*-+ ")[:limit].strip()
+
+
+def sections(prompt: str) -> dict[str, str]:
+    """The template prompt's sections by heading, each without its heading line."""
+    parts = SECTION.split(prompt)
+    return {parts[i]: parts[i + 1].strip() for i in range(1, len(parts) - 1, 2)}
+
+
+def _sentence(text: str) -> str:
+    return text if text[-1:] in ".?!" else text + "."
+
+
+def task(steps: list[dict], fields: list[dict], strictness: str) -> str:
+    lines = [STRICTNESS_LINES.get(strictness, STRICTNESS_LINES["balanced"])]
+    for n, step in enumerate(steps, 1):
+        title = clean_line(step.get("title", ""), catalogue.LIMITS["title"]).rstrip(".:")
+        body = clean_line(step.get("body", ""), catalogue.LIMITS["body"])
+        if title and body:
+            lines.append(f"{n}. {title}: {_sentence(body)}")
+        elif title or body:
+            lines.append(f"{n}. {_sentence(title or body)}")
+    required = [f["ask"] or f["label"].lower() for f in fields if f["required"]]
+    optional = [f["ask"] or f["label"].lower() for f in fields if not f["required"]]
+    if required or optional:
+        line = "The details to collect, one at a time, skipping anything the caller already said: "
+        line += "; ".join(clean_line(x, catalogue.LIMITS["ask"]) for x in required) if required else ""
+        if optional:
+            line += (". Then, only if it fits naturally: " if required else "only if it fits naturally: ")
+            line += "; ".join(clean_line(x, catalogue.LIMITS["ask"]) for x in optional)
+        lines.append(_sentence(line))
+    lines.append("If they only want information, answer and close without pushing for details.")
+    return "\n".join(lines)
+
+
+def check(employee: dict, fields: list[dict], workspace: dict, facts: int) -> list[str]:
+    """What is missing before it can go live (empty: ready)."""
+    missing = []
+    if not clean_line(workspace.get("name", ""), 80):
+        missing.append("the business's name")
+    if not clean_line(workspace.get("city", ""), 80):
+        missing.append("the city the business is in")
+    if not clean_line(employee.get("name", ""), catalogue.LIMITS["name"]):
+        missing.append("the employee's name")
+    if not clean_line(employee.get("opening_line", ""), catalogue.LIMITS["opening"]):
+        missing.append("an opening line")
+    if not employee.get("languages"):
+        missing.append("a language")
+    if not any(clean_line(s.get("title", "") or s.get("body", ""), 400) for s in employee.get("steps") or []):
+        missing.append("at least one step in the call script")
+    if not facts:
+        missing.append("at least one fact it may use")
+    job = catalogue.job(employee.get("job_type", ""))
+    if job is None or not job.available or not job.template:
+        missing.append("a job that can be hired today")
+    return missing
+
+
+def compose(employee: dict, fields: list[dict], workspace: dict, facts: int = 1) -> tuple[dict, str]:
+    """(settings, system_prompt) for `employee` (an employees row as a dict), its `fields`
+    (employee_fields rows, in order) in `workspace` ({"name", "city"}). NotReady if it lacks
+    something; ValueError if its template is broken."""
+    missing = check(employee, fields, workspace, facts)
+    if missing:
+        raise NotReady("Before it can go live, it needs " + ", ".join(missing) + ".")
+    job = catalogue.job(employee["job_type"])
+    template = templates.load(job.template)
+    business = clean_line(workspace["name"], 80)
+    city = clean_line(workspace["city"], 80)
+    name = clean_line(employee["name"], catalogue.LIMITS["name"])
+    parts = sections(templates.system_prompt(template, business, city))
+    if not {"Style", "Guardrails"} <= parts.keys():
+        raise ValueError(f"{job.template}: its prompt has no Style or Guardrails section")
+    guardrails = parts["Guardrails"]
+    rules = [clean_line(r, catalogue.LIMITS["rule"]).rstrip(".") for r in employee.get("never_say") or []]
+    rules = [r for r in rules if r][:catalogue.LIMITS["rules"]]
+    if rules:
+        guardrails += "\n" + "\n".join(f"- The business asks you never to do this: {r[0].lower() + r[1:]}." for r in rules)
+    identity = job.identity.format(name=name, business=business, city=city)
+    prompt = "\n\n".join([
+        f"# Identity\n{identity}",
+        f"# Style\n{parts['Style']}",
+        f"# Task\n{task(employee.get('steps') or [], fields, employee.get('script_strictness', 'balanced'))}",
+        f"# Guardrails\n{guardrails}",
+    ])
+    voice = catalogue.voice((employee.get("voice") or {}).get("speaker", ""))
+    settings = {
+        "template": job.template,
+        "business": business,
+        "city": city,
+        "greeting": clean_line(employee["opening_line"], catalogue.LIMITS["opening"]),
+        "languages": list(employee["languages"]),
+        "details": [{"key": f["key"], "label": clean_line(f["label"], catalogue.LIMITS["label"]),
+                     "ask": clean_line(f["ask"] or f["label"].lower(), catalogue.LIMITS["ask"])} for f in fields],
+        "web_search": bool(template.get("web_search", False)),
+        "keeps_locality": bool(template.get("keeps_locality", False)),
+        "refusal_line": bool(template.get("refusal_line", True)),
+        # The owner's choices, for the record (and for the agent, once it reads them).
+        "name": name,
+        "job": job.key,
+        "voice": {"backend": voice.backend, "speaker": voice.key},
+        "strictness": employee.get("script_strictness", "balanced"),
+        "steps": [{"title": clean_line(s.get("title", ""), catalogue.LIMITS["title"]),
+                   "body": clean_line(s.get("body", ""), catalogue.LIMITS["body"])} for s in employee.get("steps") or []],
+        "never_say": rules,
+    }
+    return settings, prompt

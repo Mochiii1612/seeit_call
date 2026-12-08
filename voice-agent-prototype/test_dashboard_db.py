@@ -73,6 +73,7 @@ def make_workspace(conn, name: str, phone: str) -> dict:
     conn.execute("INSERT INTO credit_ledger (workspace_id, kind, amount_paise, call_id) VALUES (%s, 'call_charge', -500, %s)",
                  (ws, ids["call"]))
     conn.execute("INSERT INTO activity_log (workspace_id, user_id, action) VALUES (%s, %s, 'signed_in')", (ws, ids["user"]))
+    conn.execute("INSERT INTO usage_log (workspace_id, user_id, kind, ok) VALUES (%s, %s, 'facts', true)", (ws, ids["user"]))
     return ids
 
 
@@ -195,7 +196,7 @@ def main() -> None:
         check("it cannot write B's calls", refused(conn, "INSERT INTO calls (workspace_id, provider, provider_call_id,"
                                                    " direction, started_at) VALUES (%s, 'x', 'y', 'inbound', now())",
                                                    (b["ws"],)))
-        for sql in ("SELECT * FROM users", "SELECT * FROM sessions", "SELECT * FROM activity_log",
+        for sql in ("SELECT * FROM users", "SELECT * FROM sessions", "SELECT * FROM activity_log", "SELECT * FROM usage_log",
                     "UPDATE calls SET summary = 'x'", "DELETE FROM leads", "SELECT * FROM credit_ledger"):
             check(f"it may not: {sql}", refused(conn, sql))
         conn.close()
@@ -205,10 +206,11 @@ def main() -> None:
         check("nor prune call data", refused(conn, "SELECT * FROM prune_call_data(90)"))
         check("the activity log cannot be changed", refused(conn, "UPDATE activity_log SET action = 'x'")
               and refused(conn, "DELETE FROM activity_log"))
+        check("nor the usage log", refused(conn, "UPDATE usage_log SET ok = false") and refused(conn, "DELETE FROM usage_log"))
         conn.close()
         with psycopg.connect(urls.admin, autocommit=True) as conn:
             check("not even by the table's owner (a trigger refuses)",
-                  refused(conn, "UPDATE activity_log SET action = 'x'"))
+                  refused(conn, "UPDATE activity_log SET action = 'x'") and refused(conn, "UPDATE usage_log SET ok = false"))
 
         print("\nthe query layer (dashboard/db.py)")
         asyncio.run(query_layer(urls.dashboard, a, b))

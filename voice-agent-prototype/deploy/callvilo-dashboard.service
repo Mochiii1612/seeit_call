@@ -7,7 +7,8 @@
 #     reads call recordings only, read-only, through the callvilo-rec group (deploy/calls_setup.sh)
 #   * its settings (database password, secret) are in /opt/callvilo/dashboard.env, root:callvilo
 #     640, written by deploy/dashboard_setup.sh and never by deploy.sh env
-#   * writes nothing to disk: everything it keeps is in Postgres
+#   * writes to disk only greeting clips, in /opt/callvilo-clips (callvilo:trana 2750, so the
+#     agent may read them; deploy/dashboard_setup.sh); everything else it keeps is in Postgres
 
 [Unit]
 Description=Callvilo customer dashboard (127.0.0.1:8090)
@@ -40,6 +41,8 @@ InaccessiblePaths=-/opt/trana/data -/opt/trana/app/.env
 # Call recordings, for the Conversation page's player: read-only (ProtectSystem=strict already
 # makes them so; the group gives read and nothing more).
 ReadOnlyPaths=-/opt/trana/app/recordings
+# Greeting clips it records when an employee goes live (dashboard/clips.py).
+ReadWritePaths=-/opt/callvilo-clips
 
 [Install]
 WantedBy=multi-user.target

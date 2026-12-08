@@ -1,0 +1,76 @@
+{# What the employee knows: read a website, upload a file, the facts to tick, edit and add.
+   `origin` says where the forms go back to: "business" (hiring) or "" (the employee's page). #}
+{% set website = sources | selectattr("kind", "equalto", "website") | first %}
+{% set file = sources | selectattr("kind", "equalto", "file") | first %}
+<div class="sources">
+  <section class="source-card" aria-labelledby="website-heading">
+    <h3 id="website-heading">Website</h3>
+    <form method="post" action="/employees/{{ employee.id }}/website" class="source-form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="from" value="{{ origin }}">
+      <label class="sr-only" for="website-url">Website address</label>
+      <input id="website-url" name="url" class="field" maxlength="200" placeholder="examplesolar.in" inputmode="url"
+             autocomplete="url" value="{{ website.url | replace('https://', '') | replace('/', '') if website else '' }}"
+             {% if not editable or reading %}disabled{% endif %}>
+      <button class="btn btn-dark" type="submit" {% if not editable or reading %}disabled{% endif %}>Read site</button>
+    </form>
+    {% if website %}
+      {% if website.status == "pending" %}<p class="source-status source-busy" role="status">Reading the website… this page updates by itself.</p>
+      {% elif website.status == "ready" %}<p class="source-status">{{ website.pages_read }} page{{ "" if website.pages_read == 1 else "s" }} read · {{ website.facts_found }} fact{{ "" if website.facts_found == 1 else "s" }} found</p>
+      {% else %}<p class="source-status source-failed">{{ website.error }}</p>{% endif %}
+    {% endif %}
+  </section>
+  <section class="source-card source-card-dashed" aria-labelledby="file-heading">
+    <h3 id="file-heading">Brochure or price list</h3>
+    <p class="source-sub">PDF, Word or text file, up to 20 MB</p>
+    <form method="post" action="/employees/{{ employee.id }}/upload" enctype="multipart/form-data" class="source-form source-form-file">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="from" value="{{ origin }}">
+      <label class="file-pick"><span class="sr-only">Choose a file</span>
+        <input type="file" name="file" accept=".pdf,.docx,.txt,.md" required {% if not editable %}disabled{% endif %}>
+      </label>
+      <button class="btn btn-quiet" type="submit" {% if not editable %}disabled{% endif %}>Upload a file</button>
+    </form>
+    {% if file %}<p class="source-status">{{ file.filename }} · {{ file.facts_found }} fact{{ "" if file.facts_found == 1 else "s" }} found</p>{% endif %}
+  </section>
+</div>
+
+<section class="facts-card" aria-labelledby="facts-heading">
+  <div class="facts-head">
+    <h3 id="facts-heading">Facts {{ employee.name }} will use</h3>
+    <span class="facts-hint">Untick anything that's wrong or you don't want said</span>
+  </div>
+  {% if facts %}
+  <form method="post" action="/employees/{{ employee.id }}/facts" id="facts-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="from" value="{{ origin }}">
+    <ul class="facts">
+      {% for f in facts %}
+      <li class="fact{% if not f.enabled %} fact-off{% endif %}">
+        <input type="checkbox" class="fact-on" name="on_{{ f.id }}" value="1" id="on-{{ f.id }}" {% if f.enabled %}checked{% endif %}
+               {% if not editable %}disabled{% endif %}>
+        <span class="fact-body">
+          <label class="sr-only" for="text-{{ f.id }}">Fact {{ loop.index }}</label>
+          <textarea class="fact-text" name="text_{{ f.id }}" id="text-{{ f.id }}" rows="2" maxlength="500"
+                    {% if not editable %}readonly{% endif %}>{{ f.text }}</textarea>
+          <span class="fact-source">{{ f.source_note or "Added by you" }}{% if f.flagged %} · <span class="fact-why">{{ f.flag_reason }}</span>{% endif %}</span>
+        </span>
+        {% if f.flagged %}<span class="flag">Check this</span>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% if editable and origin != "business" %}<div class="form-foot"><button class="btn btn-quiet" type="submit">Save facts</button></div>{% endif %}
+  </form>
+  {% else %}
+  <p class="facts-empty">No facts yet. Read the website, upload a brochure, or add facts in your own words.</p>
+  {% endif %}
+  {% if editable %}
+  <form method="post" action="/employees/{{ employee.id }}/facts/add" class="add-fact">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="from" value="{{ origin }}">
+    <label class="sr-only" for="new-fact">A fact in your words</label>
+    <input id="new-fact" name="text" class="field" maxlength="500" placeholder="e.g. Open 9 to 6, Monday to Saturday">
+    <button class="btn btn-quiet" type="submit">+ Add a fact</button>
+  </form>
+  {% endif %}
+</section>
