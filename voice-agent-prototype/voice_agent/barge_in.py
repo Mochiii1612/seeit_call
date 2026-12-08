@@ -14,8 +14,10 @@ The rules (decided on 5 Dec 2026):
   * A longer sound pauses the agent at once. What Sarvam then transcribes decides: an
     acknowledgement only (or our own words, or nothing) and the reply carries on from where
     it paused; anything else stops it, and the caller's words are answered.
-  * English words count on every call, plus the call's own language. Until a language is
-    known, every list counts.
+  * The core words (CORE_ACKNOWLEDGEMENTS, CORE_STOP_WORDS) and English count on every call,
+    plus the call's own language. Until a language is known, every list counts. Callers mix
+    languages, and Sarvam's language label is often wrong for one word: on 8 Dec 2026 a "Han."
+    labelled English stopped a reply, because "han" was only on the Hindi list.
 
 Measured on the one real Vobiz call of 5 Dec (recordings/vobiz/20261205-050414_*, user's
 handset): while the agent played and the caller was silent, the line stayed at its noise
@@ -72,6 +74,16 @@ ACKNOWLEDGEMENTS: dict[str, tuple[str, ...]] = {  # NATIVE REVIEW NEEDED
     "kn": ("haudu", "ಹೌದು", "sari", "ಸರಿ"),
     "ml": ("athe", "അതെ", "sheri", "ശരി"),
 }
+# Short words that mean the same in the languages callers mix, so they count on every call,
+# whatever its language: each in Latin letters (Sarvam writes them so on a call it labels
+# English) and in the scripts the per-language lists already have.
+CORE_ACKNOWLEDGEMENTS: tuple[str, ...] = (  # NATIVE REVIEW NEEDED
+    "haan", "ha", "han", "हाँ", "हां", "हा", "avunu", "అవును", "sare", "సరే", "sari", "సరి", "ಸರಿ",
+    "seri", "சரி", "okay", "hmm",
+)
+CORE_STOP_WORDS: tuple[str, ...] = (  # NATIVE REVIEW NEEDED
+    "ruko", "रुको", "aagu", "ఆగు", "nillu", "நில்லு", "ನಿಲ್ಲು", "wait", "stop",
+)
 STOP_WORDS: dict[str, tuple[str, ...]] = {  # NATIVE REVIEW NEEDED
     "en": ("wait", "stop", "no", "one minute"),
     "hi": ("ruko", "रुको", "nahi", "nahin", "नहीं", "नही", "ek minute", "एक minute", "एक मिनट"),
@@ -196,21 +208,23 @@ def words(text: str) -> list[str]:
 
 def lists_for(language: str | None) -> tuple[str, ...]:
     """Which languages' lists apply: English always, plus the call's language; all of them
-    until the call's language is known."""
+    until the call's language is known. The core words apply on top, always."""
     if not language:
         return tuple(ACKNOWLEDGEMENTS)
     return ("en", language) if language != "en" else ("en",)
 
 
-def _phrases(table: dict[str, tuple[str, ...]], languages: tuple[str, ...]) -> list[list[str]]:
+def _phrases(table: dict[str, tuple[str, ...]], languages: tuple[str, ...],
+             core: tuple[str, ...] = ()) -> list[list[str]]:
     found = {tuple(words(p)) for code in languages for p in table.get(code, ())}
+    found |= {tuple(words(p)) for p in core}
     return sorted((list(p) for p in found if p), key=len, reverse=True)  # longest first
 
 
 def stop_word(text: str, languages: tuple[str, ...]) -> str | None:
-    """The first stop word or phrase in `text`, if any."""
+    """The first stop word or phrase in `text`, if any: a core one, or one of `languages`."""
     said = words(text)
-    for phrase in _phrases(STOP_WORDS, languages):
+    for phrase in _phrases(STOP_WORDS, languages, CORE_STOP_WORDS):
         n = len(phrase)
         if any(said[i:i + n] == phrase for i in range(len(said) - n + 1)):
             return " ".join(phrase)
@@ -218,8 +232,9 @@ def stop_word(text: str, languages: tuple[str, ...]) -> str | None:
 
 
 def only_acknowledgement(text: str, languages: tuple[str, ...]) -> bool:
-    """`text` is nothing but acknowledgements ("Okay.", "हाँ जी", "okay okay"), and not empty."""
-    said, phrases, i = words(text), _phrases(ACKNOWLEDGEMENTS, languages), 0
+    """`text` is nothing but acknowledgements ("Okay.", "हाँ जी", "okay okay"), and not empty:
+    core ones, or ones of `languages`."""
+    said, phrases, i = words(text), _phrases(ACKNOWLEDGEMENTS, languages, CORE_ACKNOWLEDGEMENTS), 0
     while i < len(said):
         match = next((p for p in phrases if said[i:i + len(p)] == p), None)
         if match is None:

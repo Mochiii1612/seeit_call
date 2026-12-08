@@ -12,6 +12,7 @@ noise is ~8 while the agent plays, the caller's voice 1,000-6,000.
 import asyncio
 import os
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -153,7 +154,8 @@ def rules() -> None:
                         ("रुको", hi), ("ruko", hi), ("नहीं नहीं", hi), ("एक minute", hi), ("ఆగు", te),
                         ("vaddu", te), ("நில்லு", every), ("ಬೇಡ", every), ("വേണ്ട", every)):
         check(f"stop word in {text!r}", barge_in.stop_word(text, lists) is not None)
-    check("a Telugu stop word on a Hindi call is not one", barge_in.stop_word("ఆగు", hi) is None)
+    check("a Telugu stop word that is not a core one does not count on a Hindi call",
+          barge_in.stop_word("వద్దు", hi) is None and barge_in.stop_word("vaddu", hi) is None)
     check("'I know' holds no 'no'", barge_in.stop_word("I know.", ("en",)) is None)
     for text, lists in (("Hmm.", ("en",)), ("Okay okay.", ("en",)), ("OK", ("en",)), ("Yes.", ("en",)),
                         ("हाँ जी", hi), ("Haan, theek hai.", hi), ("ठीक है", hi), ("అవును", te), ("సరే", te),
@@ -163,6 +165,26 @@ def rules() -> None:
         check(f"not only an acknowledgement: {text!r}", not barge_in.only_acknowledgement(text, ("en",)))
 
     print("\nwhat words over a reply mean")
+    print("\nthe core words count on every call, whatever its language (8 Dec: 'Han.' on an English call)")
+    calls = {code: barge_in.lists_for(code) for code in ("en", "hi", "te", "ta", "kn", "ml")}
+    for text in ("Han.", "haan", "Ha.", "Avunu.", "sare", "Sari.", "Seri", "okay", "Hmm.", "Haan haan.",
+                 "हाँ", "అవును", "సరే", "சரி", "ಸರಿ"):
+        missed = [code for code, lists in calls.items() if not barge_in.only_acknowledgement(text, lists)]
+        check(f"acknowledgement on every call: {text!r}", not missed, missed)
+    check("'Hello.' is no acknowledgement on any call",
+          not any(barge_in.only_acknowledgement("Hello.", lists) for lists in calls.values()))
+    for text in ("Ruko.", "aagu", "Nillu!", "wait", "Stop.", "रुको", "ఆగు", "நில்லு", "ನಿಲ್ಲು"):
+        missed = [code for code, lists in calls.items() if barge_in.stop_word(text, lists) is None]
+        check(f"stop word on every call: {text!r}", not missed, missed)
+    check("the per-language lists still count only on their own calls (or before one is known)",
+          barge_in.only_acknowledgement("accha", calls["hi"]) and not barge_in.only_acknowledgement("accha", calls["en"])
+          and barge_in.only_acknowledgement("accha", barge_in.lists_for(None)))
+    check("'Han, but how much?' is more than an acknowledgement",
+          not barge_in.only_acknowledgement("Han, but how much?", calls["en"]))
+    check("every core word is marked for native review in the code",
+          "CORE_ACKNOWLEDGEMENTS: tuple[str, ...] = (  # NATIVE REVIEW NEEDED" in Path(barge_in.__file__).read_text()
+          and "CORE_STOP_WORDS: tuple[str, ...] = (  # NATIVE REVIEW NEEDED" in Path(barge_in.__file__).read_text())
+
     ours = "Trana answers phone calls in six languages."
 
     def stops(text, paused=False, heard_ms=400, lists=("en",), **kw):
@@ -355,6 +377,18 @@ async def acknowledgements() -> None:
     onset = await caller.say(0.5)  # a cough: Sarvam returns nothing
     await until(lambda: call._pause is None and call._unpaused.is_set(), timeout=5)
     resumed = loop_time() - onset
+    print("\n'Han.' over a reply on an English call: pauses it, then it carries on (8 Dec 2026)")
+    call, wire, caller, llm = await greeted(REPLY)
+    ask(call, "What does Trana do?")
+    await into_reply(call, "reply-1", 1.5)
+    await caller.say(0.7, "Han.")
+    await until(lambda: call.state == "listening", timeout=10)
+    check("the call is English", call.languages.current == "en", call.languages.current)
+    check("carried on, not answered", len(llm.requests) == 1 and call.barge_ins["carried on"] == 1
+          and call.barge_ins["interrupted"] == 0, call.barge_ins)
+    check("memory holds the whole reply", call.conversation.messages("x")[-2]["content"] == REPLY)
+    await hang_up(call, caller)
+
     await until(lambda: call.state == "listening", timeout=10)
     check(f"paused, then carried on {resumed:.1f} s after the sound began",
           len(wire.times("clearAudio")) == 1 and 1.4 <= resumed <= 2.6, resumed)
