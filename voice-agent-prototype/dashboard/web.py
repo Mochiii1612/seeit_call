@@ -106,8 +106,16 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     recorder = recorder or Recorder(make_speaker(settings.greeting_clips, settings.sarvam_api_key), settings.clips_dir)
 
     def meter(session: auth.Session) -> Meter:
-        """Counts this workspace's paid requests against ASSISTANT_DAILY_LIMIT (dashboard/usage.py)."""
-        return Meter(db, session, settings.daily_limit)
+        """Counts this workspace's paid requests against its daily limit: ASSISTANT_DAILY_LIMIT_UNPAID
+        until its first credit top-up, ASSISTANT_DAILY_LIMIT after (dashboard/usage.py)."""
+        return Meter(db, session, settings.daily_limit, settings.daily_limit_unpaid)
+
+    async def ai_left(session: auth.Session, *, clips: bool = True) -> int | None:
+        """What the hire screens show as "N AI actions left today"; None when nothing would be
+        counted (the assistant off, and greeting clips too, or not used on this screen)."""
+        if assistant.mode == "off" and (not clips or recorder.mode == "off"):
+            return None
+        return await meter(session).left()
     fetch = fetch or knowledge.fetch
     reading: set[asyncio.Task] = set()  # websites being read, kept so they are not collected
     sender = sender or make_sender(settings)
@@ -125,8 +133,9 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         except (psycopg.Error, PoolTimeout):
             log.warning("could not prune old sessions and codes: the database is not reachable yet")
         log.info("dashboard: %s, sign-in codes sent by %s, Google sign-in %s, assistant %s, greeting clips %s,"
-                 " %d paid requests a workspace a day", settings.env, sender.name,
-                 "on" if settings.google_enabled else "off", assistant.mode, recorder.mode, settings.daily_limit)
+                 " %d AI actions a workspace a day before its first top-up, %d after", settings.env, sender.name,
+                 "on" if settings.google_enabled else "off", assistant.mode, recorder.mode,
+                 settings.daily_limit_unpaid, settings.daily_limit)
         yield
         for task in list(reading):
             task.cancel()
@@ -461,7 +470,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             **context, "stats": stats, "industry": catalogue.industry(chosen), "jobs": catalogue.jobs_for(chosen),
             "employees": await employees.employee_list(db, session) if path == "/" else [],
             "solar_languages": catalogue.languages(catalogue.job("solar_enquiry")),
-            "language": request.query_params.get("language", ""), **(extra or {})}, status)
+            "language": request.query_params.get("language", ""),
+            "ai_left": await ai_left(session, clips=False), **(extra or {})}, status)
 
     def later(path: str, title: str, phase: str):
         async def view(request: Request) -> Response:
@@ -647,7 +657,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return refused("No such employee in this workspace.", 404)
         if context["employee"]["hire_step"] == "done":
             return RedirectResponse(f"/employees/{employee_id}", status_code=303)
-        return render(request, f"hire_{step}.html", {**context, "step": step})
+        return render(request, f"hire_{step}.html", {**context, "step": step, "ai_left": await ai_left(session)})
 
     def back_to(employee_id: str, where: str, tab: str = "", **query: str) -> str:
         """Where a form goes back to: its hire step, or a tab of the employee's page."""

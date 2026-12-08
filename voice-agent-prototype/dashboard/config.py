@@ -26,8 +26,11 @@ dev/run_dashboard.sh sets them.
                      when chosen: ./deploy.sh assistant on)
     ASSISTANT_MODEL  for sarvam: the model (qwen38-27b, the agent's, if empty)
     ASSISTANT_DAILY_LIMIT
-                     how many paid requests (assistant and greeting recordings) one workspace may
-                     make a day, India time: 50 if unset (dashboard/usage.py)
+                     how many paid requests (assistant and greeting recordings: "AI actions") one
+                     workspace may make a day, India time, once it has topped up its credits: 50
+                     if unset (dashboard/usage.py)
+    ASSISTANT_DAILY_LIMIT_UNPAID
+                     the same, before the workspace's first credit top-up: 15 if unset
     GREETING_CLIPS   who records an employee's greeting when it goes live (dashboard/clips.py):
                      off (the default in production: no clip, so routing falls back to EMPLOYEE),
                      fake (the default on a laptop: a short tone, no request; refused in
@@ -60,6 +63,7 @@ OTP_SENDERS = ("dev", "allowlist", "disabled")
 ASSISTANTS = ("off", "fake", "sarvam")
 CLIP_MAKERS = ("off", "fake", "sarvam")
 DEFAULT_DAILY_LIMIT = 50
+DEFAULT_UNPAID_LIMIT = 15
 MIN_SECRET_CHARS = 32
 DEFAULT_URLS = {"production": "https://app.callvilo.tech", "development": "http://127.0.0.1:8090"}
 DEFAULT_RECORDINGS = {"production": Path("/opt/trana/app/recordings"),
@@ -89,6 +93,7 @@ class DashboardSettings:
     assistant: str = "fake"
     assistant_model: str = ""
     daily_limit: int = DEFAULT_DAILY_LIMIT
+    daily_limit_unpaid: int = DEFAULT_UNPAID_LIMIT
     greeting_clips: str = "fake"
     clips_dir: Path = DEFAULT_CLIPS["development"]
     sarvam_api_key: str = field(default="", repr=False)
@@ -168,15 +173,20 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
         raise ConfigError("GREETING_CLIPS=fake records a tone instead of speech, so it is refused in production")
     if clips == "sarvam" and not sarvam_key:
         raise ConfigError("GREETING_CLIPS=sarvam needs SARVAM_API_KEY")
-    limit = (e.get("ASSISTANT_DAILY_LIMIT") or str(DEFAULT_DAILY_LIMIT)).strip()
-    if not limit.isdigit() or not 1 <= int(limit) <= 10000:
-        raise ConfigError("ASSISTANT_DAILY_LIMIT must be a whole number from 1 to 10000")
+    limits = {}
+    for name, default in (("ASSISTANT_DAILY_LIMIT", DEFAULT_DAILY_LIMIT),
+                          ("ASSISTANT_DAILY_LIMIT_UNPAID", DEFAULT_UNPAID_LIMIT)):
+        value = (e.get(name) or str(default)).strip()
+        if not value.isdigit() or not 1 <= int(value) <= 10000:
+            raise ConfigError(f"{name} must be a whole number from 1 to 10000")
+        limits[name] = int(value)
     return DashboardSettings(env=env, database_url=database_url, secret=secret.encode(),
                              otp_sender=sender, cookie_secure=secure, dashboard_url=url,
                              google_client_id=google_id, google_client_secret=google_secret,
                              otp_allowlist=allowlist,
                              recordings_dir=Path((e.get("RECORDINGS_DIR") or "").strip() or DEFAULT_RECORDINGS[env]),
                              assistant=assistant, assistant_model=(e.get("ASSISTANT_MODEL") or "").strip(),
-                             daily_limit=int(limit), greeting_clips=clips,
+                             daily_limit=limits["ASSISTANT_DAILY_LIMIT"],
+                             daily_limit_unpaid=limits["ASSISTANT_DAILY_LIMIT_UNPAID"], greeting_clips=clips,
                              clips_dir=Path((e.get("CLIPS_DIR") or "").strip() or DEFAULT_CLIPS[env]),
                              sarvam_api_key=sarvam_key)

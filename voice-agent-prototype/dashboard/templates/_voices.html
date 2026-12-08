@@ -1,5 +1,5 @@
 {# The voice choice, inside a form. A voice's preview plays when it has been recorded
-   (dashboard/make_previews.py: once per voice, the same for every workspace). #}
+   (dev/make_voice_previews.py: once per voice, the same for every workspace). #}
 <fieldset class="voices" {% if not editable %}disabled{% endif %}>
   <legend class="sr-only">Voice</legend>
   {% for v in catalogue.VOICES %}

@@ -393,6 +393,8 @@ select.mode { padding: 7px 10px; border-radius: 9px; border: 1px solid var(--fie
 .hire-step-name { display: block; font-size: 15px; font-weight: 600; }
 .hire-step-sub { display: block; font-size: 12px; color: var(--muted); line-height: 1.4; margin-top: 2px; }
 .hire-discard { margin-top: 18px; padding: 0 12px; }
+.ai-left { margin: 18px 0 0; padding: 0 12px; font-size: 12px; color: var(--muted); }
+.ai-left-dark { display: block; margin: 4px 0 0; padding: 0; color: var(--dark-muted); }
 .hire-main { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
 .hire-head { display: flex; flex-direction: column; gap: 6px; }
 .hire-head h1 { font-size: 30px; letter-spacing: -0.5px; line-height: 1.15; }
@@ -547,6 +549,8 @@ select.mode { padding: 7px 10px; border-radius: 9px; border: 1px solid var(--fie
   .hire-step-sub { display: none; }
   .hire-step-name { font-size: 13px; }
   .hire-discard { margin-top: 8px; }
+  .ai-left { margin-top: 8px; }
+  .ai-left-dark { margin-top: 4px; }
   .hire-head h1 { font-size: 24px; }
   .about-form, .pair, .panel-pair, .sources { grid-template-columns: minmax(0, 1fr); }
   .source-form, .add-fact, .add-rule { flex-direction: column; align-items: stretch; }

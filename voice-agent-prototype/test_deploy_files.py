@@ -218,6 +218,7 @@ def arguments() -> None:
     for args, usage in [(("assistant", "maybe"), "usage: ./deploy.sh assistant on|off"),
                         (("greeting-clips", "maybe"), "usage: ./deploy.sh greeting-clips on|off"),
                         (("daily-limit", "0"), "usage: ./deploy.sh daily-limit"),
+                        (("daily-limit-unpaid", "x"), "usage: ./deploy.sh daily-limit-unpaid"),
                         (("calls-to-pg", "maybe"), "usage: ./deploy.sh calls-to-pg on|off"),
                         (("routing", "maybe"), "usage: ./deploy.sh routing on|off"),
                         (("import-employee", "a b"), "usage: ./deploy.sh import-employee"),

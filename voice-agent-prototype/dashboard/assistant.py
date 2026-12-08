@@ -127,9 +127,11 @@ class FakeAssistant(RulesAssistant):
         """Counted like a real request; False (or LimitReached, if strict) past the limit."""
         if meter is None:
             return True
-        if not await meter.allowed():
+        try:
+            await meter.check()
+        except LimitReached:
             if strict:
-                raise LimitReached(meter.limit)
+                raise
             return False
         await meter.record(kind, model="fake")
         return True

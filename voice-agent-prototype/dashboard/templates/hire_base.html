@@ -25,6 +25,7 @@
           <span class="hire-step-sub">Name, voice, details, rules</span></span>
       </li>
     </ol>
+    {% if ai_left is not none %}<p class="ai-left">{{ ai_left }} AI action{{ "" if ai_left == 1 else "s" }} left today</p>{% endif %}
     {% if editable %}
     <form method="post" action="/employees/{{ employee.id }}/delete" class="hire-discard">
       <input type="hidden" name="csrf" value="{{ csrf }}">

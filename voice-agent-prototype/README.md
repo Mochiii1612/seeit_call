@@ -1060,13 +1060,16 @@ the agent. Migration 0005 only adds columns.
   switched on) records nothing; `fake` (laptops) writes a chime.
 - **Paid requests are limited and logged** (`dashboard/usage.py`, migration 0006 `usage_log`,
   append-only): every assistant request (with its tokens) and every greeting recording (with its
-  characters) is a row. A workspace may make `ASSISTANT_DAILY_LIMIT` (50) a day, India time.
-  Past it, drafting and rewriting say so, facts fall back to the rules, and a Publish that needs
-  a new greeting is refused until midnight.
+  characters) is a row, and each counts as one "AI action". A workspace may make
+  `ASSISTANT_DAILY_LIMIT_UNPAID` (15) a day, India time, until its first credit top-up (a `topup`
+  row in `credit_ledger`), then `ASSISTANT_DAILY_LIMIT` (50). Home and the hire steps show
+  "N AI actions left today" while the assistant or greeting clips are on. Past the limit,
+  drafting and rewriting say so (before a top-up, also what a top-up raises it to), facts fall
+  back to the rules, and a Publish that needs a new greeting is refused until midnight.
 - **Voice previews**: one sample per voice, the same for every workspace, in
   `dashboard/static/voices/<speaker>.wav` (tracked, so a push serves them).
   `dev/make_voice_previews.py` records the missing ones (paid: it shows the cost and asks first).
-  Until a voice has its file, its ▶ is greyed out.
+  All four were recorded on 8 Dec (444 characters, about ₹1.33). A voice with no file has no ▶.
 - **An employee's page** (`/employees/<id>`): Call script (with "change it in your words",
   which proposes a new script to keep or discard), Knowledge, Details to collect, Voice &
   language, Calling rules, Settings (rename, versions, number). An edit shows "changes that
@@ -1104,7 +1107,8 @@ python test_dashboard_hire.py              # the hire flow over HTTP, the prompt
 ./deploy.sh sarvam-key                     # the dashboard's own Sarvam key, typed in your terminal
 ./deploy.sh assistant on|off               # ASSISTANT=sarvam|off; restarts the dashboard only
 ./deploy.sh greeting-clips on|off          # GREETING_CLIPS=sarvam|off; the same
-./deploy.sh daily-limit 50                 # paid requests per workspace per day
+./deploy.sh daily-limit 50                 # AI actions per workspace per day, once it has topped up
+./deploy.sh daily-limit-unpaid 15          # the same, before its first top-up
 python dev/make_voice_previews.py --dry-run  # which previews are missing, and what recording them costs
 ```
 

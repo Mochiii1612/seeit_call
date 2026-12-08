@@ -1,16 +1,18 @@
 """Paid requests, counted per workspace per day (India time), and logged (usage_log, migration 0006).
 
-    meter = Meter(db, session, limit=50)
-    if not await meter.allowed():          # today's requests < the limit?
-        raise LimitReached(meter.limit)
+    meter = Meter(db, session, limit=50, unpaid_limit=15)
+    await meter.check()                     # LimitReached when today's requests reach the limit
     ... the request ...
     await meter.record("facts", model="qwen38-27b", input_tokens=812, output_tokens=240)
+    await meter.left()                      # what the hire screens show: "N AI actions left today"
 
 Every request the assistant makes (dashboard/assistant.py) and every greeting recording
-(dashboard/clips.py) goes through one, so one workspace cannot spend without bound: the limit
-is ASSISTANT_DAILY_LIMIT (50 a day if unset). The stand-ins (ASSISTANT=fake, GREETING_CLIPS=fake)
-count too, so a laptop behaves as production would. Two requests at the same moment may both
-pass the check; the limit can be passed by one or two, not more.
+(dashboard/clips.py) goes through one, so one workspace cannot spend without bound. A workspace
+that has never topped up its credits may make ASSISTANT_DAILY_LIMIT_UNPAID (15 if unset) a day;
+from its first top-up (a 'topup' row in credit_ledger), ASSISTANT_DAILY_LIMIT (50 if unset).
+The stand-ins (ASSISTANT=fake, GREETING_CLIPS=fake) count too, so a laptop behaves as production
+would. Two requests at the same moment may both pass the check; the limit can be passed by one
+or two, not more.
 """
 
 from __future__ import annotations
@@ -28,8 +30,11 @@ DAY_TZ = "Asia/Kolkata"
 
 
 class LimitReached(RuntimeError):
-    def __init__(self, limit: int) -> None:
-        super().__init__(f"This workspace has used today's {limit} assistant requests. They start again at midnight.")
+    def __init__(self, limit: int, paid_limit: int | None = None) -> None:
+        message = f"This workspace has used today's {limit} AI actions. They start again at midnight."
+        if paid_limit is not None and paid_limit > limit:  # before the workspace's first top-up
+            message += f" After your first credit top-up, it's {paid_limit} a day."
+        super().__init__(message)
         self.limit = limit
 
 
@@ -37,22 +42,35 @@ class LimitReached(RuntimeError):
 class Meter:
     db: Database
     session: Session
-    limit: int
+    limit: int  # a day, from the workspace's first credit top-up
+    unpaid_limit: int | None = None  # a day before it; None: `limit` either way
+
+    async def today(self) -> tuple[int, int, bool]:
+        """(requests made today, today's limit, whether the workspace has topped up)."""
+        async with self.db.workspace(self.session.workspace_id, self.session.user_id) as q:
+            row = await q.one("SELECT (SELECT count(*) FROM usage_log WHERE workspace_id = %(ws)s"
+                              "  AND at >= date_trunc('day', now() AT TIME ZONE %(tz)s) AT TIME ZONE %(tz)s) AS n,"
+                              " EXISTS (SELECT 1 FROM credit_ledger WHERE workspace_id = %(ws)s"
+                              "  AND kind = 'topup' AND amount_paise > 0) AS paid", tz=DAY_TZ)
+        paid = row["paid"]
+        return row["n"], self.limit if paid or self.unpaid_limit is None else self.unpaid_limit, paid
 
     async def used_today(self) -> int:
-        async with self.db.workspace(self.session.workspace_id, self.session.user_id) as q:
-            row = await q.one("SELECT count(*) AS n FROM usage_log WHERE workspace_id = %(ws)s"
-                              " AND at >= date_trunc('day', now() AT TIME ZONE %(tz)s) AT TIME ZONE %(tz)s",
-                              tz=DAY_TZ)
-        return row["n"]
+        return (await self.today())[0]
+
+    async def left(self) -> int:
+        used, limit, _ = await self.today()
+        return max(0, limit - used)
 
     async def allowed(self) -> bool:
-        return await self.used_today() < self.limit
+        return await self.left() > 0
 
     async def check(self) -> None:
-        if not await self.allowed():
-            log.info("usage: workspace %s reached its daily limit (%d)", self.session.workspace_id, self.limit)
-            raise LimitReached(self.limit)
+        used, limit, paid = await self.today()
+        if used >= limit:
+            log.info("usage: workspace %s reached its daily limit (%d, %s)", self.session.workspace_id, limit,
+                     "topped up" if paid else "not topped up yet")
+            raise LimitReached(limit, None if paid else self.limit)
 
     async def record(self, kind: str, *, model: str = "", input_tokens: int = 0, output_tokens: int = 0,
                      characters: int = 0, ok: bool = True) -> None:

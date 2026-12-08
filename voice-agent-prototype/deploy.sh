@@ -20,7 +20,9 @@
 #   ./deploy.sh assistant on|off  the hire flow's assistant on Sarvam (paid) or off; dashboard only
 #   ./deploy.sh greeting-clips on|off  record each employee's greeting with Bulbul when it goes
 #                        live (paid) or not; dashboard only
-#   ./deploy.sh daily-limit <n>  paid requests (assistant and greetings) one workspace may make a day
+#   ./deploy.sh daily-limit <n>  AI actions (assistant requests and greetings, paid) one workspace
+#                        may make a day once it has topped up its credits (50 if never set)
+#   ./deploy.sh daily-limit-unpaid <n>  the same, before its first top-up (15 if never set)
 #   ./deploy.sh setup-calls  once, after the push that brings Phase 2: recordings readable by the
 #                        dashboard, and the CALLS_TO_PG / ROUTING switches (off) in agent-db.env
 #   ./deploy.sh import-employee <id>  once: the employee in the server's /opt/trana/data/employees/<id>/
@@ -90,7 +92,7 @@ FORCE=0
 case "${1:-}" in
   owners|fingerprints) ;;  # take paths, for the tests
   # Take an argument of their own (on|off, a number, an employee id); each checks it itself.
-  calls-to-pg|routing|import-employee|assistant|greeting-clips|daily-limit)
+  calls-to-pg|routing|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid)
      [ -z "${3:-}" ] || { echo "unexpected ${3}: ./deploy.sh $1 takes one argument" >&2; exit 1; } ;;
   *) if [ "${2:-}" = "--force" ]; then
        FORCE=1
@@ -400,11 +402,11 @@ case "${1:-status}" in
     unset sarvam_key
     echo "  saved in /opt/callvilo/dashboard.env; the dashboard restarted (the agent did not)"
     ;;
-  assistant|greeting-clips|daily-limit)
-    if [ "$1" = daily-limit ]; then
+  assistant|greeting-clips|daily-limit|daily-limit-unpaid)
+    if [ "$1" = daily-limit ] || [ "$1" = daily-limit-unpaid ]; then
       [[ "${2:-}" =~ ^[0-9]{1,5}$ ]] && [ "$2" -ge 1 ] && [ "$2" -le 10000 ] \
-        || { echo "  usage: ./deploy.sh daily-limit <1-10000>" >&2; exit 1; }
-      key=ASSISTANT_DAILY_LIMIT; value="$2"
+        || { echo "  usage: ./deploy.sh $1 <1-10000>" >&2; exit 1; }
+      key="$([ "$1" = daily-limit ] && echo ASSISTANT_DAILY_LIMIT || echo ASSISTANT_DAILY_LIMIT_UNPAID)"; value="$2"
     else
       case "${2:-}" in on|off) ;; *) echo "  usage: ./deploy.sh $1 on|off" >&2; exit 1 ;; esac
       key="$([ "$1" = assistant ] && echo ASSISTANT || echo GREETING_CLIPS)"

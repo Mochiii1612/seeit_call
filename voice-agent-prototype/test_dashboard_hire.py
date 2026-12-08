@@ -285,11 +285,13 @@ def parts() -> None:
         check("the stand-in assistant is refused in production", True)
     prod = {"CALLVILO_ENV": "production", "DATABASE_URL": "x", "CALLVILO_SECRET": "s" * 40}
     loaded = load_dashboard_settings(prod)
-    check("off by default in production, and so are greeting clips; 50 paid requests a day",
-          (loaded.assistant, loaded.greeting_clips, loaded.daily_limit, str(loaded.clips_dir))
-          == ("off", "off", 50, "/opt/callvilo-clips"), loaded)
+    check("off by default in production, and so are greeting clips; 15 AI actions a day, 50 once topped up",
+          (loaded.assistant, loaded.greeting_clips, loaded.daily_limit_unpaid, loaded.daily_limit, str(loaded.clips_dir))
+          == ("off", "off", 15, 50, "/opt/callvilo-clips"), loaded)
     for extra, why in [({"GREETING_CLIPS": "fake"}, "the stand-in greeting"), ({"ASSISTANT": "sarvam"}, "sarvam with no key"),
                        ({"GREETING_CLIPS": "sarvam"}, "Bulbul with no key"), ({"ASSISTANT_DAILY_LIMIT": "0"}, "a limit of 0"),
+                       ({"ASSISTANT_DAILY_LIMIT_UNPAID": "0"}, "an unpaid limit of 0"),
+                       ({"ASSISTANT_DAILY_LIMIT_UNPAID": "ten"}, "an unpaid limit that isn't a number"),
                        ({"ASSISTANT": "groq"}, "groq (dropped: its daily tokens are production's)")]:
         try:
             load_dashboard_settings({**prod, **extra})
@@ -297,9 +299,9 @@ def parts() -> None:
         except ConfigError:
             check(f"refused in production: {why}", True)
     on = load_dashboard_settings({**prod, "ASSISTANT": "sarvam", "GREETING_CLIPS": "sarvam", "SARVAM_API_KEY": "sk_test_" + "k" * 20,
-                                  "ASSISTANT_DAILY_LIMIT": "20"})
+                                  "ASSISTANT_DAILY_LIMIT": "20", "ASSISTANT_DAILY_LIMIT_UNPAID": "5"})
     check("both on with the dashboard's key, the key never in its repr", on.assistant == on.greeting_clips == "sarvam"
-          and on.daily_limit == 20 and "sk_test" not in repr(on))
+          and (on.daily_limit, on.daily_limit_unpaid) == (20, 5) and "sk_test" not in repr(on))
     check("sarvam: the agent's model, thinking off", (lambda a: (a.llm.model, a.llm._extra))(
           assistant.make_assistant("sarvam", api_key="sk_test_" + "k" * 20)) == ("qwen38-27b", {"reasoning_effort": "none"}))
 
@@ -368,9 +370,10 @@ def usage(urls, kind: str | None = None) -> int:
 def flow(urls, clips_dir: Path) -> None:
     sender = FakeSender()
 
-    def app(mode: str = "fake", limit: int = 50):
-        return create_app(settings(urls.dashboard, ASSISTANT=mode, CLIPS_DIR=str(clips_dir), GREETING_CLIPS="fake",
-                                   ASSISTANT_DAILY_LIMIT=str(limit)), sender=sender, fetch=fixture_fetch)
+    def app(mode: str = "fake", limit: int = 50, unpaid: int = 15, clips: str = "fake"):
+        return create_app(settings(urls.dashboard, ASSISTANT=mode, CLIPS_DIR=str(clips_dir), GREETING_CLIPS=clips,
+                                   ASSISTANT_DAILY_LIMIT=str(limit), ASSISTANT_DAILY_LIMIT_UNPAID=str(unpaid)),
+                          sender=sender, fetch=fixture_fetch)
 
     with TestClient(app(), follow_redirects=False) as client:
         sign_in(client, sender, "9800000011")
@@ -384,6 +387,7 @@ def flow(urls, clips_dir: Path) -> None:
         check("it speaks the template's languages", all(f'value="{c}"' in text for c in ("en", "te", "hi", "ta")))
         check("today's counts", "Calls today" in text and "Need a call back" in text)
         check("no employees yet", "No employees yet" in text)
+        check("AI actions left today: 15 before the workspace's first top-up", "15 AI actions left today" in text)
         check("another industry: coming soon", "Real estate: coming soon" in client.get("/?industry=real_estate").text)
         check("Hire an employee in the sidebar opens the jobs", 'href="/hire" aria-current="page"' in client.get("/hire").text)
 
@@ -398,6 +402,7 @@ def flow(urls, clips_dir: Path) -> None:
         check("it opens in Telugu, with the template's Telugu greeting",
               "Solar · Answer enquiry calls · Telugu" in text)
         check("no facts: Next is not offered", "Add at least one fact to go on." in text)
+        check("the step shows the AI actions left today", "15 AI actions left today" in text)
         check("its employee page waits until it is hired", client.get(f"/employees/{eid}").headers.get("location") == business)
         r = post(client, f"/employees/{eid}/website", {"url": "localhost", "from": "business"})
         check("a website address that isn't one: said so", r.status_code == 303 and "error=" in r.headers["location"])
@@ -448,7 +453,10 @@ def flow(urls, clips_dir: Path) -> None:
               all(f'name="pick_name" value="{n}"' in text for n in ("Asha", "Meera", "Divya", "Arjun", "Kiran", "Vikram"))
               and re.search(r'<span class="name-set" data-gender="male"\s+hidden>', text) is not None
               and re.search(r'name-chip name-chip-on" type="submit"\s+name="pick_name" value="Asha"', text) is not None)
-        check("no previews yet: said so", "previews aren't recorded yet" in text and "data-src" not in text)
+        check("each voice's preview, to play", all(f'data-src="/static/voices/{v.key}.wav"' in text for v in catalogue.VOICES)
+              and "previews aren't recorded yet" not in text)
+        check("a preview is served", client.get(f"/static/voices/{catalogue.VOICES[0].key}.wav").headers.get("content-type")
+              in ("audio/wav", "audio/x-wav"))
         post(client, f"/employees/{eid}/save/review", {"pick_name": "Meera", "name": "Asha", "voice": "priya"})
         with psycopg.connect(urls.admin, autocommit=True) as admin:
             picked = admin.execute("SELECT name FROM employees WHERE id = %s", (eid,)).fetchone()[0]
@@ -642,8 +650,15 @@ def flow(urls, clips_dir: Path) -> None:
         text = client.get(f"/employees/{eid}?tab=script").text
         check("change it in your words: off, and why", re.search(r'<button class="btn btn-primary" type="submit"\s+disabled>Update script', text)
               is not None and "Comes when the assistant is turned on" in text)
+        check("Home: no AI actions to count", "AI action" not in client.get("/").text)
+        draft = post(client, "/hire/start", {"job": "solar_enquiry", "language": "en"}).headers["location"].split("/")[2]
+        check("a hire step still counts them: greetings are recorded at Go live", "AI actions left today" in client.get(
+              f"/hire/{draft}/business").text)
+    with TestClient(app("off", clips="off"), follow_redirects=False, cookies=owner) as client:
+        check("the assistant and greeting clips both off: no count on a hire step", "AI action" not in client.get(
+              f"/hire/{draft}/business").text)
     used = usage(urls)
-    with TestClient(app(limit=used), follow_redirects=False, cookies=owner) as client:
+    with TestClient(app(limit=used, unpaid=used), follow_redirects=False, cookies=owner) as client:
         print(f"\nthe daily limit reached ({used} requests)")
         r = post(client, f"/employees/{eid}/rewrite", {"instruction": "Ask about the roof before anything else."})
         check("change it in your words: refused, saying when it starts again",
@@ -659,6 +674,27 @@ def flow(urls, clips_dir: Path) -> None:
         check("reading a website still works, without the assistant", "Reading the website" not in text
               and text.count("pages read") >= 1)
         check("nothing past the limit was paid for", usage(urls) == used, usage(urls))
+    used = usage(urls)
+    with TestClient(app(limit=used + 2, unpaid=used), follow_redirects=False, cookies=owner) as client:
+        print(f"\nbefore the first top-up: the unpaid limit ({used}), then the paid one ({used + 2})")
+        r = post(client, "/hire/describe", {"words": "Call back people who missed us and tell them about the survey."})
+        check("refused, saying a top-up raises it", r.status_code == 400
+              and f"After your first credit top-up, it&#39;s {used + 2} a day." in r.text, re.findall(r"This workspace[^<]*", r.text))
+        check("Home: none left today", "0 AI actions left today" in r.text)
+        with psycopg.connect(urls.admin, autocommit=True) as admin:
+            admin.execute("INSERT INTO credit_ledger (workspace_id, kind, amount_paise) SELECT workspace_id, 'topup', 50000"
+                          " FROM employees WHERE id = %s", (eid,))
+        check("topped up: two left today", "2 AI actions left today" in client.get("/").text)
+        r = post(client, f"/employees/{eid}/rewrite", {"instruction": "Ask about the roof before anything else."})
+        check("change it in your words: works again", "error=" not in r.headers["location"] and usage(urls) == used + 1,
+              r.headers["location"])
+        check("a hire step: one left", "1 AI action left today" in client.get(f"/hire/{draft}/business").text)
+        r = post(client, f"/employees/{eid}/rewrite", {"instruction": "Ask about the bill before anything else."})
+        r = post(client, f"/employees/{eid}/rewrite", {"instruction": "Ask about the city before anything else."})
+        location = r.headers["location"]
+        check("past the paid limit: refused, with no top-up advice", "error=" in location
+              and "midnight" in client.get(location).text and "top-up" not in client.get(location).text, location)
+        check("nothing past it was paid for", usage(urls) == used + 2, usage(urls))
 
 
 def main() -> None:

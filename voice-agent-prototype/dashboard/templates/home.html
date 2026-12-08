@@ -92,6 +92,7 @@
         {% if describe_error %}<span class="field-error field-error-dark" id="describe-error" role="alert">{{ describe_error }}</span>{% endif %}
         {% if assistant_mode == "off" %}<span class="describe-note">Drafting from your own words comes when the assistant is turned on.</span>
         {% elif assistant_mode == "fake" %}<span class="describe-note">This laptop uses a stand-in assistant: its drafts are placeholders.</span>{% endif %}
+        {% if ai_left is not none %}<span class="ai-left ai-left-dark">{{ ai_left }} AI action{{ "" if ai_left == 1 else "s" }} left today</span>{% endif %}
       </div>
     </form>
     {% else %}
