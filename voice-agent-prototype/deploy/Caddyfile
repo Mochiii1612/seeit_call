@@ -22,9 +22,8 @@
 	}
 }
 
-# Production addresses, each with an ordinary 90-day certificate. app.callvilo.tech serves the
-# same agent (no redirect: a 301 would turn a provider's webhook POST into a GET).
-callvilo.tech, app.callvilo.tech {
+# The phone agent's address, with an ordinary 90-day certificate. Vobiz and Exotel use it.
+callvilo.tech {
 	import access_log
 	# The ops dashboard shows real callers' transcripts and edits the fact store, and it has
 	# no login yet, so it is not served to the internet. Reach it through an SSH tunnel:
@@ -33,6 +32,13 @@ callvilo.tech, app.callvilo.tech {
 		respond "not available here; see the README" 404
 	}
 	reverse_proxy 127.0.0.1:8080
+}
+
+# The customer dashboard (dashboard_app.py, the callvilo-dashboard service). Nothing of the
+# agent's is served here: no /ops, no call endpoints.
+app.callvilo.tech {
+	import access_log
+	reverse_proxy 127.0.0.1:8090
 }
 
 # www points here in DNS too; send browsers to the one real address.

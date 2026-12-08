@@ -1,6 +1,8 @@
 # Exactly what the phone agent (exotel_app.py) runs on, pinned to the versions tested
 # locally. Generated from the local venv minus the microphone/speaker libraries
 # (sounddevice, soundfile and their cffi deps), which the phone path never imports.
+# The customer dashboard (dashboard_app.py) adds Jinja2/MarkupSafe (its pages) and psycopg
+# with its binary build and pool (Postgres). The agent does not import them.
 annotated-doc==0.0.5
 annotated-types==0.8.0
 anyio==4.15.1
@@ -13,7 +15,12 @@ h11==0.16.0
 httpcore==1.0.9
 httpx==0.28.1
 idna==3.19
+Jinja2==3.1.6
+MarkupSafe==3.0.4
 numpy==2.5.3
+psycopg-binary==3.3.10
+psycopg-pool==3.3.4
+psycopg==3.3.10
 pydantic==2.13.5
 pydantic_core==2.46.5
 python-dotenv==1.2.3

@@ -1,0 +1,41 @@
+# The Callvilo customer dashboard (app.callvilo.tech), on 127.0.0.1:8090 behind Caddy.
+#
+# Its own service, apart from the phone agent (trana-agent): ./deploy.sh push restarts it only
+# when its own files change, and restarting it never touches a call.
+#
+#   * runs as "callvilo", which cannot read the agent's .env (its API keys) or recordings
+#   * its settings (database password, secret) are in /opt/callvilo/dashboard.env, root:callvilo
+#     640, written by deploy/dashboard_setup.sh and never by deploy.sh env
+#   * writes nothing to disk: everything it keeps is in Postgres
+
+[Unit]
+Description=Callvilo customer dashboard (127.0.0.1:8090)
+After=network-online.target postgresql.service
+Wants=network-online.target postgresql.service
+
+[Service]
+User=callvilo
+Group=callvilo
+WorkingDirectory=/opt/trana/app
+EnvironmentFile=/opt/callvilo/dashboard.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/trana/app/venv/bin/python -u dashboard_app.py --port 8090
+Restart=always
+RestartSec=3
+TimeoutStopSec=15
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+# The agent's private data: never needed here.
+InaccessiblePaths=-/opt/trana/data -/opt/trana/app/recordings -/opt/trana/app/.env
+
+[Install]
+WantedBy=multi-user.target

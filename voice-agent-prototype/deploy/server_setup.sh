@@ -8,6 +8,7 @@
 #   systemd unit                    trana-agent.service, on 127.0.0.1:8080
 #   TLS                             Caddy on 80/443, Let's Encrypt certificate for the IP
 #   firewall                        ufw: only 22, 80, 443 open
+#   customer dashboard              deploy/dashboard_setup.sh: Postgres 16 (127.0.0.1 only), callvilo-dashboard
 set -euo pipefail
 
 APP=/opt/trana/app
@@ -81,3 +82,6 @@ step "local health check"
 for _ in $(seq 1 20); do curl -s -m 2 http://127.0.0.1:8080/health | grep -q '"ok":true' && break; sleep 1; done
 curl -s -m 2 http://127.0.0.1:8080/health && echo
 systemctl is-active trana-agent caddy
+
+step "the customer dashboard: Postgres 16, its roles and the callvilo-dashboard service"
+bash "$APP/deploy/dashboard_setup.sh"

@@ -1,0 +1,28 @@
+# Postgres for the dashboard on a laptop: the server's major version (16), reachable from this
+# machine only, on 127.0.0.1:55432. It trusts every connection from this machine, so no
+# password exists to leak: never run this file anywhere but a developer's laptop.
+#
+#   docker compose -f dev/compose.yaml up -d        start it (the roles are made on first start)
+#   docker compose -f dev/compose.yaml down         stop it; the data stays in the volume
+#
+# dev/run_dashboard.sh migrates, seeds Example Solar and starts the dashboard against it. The
+# dashboard tests make and drop their own throwaway databases in the same container.
+name: callvilo-dev
+services:
+  postgres:
+    image: postgres:16.16-bookworm
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+      POSTGRES_DB: callvilo
+    ports:
+      - "127.0.0.1:55432:5432"
+    healthcheck:  # `up --wait` returns once Postgres accepts connections
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "callvilo"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ../deploy/db_roles.sql:/docker-entrypoint-initdb.d/01-roles.sql:ro
+volumes:
+  pgdata:

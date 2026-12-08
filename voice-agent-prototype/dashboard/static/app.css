@@ -1,0 +1,207 @@
+/* Callvilo dashboard. Colours and type from the approved screens; works down to a 360px phone.
+   Fonts are served from here (OFL, see fonts/OFL-*.txt), never from another site. */
+
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 400 600; font-display: swap;
+  src: url("fonts/inter-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 400 600; font-display: swap;
+  src: url("fonts/inter-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: "Space Grotesk"; font-style: normal; font-weight: 500 700; font-display: swap;
+  src: url("fonts/space-grotesk-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Space Grotesk"; font-style: normal; font-weight: 500 700; font-display: swap;
+  src: url("fonts/space-grotesk-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+
+:root {
+  --base: #F6F5F1; --ink: #16181D; --muted: #5D6169; --line: #E6E3DC; --field: #D8D4CB;
+  --panel: #FBFAF7; --white: #FFFFFF;
+  --teal: #0E7C6B; --teal-dark: #0B5E52; --teal-tint: #E7F3F0;
+  --saffron: #F0A04B; --saffron-tint: #FDF0E2; --saffron-ink: #8A420B; --saffron-line: #F3D9BC;
+  --dark-2: #22252C; --dark-3: #2E3239; --dark-line: #3A3E47; --dark-muted: #B9BEC7; --dark-chip: #D9DCE1;
+  --danger: #9A2B3E; --danger-tint: #FBE9EC;
+  --display: "Space Grotesk", system-ui, sans-serif;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--base); color: var(--ink); font-family: Inter, system-ui, sans-serif;
+  font-size: 15px; line-height: 1.5; }
+a { color: inherit; text-decoration: none; }
+a:hover { color: var(--teal); }
+input, button, select { font-family: inherit; }
+h1, h2, h3 { font-family: var(--display); font-weight: 600; margin: 0; }
+:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* ------------------------------------------------------------------ brand */
+.brand { display: flex; align-items: center; gap: 10px; }
+.brand-mark { width: 30px; height: 30px; border-radius: 9px; background: var(--teal); display: flex;
+  align-items: center; justify-content: center; flex: none; }
+.brand-name { font-family: var(--display); font-weight: 700; font-size: 20px; letter-spacing: -0.3px; }
+
+/* ------------------------------------------------------------------ buttons and fields */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 13px 16px;
+  border-radius: 12px; border: 1px solid transparent; font-weight: 600; font-size: 15px; cursor: pointer;
+  text-align: center; }
+.btn-primary { background: var(--saffron); color: var(--ink); }
+.btn-primary:hover { background: #E8913A; color: var(--ink); }
+.btn-quiet { background: var(--white); border-color: var(--field); color: var(--ink); font-weight: 500; }
+.btn-link { background: none; border: none; padding: 0; color: var(--teal-dark); font-weight: 600; font-size: inherit; cursor: pointer; }
+.btn-link:disabled { color: var(--muted); font-weight: 500; cursor: default; }
+.field-label { display: flex; flex-direction: column; gap: 8px; font-size: 14px; font-weight: 500; }
+.field { width: 100%; min-width: 0; padding: 13px 14px; border-radius: 11px; border: 1px solid var(--field);
+  background: var(--white); font-size: 16px; color: var(--ink); }
+.field:focus { border-color: var(--teal); outline: none; box-shadow: 0 0 0 3px var(--teal-tint); }
+.alert { padding: 11px 14px; border-radius: 11px; font-size: 14px; }
+.alert-error { background: var(--danger-tint); color: var(--danger); }
+.alert-notice { background: var(--teal-tint); color: var(--teal-dark); }
+
+/* ------------------------------------------------------------------ sign-in */
+.login { min-height: 100vh; display: flex; flex-wrap: wrap; }
+.login-hero { flex: 1 1 520px; padding: 48px 56px; background: var(--ink); color: var(--white);
+  display: flex; flex-direction: column; gap: 36px; }
+.login-hero .brand-mark { width: 32px; height: 32px; }
+.login-hero .brand-name { font-size: 22px; }
+.login-hero h1 { font-size: 44px; line-height: 1.1; letter-spacing: -0.8px; max-width: 520px; }
+.login-hero h1 span { color: var(--saffron); }
+.login-hero p { margin: 0; font-size: 17px; line-height: 1.55; color: var(--dark-muted); max-width: 520px; }
+.hero-copy { display: flex; flex-direction: column; gap: 16px; }
+.bubbles { display: flex; flex-direction: column; gap: 10px; max-width: 460px; }
+.bubble { padding: 11px 14px; font-size: 15px; line-height: 1.45; max-width: 85%; }
+.bubble-caller { align-self: flex-end; border-radius: 14px 14px 3px 14px; background: var(--dark-3); }
+.bubble-agent { align-self: flex-start; border-radius: 14px 14px 14px 3px; background: var(--teal); }
+.chips { margin-top: auto; display: flex; flex-wrap: wrap; gap: 10px; padding: 0; list-style: none; }
+.chips li { padding: 7px 12px; border-radius: 999px; border: 1px solid var(--dark-line); font-size: 13px; color: var(--dark-chip); }
+.login-form-side { flex: 1 1 440px; padding: 48px 56px; display: flex; align-items: center; justify-content: center; }
+.login-form { width: 100%; max-width: 400px; display: flex; flex-direction: column; gap: 22px; }
+.login-form h2 { font-size: 30px; }
+.login-form .lead { font-size: 15px; color: var(--muted); margin: 6px 0 0; }
+.phone-row { display: flex; gap: 8px; }
+.phone-prefix { padding: 13px 12px; border-radius: 11px; border: 1px solid var(--field); background: var(--white);
+  font-size: 16px; color: var(--muted); }
+.code-box { display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: 14px;
+  background: var(--white); border: 1px solid var(--line); }
+.code-box legend { padding: 0; margin-bottom: 12px; font-size: 14px; font-weight: 500; }
+.code-box fieldset { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.code-digits { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
+.code-digits input { width: 100%; min-width: 0; text-align: center; padding: 12px 0; border-radius: 10px;
+  border: 1px solid var(--field); font-size: 20px; font-weight: 600; color: var(--ink); background: var(--white); }
+.code-digits input:focus { border: 2px solid var(--ink); outline: none; }
+.code-digits input.filled { border-color: var(--teal); }
+.code-meta { font-size: 13px; color: var(--muted); display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.code-meta form { display: inline; }
+.login-step { display: flex; flex-direction: column; gap: 16px; }
+.field-static { color: var(--muted); }
+.fine-print { font-size: 12px; line-height: 1.5; color: var(--muted); margin: 0; }
+.btn-google { gap: 10px; font-size: 15px; }
+.btn-google:hover { border-color: var(--muted); color: var(--ink); }
+.btn-google img { flex: none; }
+.divider { display: flex; align-items: center; gap: 12px; font-size: 13px; color: var(--muted); }
+.divider::before, .divider::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+
+/* ------------------------------------------------------------------ the app shell */
+.shell { min-height: 100vh; display: flex; }
+.sidebar { flex: none; width: 260px; padding: 20px 16px; display: flex; flex-direction: column; gap: 18px;
+  border-right: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; height: 100vh; overflow-y: auto; }
+.sidebar-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 8px; }
+.nav-toggle { display: none; }
+.workspace-card { display: flex; align-items: center; gap: 10px; padding: 10px; border: 1px solid var(--line);
+  border-radius: 12px; background: var(--white); }
+.workspace-chip { width: 30px; height: 30px; flex: none; border-radius: 8px; background: var(--saffron-tint);
+  color: #9A4A0C; font-weight: 600; font-size: 13px; display: flex; align-items: center; justify-content: center; }
+.workspace-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.workspace-name { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-sub { font-size: 12px; color: var(--muted); }
+.nav { display: flex; flex-direction: column; gap: 2px; font-size: 14px; }
+.nav-group { padding: 14px 10px 4px; font-size: 11px; letter-spacing: 0.8px; color: var(--muted); font-weight: 600;
+  text-transform: uppercase; }
+.nav a { padding: 9px 10px; border-radius: 9px; }
+.nav a[aria-current="page"] { background: var(--teal-tint); color: var(--teal-dark); font-weight: 600; }
+.credits { margin-top: auto; padding: 14px; border-radius: 14px; background: var(--ink); color: var(--white);
+  display: flex; flex-direction: column; gap: 6px; }
+.credits-label { font-size: 11px; letter-spacing: 0.8px; color: var(--dark-muted); font-weight: 600; text-transform: uppercase; }
+.credits-amount { font-family: var(--display); font-size: 26px; font-weight: 600; }
+.credits .btn { margin-top: 6px; padding: 9px; border-radius: 9px; font-size: 13px; }
+.signout { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 8px;
+  font-size: 12px; color: var(--muted); }
+.signout button { font-size: 12px; flex: none; }
+.signout-who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.main { flex: 1 1 auto; min-width: 0; padding: 28px 40px 56px; }
+.main-inner { max-width: 1060px; margin: 0 auto; display: flex; flex-direction: column; gap: 30px; }
+.page-head { display: flex; flex-direction: column; gap: 6px; }
+.page-head .date { font-size: 14px; color: var(--muted); }
+.page-head h1 { font-size: 32px; letter-spacing: -0.5px; }
+.empty { padding: 28px; border-radius: 16px; background: var(--white); border: 1px solid var(--line);
+  display: flex; flex-direction: column; gap: 8px; }
+.empty h2 { font-size: 20px; }
+.empty p { margin: 0; color: var(--muted); }
+
+/* A page with no sidebar (no workspace yet). */
+.solo { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; }
+.solo .empty { max-width: 460px; width: 100%; gap: 14px; }
+.welcome { gap: 20px; }
+.welcome p { margin-top: 6px; overflow-wrap: anywhere; }
+
+/* ------------------------------------------------------------------ phones */
+@media (max-width: 760px) {
+  .login-hero { padding: 28px 20px; gap: 22px; flex-basis: 100%; }
+  .login-hero h1 { font-size: 30px; }
+  .login-hero p { font-size: 15px; }
+  .bubbles { display: none; }
+  .chips { margin-top: 0; gap: 8px; }
+  .chips li { padding: 5px 10px; font-size: 12px; }
+  .login-form-side { padding: 28px 20px 40px; flex-basis: 100%; }
+  .login-form h2 { font-size: 26px; }
+
+  .shell { flex-direction: column; }
+  .sidebar { width: 100%; height: auto; position: static; border-right: 0; border-bottom: 1px solid var(--line);
+    padding: 12px 14px; gap: 12px; }
+  .sidebar-top { padding: 0; }
+  .nav-toggle { display: inline-flex; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--line);
+    background: var(--white); font-size: 14px; font-weight: 500; cursor: pointer; color: var(--ink); }
+  .js .sidebar:not(.open) .sidebar-menu { display: none; }
+  .sidebar-menu { display: flex; flex-direction: column; gap: 12px; }
+  .credits { margin-top: 4px; }
+  .main { padding: 20px 16px 40px; }
+  .main-inner { gap: 22px; }
+  .page-head h1 { font-size: 26px; }
+}
+@media (min-width: 761px) {
+  /* The credits card and sign-out stay in view at any height: the sidebar itself never
+     scrolls; on a very short window only the links do. */
+  .sidebar { overflow: hidden; }
+  .sidebar-menu { display: flex; flex-direction: column; gap: 18px; flex: 1; min-height: 0; }
+  .workspace-card, .credits, .signout { flex: none; }
+  .nav { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+}
+/* A laptop screen (768 or 800 px tall, less the browser's own bars): everything fits unscrolled. */
+@media (min-width: 761px) and (max-height: 820px) {
+  .sidebar { padding: 14px 14px; gap: 12px; }
+  .sidebar-menu { gap: 12px; }
+  .workspace-card { padding: 8px 10px; }
+  .nav a { padding: 6px 10px; }
+  .nav-group { padding: 10px 10px 2px; }
+  .credits { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 2px 10px; padding: 12px 14px; }
+  .credits-label { grid-column: 1 / -1; }
+  .credits-amount { font-size: 22px; }
+  .credits .btn { margin-top: 0; padding: 8px 12px; }
+}
+/* A 720 px screen (a 600 px window): tighter still. Shorter than that, only the links scroll. */
+@media (min-width: 761px) and (max-height: 680px) {
+  .sidebar { padding: 10px 14px; gap: 10px; }
+  .sidebar-menu { gap: 10px; }
+  .workspace-card { padding: 6px 10px; }
+  .nav { gap: 0; }
+  .nav a { padding: 5px 10px; }
+  .nav-group { padding: 8px 10px 2px; }
+  .credits { padding: 10px 14px; }
+}
+
+/* ------------------------------------------------------------------ onboarding */
+.field-error { font-size: 13px; font-weight: 500; color: var(--danger); }
+.field[aria-invalid="true"] { border-color: var(--danger); }
+.start-other { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding-top: 14px;
+  border-top: 1px solid var(--line); font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }

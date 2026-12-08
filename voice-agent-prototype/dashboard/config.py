@@ -1,0 +1,123 @@
+"""The dashboard's settings, from its environment only.
+
+On the server they come from /opt/callvilo/dashboard.env (root:callvilo, 640), which
+deploy/dashboard_setup.sh writes; the phone agent's .env is never read. On a laptop,
+dev/run_dashboard.sh sets them.
+
+    CALLVILO_ENV     production (the default) or development
+    DATABASE_URL     the callvilo_dashboard role's connection
+    CALLVILO_SECRET  the key the sign-in codes are hashed with; required in production
+    OTP_SENDER       who sends sign-in codes: dev (prints them; refused in production),
+                     allowlist (only the numbers in OTP_ALLOWLIST get one, written to this
+                     service's journal: no SMS), disabled (the default in production)
+    OTP_ALLOWLIST    for allowlist: mobile numbers, separated by commas
+    COOKIE_SECURE    1 or 0; on by default in production (cookies only over HTTPS)
+    DASHBOARD_URL    where people open the dashboard: https://app.callvilo.tech in production,
+                     http://127.0.0.1:8090 on a laptop. Google sends people back to
+                     DASHBOARD_URL/login/google/callback.
+    GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
+                     "Continue with Google": both or neither (then the button is not shown).
+                     The secret lives in /opt/callvilo/dashboard.env (./deploy.sh google-signin
+                     puts it there) or a laptop's dev/.env: never in a tracked file.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+import secrets
+from dataclasses import dataclass, field
+
+from dashboard.phones import normalize_phone
+
+log = logging.getLogger(__name__)
+
+ENVIRONMENTS = ("production", "development")
+OTP_SENDERS = ("dev", "allowlist", "disabled")
+MIN_SECRET_CHARS = 32
+DEFAULT_URLS = {"production": "https://app.callvilo.tech", "development": "http://127.0.0.1:8090"}
+GOOGLE_CLIENT_ID_RE = re.compile(r"[0-9]+-[0-9a-z]+\.apps\.googleusercontent\.com")
+GOOGLE_SECRET_RE = re.compile(r"[A-Za-z0-9_-]{20,100}")
+
+
+class ConfigError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class DashboardSettings:
+    env: str
+    database_url: str = field(repr=False)  # holds a password
+    secret: bytes = field(repr=False)
+    otp_sender: str
+    cookie_secure: bool
+    dashboard_url: str = DEFAULT_URLS["development"]
+    google_client_id: str = ""
+    google_client_secret: str = field(default="", repr=False)
+    otp_allowlist: frozenset[str] = frozenset()
+
+    @property
+    def production(self) -> bool:
+        return self.env == "production"
+
+    @property
+    def google_enabled(self) -> bool:
+        return bool(self.google_client_id and self.google_client_secret)
+
+    @property
+    def google_redirect_uri(self) -> str:
+        return self.dashboard_url + "/login/google/callback"
+
+
+def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardSettings:
+    """The settings, or ConfigError saying what is missing. Never echoes a value."""
+    e = os.environ if environ is None else environ
+    env = (e.get("CALLVILO_ENV") or "production").strip()
+    if env not in ENVIRONMENTS:
+        raise ConfigError(f"CALLVILO_ENV must be one of {ENVIRONMENTS}")
+    production = env == "production"
+    database_url = (e.get("DATABASE_URL") or "").strip()
+    if not database_url:
+        raise ConfigError("DATABASE_URL is not set")
+    secret = (e.get("CALLVILO_SECRET") or "").strip()
+    if len(secret) < MIN_SECRET_CHARS:
+        if production:
+            raise ConfigError(f"CALLVILO_SECRET must be at least {MIN_SECRET_CHARS} characters in production")
+        # A laptop: a fresh key per run. Codes and sessions do not outlive a restart, which is fine there.
+        secret = secrets.token_hex(32)
+        log.warning("CALLVILO_SECRET not set: using a throwaway key for this run (development only)")
+    sender = (e.get("OTP_SENDER") or ("disabled" if production else "dev")).strip()
+    if sender not in OTP_SENDERS:
+        raise ConfigError(f"OTP_SENDER must be one of {OTP_SENDERS}")
+    if sender == "dev" and production:
+        raise ConfigError("OTP_SENDER=dev prints sign-in codes, so it is refused in production")
+    allowlist = frozenset()
+    if sender == "allowlist":
+        entries = [x.strip() for x in (e.get("OTP_ALLOWLIST") or "").split(",") if x.strip()]
+        bad = [x for x in entries if normalize_phone(x) is None]
+        if bad:
+            raise ConfigError(f"OTP_ALLOWLIST: not an Indian mobile number: {', '.join(bad)}")
+        allowlist = frozenset(normalize_phone(x) for x in entries)
+        if not allowlist:
+            raise ConfigError("OTP_SENDER=allowlist needs at least one number in OTP_ALLOWLIST")
+    secure = (e.get("COOKIE_SECURE") or ("1" if production else "0")).strip() == "1"
+    if production and not secure:
+        raise ConfigError("COOKIE_SECURE=0 is refused in production")
+    url = (e.get("DASHBOARD_URL") or DEFAULT_URLS[env]).strip().rstrip("/")
+    if not re.fullmatch(r"https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?", url):
+        raise ConfigError("DASHBOARD_URL must be a scheme and host, like https://app.callvilo.tech")
+    if production and not url.startswith("https://"):
+        raise ConfigError("DASHBOARD_URL must be https:// in production")
+    google_id = (e.get("GOOGLE_CLIENT_ID") or "").strip()
+    google_secret = (e.get("GOOGLE_CLIENT_SECRET") or "").strip()
+    if bool(google_id) != bool(google_secret):
+        raise ConfigError("set both GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET, or neither")
+    if google_id and not GOOGLE_CLIENT_ID_RE.fullmatch(google_id):
+        raise ConfigError("GOOGLE_CLIENT_ID is not a Google OAuth client ID (…apps.googleusercontent.com)")
+    if google_secret and not GOOGLE_SECRET_RE.fullmatch(google_secret):
+        raise ConfigError("GOOGLE_CLIENT_SECRET does not look like a Google client secret")
+    return DashboardSettings(env=env, database_url=database_url, secret=secret.encode(),
+                             otp_sender=sender, cookie_secure=secure, dashboard_url=url,
+                             google_client_id=google_id, google_client_secret=google_secret,
+                             otp_allowlist=allowlist)

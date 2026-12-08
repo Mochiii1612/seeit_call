@@ -134,8 +134,66 @@ def main() -> None:
     finally:
         shutil.rmtree(root)
 
+    restarts()
+
     print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")
     sys.exit(1 if failures else 0)
+
+
+def restarts() -> None:
+    """push restarts only the services whose own files changed (deploy.sh owners, fingerprint)."""
+    print("\nwhich service each file belongs to")
+    expected = {
+        "exotel_app.py": "agent", "web/ops.html": "agent", "deploy/trana-agent.service": "agent",
+        "data/facts.json": "agent", "something_new.py": "agent",
+        "dashboard_app.py": "dashboard", "dashboard/web.py": "dashboard",
+        "dashboard/migrations/0002_next.sql": "dashboard", "deploy/callvilo-dashboard.service": "dashboard",
+        "voice_agent/llm.py": "agent dashboard", "deploy/requirements-server.txt": "agent dashboard",
+        "deploy/Caddyfile": "caddy",
+        "README.md": "none", "docs/STATUS.md": "none", "test_vobiz.py": "none", "dev/compose.yaml": "none",
+        "deploy.sh": "none", "deploy/dashboard_setup.sh": "none",
+    }
+    run = deploy(HERE, "owners", *expected)
+    got = dict(reversed(line.split("\t")) for line in run.stdout.splitlines())
+    for path, owner in expected.items():
+        check(f"{path}: {owner}", got.get(path) == owner, got.get(path))
+    listed = deploy(HERE, "files").stdout.split()
+    owned = dict(reversed(line.split("\t")) for line in deploy(HERE, "owners", *listed).stdout.splitlines())
+    check(f"every file push copies ({len(listed)}) has an owner", len(owned) == len(listed) and all(owned.values()))
+
+    print("\nwhat a change restarts (each service's hash of its own files)")
+    root = Path(tempfile.mkdtemp())
+    try:
+        for path in ("exotel_app.py", "voice_agent/llm.py", "dashboard_app.py", "dashboard/web.py",
+                     "dashboard/migrations/0001_foundation.sql", "README.md", "deploy/Caddyfile"):
+            put(root, path, f"v1 of {path}")
+
+        def hashes() -> dict:
+            return dict(line.split() for line in deploy(HERE, "fingerprints", str(root)).stdout.splitlines())
+
+        def changed(before: dict) -> set:
+            after = hashes()
+            return {service for service in after if after[service] != before[service]}
+
+        base = hashes()
+        check("the same files give the same hashes", hashes() == base and len(base) == 2, base)
+        for label, change, services in [
+            ("a dashboard page", lambda: put(root, "dashboard/web.py", "v2"), {"dashboard"}),
+            ("a new migration", lambda: put(root, "dashboard/migrations/0002_next.sql", "x"), {"dashboard"}),
+            ("a README edit", lambda: put(root, "README.md", "v2"), set()),
+            ("a Caddyfile edit (Caddy is reloaded on its own check)", lambda: put(root, "deploy/Caddyfile", "v2"), set()),
+            ("the agent's code", lambda: put(root, "exotel_app.py", "v2"), {"agent"}),
+            ("shared code (voice_agent/)", lambda: put(root, "voice_agent/llm.py", "v2"), {"agent", "dashboard"}),
+            ("a dashboard file deleted", lambda: (root / "dashboard/web.py").unlink(), {"dashboard"}),
+            ("an agent file renamed, same content",
+             lambda: (root / "exotel_app.py").rename(root / "exotel_app2.py"), {"agent"}),
+        ]:
+            before = hashes()
+            change()
+            got = changed(before)
+            check(f"{label}: restarts {', '.join(sorted(services)) or 'nothing'}", got == services, got)
+    finally:
+        shutil.rmtree(root)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Callvilo · Set up your business{% endblock %}
+{% block body %}
+<main class="solo">
+  <section class="empty welcome">
+    {% include "_brand.html" %}
+    <div>
+      <h2>Set up your business</h2>
+      <p>This creates your workspace on Callvilo, with you as its owner.</p>
+    </div>
+    <form method="post" action="/start" class="login-step" novalidate>
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label class="field-label" for="name">Business name
+        <input id="name" name="name" class="field" type="text" maxlength="80" required autocomplete="organization"
+               value="{{ name }}"{% if errors.name %} aria-invalid="true" aria-describedby="name-error"{% endif %} autofocus>
+        {% if errors.name %}<span class="field-error" id="name-error">{{ errors.name }}</span>{% endif %}
+      </label>
+      <label class="field-label" for="city">City
+        <input id="city" name="city" class="field" type="text" maxlength="60" required autocomplete="address-level2"
+               value="{{ city }}"{% if errors.city %} aria-invalid="true" aria-describedby="city-error"{% endif %}>
+        {% if errors.city %}<span class="field-error" id="city-error">{{ errors.city }}</span>{% endif %}
+      </label>
+      <button class="btn btn-primary" type="submit">Create workspace</button>
+    </form>
+    <form method="post" action="/logout" class="start-other">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <span>Signed in as {{ session.who }}. Joining a business that already uses Callvilo? Ask its owner to add you.</span>
+      <button class="btn-link" type="submit">Sign out</button>
+    </form>
+  </section>
+</main>
+{% endblock %}

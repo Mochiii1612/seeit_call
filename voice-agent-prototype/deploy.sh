@@ -1,21 +1,37 @@
 #!/usr/bin/env bash
-# The phone agent on the Hostinger VPS: https://callvilo.tech (200.97.176.183, Mumbai).
-# Run from this machine.
+# The phone agent on the Hostinger VPS: https://callvilo.tech (200.97.176.183, Mumbai), and the
+# customer dashboard beside it: https://app.callvilo.tech. Run from this machine.
 #
 #   ./deploy.sh setup    first time: copy code and .env, install everything on the server
-#   ./deploy.sh push     after changing code: offline tests here, copy it, update packages, restart
+#   ./deploy.sh push     after changing code: offline tests here, copy it, update packages,
+#                        migrate the database, restart only the services whose files changed
+#   ./deploy.sh setup-dashboard  once, after the push that first brings the dashboard: Postgres,
+#                        its roles and passwords, the callvilo-dashboard service
+#   ./deploy.sh google-signin  the dashboard's "Continue with Google" client: asks here for its
+#                        ID and secret (hidden as you type), writes them into the server's
+#                        /opt/callvilo/dashboard.env over SSH, restarts the dashboard only
+#   ./deploy.sh otp-allowlist  sign-in codes for chosen numbers only, before an SMS provider:
+#                        asks here for the numbers, sets OTP_SENDER=allowlist and OTP_ALLOWLIST
+#                        in the server's /opt/callvilo/dashboard.env, restarts the dashboard only
+#   ./deploy.sh codes    the sign-in codes the allowlist sender wrote in the last 15 minutes
 #   ./deploy.sh env      after changing .env: copy it, restart the agent
-#   ./deploy.sh status   services, certificate, and the public health check
+#   ./deploy.sh status   services, certificates, and the public health checks
 #   ./deploy.sh logs     follow the call log
 #   ./deploy.sh url      the URL for Exotel's Voicebot applet
 #   ./deploy.sh files    exactly the files push would copy (no network)
-#   ./deploy.sh preview  what push would change on the server: a dry run, nothing is changed
+#   ./deploy.sh preview  what push would change on the server, and what it would restart: a dry
+#                        run, nothing is changed
 #
 #   push copies only the files git tracks here, plus EXTRA_FILES: never this machine's call
 #   history, logs, recordings, venv or .env, nor any file git does not track.
 #
-#   push and env wait until no call is live before restarting anything (at most 15 min).
-#   Add --force (./deploy.sh push --force) to restart at once, dropping any call in progress.
+#   push restarts a service only when its own files changed (owners() says which files are
+#   whose): a dashboard-only change never restarts the agent or drops a call. It compares a
+#   hash of each service's files with the one recorded on the server at its last restart.
+#
+#   push and env wait until no call is live before restarting the agent or reloading Caddy
+#   (at most 15 min); the dashboard restarts at once. Add --force (./deploy.sh push --force) to
+#   restart at once, dropping any call in progress.
 #
 # SSH goes through the "trana-vps" entry in ~/.ssh/config (key ~/.ssh/trana_vps).
 # .env travels over SSH only, is never part of the code copy, and on the server is
@@ -26,7 +42,9 @@ PROJECT="$(cd "$(dirname "$0")" && pwd)"
 HOST=trana-vps
 IP=200.97.176.183
 DOMAIN=callvilo.tech    # production address; the IP stays reachable for debugging
+APP_DOMAIN="app.$DOMAIN"  # the customer dashboard
 APP=/opt/trana/app
+DEPLOYED=/opt/trana/deployed  # on the server: <service>.sha256, the files each one last restarted with
 # The tests that need no network, microphone or API key (server_setup.sh runs the same set).
 OFFLINE_TESTS=(test_exit_intent test_language test_resample test_sanitize test_conversation
                test_silence test_tts_sarvam test_ops_store test_facts test_employee
@@ -35,7 +53,8 @@ OFFLINE_TESTS=(test_exit_intent test_language test_resample test_sanitize test_c
                test_prompt_cache test_templates test_retrieval test_ingest test_details
                test_reply_end test_llm_provider)
 # Run here only, before copying: they need this git checkout, which the server does not have.
-LOCAL_TESTS=(test_deploy_files)
+# The dashboard's need the laptop's Postgres (docker compose -f dev/compose.yaml up -d --wait).
+LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashboard_google)
 DRAIN_MAX_S=900   # how long push and env wait for live calls to end
 
 # What push copies: the files git tracks in this directory, as they are on disk (the files
@@ -51,11 +70,14 @@ EXTRA_FILES=()
 NEVER_COPY=('.env' '.env.*' 'venv/' 'recordings/' 'logs/' '__pycache__/' '*.pyc' '.vscode/' 'data/calls.db*')
 
 FORCE=0
-if [ "${2:-}" = "--force" ]; then
-  FORCE=1
-elif [ -n "${2:-}" ]; then
-  echo "unknown option ${2}; the only one is --force" >&2; exit 1
-fi
+case "${1:-}" in
+  owners|fingerprints) ;;  # take paths, for the tests
+  *) if [ "${2:-}" = "--force" ]; then
+       FORCE=1
+     elif [ -n "${2:-}" ]; then
+       echo "unknown option ${2}; the only one is --force" >&2; exit 1
+     fi ;;
+esac
 
 never_copy() {
   local path="$1" pattern
@@ -120,6 +142,51 @@ server_rsync() {
     esac
   done
   rsync -az --delete --no-owner --no-group --chmod=D755,Fgo-w "${protect[@]}" "$@" "$stage/" "$target/"
+}
+
+owners() {
+  # Which services a file of the code belongs to, so push restarts only those: agent,
+  # dashboard, caddy, or none (tests, docs and tooling the running services never load).
+  # Anything not named is the agent's: an unknown file restarts it rather than being missed.
+  case "$1" in
+    dashboard_app.py|dashboard/*|deploy/callvilo-dashboard.service) echo dashboard ;;
+    voice_agent/*|deploy/requirements-server.txt) echo "agent dashboard" ;;
+    deploy/Caddyfile) echo caddy ;;
+    test_*.py|call_fakes.py|*.md|docs/*|dev/*|deploy.sh|deploy/server_setup.sh|deploy/dashboard_setup.sh \
+      |deploy/db_roles.sql|.gitignore|.env.example|requirements.txt) echo none ;;
+    *) echo agent ;;
+  esac
+}
+
+fingerprint() {
+  # One hash of service $2's files in directory $1, names and contents: it changes when any of
+  # them is added, removed or edited, and only then.
+  local dir="$1" service="$2" path
+  (cd "$dir" && find . -type f | sed 's|^\./||' | LC_ALL=C sort | while IFS= read -r path; do
+     case " $(owners "$path") " in *" $service "*) printf '%s\0' "$path" ;; esac
+   done | xargs -0 -r sha256sum | sha256sum | cut -d' ' -f1)
+}
+
+server_fingerprint() {
+  ssh "$HOST" "cat $DEPLOYED/$1.sha256 2>/dev/null || true"
+}
+
+record_fingerprint() {
+  ssh "$HOST" "install -d -m 755 $DEPLOYED && printf '%s\n' $2 > $DEPLOYED/$1.sha256"
+}
+
+restart_plan() {
+  # "<service> <new hash>" for each service whose files differ from what it last restarted with.
+  local stage="$1" service new
+  for service in agent dashboard; do
+    new="$(fingerprint "$stage" "$service")"
+    [ "$new" = "$(server_fingerprint "$service")" ] || echo "$service $new"
+  done
+}
+
+dashboard_ready() {
+  # Postgres and the dashboard's settings exist on the server (./deploy.sh setup-dashboard).
+  ssh "$HOST" "systemctl is-active --quiet postgresql && [ -f /opt/callvilo/dashboard.env ]"
 }
 
 push_code() {
@@ -196,22 +263,108 @@ case "${1:-status}" in
   push)
     refuse_untracked || { echo "  Nothing was copied or restarted." >&2; exit 1; }
     run_tests
-    push_code || { echo "  Nothing was copied or restarted." >&2; exit 1; }
-    # Everything that cannot drop a call: packages, the data directory, the unit file, and a
+    stage="$(stage_code)" || { echo "  Nothing was copied or restarted." >&2; exit 1; }
+    plan="$(restart_plan "$stage")"
+    echo "  copying $(find "$stage" -type f | wc -l) files (./deploy.sh files lists them)"
+    if ! { ssh "$HOST" "mkdir -p $APP" && server_rsync "$stage" "$HOST:$APP"; }; then
+      rm -rf "$stage"; echo "  The copy failed; nothing was restarted." >&2; exit 1
+    fi
+    rm -rf "$stage"
+    # Everything that cannot drop a call: packages, the data directory, the unit files, and a
     # check of the new Caddyfile before it replaces the live one.
     ssh "$HOST" "cd $APP && venv/bin/pip install -q -r deploy/requirements-server.txt \
       && install -d -o trana -g trana -m 750 /opt/trana/data \
       && { [ -f /opt/trana/data/facts.json ] || install -o trana -g trana -m 640 data/facts.json /opt/trana/data/facts.json; } \
-      && install -m 644 deploy/trana-agent.service /etc/systemd/system/trana-agent.service && systemctl daemon-reload \
+      && install -m 644 deploy/trana-agent.service /etc/systemd/system/trana-agent.service \
+      && install -m 644 deploy/callvilo-dashboard.service /etc/systemd/system/callvilo-dashboard.service \
+      && systemctl daemon-reload \
       && { caddy validate --config deploy/Caddyfile >/dev/null 2>&1 \
            || { echo '  deploy/Caddyfile is invalid; nothing was reloaded or restarted' >&2; exit 1; }; } \
       && chown -R caddy:caddy /var/log/caddy"
-    if ! wait_for_quiet; then
-      echo "  The new code is copied but not running yet."; exit 1
+    caddy_changed=0
+    ssh "$HOST" "cmp -s $APP/deploy/Caddyfile /etc/caddy/Caddyfile" || caddy_changed=1
+    restart_agent="$(sed -n 's/^agent //p' <<< "$plan")"
+    restart_dashboard="$(sed -n 's/^dashboard //p' <<< "$plan")"
+    echo "  restart: agent ${restart_agent:+yes (its files changed)}${restart_agent:-no (unchanged)}," \
+         "dashboard ${restart_dashboard:+yes}${restart_dashboard:-no (unchanged)}," \
+         "Caddy reload $([ "$caddy_changed" = 1 ] && echo yes || echo no)"
+
+    # The dashboard: migrate first (a migration only adds, so the running agent is unaffected),
+    # then restart it if its files changed. It holds no call, so it does not wait.
+    if dashboard_ready; then
+      ssh "$HOST" "cd $APP && sudo -u postgres env PYTHONDONTWRITEBYTECODE=1 MIGRATE_DATABASE_URL=postgresql:///callvilo \
+        venv/bin/python -m dashboard.migrate" || { echo "  Migration failed: nothing was restarted." >&2; exit 1; }
+      if [ -n "$restart_dashboard" ]; then
+        ssh "$HOST" "systemctl restart callvilo-dashboard" && record_fingerprint dashboard "$restart_dashboard"
+      fi
+    else
+      echo "  the dashboard is not set up on the server yet: run ./deploy.sh setup-dashboard"
     fi
-    ssh "$HOST" "install -m 644 $APP/deploy/Caddyfile /etc/caddy/Caddyfile && systemctl reload caddy \
-      && systemctl restart trana-agent && sleep 2"
+
+    # The agent and Caddy: only when they changed, and only once no call is live.
+    if [ -n "$restart_agent" ] || [ "$caddy_changed" = 1 ]; then
+      if ! wait_for_quiet; then
+        echo "  The new code is copied but the agent and Caddy are not restarted yet."; exit 1
+      fi
+      if [ "$caddy_changed" = 1 ]; then
+        ssh "$HOST" "install -m 644 $APP/deploy/Caddyfile /etc/caddy/Caddyfile && systemctl reload caddy"
+      fi
+      if [ -n "$restart_agent" ]; then
+        ssh "$HOST" "systemctl restart trana-agent && sleep 2" && record_fingerprint agent "$restart_agent"
+      fi
+    fi
     "$0" status
+    ;;
+  setup-dashboard)
+    ssh "$HOST" "[ -f $APP/deploy/dashboard_setup.sh ]" \
+      || { echo "  push the code first (./deploy.sh push); setup-dashboard runs the copy on the server" >&2; exit 1; }
+    ssh "$HOST" "bash $APP/deploy/dashboard_setup.sh"
+    stage="$(stage_code)" && record_fingerprint dashboard "$(fingerprint "$stage" dashboard)"; rm -rf "$stage"
+    echo; "$0" status
+    ;;
+  google-signin)
+    # Never on a command line (printf is a shell builtin), never echoed, never in a file here.
+    ssh "$HOST" "[ -f /opt/callvilo/dashboard.env ]" \
+      || { echo "  set the dashboard up first (./deploy.sh setup-dashboard)" >&2; exit 1; }
+    read -r -p "  Google client ID: " google_id
+    read -r -s -p "  Google client secret (hidden): " google_secret; echo
+    [[ "$google_id" =~ ^[0-9]+-[0-9a-z]+\.apps\.googleusercontent\.com$ ]] \
+      || { echo "  that is not a Google OAuth client ID (…apps.googleusercontent.com); nothing changed" >&2; exit 1; }
+    [[ "$google_secret" =~ ^[A-Za-z0-9_-]{20,100}$ ]] \
+      || { echo "  that does not look like a client secret; nothing changed" >&2; exit 1; }
+    printf 'GOOGLE_CLIENT_ID=%s\nGOOGLE_CLIENT_SECRET=%s\n' "$google_id" "$google_secret" | ssh "$HOST" '
+      set -e; f=/opt/callvilo/dashboard.env; umask 077
+      { grep -v "^GOOGLE_CLIENT_" "$f" || true; cat; } > "$f.new"
+      chown root:callvilo "$f.new"; chmod 640 "$f.new"; mv "$f.new" "$f"
+      systemctl restart callvilo-dashboard'
+    unset google_secret
+    echo "  saved in /opt/callvilo/dashboard.env; the dashboard restarted (the agent did not)"
+    "$0" status
+    ;;
+  otp-allowlist)
+    ssh "$HOST" "[ -f /opt/callvilo/dashboard.env ]" \
+      || { echo "  set the dashboard up first (./deploy.sh setup-dashboard)" >&2; exit 1; }
+    read -r -p "  Mobile numbers that may get a sign-in code (comma-separated): " numbers
+    allowlist=""
+    IFS=',' read -r -a entries <<< "$numbers"
+    for entry in "${entries[@]}"; do
+      digits="$(tr -cd '0-9' <<< "$entry")"
+      [[ "$digits" =~ ^(91|0)?([6-9][0-9]{9})$ ]] \
+        || { echo "  not an Indian mobile number: $entry; nothing changed" >&2; exit 1; }
+      allowlist="${allowlist:+$allowlist,}+91${BASH_REMATCH[2]}"
+    done
+    [ -n "$allowlist" ] || { echo "  no numbers given; nothing changed" >&2; exit 1; }
+    printf 'OTP_SENDER=allowlist\nOTP_ALLOWLIST=%s\n' "$allowlist" | ssh "$HOST" '
+      set -e; f=/opt/callvilo/dashboard.env; umask 077
+      { grep -v -e "^OTP_SENDER=" -e "^OTP_ALLOWLIST=" "$f" || true; cat; } > "$f.new"
+      chown root:callvilo "$f.new"; chmod 640 "$f.new"; mv "$f.new" "$f"
+      systemctl restart callvilo-dashboard'
+    echo "  codes go to $allowlist only, in the dashboard's journal (./deploy.sh codes); the agent did not restart"
+    "$0" status
+    ;;
+  codes)
+    ssh "$HOST" "journalctl -u callvilo-dashboard --since '-15min' -o cat | grep -F '[allowlist sign-in code]' | tail -n 5" \
+      || echo "  no sign-in codes in the last 15 minutes"
     ;;
   env)
     push_env
@@ -222,9 +375,16 @@ case "${1:-status}" in
     "$0" status
     ;;
   status)
-    ssh "$HOST" "printf '  %-8s trana-agent\n  %-8s caddy\n' \$(systemctl is-active trana-agent) \$(systemctl is-active caddy); \
-      curl -s -m 3 http://127.0.0.1:8080/health >/dev/null && echo '  ok       agent on 127.0.0.1:8080 (on the server)' || echo '  DOWN     agent on 127.0.0.1:8080'"
-    for addr in "$DOMAIN" "$IP"; do
+    ssh "$HOST" "printf '  %-8s trana-agent\n  %-8s callvilo-dashboard\n  %-8s postgresql\n  %-8s caddy\n' \
+        \$(systemctl is-active trana-agent) \$(systemctl is-active callvilo-dashboard) \
+        \$(systemctl is-active postgresql) \$(systemctl is-active caddy); \
+      curl -s -m 3 http://127.0.0.1:8080/health >/dev/null && echo '  ok       agent on 127.0.0.1:8080 (on the server)' || echo '  DOWN     agent on 127.0.0.1:8080'; \
+      curl -s -m 3 http://127.0.0.1:8090/health | grep -q '\"ok\":true' && echo '  ok       dashboard on 127.0.0.1:8090, database reachable' || echo '  DOWN     dashboard on 127.0.0.1:8090'; \
+      pg=\$(ss -ltnH 'sport = :5432' | awk '{print \$4}'); \
+      if [ -z \"\$pg\" ]; then echo '  -        Postgres not listening'; \
+      elif echo \"\$pg\" | grep -vqE '^(127\.0\.0\.1|\[::1\]):5432\$'; then echo '  CHECK    Postgres listens beyond this machine'; \
+      else echo '  ok       Postgres listens on this machine only'; fi"
+    for addr in "$DOMAIN" "$APP_DOMAIN" "$IP"; do
       if curl -s -m 10 "https://$addr/health" | grep -q '"ok":true'; then
         echo "  ok       https://$addr/health from here (certificate valid)"
       else
@@ -254,7 +414,19 @@ case "${1:-status}" in
     # DEPLOY_PREVIEW_TARGET points it at a local directory instead (test_deploy_files.py).
     stage="$(stage_code)"
     server_rsync "$stage" "${DEPLOY_PREVIEW_TARGET:-$HOST:$APP}" --dry-run --itemize-changes | grep -v '^\.' || true
+    if [ -z "${DEPLOY_PREVIEW_TARGET:-}" ]; then
+      plan="$(restart_plan "$stage")"
+      echo "push would restart: $(cut -d' ' -f1 <<< "$plan" | tr '\n' ' ')${plan:+(their files changed)}${plan:-nothing}"
+    fi
     rm -rf "$stage"
+    ;;
+  owners)
+    # For the tests: the services each named file belongs to.
+    shift; for path in "$@"; do printf '%s\t%s\n' "$(owners "$path")" "$path"; done
+    ;;
+  fingerprints)
+    # For the tests: each service's hash of the files in directory $2.
+    for service in agent dashboard; do printf '%s %s\n' "$service" "$(fingerprint "$2" "$service")"; done
     ;;
   url)
     s="$(secret)"

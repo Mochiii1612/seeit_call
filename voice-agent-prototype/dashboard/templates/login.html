@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% block title %}Callvilo · Sign in{% endblock %}
+{% block body %}
+<div class="login">
+
+<section class="login-hero" aria-label="About Callvilo">
+  {% include "_brand.html" %}
+  <div class="hero-copy">
+    <h1>Your phone, answered every time.<br><span>In the language your caller speaks.</span></h1>
+    <p>An AI employee answers your business calls, replies only from the details you give it, and passes the leads to your team.</p>
+  </div>
+  <div class="bubbles" aria-hidden="true">
+    <div class="bubble bubble-caller">Survey eppudu chestaru?</div>
+    <div class="bubble bubble-agent">Mee area cheppandi andi, ma team call chesi time fix chestaru.</div>
+    <div class="bubble bubble-caller">ठीक है, शनिवार को कॉल कीजिए।</div>
+  </div>
+  <ul class="chips" aria-label="Languages">
+    <li lang="te">తెలుగు</li><li lang="hi">हिन्दी</li><li lang="ta">தமிழ்</li>
+    <li lang="kn">ಕನ್ನಡ</li><li lang="ml">മലയാളം</li><li lang="en">English</li>
+  </ul>
+</section>
+
+<section class="login-form-side">
+  <div class="login-form">
+    <div>
+      <h2>Sign in or sign up</h2>
+      {% if google_enabled and step == "phone" %}
+      <p class="lead">Continue with Google, or use your mobile number and we'll send you a 6&#8209;digit code.</p>
+      {% else %}
+      <p class="lead">Use your mobile number. We'll send you a 6&#8209;digit code.</p>
+      {% endif %}
+    </div>
+
+    {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+    {% if notice %}<div class="alert alert-notice" role="status">{{ notice }}</div>{% endif %}
+
+    {% if step == "phone" %}
+    {% if google_enabled %}
+    <a class="btn btn-quiet btn-google" href="/login/google">
+      <img src="/static/google-g.svg" width="18" height="18" alt="">Continue with Google
+    </a>
+    <div class="divider" role="separator"><span>or</span></div>
+    {% endif %}
+    <form method="post" action="/login/send" class="login-step">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label class="field-label" for="phone">Mobile number
+        <span class="phone-row">
+          <span class="phone-prefix" aria-hidden="true">+91</span>
+          <input id="phone" name="phone" class="field" type="tel" inputmode="numeric" autocomplete="tel-national"
+                 maxlength="20" required value="{{ phone_input }}" placeholder="10-digit number"{% if not google_enabled %} autofocus{% endif %}>
+        </span>
+      </label>
+      <button class="btn btn-primary" type="submit">Send OTP</button>
+    </form>
+    {% else %}
+    <div class="phone-row" aria-label="Mobile number">
+      <span class="phone-prefix" aria-hidden="true">+91</span>
+      <span class="field field-static">{{ phone[3:8] }} {{ phone[8:] }}</span>
+    </div>
+    <div class="code-box">
+      <form method="post" action="/login/verify">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <fieldset>
+          <legend>Enter the 6-digit code sent to {{ phone | pretty_phone }}</legend>
+          <div class="code-digits">
+            {% for i in range(1, 7) %}
+            <input name="d{{ i }}" aria-label="Digit {{ i }}" inputmode="numeric" pattern="[0-9]"
+                   maxlength="1" {% if i == 1 %}autocomplete="one-time-code" autofocus{% else %}autocomplete="off"{% endif %} required>
+            {% endfor %}
+          </div>
+          <button class="btn btn-primary" type="submit">Sign in</button>
+        </fieldset>
+      </form>
+      <div class="code-meta">
+        <form method="post" action="/login/resend" data-resend-after="{{ wait_s }}">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <button class="btn-link" type="submit">Resend<span class="resend-label"></span></button>
+        </form>
+        <span aria-hidden="true">·</span>
+        <a href="/login/change" class="btn-link">Change number</a>
+      </div>
+    </div>
+    {% endif %}
+  </div>
+</section>
+
+</div>
+{% endblock %}
