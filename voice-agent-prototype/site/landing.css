@@ -1,0 +1,111 @@
+/* The landing page at https://callvilo.tech/ (served by Caddy, see deploy/Caddyfile). Same colours
+   and type as the dashboard (dashboard/static/app.css); fonts are served from here (OFL, see
+   fonts/OFL-*.txt), never from another site. No script. */
+
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 400 600; font-display: swap;
+  src: url("fonts/inter-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 400 600; font-display: swap;
+  src: url("fonts/inter-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: "Space Grotesk"; font-style: normal; font-weight: 500 700; font-display: swap;
+  src: url("fonts/space-grotesk-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Space Grotesk"; font-style: normal; font-weight: 500 700; font-display: swap;
+  src: url("fonts/space-grotesk-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+
+:root {
+  --base: #F6F5F1; --ink: #16181D; --muted: #5D6169; --line: #E6E3DC; --field: #D8D4CB; --white: #FFFFFF;
+  --teal: #0E7C6B; --teal-dark: #0B5E52; --teal-tint: #E7F3F0;
+  --saffron: #F0A04B; --saffron-tint: #FDF0E2;
+  --dark-3: #2E3239; --dark-line: #3A3E47; --dark-muted: #B9BEC7; --dark-chip: #D9DCE1;
+  --display: "Space Grotesk", system-ui, sans-serif;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--base); color: var(--ink); font-family: Inter, system-ui, sans-serif;
+  font-size: 16px; line-height: 1.55; }
+a { color: inherit; text-decoration: none; }
+h1, h2, h3 { font-family: var(--display); font-weight: 600; margin: 0; }
+p { margin: 0; }
+:focus-visible { outline: 2px solid var(--saffron); outline-offset: 3px; }
+
+.brand { display: inline-flex; align-items: center; gap: 10px; }
+.brand-mark { width: 32px; height: 32px; border-radius: 9px; background: var(--teal); display: flex;
+  align-items: center; justify-content: center; flex: none; }
+.brand-name { font-family: var(--display); font-weight: 700; font-size: 22px; letter-spacing: -0.3px; }
+
+.btn { display: inline-flex; align-items: center; justify-content: center; padding: 15px 30px;
+  border-radius: 12px; font-weight: 600; font-size: 17px; }
+.btn-primary { background: var(--saffron); color: var(--ink); }
+.btn-primary:hover { background: #E8913A; }
+
+.top, .hero, .jobs, .facts, .foot { width: 100%; max-width: 1140px; margin: 0 auto; padding-left: 40px; padding-right: 40px; }
+.top { padding-top: 24px; padding-bottom: 24px; }
+
+/* The dark band, as on the dashboard's sign-in page. */
+.hero { display: grid; grid-template-columns: 1.25fr 1fr; gap: 48px; align-items: center;
+  max-width: 1140px; padding-top: 56px; padding-bottom: 56px; background: var(--ink); color: var(--white);
+  border-radius: 24px; width: calc(100% - 48px); }
+.hero-copy { display: flex; flex-direction: column; gap: 22px; }
+.hero h1 { font-size: 50px; line-height: 1.08; letter-spacing: -1px; }
+.hero h1 span { display: block; color: var(--saffron); }
+.hero-line { font-size: 18px; color: var(--dark-muted); max-width: 540px; }
+.cta { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 18px; margin-top: 6px; }
+.cta-note { font-size: 14px; color: var(--dark-muted); }
+
+.call { display: flex; flex-direction: column; gap: 10px; padding: 20px; border-radius: 18px;
+  background: #1D2026; border: 1px solid var(--dark-line); }
+.call-head { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--dark-muted); padding-bottom: 6px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: #3BC49A; }
+.bubble { padding: 11px 14px; font-size: 15px; line-height: 1.45; max-width: 88%; }
+.bubble-caller { align-self: flex-end; border-radius: 14px 14px 3px 14px; background: var(--dark-3); }
+.bubble-agent { align-self: flex-start; border-radius: 14px 14px 14px 3px; background: var(--teal); }
+.call-note { align-self: flex-start; margin-top: 6px; padding: 6px 10px; border-radius: 999px; font-size: 12px;
+  font-weight: 600; background: var(--saffron-tint); color: #8A420B; }
+
+.jobs { padding-top: 72px; padding-bottom: 24px; display: flex; flex-direction: column; gap: 24px; }
+.jobs h2, .fact h2 { font-size: 30px; letter-spacing: -0.4px; }
+.job-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+.job { padding: 24px; border-radius: 18px; background: var(--white); border: 1px solid var(--line);
+  display: flex; flex-direction: column; gap: 10px; }
+.job-icon { width: 42px; height: 42px; border-radius: 11px; background: var(--teal-tint); color: var(--teal-dark);
+  display: flex; align-items: center; justify-content: center; margin-bottom: 4px; }
+.job h3 { font-size: 20px; }
+.job p, .fact p { color: var(--muted); }
+
+.facts { display: grid; grid-template-columns: 1.4fr 1fr; gap: 18px; padding-top: 24px; padding-bottom: 72px; }
+.fact { padding: 28px; border-radius: 18px; background: var(--white); border: 1px solid var(--line);
+  display: flex; flex-direction: column; gap: 12px; }
+.fact h2 { font-size: 24px; }
+.chips { display: flex; flex-wrap: wrap; gap: 10px; padding: 0; margin: 6px 0 0; list-style: none; }
+.chips li { padding: 8px 14px; border-radius: 999px; border: 1px solid var(--field); background: var(--base); font-size: 15px; }
+.fact-price { background: var(--teal-tint); border-color: #CFE6E0; }
+.fact-price .price { font-family: var(--display); font-size: 46px; font-weight: 700; color: var(--teal-dark);
+  letter-spacing: -1px; line-height: 1.1; }
+.price span { font-size: 22px; font-weight: 600; letter-spacing: 0; }
+
+.foot { width: calc(100% - 80px); max-width: 1060px; padding: 24px 0 40px; border-top: 1px solid var(--line);
+  font-size: 14px; color: var(--muted); }
+
+@media (max-width: 900px) {
+  .hero { grid-template-columns: 1fr; gap: 32px; }
+  .hero h1 { font-size: 40px; }
+  .job-grid, .facts { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .top, .jobs, .facts { padding-left: 20px; padding-right: 20px; }
+  .foot { width: calc(100% - 40px); }
+  .top { padding-top: 18px; padding-bottom: 18px; }
+  .hero { width: calc(100% - 24px); padding: 32px 20px; border-radius: 20px; gap: 28px; }
+  .hero h1 { font-size: 32px; letter-spacing: -0.6px; }
+  .hero-line { font-size: 16px; }
+  .btn { width: 100%; }
+  .jobs { padding-top: 48px; }
+  .jobs h2, .fact h2 { font-size: 24px; }
+  .job, .fact { padding: 20px; }
+  .facts { padding-bottom: 48px; }
+  .fact-price .price { font-size: 40px; }
+}

@@ -152,6 +152,7 @@ def restarts() -> None:
         "deploy/Caddyfile": "caddy",
         "README.md": "none", "docs/STATUS.md": "none", "test_vobiz.py": "none", "dev/compose.yaml": "none",
         "deploy.sh": "none", "deploy/dashboard_setup.sh": "none",
+        "site/index.html": "none", "site/landing.css": "none", "deploy/install_site.sh": "none",
     }
     run = deploy(HERE, "owners", *expected)
     got = dict(reversed(line.split("\t")) for line in run.stdout.splitlines())

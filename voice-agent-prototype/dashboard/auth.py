@@ -15,13 +15,13 @@ SESSION_DAYS from the last visit. A user's workspace is checked against their me
 every request, so a removed member loses access at once.
 
 Verifying a code makes the user if the number is new: that is sign-up. A user who belongs to
-no workspace yet sees a page saying so; making a workspace on sign-up is not built yet.
+no workspace gets one of their own (onboarding.ensure_workspace) before any page shows.
 
 Google (google.py checks the token; google_user() here finds the user): a Google account is
 the user already linked to it; else, once, the user with the same verified email (an admin
-set it, seed --owner-email); else a new user. A user with no verified phone is asked once for
-a mobile number (save_contact_phone). It is NOT verified, so it never signs in or links to
-anything: phone codes sign in to users.phone only.
+set it, seed --owner-email); else a new user. Sign-up asks for nothing else. users.contact_phone
+(an unverified number) stays for later: it will be asked for when someone turns on WhatsApp
+alerts. Phone codes sign in to users.phone only.
 """
 
 from __future__ import annotations
@@ -168,13 +168,6 @@ async def google_user(db: Database, who: GoogleIdentity) -> VerifyResult:
     return VerifyResult(user["id"])
 
 
-async def save_contact_phone(db: Database, user_id: uuid.UUID, phone: str) -> None:
-    """The mobile number asked for once after a Google sign-up. Not verified; set once only."""
-    async with db.identity(user_id) as q:
-        await q.execute("UPDATE users SET contact_phone = %(phone)s "
-                        "WHERE id = %(user)s AND phone IS NULL AND contact_phone IS NULL", phone=phone, user=user_id)
-
-
 # ------------------------------------------------------------------ sessions
 
 
@@ -192,15 +185,9 @@ class Session:
     role: str | None
     workspaces: list[dict] = field(default_factory=list)  # [{"workspace_id", "role"}]
     email: str | None = None
-    contact_phone: str | None = None  # asked for once after a Google sign-up; not verified
 
     def can(self, *roles: str) -> bool:
         return self.role in roles
-
-    @property
-    def needs_mobile(self) -> bool:
-        """Signed up with Google and not yet asked for a mobile number."""
-        return self.phone is None and self.contact_phone is None
 
     @property
     def who(self) -> str:
@@ -225,7 +212,7 @@ async def load_session(db: Database, token: str | None) -> Session | None:
         return None
     async with db.identity() as q:
         row = await q.one(
-            "SELECT s.id, s.user_id, s.workspace_id, u.phone, u.name, u.email, u.contact_phone,"
+            "SELECT s.id, s.user_id, s.workspace_id, u.phone, u.name, u.email,"
             "       s.last_seen_at < now() - make_interval(secs => %(every)s) AS stale"
             "  FROM sessions s JOIN users u ON u.id = s.user_id"
             " WHERE s.token_hash = %(hash)s AND s.expires_at > now()", hash=token_hash(token), every=SEEN_EVERY_S)
@@ -245,7 +232,7 @@ async def load_session(db: Database, token: str | None) -> Session | None:
             await q.execute("UPDATE sessions SET workspace_id = %(ws)s WHERE id = %(id)s", ws=workspace_id, id=row["id"])
     return Session(id=row["id"], user_id=row["user_id"], phone=row["phone"], name=row["name"],
                    workspace_id=workspace_id, role=current["role"] if current else None, workspaces=memberships,
-                   email=row["email"], contact_phone=row["contact_phone"])
+                   email=row["email"])
 
 
 async def end_session(db: Database, token: str | None) -> None:

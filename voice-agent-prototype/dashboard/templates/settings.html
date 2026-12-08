@@ -1,0 +1,29 @@
+{% extends "app.html" %}
+{% block title %}Callvilo · Settings{% endblock %}
+{% block main %}
+<div class="page-head">
+  <h1>Settings</h1>
+</div>
+<section class="card" aria-labelledby="workspace-heading">
+  <div>
+    <h2 id="workspace-heading">Workspace name</h2>
+    <p class="card-sub">Shown in the sidebar and to everyone in this workspace.</p>
+  </div>
+  {% if saved %}<div class="alert alert-notice" role="status">Workspace renamed.</div>{% endif %}
+  {% if session.can("owner") %}
+  <form method="post" action="/settings/workspace" class="inline-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label class="field-label" for="workspace-name">Name
+      <input id="workspace-name" name="name" class="field" maxlength="100" required autocomplete="organization"
+             value="{{ name_input if name_input is defined else workspace.name }}"
+             {% if error %}aria-invalid="true" aria-describedby="workspace-name-error"{% endif %}>
+    </label>
+    <button class="btn btn-primary" type="submit">Rename workspace</button>
+  </form>
+  {% if error %}<span class="field-error" id="workspace-name-error" role="alert">{{ error }}</span>{% endif %}
+  {% else %}
+  <p class="read-only">{{ workspace.name }}</p>
+  <p class="card-sub">Only the workspace's owner can rename it.</p>
+  {% endif %}
+</section>
+{% endblock %}

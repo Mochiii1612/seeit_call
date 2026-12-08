@@ -1,4 +1,4 @@
-"""Signing in with Google, and the mobile number asked for once afterwards. Drives the real
+"""Signing in with Google, and the workspace made on the first sign-in. Drives the real
 app (dashboard/web.py) over HTTP against a throwaway database. Google's token endpoint is
 faked: no network, nothing sent to Google. Needs the laptop's Postgres (dev/compose.yaml);
 runs here only, before a push (deploy.sh LOCAL_TESTS).
@@ -170,6 +170,14 @@ def pure() -> None:
     except google.GoogleError as exc:
         check("an unverified email says so", "isn't verified" in str(exc))
 
+    def first_name(**changes) -> str:
+        return google.identity(jwt({**good, **changes}), client_id=CLIENT_ID, nonce="n1", now=now).first_name
+
+    check("the first name is Google's given_name", first_name(given_name="Mary Ann", name="Mary Ann Example")
+          == "Mary Ann")
+    check("else the name's first word, else nothing", first_name(given_name=None, name="Ravi Example") == "Ravi"
+          and first_name(given_name=None, name=None) == "")
+
     print("\nGoogle's token endpoint (a fake transport, no network)")
     sent = []
 
@@ -232,8 +240,12 @@ def flow(urls) -> None:
     with TestClient(app, follow_redirects=False) as client:
         print("\nthe sign-in page")
         page = keep(client.get("/login")).text
-        check("Continue with Google first, then the phone code as the second option",
-              0 <= page.find('href="/login/google"') < page.find(">or<") < page.find("Send OTP"))
+        check("Continue with Google, and a small link to use a phone number instead",
+              0 <= page.find('href="/login/google"') < page.find('href="/login?with=phone"')
+              and "Use phone number instead" in page and "Send OTP" not in page)
+        page = keep(client.get("/login?with=phone")).text
+        check("which shows the phone form, with a way back to Google",
+              "Send OTP" in page and 'href="/login"' in page and "Use Google instead" in page)
         check("no inline style or script, and no Google script (the CSP stays 'self')",
               "style=" not in page and "<script>" not in page and "accounts.google.com" not in page
               and "gsi/client" not in page)
@@ -263,7 +275,7 @@ def flow(urls) -> None:
               and client.cookies.get("cv_session") is None)
         r = keep(client.get("/login/google/callback", params={"error": "access_denied"}))
         check("Cancel at Google comes back to the sign-in page, saying so", r.status_code == 400
-              and "cancelled" in r.text and "Send OTP" in r.text)
+              and "cancelled" in r.text and "Continue with Google" in r.text)
         for label, claims in [("an unverified Google email", {"email_verified": False}),
                               ("a token for another app", {"aud": "999-x.apps.googleusercontent.com"}),
                               ("an expired token", {"exp": int(time.time()) - 600}),
@@ -277,7 +289,7 @@ def flow(urls) -> None:
         check("and none of them made a user", users(admin) == before)
 
         print("\na new Google account")
-        r = google_sign_in(client, fake, sub="2001", email="new@example.com", name="Asha Example")
+        r = google_sign_in(client, fake, sub="2001", email="new@example.com", name="Asha Example", given_name="Asha")
         check("signs in and goes home", r.status_code == 303 and r.headers["location"] == "/"
               and client.cookies.get("cv_session"))
         check("with the PKCE verifier sent to Google matching the challenge",
@@ -285,47 +297,47 @@ def flow(urls) -> None:
         check("the flow cookie is cleared", client.cookies.get("cv_google") is None)
         row = admin.execute("SELECT id, phone, email, google_sub, name, contact_phone FROM users "
                             "WHERE google_sub = '2001'").fetchone()
-        check("one user: Google's email, name and id; no phone", row is not None and row[1:] ==
-              (None, "new@example.com", "2001", "Asha Example", None), row)
+        check("one user: Google's email, name and id; no phone, and no contact number asked for",
+              row is not None and row[1:] == (None, "new@example.com", "2001", "Asha Example", None), row)
         new_user = row[0]
+        owned = admin.execute("SELECT w.name, m.role FROM memberships m JOIN workspaces w ON w.id = m.workspace_id "
+                              "WHERE m.user_id = %s", (new_user,)).fetchall()
+        check("and a workspace of their own, named after their first name, with them as owner",
+              owned == [("Asha's workspace", "owner")], owned)
         r = keep(client.get("/"))
-        check("is asked for a mobile number first", r.status_code == 303 and r.headers["location"] == "/welcome")
-        r = keep(client.get("/welcome"))
-        check("the page names the Google email it signed in with", r.status_code == 200 and "new@example.com" in r.text
-              and "Mobile number" in r.text)
-        r = post(client, "/welcome", {"phone": "12345"})
-        check("a number that is not an Indian mobile is refused", r.status_code == 400 and "10-digit" in r.text)
-        r = post(client, "/welcome", {"phone": "98000 55555"})
-        check("a mobile number is kept, and on to the app", r.status_code == 303 and r.headers["location"] == "/")
-        check("as an unverified contact number, not a sign-in number", admin.execute(
-            "SELECT phone, contact_phone FROM users WHERE id = %s", (new_user,)).fetchone() == (None, "+919800055555"))
-        r = keep(client.get("/"))
-        check("then on to setting up a business", r.status_code == 303 and r.headers["location"] == "/start")
-        r = keep(client.get("/start"))
-        check("which names the Google email it signed in with", r.status_code == 200 and "new@example.com" in r.text
-              and "Business name" in r.text)
-        check("it is asked once only", keep(client.get("/welcome")).headers.get("location") == "/")
-        post(client, "/welcome", {"phone": "98000 66666"})
-        check("and cannot be changed by posting again", admin.execute(
-            "SELECT contact_phone FROM users WHERE id = %s", (new_user,)).fetchone()[0] == "+919800055555")
+        check("Home is the very next page: nothing asked in between", r.status_code == 200
+              and "Namaste, Asha" in r.text and "Asha&#39;s workspace" in r.text, r.status_code)
+        check("the old in-between pages are gone", client.get("/welcome").status_code == 404
+              and client.get("/start").status_code == 404)
+        r = keep(client.get("/login/google"))
+        check("Start free again while signed in goes home, not to Google",
+              r.status_code == 303 and r.headers["location"] == "/")
         post(client, "/logout", {})
 
-        r = google_sign_in(client, fake, sub="2001", email="new@example.com")
-        check("the same Google account again is the same user", r.status_code == 303 and admin.execute(
-            "SELECT count(*) FROM users WHERE google_sub = '2001'").fetchone()[0] == 1)
+        r = google_sign_in(client, fake, sub="2001", email="new@example.com", given_name="Asha")
+        check("the same Google account again is the same user, with the same one workspace",
+              r.status_code == 303 and admin.execute(
+                  "SELECT count(*) FROM users WHERE google_sub = '2001'").fetchone()[0] == 1
+              and admin.execute("SELECT count(*) FROM memberships WHERE user_id = %s", (new_user,)).fetchone()[0] == 1)
         post(client, "/logout", {})
 
-        print("\nthe unverified number signs in to nothing")
-        gamma = admin.execute("INSERT INTO workspaces (name) VALUES ('Gamma Dental') RETURNING id").fetchone()[0]
-        admin.execute("INSERT INTO memberships (workspace_id, user_id, role) VALUES (%s, %s, 'owner')", (gamma, new_user))
+        r = google_sign_in(client, fake, sub="2002", email="noname@example.com", name=None, given_name=None)
+        check("no name from Google: 'My workspace'", r.status_code == 303 and admin.execute(
+            "SELECT w.name FROM memberships m JOIN workspaces w ON w.id = m.workspace_id JOIN users u ON u.id = m.user_id "
+            "WHERE u.google_sub = '2002'").fetchone() == ("My workspace",))
+        post(client, "/logout", {})
+
+        print("\na phone sign-up")
         client.cookies.clear()
+        keep(client.get("/login?with=phone"))
         post(client, "/login/send", {"phone": "98000 55555"})
-        post(client, "/login/verify", {"code": sender.last_code("+919800055555")})
+        r = post(client, "/login/verify", {"code": sender.last_code("+919800055555")})
+        check("signs in and goes home", r.status_code == 303 and r.headers["location"] == "/")
         r = keep(client.get("/"))
         phone_user = admin.execute("SELECT id FROM users WHERE phone = '+919800055555'").fetchone()[0]
-        check("a code to that number makes its own user, not the Google one", phone_user != new_user)
-        check("who is in no workspace: not the Google user's", r.headers.get("location") == "/start"
-              and "Gamma Dental" not in keep(client.get("/start")).text)
+        check("its own user, in a workspace of its own ('My workspace'), not the Google user's",
+              phone_user != new_user and r.status_code == 200 and "My workspace" in r.text
+              and "Asha" not in r.text)
         post(client, "/logout", {})
 
         print("\nlinking by verified email")
@@ -336,8 +348,10 @@ def flow(urls) -> None:
         check("a Google account with an owner's email signs in as that owner (case ignored)", r.status_code == 303
               and users(admin) == before and admin.execute(
                   "SELECT google_sub FROM users WHERE id = %s", (owner,)).fetchone()[0] == "3001")
-        post(client, "/welcome", {"phone": "98000 77777"})
-        check("and, after the mobile number, sees the workspace", f"Namaste, {EXAMPLE_NAME}" in keep(client.get("/")).text)
+        r = keep(client.get("/"))
+        check("and goes straight to that workspace; no second one is made", r.status_code == 200
+              and EXAMPLE_NAME in r.text and admin.execute(
+                  "SELECT count(*) FROM memberships WHERE user_id = %s", (owner,)).fetchone()[0] == 1)
         post(client, "/logout", {})
 
         r = google_sign_in(client, fake, sub="3002", email="owner@example.com")
@@ -349,8 +363,8 @@ def flow(urls) -> None:
         r = google_sign_in(client, fake, sub="4001", email="phone.person@example.com")
         check("a phone user with that email gets Google as a second way in", r.status_code == 303 and admin.execute(
             "SELECT google_sub, phone FROM users WHERE id = %s", (phone_user,)).fetchone() == ("4001", "+919800055555"))
-        check("and is not asked for a mobile number (theirs is verified)",
-              keep(client.get("/")).headers.get("location") != "/welcome")
+        check("and keeps their one workspace", keep(client.get("/")).status_code == 200 and admin.execute(
+            "SELECT count(*) FROM memberships WHERE user_id = %s", (phone_user,)).fetchone()[0] == 1)
         post(client, "/logout", {})
 
     print("\nproduction")

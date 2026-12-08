@@ -22,6 +22,20 @@
 	}
 }
 
+# The landing page: static files (site/ in the repository, installed into /srv/callvilo-site by
+# deploy/install_site.sh). No script, nothing from another site.
+(landing) {
+	root * /srv/callvilo-site
+	uri strip_prefix /site
+	header {
+		Content-Security-Policy "default-src 'none'; img-src 'self'; style-src 'self'; font-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		Cache-Control "public, max-age=300"
+	}
+	file_server
+}
+
 # The phone agent's address, with an ordinary 90-day certificate. Vobiz and Exotel use it.
 callvilo.tech {
 	import access_log
@@ -30,6 +44,15 @@ callvilo.tech {
 	#   ssh -L 8080:127.0.0.1:8080 trana-vps   then open http://127.0.0.1:8080/ops
 	handle /ops* {
 		respond "not available here; see the README" 404
+	}
+	# The landing page: GET or HEAD of / exactly, and its own files under /site/. Every other
+	# request (/vobiz/, /exotel/, /health, POST /, ...) goes to the agent as before.
+	@landing {
+		method GET HEAD
+		path / /site/*
+	}
+	handle @landing {
+		import landing
 	}
 	reverse_proxy 127.0.0.1:8080
 }

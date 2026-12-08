@@ -154,6 +154,7 @@ owners() {
     deploy/Caddyfile) echo caddy ;;
     test_*.py|call_fakes.py|*.md|docs/*|dev/*|deploy.sh|deploy/server_setup.sh|deploy/dashboard_setup.sh \
       |deploy/db_roles.sql|.gitignore|.env.example|requirements.txt) echo none ;;
+    site/*|deploy/install_site.sh) echo none ;;  # the landing page: static, installed by every push
     *) echo agent ;;
   esac
 }
@@ -278,6 +279,7 @@ case "${1:-status}" in
       && install -m 644 deploy/trana-agent.service /etc/systemd/system/trana-agent.service \
       && install -m 644 deploy/callvilo-dashboard.service /etc/systemd/system/callvilo-dashboard.service \
       && systemctl daemon-reload \
+      && bash deploy/install_site.sh \
       && { caddy validate --config deploy/Caddyfile >/dev/null 2>&1 \
            || { echo '  deploy/Caddyfile is invalid; nothing was reloaded or restarted' >&2; exit 1; }; } \
       && chown -R caddy:caddy /var/log/caddy"
@@ -393,6 +395,11 @@ case "${1:-status}" in
       echo | openssl s_client -connect "$IP:443" -servername "$addr" 2>/dev/null \
         | openssl x509 -noout -enddate 2>/dev/null | sed 's/notAfter=/           certificate expires /' || true
     done
+    if curl -s -m 10 "https://$DOMAIN/" | grep -q 'Start free'; then
+      echo "  ok       https://$DOMAIN/ landing page"
+    else
+      echo "  DOWN     https://$DOMAIN/ landing page"
+    fi
     # Real calls in the last 24 h. Exotel sometimes stops connecting its media servers even
     # though it still asks for the address; re-saving the applet URL fixes it (see README).
     ssh "$HOST" "journalctl -u trana-agent --since '-24h' -o cat | \

@@ -1,5 +1,5 @@
-"""Signing in to the dashboard: phone OTP (and the allowlist sender), sessions, setting up a
-business (onboarding), and what a signed-in user can reach.
+"""Signing in to the dashboard: phone OTP (and the allowlist sender), sessions, the workspace
+made on the first sign-in and renaming it (Settings), and what a signed-in user can reach.
 Drives the real app (dashboard/web.py) over HTTP against a throwaway database, with a fake
 code sender: no SMS, no network. Needs the laptop's Postgres (dev/compose.yaml); runs here
 only, before a push (deploy.sh LOCAL_TESTS).
@@ -18,7 +18,7 @@ import psycopg
 warnings.filterwarnings("ignore", message="Using `httpx` with `starlette.testclient`")
 from fastapi.testclient import TestClient  # noqa: E402
 
-from dashboard import auth  # noqa: E402
+from dashboard import auth, onboarding  # noqa: E402
 from dashboard.config import ConfigError, load_dashboard_settings  # noqa: E402
 from dashboard.otp import AllowlistSender, FakeSender, SenderUnavailable, make_sender  # noqa: E402
 from dashboard_app import HideQueryStrings  # noqa: E402
@@ -114,6 +114,13 @@ def pure() -> None:
         check("any other number is refused, saying so, and its code is written nowhere",
               "can't be sent to this number" in str(exc) and "654321" not in out.getvalue())
 
+    print("\nthe workspace a new user gets")
+    check("named after their first name", onboarding.workspace_name("  Asha ") == "Asha's workspace")
+    check("'My workspace' when no name is known", onboarding.workspace_name("") == "My workspace"
+          and onboarding.workspace_name(None) == "My workspace" and onboarding.workspace_name("\x07") == "My workspace")
+    long = onboarding.workspace_name("A" * 300)
+    check("a very long first name still makes a valid name", onboarding.check_name(long) is None, len(long))
+
     print("\nthe access log")
     record = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d',
                                ("127.0.0.1:5", "GET", "/login/google/callback?state=s&code=4/one-time", "1.1", 303), None)
@@ -172,35 +179,41 @@ def flow(urls) -> None:
         check("only a hash of the session token is stored", token and token.encode() not in bytes(stored))
         check("signing in made the user", admin.execute("SELECT count(*) FROM users WHERE phone = %s",
                                                         (phone,)).fetchone()[0] == 1)
-        r = client.get("/")
-        check("a phone user in no workspace goes to set up a business (no mobile-number step)",
-              r.status_code == 303 and r.headers["location"] == "/start")
-
-        print("\nsetting up a business")
         user = admin.execute("SELECT id FROM users WHERE phone = %s", (phone,)).fetchone()[0]
-        page = client.get("/start").text
-        check("the page asks for the business name and city", "Business name" in page and "City" in page
-              and "+91 98000 12345" in page and "style=" not in page)
-        for label, data, field_error in [
-            ("no name", {"name": " ", "city": "Sampletown"}, "business&#39;s name"),
-            ("no city", {"name": "Delta Opticals", "city": ""}, "city your business is in"),
-            ("a name that is too long", {"name": "x" * 81, "city": "Sampletown"}, "2 to 80"),
-        ]:
-            r = post(client, "/start", data)
-            check(f"{label} is refused, saying why", r.status_code == 400 and field_error in r.text, r.text[-400:])
-        check("and nothing was made", admin.execute("SELECT count(*) FROM workspaces").fetchone()[0] == 1)
-        r = post(client, "/start", {"name": "  Delta\tOpticals\x07 ", "city": "Sampletown"})
-        check("a name and city make the workspace and go home", r.status_code == 303 and r.headers["location"] == "/")
-        delta = admin.execute("SELECT w.id, w.name, w.city, m.role FROM workspaces w JOIN memberships m "
-                              "ON m.workspace_id = w.id WHERE m.user_id = %s", (user,)).fetchall()
-        check("one workspace, tidied (spaces, no control characters), with this user as owner",
-              [row[1:] for row in delta] == [("Delta Opticals", "Sampletown", "owner")], delta)
+        mine = admin.execute("SELECT w.id, w.name, m.role FROM workspaces w JOIN memberships m "
+                             "ON m.workspace_id = w.id WHERE m.user_id = %s", (user,)).fetchall()
+        check("and a workspace of their own, with them as owner: 'My workspace' (no name known)",
+              [row[1:] for row in mine] == [("My workspace", "owner")], mine)
         r = client.get("/")
-        check("Home shows it", r.status_code == 200 and "Namaste, Delta Opticals" in r.text)
-        check("/start now goes home", client.get("/start").headers.get("location") == "/")
-        r = post(client, "/start", {"name": "Second Business", "city": "Sampletown"})
-        check("posting again makes no second workspace", r.status_code == 303 and admin.execute(
-            "SELECT count(*) FROM memberships WHERE user_id = %s", (user,)).fetchone()[0] == 1)
+        check("Home is the next page, nothing asked in between", r.status_code == 200 and "Namaste, My workspace" in r.text)
+
+        print("\nrenaming the workspace (Settings)")
+        r = client.get("/settings")
+        check("Settings has the workspace's name, to rename", r.status_code == 200 and "Rename workspace" in r.text
+              and 'value="My workspace"' in r.text and 'href="/settings" aria-current="page"' in r.text
+              and "style=" not in r.text)
+        for label, name in [("an empty name", " "), ("a name that is too long", "x" * 81)]:
+            r = post(client, "/settings/workspace", {"name": name})
+            check(f"{label} is refused, saying why", r.status_code == 400 and "2 to 80" in r.text
+                  and 'aria-invalid="true"' in r.text)
+        check("a rename without the form token is refused",
+              post(client, "/settings/workspace", {"name": "Sneaky"}, csrf=False).status_code == 403)
+        check("as is one from another site", post(client, "/settings/workspace", {"name": "Sneaky"},
+                                                  origin="https://evil.example").status_code == 403)
+        r = post(client, "/settings/workspace", {"name": "  Delta\tOpticals\x07 "})
+        check("a new name is saved", r.status_code == 303 and r.headers["location"] == "/settings?saved=1")
+        check("tidied (spaces, no control characters)", admin.execute(
+            "SELECT name FROM workspaces WHERE id = %s", (mine[0][0],)).fetchone()[0] == "Delta Opticals")
+        r = client.get("/settings?saved=1")
+        check("and shown, in the sidebar too", "Workspace renamed." in r.text and "Delta Opticals" in r.text
+              and "My workspace" not in r.text)
+        admin.execute("UPDATE memberships SET role = 'manager' WHERE user_id = %s", (user,))
+        r = client.get("/settings")
+        check("a member who is not the owner sees the name but no form",
+              r.status_code == 200 and "Delta Opticals" in r.text and "Rename workspace" not in r.text)
+        r = post(client, "/settings/workspace", {"name": "Taken Over"})
+        check("and cannot rename it", r.status_code == 400 and "Only the workspace" in r.text and admin.execute(
+            "SELECT name FROM workspaces WHERE id = %s", (mine[0][0],)).fetchone()[0] == "Delta Opticals")
         admin.execute("DELETE FROM memberships WHERE user_id = %s", (user,))
 
         print("\nthe app shell")
@@ -225,6 +238,7 @@ def flow(urls) -> None:
         with TestClient(create_app(settings(urls.dashboard), sender=other), follow_redirects=False) as client_b:
             sign_in(client_b, other, "9000000002")
             user_b = admin.execute("SELECT id FROM users WHERE phone = '+919000000002'").fetchone()[0]
+            admin.execute("DELETE FROM memberships WHERE user_id = %s", (user_b,))  # its own, from sign-up
             admin.execute("INSERT INTO memberships (workspace_id, user_id, role) VALUES (%s, %s, 'owner')", (beta, user_b))
             page_b = client_b.get("/").text
             check("its owner sees their own workspace", "Namaste, Beta Clinic" in page_b and EXAMPLE_NAME not in page_b)
@@ -235,10 +249,9 @@ def flow(urls) -> None:
 
         print("\nlosing access, and signing out")
         admin.execute("DELETE FROM memberships WHERE user_id = %s", (user,))
-        check("a removed member loses the workspace at once", client.get("/").headers.get("location") == "/start"
-              and EXAMPLE_NAME not in client.get("/start").text)
-        admin.execute("INSERT INTO memberships (workspace_id, user_id, role) VALUES (%s, %s, 'owner')",
-                      (EXAMPLE_WORKSPACE_ID, user))
+        r = client.get("/")
+        check("a removed member loses the workspace at once, and is given one of their own",
+              r.status_code == 200 and EXAMPLE_NAME not in r.text and "My workspace" in r.text)
         r = post(client, "/logout", {})
         check("signing out ends the session", r.status_code == 303 and
               admin.execute("SELECT count(*) FROM sessions WHERE user_id = %s", (user,)).fetchone()[0] == 0)

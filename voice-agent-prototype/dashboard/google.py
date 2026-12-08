@@ -65,6 +65,7 @@ class GoogleIdentity:
     sub: str
     email: str
     name: str
+    first_name: str = ""  # given_name; it names the workspace made on the first sign-in
 
 
 @dataclass(frozen=True)
@@ -205,7 +206,9 @@ def identity(id_token: str, *, client_id: str, nonce: str, now: float | None = N
     if claims.get("email_verified") not in (True, "true"):
         refuse("email not verified", UNVERIFIED)
     name = claims.get("name") if isinstance(claims.get("name"), str) else ""
-    return GoogleIdentity(sub=sub, email=email.strip(), name=name.strip()[:100])
+    first = claims.get("given_name") if isinstance(claims.get("given_name"), str) else ""
+    return GoogleIdentity(sub=sub, email=email.strip(), name=name.strip()[:100],
+                          first_name=(first.strip() or (name.split() or [""])[0])[:100])
 
 
 async def finish(settings: DashboardSettings, exchange: TokenExchange, flow: Flow, code: str) -> GoogleIdentity:

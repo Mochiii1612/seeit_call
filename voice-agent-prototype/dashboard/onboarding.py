@@ -1,11 +1,12 @@
-"""Onboarding: a signed-in user with no workspace names their business and its city; that
-makes the workspace, with them as its owner.
+"""A workspace for every signed-in user, made for them on their first sign-in, and renaming it.
 
-    result = await create_workspace(db, user_id, "Example Solar", "Sampletown")
+    await ensure_workspace(db, user_id, workspace_name("Asha"))   # "Asha's workspace", them as owner
+    errors = await rename_workspace(db, session, "Example Solar")
 
-Only for a user who belongs to no workspace: a second submit, or a member of one, makes
-nothing (one at a time per user: db.new_workspace). Members of an existing business join by
-being added by its owner, not here.
+Sign-up asks nothing: a new Google user gets "<first name>'s workspace" and goes straight to
+Home; a user with no name known (a phone sign-up) gets "My workspace". They rename it in
+Settings. A user who already belongs to a workspace gets nothing new (one at a time per user:
+db.new_workspace). Members of an existing business join by being added by its owner.
 """
 
 from __future__ import annotations
@@ -13,18 +14,13 @@ from __future__ import annotations
 import re
 import unicodedata
 import uuid
-from dataclasses import dataclass
 
+from dashboard.auth import Session
 from dashboard.db import Database
 
 NAME_CHARS = (2, 80)
-CITY_CHARS = (2, 60)
-
-
-@dataclass
-class Created:
-    workspace_id: uuid.UUID | None
-    errors: dict[str, str]
+FIRST_NAME_CHARS = 40  # so "<first name>'s workspace" always fits NAME_CHARS
+UNNAMED = "My workspace"
 
 
 def clean(text: str) -> str:
@@ -33,28 +29,42 @@ def clean(text: str) -> str:
     return "".join(ch for ch in text if unicodedata.category(ch)[0] != "C").strip()
 
 
-def check(name: str, city: str) -> dict[str, str]:
-    errors = {}
+def workspace_name(first_name: str | None) -> str:
+    first = clean(first_name or "")[:FIRST_NAME_CHARS].strip()
+    return f"{first}'s workspace" if first else UNNAMED
+
+
+def check_name(name: str) -> str | None:
     if not NAME_CHARS[0] <= len(name) <= NAME_CHARS[1]:
-        errors["name"] = f"Enter your business's name ({NAME_CHARS[0]} to {NAME_CHARS[1]} characters)."
-    if not CITY_CHARS[0] <= len(city) <= CITY_CHARS[1]:
-        errors["city"] = f"Enter the city your business is in ({CITY_CHARS[0]} to {CITY_CHARS[1]} characters)."
-    return errors
+        return f"Enter a name of {NAME_CHARS[0]} to {NAME_CHARS[1]} characters."
+    return None
 
 
-async def create_workspace(db: Database, user_id: uuid.UUID, name: str, city: str) -> Created:
-    name, city = clean(name), clean(city)
-    errors = check(name, city)
-    if errors:
-        return Created(None, errors)
+async def ensure_workspace(db: Database, user_id: uuid.UUID, name: str) -> uuid.UUID | None:
+    """Makes `name`, with the user as its owner, unless they already belong to a workspace.
+    Returns the new workspace's id, or None if nothing was made."""
+    name = clean(name)
+    if check_name(name):
+        name = UNNAMED
     async with db.new_workspace(user_id) as q:
         # The user's own memberships are readable (members_read); the new workspace has none yet.
         member = await q.one("SELECT workspace_id FROM memberships WHERE user_id = %(user)s "
                              "AND workspace_id <> %(ws)s LIMIT 1", user=user_id)
         if member is not None:
-            return Created(None, {})  # already in a business: nothing to make
-        await q.execute("INSERT INTO workspaces (id, name, city) VALUES (%(ws)s, %(name)s, %(city)s)",
-                        name=name, city=city)
+            return None
+        await q.execute("INSERT INTO workspaces (id, name) VALUES (%(ws)s, %(name)s)", name=name)
         await q.execute("INSERT INTO memberships (workspace_id, user_id, role) VALUES (%(ws)s, %(user)s, 'owner')",
                         user=user_id)
-        return Created(q.workspace_id, {})
+        return q.workspace_id
+
+
+async def rename_workspace(db: Database, session: Session, name: str) -> str | None:
+    """Renames the session's workspace; owners only. Returns an error to show, or None."""
+    if not session.can("owner"):
+        return "Only the workspace's owner can rename it."
+    name = clean(name)
+    if error := check_name(name):
+        return error
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        await q.execute("UPDATE workspaces SET name = %(name)s WHERE id = %(ws)s", name=name)
+    return None

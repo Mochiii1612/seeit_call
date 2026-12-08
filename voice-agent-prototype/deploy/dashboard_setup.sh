@@ -12,7 +12,7 @@
 #                       /opt/trana/data/agent-db.env    root:trana 640 (unused until Phase 2)
 #   schema            dashboard/migrations, applied as the postgres superuser over its socket.
 #                     No seed data: Example Solar is for laptops only (dev/run_dashboard.sh);
-#                     the server's first workspace is made by its owner signing up (/start).
+#                     the server's first workspace is made when its owner first signs in.
 #   service           callvilo-dashboard on 127.0.0.1:8090, as the callvilo user
 set -euo pipefail
 

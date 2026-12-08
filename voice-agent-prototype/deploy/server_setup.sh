@@ -67,6 +67,7 @@ systemctl enable trana-agent.service
 systemctl restart trana-agent.service
 
 step "Caddy (TLS on the IP) and the firewall"
+bash deploy/install_site.sh   # the landing page Caddy serves at https://callvilo.tech/
 install -m 644 deploy/Caddyfile /etc/caddy/Caddyfile
 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 chown -R caddy:caddy /var/log/caddy   # validating as root creates the log files as root

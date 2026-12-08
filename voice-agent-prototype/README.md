@@ -62,9 +62,10 @@ voice-agent-prototype/
 ├── dashboard_app.py     # The customer dashboard (app.callvilo.tech), its own process
 ├── dashboard/           # Its database, sign-in, pages and migrations (see "The customer dashboard")
 ├── test_dashboard_db.py # One workspace cannot reach another's rows (needs dev/compose.yaml)
-├── test_dashboard_auth.py # Phone OTP sign-in and sessions, over HTTP (needs dev/compose.yaml)
-├── test_dashboard_google.py # Google sign-in, email linking, the one-time mobile number (needs dev/compose.yaml)
-├── dev/                 # Laptop only: Postgres in Docker, run_dashboard.sh
+├── test_dashboard_auth.py # Phone OTP sign-in, sessions, Settings, over HTTP (needs dev/compose.yaml)
+├── test_dashboard_google.py # Google sign-in, email linking, the workspace made at sign-up (needs dev/compose.yaml)
+├── site/                # The landing page at https://callvilo.tech/ (static; Caddy serves it)
+├── dev/                 # Laptop only: Postgres in Docker, run_dashboard.sh, check_caddy_routes.py
 ├── docs/                # STATUS, backlogs, licensing, validation
 ├── requirements.txt
 ├── .env.example         # Template for .env (no real keys)
@@ -865,23 +866,36 @@ sections behind the sidebar say which phase builds them.
   registration first) gives codes only to the numbers in `OTP_ALLOWLIST` and writes them to the
   dashboard's journal, never by SMS (`./deploy.sh otp-allowlist` sets the numbers,
   `./deploy.sh codes` shows recent codes); `disabled` sends none.
-- **Onboarding**: a user in no workspace names their business and city (`/start`,
-  `dashboard/onboarding.py`), which makes the workspace with them as owner. The dashboard role
-  may insert only the workspace its transaction is for (`db.new_workspace`, migration 0003).
-  The server has no seed data: Example Solar is for laptops only.
+- **Sign-up asks nothing**: callvilo.tech → "Start free" → Google → Home. The first sign-in
+  makes the user's own workspace, "<first name>'s workspace" (Google's `given_name`; "My
+  workspace" when no name is known, as for a phone sign-up), with them as owner
+  (`dashboard/onboarding.py`); a user who already belongs to a workspace gets none. The
+  owner renames it in **Settings**. The dashboard role may insert only the workspace its
+  transaction is for (`db.new_workspace`, migration 0003). The server has no seed data:
+  Example Solar is for laptops only.
 - **Continue with Google** (`dashboard/google.py`): OpenID Connect's code flow run by the
   server, with PKCE, state and nonce; scopes `openid email profile` only; no Google script on
   our pages. Shown only when `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are set: on the
   server `./deploy.sh google-signin` asks for them and writes them into
   `/opt/callvilo/dashboard.env`; on a laptop they go in `dev/.env` (gitignored). The secret is
   never in a tracked file. A Google account signs in as the user linked to it; else, once, the
-  user with the same verified email (`seed --owner-email`); else a new user. A new Google user
-  is asked once for a mobile number, kept **unverified** in `users.contact_phone`: it signs in
-  to nothing and links to nothing. The access log never records query strings, so Google's
-  one-time code stays out of the journal.
+  user with the same verified email (`seed --owner-email`); else a new user. No mobile number
+  is asked for at sign-up: `users.contact_phone` (unverified) stays for when WhatsApp alerts
+  are turned on. The sign-in page leads with Google; the phone code is a small "Use phone
+  number instead" link. The access log never records query strings, so Google's one-time code
+  stays out of the journal.
   Google Cloud Console: an OAuth client of type *Web application*, with redirect URIs
   `https://app.callvilo.tech/login/google/callback` (and, for a laptop,
   `http://127.0.0.1:8090/login/google/callback`).
+
+- **The landing page** (`site/`, https://callvilo.tech/): static HTML and CSS, no script, the
+  dashboard's colours and fonts. **Caddy serves it**, not the agent or the dashboard: only
+  `GET`/`HEAD` of `/` and `/site/*` on callvilo.tech (`deploy/Caddyfile`, the `landing`
+  snippet), from `/srv/callvilo-site`, which every push refreshes (`deploy/install_site.sh`;
+  nothing restarts). Every other request on callvilo.tech, `/vobiz/` and `/exotel/` included,
+  reaches the agent exactly as before: `dev/check_caddy_routes.py` runs the real Caddy (Docker)
+  with the old and the new Caddyfile and compares, request by request, what the agent receives
+  and what the caller gets back.
 
 ```bash
 dev/run_dashboard.sh --owner 98xxxxxxxx    # Postgres, migrations, Example Solar, then http://127.0.0.1:8090
@@ -892,6 +906,7 @@ python test_dashboard_google.py            # Google's token endpoint faked: no n
 ./deploy.sh google-signin                  # the Google client ID and secret, typed in your terminal
 ./deploy.sh otp-allowlist                  # which numbers may get a sign-in code (no SMS: the journal)
 ./deploy.sh codes                          # the codes written in the last 15 minutes
+python dev/check_caddy_routes.py           # after a Caddyfile change: the agent's routes unchanged (Docker)
 ```
 
 **Deploys restart only what changed.** `deploy.sh` knows which files are whose (`owners()`):

@@ -7,8 +7,9 @@ Every form POST carries a CSRF token that must match the cv_csrf cookie (double 
 a POST from another origin is refused. Cookies are HttpOnly and SameSite; in production they
 are Secure and __Host- prefixed.
 
-Phase 1 builds the sign-in (a phone code, or Google: google.py) and the shell. The sections
-behind the sidebar links say which phase builds them.
+Phase 1 builds the sign-in (Google: google.py, or a phone code) and the shell. Sign-up asks
+nothing: the first sign-in makes the user's own workspace (onboarding.py) and goes to Home.
+Settings renames it. The other sections behind the sidebar links say which phase builds them.
 """
 
 from __future__ import annotations
@@ -55,7 +56,6 @@ LATER = {
     "/conversations": ("Conversations", "Phase 2"),
     "/performance": ("Performance", "Phase 4"),
     "/billing": ("Numbers & credits", "Phase 5"),
-    "/settings": ("Settings", "a later phase"),
 }
 SECURITY_HEADERS = {
     "Content-Security-Policy": ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
@@ -192,18 +192,26 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                                   "WHERE workspace_id = %(ws)s")
         now = datetime.now(ZoneInfo(workspace["timezone"]))
         return {"session": session, "workspace": workspace, "initials": initials(workspace["name"]),
+                "first_name": (session.name.split() or [""])[0],
                 "balance_paise": balance["paise"], "nav": NAV, "path": path,
                 "today": f"{now:%A}, {now.day} {now:%B}"}
 
-    async def page(request: Request, path: str, name: str, extra: dict | None = None) -> Response:
+    async def app_session(request: Request) -> auth.Session | None:
+        """The signed-in user, in a workspace: one who belongs to none (removed from the one
+        they were in, or signed up before sign-up made one) gets their own first."""
         session = await signed_in(request)
+        if session is not None and session.workspace_id is None:
+            first = session.name.split()[0] if session.name.split() else None
+            await onboarding.ensure_workspace(db, session.user_id, onboarding.workspace_name(first))
+            session = await signed_in(request)
+        return session
+
+    async def page(request: Request, path: str, name: str, extra: dict | None = None,
+                   status: int = 200) -> Response:
+        session = await app_session(request)
         if session is None:
             return RedirectResponse("/login", status_code=303)
-        if session.needs_mobile:
-            return RedirectResponse("/welcome", status_code=303)
-        if session.workspace_id is None:
-            return RedirectResponse("/start", status_code=303)
-        return render(request, name, {**await shell(request, session, path), **(extra or {})})
+        return render(request, name, {**await shell(request, session, path), **(extra or {})}, status)
 
     # ------------------------------------------------------------------ health
 
@@ -214,11 +222,17 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
 
     # ------------------------------------------------------------------ sign-in
 
+    def first_step() -> str:
+        """The sign-in page's first step: Google (with a small link to use a phone number
+        instead), or the phone form when Google sign-in is off."""
+        return "choose" if settings.google_enabled else "phone"
+
     @app.get("/login")
     async def login(request: Request) -> Response:
         if await signed_in(request):
             return RedirectResponse("/", status_code=303)
-        return render(request, "login.html", {"step": "phone", "phone_input": ""})
+        step = "phone" if request.query_params.get("with") == "phone" else first_step()
+        return render(request, "login.html", {"step": step, "phone_input": ""})
 
     @app.post("/login/send")
     async def login_send(request: Request) -> Response:
@@ -274,7 +288,9 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                                                   "wait_s": await auth.seconds_until_resend(db, phone)}, 400)
         return await signed_in_as(request, result.user_id)
 
-    async def signed_in_as(request: Request, user_id) -> Response:
+    async def signed_in_as(request: Request, user_id, first_name: str | None = None) -> Response:
+        # A new user's own workspace first, so the session opens in it and Home is the next page.
+        await onboarding.ensure_workspace(db, user_id, onboarding.workspace_name(first_name))
         token = await auth.create_session(db, user_id, client_ip(request), request.headers.get("user-agent", ""))
         response = RedirectResponse("/", status_code=303)
         cookie(response, SESSION, token, auth.SESSION_DAYS * 86400)
@@ -294,6 +310,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     async def login_google(request: Request) -> Response:
         if not settings.google_enabled:
             return Response("Not found\n", status_code=404, media_type="text/plain")
+        if await signed_in(request):  # "Start free" on callvilo.tech, already signed in
+            return RedirectResponse("/", status_code=303)
         url, flow = google.start(settings)
         response = RedirectResponse(url, status_code=303)
         # Lax, not Strict: it must come back with Google's redirect to the callback.
@@ -306,7 +324,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return Response("Not found\n", status_code=404, media_type="text/plain")
 
         def failed(message: str) -> Response:
-            response = render(request, "login.html", {"step": "phone", "phone_input": "", "error": message}, 400)
+            response = render(request, "login.html", {"step": first_step(), "phone_input": "", "error": message}, 400)
             drop_cookie(response, GOOGLE)
             return response
 
@@ -324,35 +342,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         result = await auth.google_user(db, who)
         if result.user_id is None:
             return failed(result.message)
-        return await signed_in_as(request, result.user_id)
-
-    # ------------------------------------------------------------------ a mobile number, asked once
-
-    @app.get("/welcome")
-    async def welcome(request: Request) -> Response:
-        session = await signed_in(request)
-        if session is None:
-            return RedirectResponse("/login", status_code=303)
-        if not session.needs_mobile:
-            return RedirectResponse("/", status_code=303)
-        return render(request, "welcome.html", {"session": session, "phone_input": ""})
-
-    @app.post("/welcome")
-    async def welcome_save(request: Request) -> Response:
-        fields = await form(request)
-        if fields is None:
-            return forbidden()
-        session = await signed_in(request)
-        if session is None:
-            return RedirectResponse("/login", status_code=303)
-        if not session.needs_mobile:
-            return RedirectResponse("/", status_code=303)
-        phone = auth.normalize_phone(fields.get("phone", ""))
-        if phone is None:
-            return render(request, "welcome.html", {"session": session, "phone_input": fields.get("phone", "")[:20],
-                                                    "error": "Enter a 10-digit Indian mobile number."}, 400)
-        await auth.save_contact_phone(db, session.user_id, phone)
-        return RedirectResponse("/", status_code=303)
+        return await signed_in_as(request, result.user_id, who.first_name)
 
     @app.post("/logout")
     async def logout(request: Request) -> Response:
@@ -362,41 +352,6 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         response = RedirectResponse("/login", status_code=303)
         drop_cookie(response, SESSION)
         return response
-
-    # ------------------------------------------------------------------ a new business
-
-    async def start_page(request: Request) -> tuple[auth.Session | None, Response | None]:
-        """The signed-in user who may make a workspace, or where they should be instead."""
-        session = await signed_in(request)
-        if session is None:
-            return None, RedirectResponse("/login", status_code=303)
-        if session.needs_mobile:
-            return None, RedirectResponse("/welcome", status_code=303)
-        if session.workspace_id is not None:
-            return None, RedirectResponse("/", status_code=303)
-        return session, None
-
-    @app.get("/start")
-    async def start(request: Request) -> Response:
-        session, elsewhere = await start_page(request)
-        if elsewhere:
-            return elsewhere
-        return render(request, "start.html", {"session": session, "name": "", "city": "", "errors": {}})
-
-    @app.post("/start")
-    async def start_save(request: Request) -> Response:
-        fields = await form(request)
-        if fields is None:
-            return forbidden()
-        session, elsewhere = await start_page(request)
-        if elsewhere:
-            return elsewhere
-        result = await onboarding.create_workspace(db, session.user_id, fields.get("name", ""), fields.get("city", ""))
-        if result.errors:
-            return render(request, "start.html", {"session": session, "errors": result.errors,
-                                                  "name": fields.get("name", "")[:100],
-                                                  "city": fields.get("city", "")[:100]}, 400)
-        return RedirectResponse("/", status_code=303)
 
     # ------------------------------------------------------------------ the app
 
@@ -409,6 +364,24 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return await page(request, path, "later.html", {"title": title, "phase": phase})
         view.__name__ = f"later_{path.strip('/')}"
         return view
+
+    @app.get("/settings")
+    async def settings_page(request: Request) -> Response:
+        return await page(request, "/settings", "settings.html", {"saved": request.query_params.get("saved") == "1"})
+
+    @app.post("/settings/workspace")
+    async def rename_workspace(request: Request) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        error = await onboarding.rename_workspace(db, session, fields.get("name", ""))
+        if error:
+            return await page(request, "/settings", "settings.html",
+                              {"error": error, "name_input": fields.get("name", "")[:100]}, 400)
+        return RedirectResponse("/settings?saved=1", status_code=303)
 
     for path, (title, phase) in LATER.items():
         app.get(path)(later(path, title, phase))
