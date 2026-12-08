@@ -474,11 +474,12 @@ One call at a time -- there is one microphone. A second Start while a call is ru
 ## Phone calls (Exotel) on the VPS
 
 Real calls come in through Exotel's Voicebot applet to `exotel_app.py --mode agent`, which runs
-on the Hostinger VPS at **nexavoice.tech** (82.112.234.56, Mumbai). Caddy terminates TLS with a
+on the Hostinger VPS at **callvilo.tech** (200.97.176.183, Mumbai; app.callvilo.tech is the same
+agent, www.callvilo.tech redirects). Caddy terminates TLS with a
 Let's Encrypt certificate and proxies to the agent on 127.0.0.1:8080. No tunnel.
 
-The applet holds `https://nexavoice.tech/exotel/resolve/<secret>`: before each call Exotel
-fetches it and is told to connect to `wss://nexavoice.tech/exotel/stream/<secret>`. (The
+The applet holds `https://callvilo.tech/exotel/resolve/<secret>`: before each call Exotel
+fetches it and is told to connect to `wss://callvilo.tech/exotel/stream/<secret>`. (The
 applet's form refused a bare-IP `wss://` URL, which is why the lookup form and the domain exist.)
 **When calls drop before anyone speaks**, Exotel has stopped connecting its media servers.
 On 20 Sep, 11 calls in a row ended after 2-3 s: their app servers (54.251.51.x) fetched the
@@ -488,7 +489,7 @@ packet** from their media servers (103.251.70.x) -- no TLS failure, nothing to r
 connected again immediately (03:29, media server 103.251.70.252). So the applet's stored state
 goes stale on their side. The agent says so in the log after two dropped calls in a row, and
 `./deploy.sh status` shows `calls today: N connected, M dropped before the audio stream`.
-Switching `EXOTEL_STREAM_HOST` in `.env` to `82.112.234.56` (the bare IP, so their side needs
+Switching `EXOTEL_STREAM_HOST` in `.env` to the server's bare IP (the bare IP, so their side needs
 no DNS) made no difference and is normally left empty.
 
 ```bash
@@ -517,7 +518,8 @@ no DNS) made no difference and is normally left empty.
 - **Server layout**: code in `/opt/trana/app` (owned by root), run by the unprivileged `trana`
   user, which can write only to `recordings/`. `.env` is readable by root and `trana` only.
   The firewall (ufw) allows 22, 80 and 443.
-- **Certificates**: nexavoice.tech has an ordinary 90-day certificate. The bare IP also has one,
+- **Certificates**: callvilo.tech has an ordinary 90-day certificate (until 8 Dec 2026 the
+  domain was nexavoice.tech). The bare IP also has one,
   but Let's Encrypt issues IP certificates only for about 6 days; it is kept for debugging, and
   a failed renewal there does not affect the domain. Caddy renews both; `status` shows expiry.
 - **Recordings** of every call (caller and agent audio) accumulate in

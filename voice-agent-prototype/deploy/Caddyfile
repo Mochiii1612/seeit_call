@@ -1,9 +1,9 @@
 # TLS in front of the phone agent (127.0.0.1:8080). Caddy gets and renews every certificate
 # below from Let's Encrypt by itself; renewal needs ports 80/443 open, which ufw allows.
 #
-# Exotel's applet URL:  https://nexavoice.tech/exotel/resolve/<EXOTEL_STREAM_SECRET>
+# Exotel's applet URL:  https://callvilo.tech/exotel/resolve/<EXOTEL_STREAM_SECRET>
 # (./deploy.sh url prints it with the secret filled in)
-# Vobiz's answer URL:   https://nexavoice.tech/vobiz/answer/<VOBIZ_STREAM_SECRET>
+# Vobiz's answer URL:   https://callvilo.tech/vobiz/answer/<VOBIZ_STREAM_SECRET>
 
 # Every request Caddy sees, including ones that never reach the agent (a failed websocket
 # upgrade, a TLS-level problem). The secret is masked out of the URL before it is written.
@@ -22,8 +22,9 @@
 	}
 }
 
-# Production address. An ordinary 90-day certificate.
-nexavoice.tech {
+# Production addresses, each with an ordinary 90-day certificate. app.callvilo.tech serves the
+# same agent (no redirect: a 301 would turn a provider's webhook POST into a GET).
+callvilo.tech, app.callvilo.tech {
 	import access_log
 	# The ops dashboard shows real callers' transcripts and edits the fact store, and it has
 	# no login yet, so it is not served to the internet. Reach it through an SSH tunnel:
@@ -34,15 +35,14 @@ nexavoice.tech {
 	reverse_proxy 127.0.0.1:8080
 }
 
-# www already points here in DNS; send it to the one real address rather than show a
-# certificate error.
-www.nexavoice.tech {
-	redir https://nexavoice.tech{uri} permanent
+# www points here in DNS too; send browsers to the one real address.
+www.callvilo.tech {
+	redir https://callvilo.tech{uri} permanent
 }
 
 # The bare IP, kept for debugging from anywhere without DNS. Let's Encrypt issues IP
 # certificates only under its "shortlived" profile (about 6 days); if a renewal fails,
-# only this address is affected, not nexavoice.tech.
+# only this address is affected, not callvilo.tech.
 200.97.176.183 {
 	import access_log
 	handle /ops* {
@@ -57,7 +57,8 @@ www.nexavoice.tech {
 }
 
 # Stopgap from before the domain existed: sslip.io is a public DNS service that answers
-# 200-97-176-183.sslip.io -> 200.97.176.183. Remove once the applet uses nexavoice.tech.
+# 200-97-176-183.sslip.io -> 200.97.176.183. Vobiz's answer URL still uses it (8 Dec
+# 2026); remove once Vobiz and Exotel point at callvilo.tech.
 200-97-176-183.sslip.io {
 	import access_log
 	handle /ops* {
