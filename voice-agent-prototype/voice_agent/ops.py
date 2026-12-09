@@ -33,6 +33,7 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
+from voice_agent import call_cost
 from voice_agent.facts import default_store
 from voice_agent.ops_store import KEEP_DAYS, default_ops_store
 
@@ -103,6 +104,15 @@ class OpsBus:
         call["details"] = details
         self._publish(call_id)
 
+    def call_usage(self, call_id: str, uses: list[dict]) -> None:
+        """What the call used (voice_agent/call_cost.py, Use.as_dict()), noted when it has ended."""
+        call = self.calls.get(call_id)
+        if call is None:
+            return
+        call["usage"] = uses
+        priced(call)
+        self._publish(call_id)
+
     def _turn(self, call_id: str, n: int) -> dict | None:
         call = self.calls.get(call_id)
         if call is None:
@@ -146,6 +156,16 @@ class OpsBus:
             self._subscribers.discard(queue)
 
 
+def priced(call: dict | None) -> dict | None:
+    """The call with its cost (call_cost.price of its usage, at today's rates), if it has usage."""
+    if call and call.get("usage"):
+        try:
+            call["cost"] = call_cost.price([call_cost.Use.from_dict(u) for u in call["usage"]]).as_dict()
+        except Exception:  # noqa: BLE001 - a broken rates file must not break the ops page
+            logger.exception("could not price call %s", call.get("id"))
+    return call
+
+
 def _sse(data: str) -> str:
     return f"data: {data}\n\n"
 
@@ -172,7 +192,7 @@ def mount_ops(app, store=None) -> None:
 
     @app.get("/ops/state", include_in_schema=False)
     async def ops_state() -> JSONResponse:
-        return JSONResponse({"calls": bus.snapshot(), "employee": store.employee,
+        return JSONResponse({"calls": [priced(c) for c in bus.snapshot()], "employee": store.employee,
                              "facts": [f.as_dict() for f in store.facts],
                              "languages": history.languages()})
 
@@ -180,13 +200,12 @@ def mount_ops(app, store=None) -> None:
     async def ops_calls(since: float | None = None, until: float | None = None, language: str = "",
                         risk: bool = False, guard: str = "", q: str = "", limit: int = 50) -> JSONResponse:
         """Call summaries for the history list: date range, language, a guard, free text."""
-        return JSONResponse({"calls": history.search(since=since, until=until, language=language,
-                                                     risk=risk, guard=guard, text=q,
-                                                     limit=min(limit, 200))})
+        return JSONResponse({"calls": [priced(c) for c in history.search(
+            since=since, until=until, language=language, risk=risk, guard=guard, text=q, limit=min(limit, 200))]})
 
     @app.get("/ops/call/{call_id}", include_in_schema=False)
     async def ops_call(call_id: str) -> JSONResponse:
-        call = history.get(call_id) or bus.calls.get(call_id)
+        call = priced(history.get(call_id) or bus.calls.get(call_id))
         return JSONResponse(call or {}, status_code=200 if call else 404)
 
     @app.get("/ops/call/{call_id}/export", include_in_schema=False)

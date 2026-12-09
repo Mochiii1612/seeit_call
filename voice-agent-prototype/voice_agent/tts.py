@@ -74,11 +74,16 @@ class CartesiaTTS:
         self._voice_id = voice_id
         self._model = model
         self.sample_rate = sample_rate
+        self.characters_sent = 0  # what Cartesia bills, for the call's cost (voice_agent/call_cost.py)
         self._ws: ClientConnection | None = None
 
     @property
     def label(self) -> str:
         return f"Cartesia {self._model} voice {self._voice_id[:8]}"
+
+    @property
+    def model(self) -> str:
+        return self._model
 
     async def __aenter__(self) -> "CartesiaTTS":
         await self._ensure_connected()
@@ -168,6 +173,7 @@ class CartesiaTTS:
             if language:
                 request["language"] = language
             await ws.send(json.dumps(request))
+            self.characters_sent += len(transcript)
 
         held = ""  # Complete words waiting to be sent
         partial = ""  # Text after the last whitespace (possibly a half-streamed word)

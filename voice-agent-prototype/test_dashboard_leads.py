@@ -32,12 +32,19 @@ from dashboard.testdb import throwaway_database  # noqa: E402
 from dashboard.web import create_app  # noqa: E402
 from test_dashboard_auth import post, settings, sign_in  # noqa: E402
 from test_employee_import import example_employee  # noqa: E402
-from voice_agent import call_records  # noqa: E402
+from voice_agent import call_cost, call_records  # noqa: E402
 from voice_agent.call_records import record_from  # noqa: E402
 
 failures = 0
 NUMBER = "+918000000001"
 RATE = 8000
+
+
+RATES = {"as_of": "2026-12-01", "usd_to_inr": 90,  # the Conversation page's cost, with round numbers
+         "line": {"vobiz": {"rupees_per_minute": 0.5, "increment_s": 60}},
+         "stt": {"sarvam:saaras:v4": {"rupees_per_minute": 0.6}},
+         "tts": {"sarvam:bulbul:v3": {"rupees_per_1k_characters": 3.0}},
+         "llm": {"sarvam:qwen38-27b": {"rupees_per_1m_input": 18, "rupees_per_1m_cached": 5, "rupees_per_1m_output": 230}}}
 
 
 def check(label: str, ok: bool, detail: object = "") -> None:
@@ -112,6 +119,19 @@ def pages(urls, root: Path, ids: dict) -> None:
         admin.execute("INSERT INTO memberships (workspace_id, user_id, role) VALUES (%s, %s, 'viewer')",
                       (ids["workspace_id"], viewer))
         call_ids = {r[0]: r[1] for r in admin.execute("SELECT provider_call_id, id FROM calls")}
+        # What CALL-ANIL used, as the agent writes it (voice_agent/call_records.py), priced by RATES below.
+        admin.execute(
+            "INSERT INTO usage_log (workspace_id, call_id, kind, model, input_tokens, cached_tokens, output_tokens,"
+            " characters, audio_seconds, billed_minutes, estimated, ok) VALUES"
+            " (%(ws)s, %(c)s, 'call_line', 'vobiz', 0, 0, 0, 0, 0, 2, false, true),"
+            " (%(ws)s, %(c)s, 'call_stt', 'sarvam:saaras:v4', 0, 0, 0, 0, 95, 0, false, true),"
+            " (%(ws)s, %(c)s, 'call_tts', 'sarvam:bulbul:v3', 0, 0, 0, 600, 0, 0, false, true),"
+            " (%(ws)s, %(c)s, 'call_llm', 'sarvam:qwen38-27b', 12000, 4000, 300, 0, 0, 0, true, true),"
+            " (%(ws)s, %(c)s, 'call_details', 'sarvam:qwen38-27b', 600, 0, 80, 0, 0, 0, false, true)",
+            {"ws": ids["workspace_id"], "c": call_ids["CALL-ANIL"]})
+    rates = root / "rates.json"
+    rates.write_text(json.dumps(RATES))
+    call_cost.RATES_FILE = rates
     with TestClient(app(), follow_redirects=False) as client:
         sign_in(client, sender, "9800000001")
 
@@ -163,6 +183,18 @@ def pages(urls, root: Path, ids: dict) -> None:
         check("the summary, the outcome and the details",
               "agreed to a site survey" in text and 'chip chip-booked' in text and "1,900 rupees" in text)
         check("call back: a tel: link with the full number", 'href="tel:+919800000567"' in text)
+        cost = text[text.index('id="call-cost"'):]
+        cost = cost[:cost.index("</section>")]
+        check("the cost of the call: the total, partly estimated, with the rates' date",
+              "Cost of this call" in cost and "₹4.01" in cost and "partly estimated" in cost
+              and "as of 2026-12-01" in cost, cost)
+        check("by part: line, speech recognition, voice, AI replies (estimated), after-call notes",
+              all(part in cost for part in ("Phone line", "₹1.00", "2 min billed", "Speech recognition", "₹0.95",
+                                            "1 min 35 s of audio", "Voice", "₹1.80", "600 characters", "AI replies",
+                                            "₹0.23*", "12,000 tokens in (4,000 cached), 300 out", "After-call notes",
+                                            "₹0.03")), cost)
+        check("a call from before costing says so", "Not recorded: this call was made before calls were costed."
+              in client.get(f"/conversations/{call_ids['CALL-MEENA']}").text)
         check("the player, from this app (the Content-Security-Policy allows it)",
               f'src="/conversations/{anil}/recording.wav"' in text)
         wav = client.get(f"/conversations/{anil}/recording.wav")
@@ -204,6 +236,7 @@ def pages(urls, root: Path, ids: dict) -> None:
         print("\na viewer")
         check("sees the leads and conversations", "Anil Rao" in viewer_client.get("/leads").text
               and viewer_client.get(f"/conversations/{anil}").status_code == 200)
+        check("does not see the call's cost", 'id="call-cost"' not in viewer_client.get(f"/conversations/{anil}").text)
         check("cannot mark a lead done (no button, and the POST is refused)",
               "Mark as done" not in viewer_client.get(f"/conversations/{anil}").text
               and post(viewer_client, f"/conversations/{anil}/done", {"done": "1"}).status_code == 403)

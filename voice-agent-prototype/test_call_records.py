@@ -25,6 +25,7 @@ from dashboard.testdb import throwaway_database  # noqa: E402
 from test_employee_import import example_employee  # noqa: E402
 from voice_agent import call_records  # noqa: E402
 from voice_agent.agent_db import e164, load_agent_db_settings  # noqa: E402
+from voice_agent.call_cost import Use  # noqa: E402
 from voice_agent.call_records import CallWriter, Route, record_from  # noqa: E402
 from voice_agent.config import load_settings  # noqa: E402
 from voice_agent.employee import load_employee  # noqa: E402
@@ -120,13 +121,45 @@ def the_record() -> None:
                                                                 end_reason="", outcome="sold").outcome == "")
 
 
+USAGE = (Use("line", "vobiz", billed_minutes=2), Use("stt", "sarvam:saaras:v4", audio_seconds=74.52),
+         Use("tts", "sarvam:bulbul:v3", characters=212),
+         Use("llm", "sarvam:qwen38-27b", input_tokens=9100, cached_tokens=2048, output_tokens=140, estimated=True),
+         Use("details", "sarvam:qwen38-27b", input_tokens=592, output_tokens=81))
+
+
 async def written(urls, ids) -> None:
     print("\nwritten to Postgres, as callvilo_agent")
     r = record_from(CALL, provider="vobiz", greeting="Hello.", language="en", end_reason="caller hung up",
-                    recording_path="vobiz/x", summary="Asked about rooftop solar.", outcome="call_back")
+                    recording_path="vobiz/x", summary="Asked about rooftop solar.", outcome="call_back", usage=USAGE)
     said = await call_records.write(urls.agent, r)
-    check("the call, its turns, a lead and the unanswered question",
-          said == "written: 10 turn(s), a lead, 1 unanswered question(s)", said)
+    check("the call, its turns, a lead, the unanswered question and its usage",
+          said == "written: 10 turn(s), a lead, 1 unanswered question(s), 5 usage row(s)", said)
+    with psycopg.connect(urls.admin) as conn:
+        rows = conn.execute("SELECT u.kind, u.model, u.input_tokens, u.cached_tokens, u.output_tokens, u.characters,"
+                            " u.audio_seconds::float, u.billed_minutes::float, u.estimated, u.ok, u.user_id,"
+                            " u.workspace_id = c.workspace_id FROM usage_log u JOIN calls c ON c.id = u.call_id"
+                            " WHERE c.provider_call_id = 'CALL-A' ORDER BY u.id").fetchall()
+    check("its usage: a usage_log row per part, with the call's id and workspace, no user", rows == [
+        ("call_line", "vobiz", 0, 0, 0, 0, 0.0, 2.0, False, True, None, True),
+        ("call_stt", "sarvam:saaras:v4", 0, 0, 0, 0, 74.52, 0.0, False, True, None, True),
+        ("call_tts", "sarvam:bulbul:v3", 0, 0, 0, 212, 0.0, 0.0, False, True, None, True),
+        ("call_llm", "sarvam:qwen38-27b", 9100, 2048, 140, 0, 0.0, 0.0, True, True, None, True),
+        ("call_details", "sarvam:qwen38-27b", 592, 0, 81, 0, 0.0, 0.0, False, True, None, True)], rows)
+    with psycopg.connect(urls.agent, autocommit=True) as agent:
+        try:
+            agent.execute("SELECT count(*) FROM usage_log").fetchone()
+            reads = True
+        except psycopg.Error:
+            reads = False
+    check("the agent writes usage but cannot read it back", not reads)
+    with psycopg.connect(urls.admin, autocommit=True) as conn:
+        try:
+            conn.execute("INSERT INTO usage_log (workspace_id, kind, ok) VALUES (%s, 'call_llm', true)",
+                         (ids["workspace_id"],))
+            loose = True
+        except psycopg.Error:
+            loose = False
+    check("a call's usage row needs its call", not loose)
     with psycopg.connect(urls.admin) as conn:
         call = conn.execute("SELECT workspace_id, employee_id, phone_number_id, employee_version_id, duration_s,"
                             " outcome, summary, recording_path FROM calls WHERE provider_call_id = 'CALL-A'").fetchone()
@@ -220,6 +253,17 @@ async def through_a_call(urls, employee) -> None:
                            (call.call_id,)).fetchone()
     check("the call is in Postgres with its summary, outcome, lead and turns",
           row == ("Wants rooftop solar for her home; asked for a call back.", "call_back", "Asha", "Old Town", 5), row)
+    with psycopg.connect(urls.admin) as conn:
+        kinds = dict(conn.execute("SELECT u.kind, u.estimated FROM usage_log u JOIN calls c ON c.id = u.call_id"
+                                  " WHERE c.provider_call_id = %s", (call.call_id,)).fetchall())
+        notes = conn.execute("SELECT u.input_tokens, u.output_tokens FROM usage_log u JOIN calls c ON c.id = u.call_id"
+                             " WHERE c.provider_call_id = %s AND u.kind = 'call_details'", (call.call_id,)).fetchone()
+    check("and what it used: the line, the voice, the replies (estimated: stopped streams have no counts)"
+          " and the post-call notes (counted)",
+          kinds == {"call_line": False, "call_tts": False, "call_llm": True, "call_details": False}
+          and notes == (592, 81), (kinds, notes))
+    check("the same usage in the ops history, priced", [u["part"] for u in bus.calls[call.call_id]["usage"]]
+          == ["line", "tts", "llm", "details"] and "cost" in bus.calls[call.call_id], bus.calls[call.call_id].get("usage"))
 
     plain = FakeLLM("Hello.")
     plain.completion = '{"name": "Ravi"}'
@@ -265,14 +309,18 @@ def retention(urls, ids) -> None:
                      (ids["workspace_id"], old))
         conn.execute("INSERT INTO leads (workspace_id, call_id, created_at) VALUES (%s, %s, now() - interval '91 days')",
                      (ids["workspace_id"], old))
+        conn.execute("INSERT INTO usage_log (workspace_id, call_id, kind, characters, ok) VALUES (%s, %s, 'call_tts', 99, true)",
+                     (ids["workspace_id"], old))
         before = conn.execute("SELECT count(*) FROM calls").fetchone()[0]
     counts = asyncio.run(call_records.prune_database(urls.agent))
     with psycopg.connect(urls.admin) as conn:
         left = conn.execute("SELECT count(*) FROM calls").fetchone()[0]
         turns = conn.execute("SELECT count(*) FROM transcript_turns WHERE call_id = %s", (old,)).fetchone()[0]
-    check("the old call, its turns and its lead go; newer calls stay",
-          counts == {"calls_deleted": 1, "leads_deleted": 1, "questions_deleted": 0} and left == before - 1 and turns == 0,
-          (counts, before, left, turns))
+        used = conn.execute("SELECT count(*) FROM usage_log WHERE call_id = %s", (old,)).fetchone()[0]
+        kept = conn.execute("SELECT count(*) FROM usage_log WHERE call_id IS NOT NULL").fetchone()[0]
+    check("the old call, its turns, its lead and its usage go; newer calls stay",
+          counts == {"calls_deleted": 1, "leads_deleted": 1, "questions_deleted": 0} and left == before - 1 and turns == 0
+          and used == 0 and kept > 0, (counts, before, left, turns, used, kept))
     try:
         asyncio.run(call_records.prune_database(urls.agent, days=7))
         short = False

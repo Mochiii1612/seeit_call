@@ -46,6 +46,7 @@ from dashboard.config import DashboardSettings
 from dashboard.db import Database
 from dashboard.otp import OtpSender, make_sender
 from dashboard.usage import LimitReached, Meter
+from voice_agent import call_cost
 
 log = logging.getLogger(__name__)
 HERE = Path(__file__).resolve().parent
@@ -502,6 +503,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     templates.env.filters["mask"] = leads.mask
     templates.env.filters["pretty"] = leads.pretty
     templates.env.filters["length"] = leads.length
+    templates.env.filters["money"] = call_cost.rupees_text
     templates.env.filters["language"] = leads.language
     templates.env.filters["outcome"] = leads.outcome_label
     templates.env.globals["OUTCOMES"] = leads.OUTCOMES

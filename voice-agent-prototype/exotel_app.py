@@ -47,7 +47,7 @@ import numpy as np
 import uvicorn
 from fastapi import FastAPI, Request, Response, WebSocket
 
-from voice_agent import barge_in, exotel, telephony, vobiz
+from voice_agent import barge_in, call_cost, exotel, telephony, vobiz
 from voice_agent.barge_in import TalkOver
 from voice_agent.config import load_exotel_settings, load_settings, load_vobiz_settings
 from voice_agent.clock import time_note
@@ -451,6 +451,8 @@ class LoopbackCall:
         self.search = CallSearch(None)  # replaced in on_start when a search provider is configured
         self.llm: GroqLLM | None = None
         self.tts = None
+        self.stt_client = None  # the call's SarvamSTT, for the audio it sent (the call's cost)
+        self.usage: list[call_cost.Use] = []  # what the call used, counted when it has ended
         self._turn_task: asyncio.Task | None = None
         self._turns: dict[str, dict] = {}   # playback name -> what that turn measured
         self._turn_count = 0
@@ -672,7 +674,7 @@ class LoopbackCall:
             await self.tts.__aenter__()
             # An employee that answers only from its business's documents never searches.
             self.search = CallSearch(search_provider(settings.tavily_api_key) if self.employee.web_search else None)
-            self.say(f"pipeline: Sarvam -> Groq {self.llm.model} -> {self.tts.label} @ {i.sample_rate} Hz; "
+            self.say(f"pipeline: Sarvam -> {self.llm.provider} {self.llm.model} -> {self.tts.label} @ {i.sample_rate} Hz; "
                      f"employee {self.employee.id} ({self.employee.business}); "
                      + (f"web search: {self.search.provider.name}, at most {self.search.limit} per call"
                         if self.search.configured else "web search: off (no TAVILY_API_KEY)"
@@ -1320,8 +1322,8 @@ class LoopbackCall:
         from voice_agent.stt import SarvamSTT
 
         settings = load_settings()
-        stt = SarvamSTT(settings.sarvam_api_key, sample_rate=self.rate,
-                        silence_duration_ms=SILENCE_DURATION_MS)
+        stt = self.stt_client = SarvamSTT(settings.sarvam_api_key, sample_rate=self.rate,
+                                          silence_duration_ms=SILENCE_DURATION_MS)
         self.say(f"STT: Sarvam {stt.model}, {self.rate} Hz, silence_duration_ms={SILENCE_DURATION_MS}")
 
         async def audio():
@@ -1852,9 +1854,36 @@ class LoopbackCall:
         for task in self._tasks:
             with suppress(asyncio.CancelledError, Exception):
                 await task
+        await self.note_usage()
         self.write_recordings()
         self.summarize()
         self.submit_record()
+
+    async def note_usage(self) -> None:
+        """What the call used and cost (voice_agent/call_cost.py): the line's billed minutes, the
+        audio sent to speech recognition, the characters sent to the TTS and every LLM request,
+        the post-call notes' included. Counted after the call, in a worker thread; kept in the
+        ops history, and written with the call's record when calls go to Postgres."""
+        if self.mode != "agent" or not self.call_id:
+            return
+        call = bus.calls.get(self.call_id) or {}
+        seconds = (call["ended"] - call["started"]) if call.get("ended") and call.get("started") else self.now()
+
+        def count() -> tuple[list[call_cost.Use], call_cost.Cost]:
+            uses = call_cost.collect(provider=self.telephony.name, seconds=seconds, stt=self.stt_client,
+                                     tts=self.tts, llm=self.llm)
+            return uses, call_cost.price(uses)
+
+        try:
+            self.usage, cost = await asyncio.to_thread(count)
+        except Exception as exc:  # noqa: BLE001 - a cost we cannot count must not stop the call's teardown
+            self.say(f"cost: could not be counted ({type(exc).__name__}: {exc})")
+            return
+        bus.call_usage(self.call_id, [u.as_dict() for u in self.usage])
+        self.say(f"cost: {call_cost.rupees_text(cost.total)}{' (estimated in part)' if cost.estimated else ''}"
+                 f"{'' if cost.complete else ', some parts have no rate'}: "
+                 + "; ".join(f"{p.label.lower()} {call_cost.rupees_text(p.rupees)}{'~' if p.estimated else ''}"
+                             f" ({p.detail})" for p in cost.parts))
 
     def submit_record(self) -> None:
         """CALLS_TO_PG=1: the call's record to the writer's queue (voice_agent/call_records.py).
@@ -1870,7 +1899,7 @@ class LoopbackCall:
                 call, provider=self.telephony.name, greeting=self.employee.greeting_text,
                 language=self.languages.language or "", end_reason=self.stop_reason,
                 recording_path=self.recording_stem, summary=self.call_summary, outcome=self.outcome,
-                route=self.route, version_used=self.routed))
+                route=self.route, version_used=self.routed, usage=tuple(self.usage)))
         except Exception as exc:  # noqa: BLE001
             self.say(f"call record: could not be made ({type(exc).__name__}: {exc}); not written to Postgres")
 

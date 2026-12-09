@@ -16,6 +16,9 @@ logged as dropped and the next one is tried. Nothing here can hold up a call: th
 never waits on Postgres. The call is still in the ops history (SQLite) and its recordings are
 on disk either way.
 
+With the call go its usage_log rows (kind 'call_line', 'call_stt', 'call_tts', 'call_llm',
+'call_details'): what it used, for its cost on the Conversation page (voice_agent/call_cost.py).
+
 The workspace is the one whose number was dialled (number_route() in migrations/0004), or the
 route the call was answered by when ROUTING=db picked it. A call to a number Postgres does not
 know is not written.
@@ -87,11 +90,12 @@ class CallRecord:
     questions: tuple[tuple[int, str, str], ...] = ()  # (turn n, question, language)
     route: Route | None = None  # None: found from to_number when written
     version_used: bool = False  # True: the route's version answered (ROUTING=db), not EMPLOYEE
+    usage: tuple = ()  # call_cost.Use: what the call used, written to usage_log with the call's id
 
 
 def record_from(call: dict, *, provider: str, greeting: str, language: str, end_reason: str,
                 recording_path: str = "", summary: str = "", outcome: str = "", route: Route | None = None,
-                version_used: bool = False, direction: str = "inbound") -> CallRecord:
+                version_used: bool = False, direction: str = "inbound", usage: tuple = ()) -> CallRecord:
     """The record of a finished call, from its ops dict (OpsBus.calls[call_id])."""
     started = float(call.get("started") or time.time())
     turns: list[Turn] = [Turn("agent", greeting, at_ms=0)] if greeting else []
@@ -127,7 +131,7 @@ def record_from(call: dict, *, provider: str, greeting: str, language: str, end_
         languages=tuple(languages), end_reason=end_reason[:200], recording_path=recording_path,
         summary=summary, outcome=outcome if outcome in OUTCOMES else "", turns=tuple(turns), details=details,
         caller_spoke=any(t.speaker == "caller" for t in turns), questions=tuple(questions), route=route,
-        version_used=version_used)
+        version_used=version_used, usage=tuple(usage))
 
 
 def _ts(epoch: float | None) -> datetime | None:
@@ -184,8 +188,15 @@ async def write(url: str, record: CallRecord) -> str:
                     " VALUES (%s,%s,%s,%s,%s,%s)",
                     [(route.workspace_id, route.employee_id, call_id, n, q[:500], language)
                      for n, q, language in record.questions])
+                await cur.executemany(
+                    "INSERT INTO usage_log (workspace_id, call_id, kind, model, input_tokens, cached_tokens,"
+                    " output_tokens, characters, audio_seconds, billed_minutes, estimated, ok)"
+                    " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,true)",
+                    [(route.workspace_id, call_id, f"call_{u.part}", u.model[:60], u.input_tokens, u.cached_tokens,
+                      u.output_tokens, u.characters, u.audio_seconds, u.billed_minutes, u.estimated)
+                     for u in record.usage])
         return (f"written: {len(record.turns)} turn(s), {'a lead' if record.caller_spoke else 'no lead'}, "
-                f"{len(record.questions)} unanswered question(s)")
+                f"{len(record.questions)} unanswered question(s), {len(record.usage)} usage row(s)")
     finally:
         await conn.close()
 

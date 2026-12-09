@@ -36,6 +36,10 @@
 #                        outcome and 90-day retention that go with it); restarts the agent when quiet
 #   ./deploy.sh routing on|off  pick who answers by the dialled number, EMPLOYEE as the fallback;
 #                        restarts the agent when quiet
+#   ./deploy.sh call-costs [write]  what each call in the ops history cost (voice_agent/call_cost.py,
+#                        rates in voice_agent/assets/rates.json), calls from before costing estimated
+#                        from the agent's log; read-only, unless "write" stores those estimates so
+#                        /ops shows them. Prints no numbers or transcripts
 #   ./deploy.sh env      after changing .env: copy it, restart the agent
 #   ./deploy.sh status   services, certificates, and the public health checks
 #   ./deploy.sh logs     follow the call log
@@ -73,7 +77,7 @@ OFFLINE_TESTS=(test_exit_intent test_language test_resample test_sanitize test_c
                test_mulaw test_vobiz test_style test_clock test_location test_search
                test_no_trana_homes test_playback test_groq_429 test_barge_in test_barge_in_stuck
                test_prompt_cache test_templates test_retrieval test_ingest test_details
-               test_reply_end test_llm_provider)
+               test_reply_end test_llm_provider test_call_cost)
 # Run here only, before copying: they need this git checkout, which the server does not have.
 # The dashboard's need the laptop's Postgres (docker compose -f dev/compose.yaml up -d --wait).
 LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashboard_google test_dashboard_leads test_dashboard_hire
@@ -176,6 +180,7 @@ owners() {
   # Anything not named is the agent's: an unknown file restarts it rather than being missed.
   case "$1" in
     dashboard_app.py|dashboard/*|deploy/callvilo-dashboard.service) echo dashboard ;;
+    voice_agent/assets/rates.json) echo none ;;  # both services read it again when it changes
     voice_agent/*|deploy/requirements-server.txt) echo "agent dashboard" ;;
     deploy/Caddyfile) echo caddy ;;
     test_*.py|call_fakes.py|*.md|docs/*|dev/*|deploy.sh|deploy/server_setup.sh|deploy/dashboard_setup.sh \
@@ -475,6 +480,13 @@ case "${1:-status}" in
     fi
     ssh "$HOST" "systemctl restart trana-agent && sleep 3 && journalctl -u trana-agent --since '-10s' -o cat | grep -F 'postgres:' | tail -1"
     "$0" status
+    ;;
+  call-costs)
+    [ "${2:-}" = "" ] || [ "${2:-}" = write ] || { echo "usage: $0 call-costs [write]" >&2; exit 1; }
+    write=""; [ "${2:-}" = write ] && write="--write"
+    # The log goes in on stdin; the script runs as the agent's user, which owns the ops history.
+    ssh "$HOST" "cd $APP && journalctl -u trana-agent -o cat | sudo -u trana env PYTHONDONTWRITEBYTECODE=1 \
+        OPS_DB=/opt/trana/data/calls.db $APP/venv/bin/python -m voice_agent.call_cost history --journal - $write"
     ;;
   codes)
     ssh "$HOST" "journalctl -u callvilo-dashboard --since '-15min' -o cat | grep -F '[allowlist sign-in code]' | tail -n 5" \

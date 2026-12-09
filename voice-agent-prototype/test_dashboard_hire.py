@@ -455,7 +455,8 @@ def wait_until_read(client: TestClient, url: str) -> str:
 def usage(urls, kind: str | None = None, ok: bool = True) -> int:
     """Requests logged (that worked, unless ok=False: that failed)."""
     with psycopg.connect(urls.admin, autocommit=True) as admin:
-        return admin.execute("SELECT count(*) FROM usage_log WHERE ok = %s" + (" AND kind = %s" if kind else ""),
+        return admin.execute("SELECT count(*) FROM usage_log WHERE call_id IS NULL AND ok = %s"
+                             + (" AND kind = %s" if kind else ""),
                              (ok, kind) if kind else (ok,)).fetchone()[0]
 
 
@@ -699,6 +700,15 @@ def flow(urls, clips_dir: Path) -> None:
         r = post(client, f"{page}/publish", {"tab": "script"})
         check("tried again once Sarvam works: published, one action used", "published=4" in r.headers["location"]
               and actions_left(client.get("/").text) == left - 1, r.headers["location"])
+        with psycopg.connect(urls.admin, autocommit=True) as admin:  # a call's usage (voice_agent/call_cost.py)
+            ws = admin.execute("SELECT workspace_id FROM employees WHERE id = %s", (eid,)).fetchone()[0]
+            call = admin.execute("INSERT INTO calls (workspace_id, provider, provider_call_id, direction, started_at)"
+                                 " VALUES (%s, 'vobiz', 'HIRE-CALL', 'inbound', now()) RETURNING id", (ws,)).fetchone()[0]
+            for kind in ("call_line", "call_stt", "call_tts", "call_llm", "call_llm", "call_details"):
+                admin.execute("INSERT INTO usage_log (workspace_id, call_id, kind, ok) VALUES (%s, %s, %s, true)",
+                              (ws, call, kind))
+        check("a call's usage rows are not AI actions: the count is unchanged",
+              actions_left(client.get("/").text) == left - 1, actions_left(client.get("/").text))
         try:
             with psycopg.connect(urls.dashboard, autocommit=True) as dash:
                 dash.execute("UPDATE employee_versions SET system_prompt = 'x'")

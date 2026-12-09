@@ -35,7 +35,7 @@ from voice_agent import search, telephony, vobiz  # noqa: E402
 from voice_agent.config import load_settings  # noqa: E402
 from voice_agent.conversation import Conversation  # noqa: E402
 from voice_agent.employee import EmployeeConfig, default_employee  # noqa: E402
-from voice_agent.llm import ToolCall  # noqa: E402
+from voice_agent.llm import LlmRequest, ToolCall  # noqa: E402
 from voice_agent.mulaw import ulaw_to_pcm16  # noqa: E402
 from voice_agent.ops import bus  # noqa: E402
 
@@ -61,10 +61,14 @@ logging.getLogger("exotel").addHandler(LOG)
 logging.getLogger("exotel").setLevel(logging.INFO)
 
 
+COMPLETION_TOKENS = (592, 0, 81)  # (input, cached, output): what FakeLLM.complete is counted as
+
+
 class FakeLLM:
     """Groq, scripted: each request gets the next reply. A reply is text, a ToolCall, or
     (text, ToolCall) for a model that says something and then calls a tool."""
 
+    provider = "Fake"
     model = "fake-llm"
     max_tokens = 300
 
@@ -80,6 +84,9 @@ class FakeLLM:
         # exception it raises; and the messages of each such request.
         self.completion: str | BaseException = ""
         self.completions: list[list[dict]] = []
+        # As the real client notes them (llm.LlmRequest), for the call's cost: replies uncounted,
+        # as a stopped stream's are; the post-call request counted (COMPLETION_TOKENS).
+        self.spent: list = []
 
     async def stream_reply(self, messages, tools=None):
         self.requests.append({"messages": [dict(m) for m in messages], "tools": tools})
@@ -88,14 +95,18 @@ class FakeLLM:
         text, call = (reply, None) if isinstance(reply, str) else (
             (reply[0], reply[1]) if isinstance(reply, tuple) else ("", reply))
         finished = False
+        got: list[str] = []
         try:
             for piece in re.findall(r"\S+\s*", text):
                 if self.word_delay:
                     await asyncio.sleep(self.word_delay)
+                got.append(piece)
                 yield piece
             finished = True
         finally:
             self.stopped_early += not finished
+            self.spent.append(LlmRequest("reply", f"fake:{self.model}", tuple(str(m.get("content") or "")
+                                                                            for m in messages), "".join(got)))
         if call is not None:
             self.last_tool_calls, self.last_finish_reason = [call], "tool_calls"
         else:
@@ -105,6 +116,7 @@ class FakeLLM:
         self.completions.append([dict(m) for m in messages])
         if isinstance(self.completion, BaseException):
             raise self.completion
+        self.spent.append(LlmRequest("details", f"fake:{self.model}", (), self.completion, *COMPLETION_TOKENS))
         return self.completion
 
     async def aclose(self) -> None:
@@ -121,10 +133,13 @@ class FakeTTS:
     def __init__(self, chars_per_s: float | None = None) -> None:
         self.chars_per_s = chars_per_s
         self.spoken: list[tuple[str, str | None]] = []
+        self.characters_sent = 0  # as SarvamTTS counts them, for the call's cost
+        self.model = "fake"
 
     async def synthesize_stream(self, text_chunks, language=None):
         text = "".join([chunk async for chunk in text_chunks]).strip()
         self.spoken.append((text, language))
+        self.characters_sent += len(text)
         if self.chars_per_s is None:
             yield b"\x00\x00" * 800  # 0.1 s of silence at 8 kHz
             return

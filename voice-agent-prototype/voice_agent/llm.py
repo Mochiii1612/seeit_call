@@ -204,6 +204,39 @@ def describe_finish(finish_reason: str | None, usage, reasoning: str = "", *, cl
     return "; ".join(parts)
 
 
+@dataclass(frozen=True)
+class LlmRequest:
+    """One request an LLM client made, for the call's cost (voice_agent/call_cost.py).
+
+    The provider's token counts come at the end of a stream; a reply the agent stops early
+    (at its first question, at the length limit, a barge-in) closes the stream before them, so
+    the texts sent and received are kept too, for an estimate. Kept as references and counted
+    only after the call, in a worker thread: nothing here costs the event loop anything.
+    """
+
+    purpose: str  # "reply" (during the call) or "details" (the post-call notes)
+    model: str  # "<provider>:<model>", e.g. "sarvam:qwen38-27b"
+    sent: tuple[str, ...]  # every message's text, and the tools' definitions
+    received: str  # reply text, reasoning text and tool-call arguments, as far as they arrived
+    input_tokens: int | None = None  # None: no counts came back
+    cached_tokens: int = 0
+    output_tokens: int | None = None  # reasoning tokens included (they are billed as output)
+
+
+def _texts(messages, tools) -> tuple[str, ...]:
+    out = []
+    for m in messages:
+        content = m.get("content") if isinstance(m, dict) else getattr(m, "content", None)
+        if content:
+            out.append(content if isinstance(content, str) else json.dumps(content, ensure_ascii=False))
+        calls = m.get("tool_calls") if isinstance(m, dict) else None
+        if calls:
+            out.append(json.dumps(calls, ensure_ascii=False, default=str))
+    if tools:
+        out.append(json.dumps(list(tools), ensure_ascii=False))
+    return tuple(out)
+
+
 class GroqLLMError(RuntimeError):
     """Groq stopped the response stream with an error."""
 
@@ -241,6 +274,17 @@ class GroqLLM:
         # Reasoning text Groq sent in its own field (delta.reasoning), never spoken. gpt-oss
         # sends some on every reply; Qwen with reasoning "none" should send none.
         self.last_reasoning = ""
+        # Every request this client made, with its token counts if they came back (LlmRequest).
+        # One client per call, so this is the call's LLM use.
+        self.spent: list[LlmRequest] = []
+
+    def _note(self, purpose: str, messages, tools, received: str) -> None:
+        usage = self.last_usage
+        cached = getattr(getattr(usage, "prompt_tokens_details", None), "cached_tokens", None) or 0
+        self.spent.append(LlmRequest(
+            purpose, f"{self.provider.lower()}:{self.model}", _texts(messages, tools), received,
+            usage.prompt_tokens if usage is not None else None, cached,
+            usage.completion_tokens if usage is not None else None))
 
     def _make_client(self, api_key: str, http_client: httpx.AsyncClient) -> AsyncGroq:
         return AsyncGroq(api_key=api_key, http_client=http_client)
@@ -282,27 +326,33 @@ class GroqLLM:
         )
         calls = _ToolCallParts()
         reasoning: list[str] = []
-        async with stream:
-            async for chunk in stream:
-                if chunk.x_groq is not None:
-                    if chunk.x_groq.error:
-                        raise GroqLLMError(chunk.x_groq.error)
-                    if chunk.x_groq.usage is not None:
-                        self.last_usage = chunk.x_groq.usage
-                if getattr(chunk, "usage", None) is not None:  # the OpenAI place, should Groq move it there
-                    self.last_usage = chunk.usage
-                if chunk.choices:
-                    choice = chunk.choices[0]
-                    if choice.finish_reason:
-                        self.last_finish_reason = choice.finish_reason
-                    if choice.delta.tool_calls:
-                        calls.feed(choice.delta.tool_calls)
-                    if (thought := self._reasoning(choice.delta)):
-                        reasoning.append(thought)
-                        self.last_reasoning = "".join(reasoning)
-                    if choice.delta.content:
-                        yield choice.delta.content
-        self.last_tool_calls = calls.calls()
+        content: list[str] = []
+        try:
+            async with stream:
+                async for chunk in stream:
+                    if chunk.x_groq is not None:
+                        if chunk.x_groq.error:
+                            raise GroqLLMError(chunk.x_groq.error)
+                        if chunk.x_groq.usage is not None:
+                            self.last_usage = chunk.x_groq.usage
+                    if getattr(chunk, "usage", None) is not None:  # the OpenAI place, should Groq move it there
+                        self.last_usage = chunk.usage
+                    if chunk.choices:
+                        choice = chunk.choices[0]
+                        if choice.finish_reason:
+                            self.last_finish_reason = choice.finish_reason
+                        if choice.delta.tool_calls:
+                            calls.feed(choice.delta.tool_calls)
+                        if (thought := self._reasoning(choice.delta)):
+                            reasoning.append(thought)
+                            self.last_reasoning = "".join(reasoning)
+                        if choice.delta.content:
+                            content.append(choice.delta.content)
+                            yield choice.delta.content
+            self.last_tool_calls = calls.calls()
+        finally:  # also when the agent stops the reply early: it was still billed
+            arguments = "".join(c.arguments for c in self.last_tool_calls)
+            self._note("reply", messages, tools, "".join(content) + "".join(reasoning) + arguments)
 
     async def complete(self, messages: Sequence[ChatCompletionMessageParam], *, max_tokens: int | None = None,
                        temperature: float | None = None) -> str:
@@ -320,7 +370,9 @@ class GroqLLM:
         self.last_usage = response.usage
         self.last_finish_reason = response.choices[0].finish_reason if response.choices else None
         self.last_reasoning = self._reasoning(response.choices[0].message) if response.choices else ""
-        return (response.choices[0].message.content or "") if response.choices else ""
+        text = (response.choices[0].message.content or "") if response.choices else ""
+        self._note("details", messages, None, text + self.last_reasoning)
+        return text
 
     async def aclose(self) -> None:
         await self._client.close()

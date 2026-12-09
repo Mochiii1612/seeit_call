@@ -38,7 +38,7 @@ import base64
 import json
 import logging
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.protocol import State
@@ -115,6 +115,9 @@ class SarvamTTS:
         self.temperature = temperature
         self.pauses = pauses
         self.last_silence_removed_ms = 0  # for the call log
+        # Characters sent to Bulbul by this instance (one per call): what Sarvam bills, for the
+        # call's cost (voice_agent/call_cost.py). Recorded clips are not sent, so not counted.
+        self.characters_sent = 0
         self._ws: ClientConnection | None = None
         self._language: str | None = None  # language of the config the open socket has
         self._keepalive: asyncio.Task | None = None
@@ -202,7 +205,7 @@ class SarvamTTS:
         code = LANGUAGE_CODES.get(language or "", language or DEFAULT_LANGUAGE)
         ws = await self._ensure_connected(code)
         shaper = SilenceShaper(self.sample_rate, **PAUSE_STYLES[self.pauses]) if self.shape_silence else None
-        sender = asyncio.create_task(self._send_text(ws, text_chunks))
+        sender = asyncio.create_task(self._send_text(ws, text_chunks, self._count))
         recv: asyncio.Task | None = None
         done = False
         try:
@@ -248,8 +251,12 @@ class SarvamTTS:
                 # rest of this audio cannot arrive as the start of the next reply.
                 self._abandon()
 
+    def _count(self, text: str) -> None:
+        self.characters_sent += len(text)
+
     @staticmethod
-    async def _send_text(ws: ClientConnection, text_chunks: AsyncIterator[str]) -> bool:
+    async def _send_text(ws: ClientConnection, text_chunks: AsyncIterator[str],
+                         sent: Callable[[str], None] | None = None) -> bool:
         """Send the reply in as few pieces as possible, then flush. False if there was no text.
 
         First piece: whole sentences, once they add up to FIRST_SEND_CHARS. After that, text
@@ -262,6 +269,8 @@ class SarvamTTS:
             if not any(c.isalnum() for c in text):
                 return False  # nothing speakable; Bulbul would reject it
             await ws.send(json.dumps({"type": "text", "data": {"text": text}}))
+            if sent is not None:
+                sent(text)
             return True
 
         pending = ""

@@ -1,0 +1,64 @@
+{
+  "_about": [
+    "What each part of a call costs us, in rupees before GST: the rates behind 'Cost of this call'",
+    "on the dashboard's Conversation page and on /ops (voice_agent/call_cost.py). Calls store their",
+    "usage (minutes, seconds, characters, tokens), not money: a rate changed here re-prices past calls",
+    "too, the next time a page shows them. A rate of null means 'not known': that part shows no price",
+    "and the call's total is marked incomplete. 'checked' says where each number came from; update",
+    "as_of when you change one. Keys are '<provider>:<model>' as the agent names them."
+  ],
+  "as_of": "2026-12-09",
+  "usd_to_inr": 94,
+  "line": {
+    "vobiz": {
+      "rupees_per_minute": 0.65,
+      "increment_s": 60,
+      "checked": "NOT VERIFIED: Vobiz's seed-round press (2026) gives Rs 0.65/min for streaming calls (ours stream audio) and Rs 0.45/min standard; its own pages say Rs 0.42/min. Per-minute billing assumed. Check an invoice and set this."
+    },
+    "exotel": {
+      "rupees_per_minute": null,
+      "increment_s": 60,
+      "checked": "not known; the line moved to Vobiz in Dec 2026"
+    }
+  },
+  "stt": {
+    "sarvam:saaras:v4": {
+      "rupees_per_minute": 0.49,
+      "checked": "docs.sarvam.ai/api/getting-started/pricing, 9 Dec 2026: speech to text incl. realtime streaming, Rs 0.49/min pay as you go, billed per second"
+    },
+    "sarvam:saaras:v3-realtime": {
+      "rupees_per_minute": 0.49,
+      "checked": "same page, same rate"
+    }
+  },
+  "tts": {
+    "sarvam:bulbul:v3": {
+      "rupees_per_1k_characters": 3.0,
+      "checked": "docs.sarvam.ai/api/getting-started/pricing, 9 Dec 2026: Bulbul v3 Rs 3.00 per 1,000 characters pay as you go"
+    },
+    "cartesia:sonic-3": {
+      "rupees_per_1k_characters": null,
+      "checked": "not known (Cartesia bills in credits)"
+    }
+  },
+  "llm": {
+    "sarvam:qwen38-27b": {
+      "rupees_per_1m_input": 18,
+      "rupees_per_1m_cached": 5,
+      "rupees_per_1m_output": 230,
+      "checked": "docs.sarvam.ai Token Factory, Qwen 3.8 27B, 9 Dec 2026: Rs 18 input, Rs 5 cached input, Rs 230 output per 1M tokens; reasoning tokens billed as output. (The Token Factory home page showed Rs 350 output.)"
+    },
+    "groq:openai/gpt-oss-120b": {
+      "usd_per_1m_input": 0.15,
+      "usd_per_1m_cached": 0.075,
+      "usd_per_1m_output": 0.60,
+      "checked": "NOT VERIFIED: Groq's published rate as quoted by several pages in 2026; one reports new rates from 1 Dec 2026 ($0.33 in, $0.17 cached, $0.71 out). Check console.groq.com."
+    },
+    "groq:qwen/qwen3.8-27b": {
+      "usd_per_1m_input": 0.80,
+      "usd_per_1m_cached": null,
+      "usd_per_1m_output": 4.00,
+      "checked": "NOT VERIFIED: third-party pages, 2026 (preview model, no cache discount)"
+    }
+  }
+}

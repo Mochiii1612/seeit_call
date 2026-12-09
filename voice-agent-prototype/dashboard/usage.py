@@ -13,6 +13,9 @@ from its first top-up (a 'topup' row in credit_ledger), ASSISTANT_DAILY_LIMIT (5
 Only requests that worked count (usage_log.ok): one that failed or that the provider refused
 (Sarvam out of credit, a reply with no answer in it, a recording that couldn't be saved) is
 logged with ok = false and gives the action back, so the owner doesn't pay for our failures.
+Calls' own usage rows (kind call_*, with a call_id: what a call used, for its cost, migration
+0007) are in the same table and are never counted: a busy phone line does not use up the
+owner's AI actions.
 The stand-ins (ASSISTANT=fake, GREETING_CLIPS=fake) count too, so a laptop behaves as production
 would. Two requests at the same moment may both pass the check; the limit can be passed by one
 or two, not more.
@@ -52,6 +55,7 @@ class Meter:
         """(requests that worked today, today's limit, whether the workspace has topped up)."""
         async with self.db.workspace(self.session.workspace_id, self.session.user_id) as q:
             row = await q.one("SELECT (SELECT count(*) FROM usage_log WHERE workspace_id = %(ws)s AND ok"
+                              "  AND call_id IS NULL"
                               "  AND at >= date_trunc('day', now() AT TIME ZONE %(tz)s) AT TIME ZONE %(tz)s) AS n,"
                               " EXISTS (SELECT 1 FROM credit_ledger WHERE workspace_id = %(ws)s"
                               "  AND kind = 'topup' AND amount_paise > 0) AS paid", tz=DAY_TZ)

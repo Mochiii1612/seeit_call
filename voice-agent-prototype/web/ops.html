@@ -205,6 +205,21 @@ function detailsBlock(c) {
   return `<div class="turn noted"><div class="meta"><span class="pill">noted for the team</span></div>${rows}</div>`;
 }
 
+function money(x) { return x == null ? "no rate" : x > 0 && x < 0.005 ? "< ₹0.01" : "₹" + x.toFixed(2); }
+
+function costBlock(c) {
+  // What the call cost us, by part (voice_agent/call_cost.py); "~" marks an estimate.
+  if (!c.cost || !c.cost.parts.length) return "";
+  const rows = c.cost.parts.map((p) => `<div class="line"><div class="who">${esc(p.label)}</div>
+      <div class="text">${money(p.rupees)}${p.estimated ? " ~" : ""} <span class="sub">${esc(p.detail)}</span></div></div>`).join("");
+  return `<div class="turn noted"><div class="meta"><span class="pill">cost ${money(c.cost.total)}${c.cost.estimated ? " ~" : ""}${c.cost.complete ? "" : " (some parts have no rate)"}</span>
+      <span class="sub">rates as of ${esc(c.cost.as_of)}, before GST; ~ = estimated</span></div>${rows}</div>`;
+}
+
+function costBadge(c) {
+  return c.cost ? `<span class="badge">${money(c.cost.total)}${c.cost.estimated ? "~" : ""}</span>` : "";
+}
+
 function detailCount(c) {
   if (!c.details || !c.details.length) return "";
   const given = c.details.filter((d) => d.value != null).length;
@@ -226,8 +241,10 @@ function render() {
         <span class="badge">${(c.turns || []).length} turns</span>
         <span class="badge">${esc(c.source)}</span>
         ${detailCount(c)}
+        ${costBadge(c)}
       </summary>
       ${detailsBlock(c)}
+      ${costBlock(c)}
       ${(c.turns || []).map(turnBlock).join("") || '<div class="empty">waiting for the first thing the caller says…</div>'}
     </details>`;
   }).join("");
@@ -291,6 +308,7 @@ function summaryRow(c) {
       ${c.languages ? `<span class="badge">${esc(c.languages)}</span>` : ""}
       ${c.risk ? '<span class="badge risk">unsourced claim</span>' : ""}
       ${detailCount(c)}
+      ${costBadge(c)}
       <a class="export" href="/ops/call/${encodeURIComponent(c.id)}/export" download>export JSON</a>
     </summary>
     <div class="detail"><div class="empty">loading…</div></div>
@@ -314,7 +332,7 @@ async function search(e) {
     if (!d.open || d.dataset.loaded) return;
     d.dataset.loaded = "1";
     const call = await (await fetch("/ops/call/" + encodeURIComponent(d.dataset.id))).json();
-    d.querySelector(".detail").innerHTML = detailsBlock(call) + ((call.turns || []).map(turnBlock).join("")
+    d.querySelector(".detail").innerHTML = detailsBlock(call) + costBlock(call) + ((call.turns || []).map(turnBlock).join("")
       || `<div class="empty">no turns recorded</div>`);
   }));
 }

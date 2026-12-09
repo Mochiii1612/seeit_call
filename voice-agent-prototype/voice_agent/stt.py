@@ -61,6 +61,10 @@ class SarvamSTT:
         # component of voice-to-voice latency, but lowering it too far cuts
         # people off mid-sentence -- see README for measurements.
         self.silence_duration_ms = silence_duration_ms
+        self.sample_rate = sample_rate
+        # Audio sent to Sarvam (16-bit PCM): what it bills, per second, for the call's cost
+        # (voice_agent/call_cost.py).
+        self.audio_bytes = 0
         self._params = {
             "model": model,
             "mode": mode,
@@ -115,9 +119,14 @@ class SarvamSTT:
                 except asyncio.CancelledError:
                     pass
 
+    @property
+    def audio_seconds(self) -> float:
+        return self.audio_bytes / (2 * self.sample_rate)
+
     async def _send_audio(self, ws, audio_chunks: AsyncIterator[bytes]) -> None:
         try:
             async for chunk in audio_chunks:
+                self.audio_bytes += len(chunk)
                 await ws.send(json.dumps({"event": "audio_input", "audio": base64.b64encode(chunk).decode("ascii")}))
             await ws.send(json.dumps({"event": "end"}))
         except Exception:
