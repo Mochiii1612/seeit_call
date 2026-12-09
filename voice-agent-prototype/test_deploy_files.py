@@ -222,6 +222,7 @@ def arguments() -> None:
                         (("daily-limit-unpaid", "x"), "usage: ./deploy.sh daily-limit-unpaid"),
                         (("calls-to-pg", "maybe"), "usage: ./deploy.sh calls-to-pg on|off"),
                         (("routing", "maybe"), "usage: ./deploy.sh routing on|off"),
+                        (("keyterms", "maybe"), "usage: ./deploy.sh keyterms on|off"),
                         (("import-employee", "a b"), "usage: ./deploy.sh import-employee"),
                         (("call-costs", "maybe"), "usage: ./deploy.sh call-costs [write]"),
                         (("assistant", "on", "now"), "takes one argument"),

@@ -633,7 +633,9 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         job = catalogue.job("solar_enquiry")
         context = await shell(request, session, "/")
         try:
-            draft = await assistant.draft_job(words, context["workspace"]["name"], context["workspace"]["city"],
+            ws_name = context["workspace"]["name"]  # "Asha's workspace" is no business's name: not given
+            draft = await assistant.draft_job(words, "" if onboarding.is_default_name(ws_name) else ws_name,
+                                              context["workspace"]["city"],
                                               catalogue.starting_point(job), meter(session))
             employee_id = await employees.create(db, session, job.key, fields.get("language", ""), draft=draft,
                                                  words=words)
@@ -683,7 +685,10 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if isinstance(session, Response):
             return session
         try:
-            await employees.save_business(db, session, fields.get("name", ""), fields.get("city", ""), client_ip(request))
+            # The business's name is the employee's own; the city is the workspace's (owner only).
+            await employees.save(db, session, employee_id, "business", {"business_name": fields.get("business_name", "")})
+            if "city" in fields and session.can("owner"):
+                await employees.save_city(db, session, fields["city"], client_ip(request))
         except employees.Refused as exc:
             return with_error(back_to(employee_id, "business"), str(exc))
         return RedirectResponse(back_to(employee_id, "business"), status_code=303)
@@ -693,7 +698,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             pages = await asyncio.to_thread(knowledge.read_site, url, fetch)
             passages = await asyncio.to_thread(knowledge.site_passages, pages)
             drafts = await assistant.facts(passages, meter(session))
-            await employees.finish_source(db, session, source_id, drafts, len(pages))
+            await employees.finish_source(db, session, source_id, drafts, len(pages),
+                                          title=knowledge.site_title(pages, knowledge.site_url(url)))
         except knowledge.ReadError as exc:
             await employees.fail_source(db, session, source_id, str(exc))
         except asyncio.CancelledError:
@@ -782,8 +788,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if isinstance(session, Response):
             return session
         tab = {"review": "", "script": "script", "rules": "rules", "details": "details", "voice": "voice",
-               "settings": "settings"}.get(section, "script")
-        where = "review" if section == "review" else ""
+               "settings": "settings", "knowledge": "knowledge"}.get(section, "script")
+        where = "review" if section == "review" else "business" if fields.get("from") == "business" else ""
         try:
             await employees.save(db, session, employee_id, section, fields)
             if section == "review" and fields.get("action") == "back":

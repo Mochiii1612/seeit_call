@@ -246,6 +246,16 @@
       {% if editable %}<button class="btn btn-quiet" type="submit">Rename</button>{% endif %}
     </div>
   </form>
+  <form method="post" action="/employees/{{ employee.id }}/save/settings" class="panel" id="business-name">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <h2 class="panel-title">Business name</h2>
+    <div class="inline-form">
+      <label class="field-label">What callers hear it called
+        <input name="business_name" class="field" maxlength="80" required value="{{ employee.business_name }}" {% if not editable %}readonly{% endif %}></label>
+      {% if editable %}<button class="btn btn-quiet" type="submit">Save</button>{% endif %}
+    </div>
+    <p class="card-sub">Used in its prompt, and in its opening line where that names the business. Publish changes for calls to use it.</p>
+  </form>
   <section class="panel">
     <h2 class="panel-title">Versions</h2>
     <p class="card-sub">Each time it goes live or you publish changes, a version is saved. Calls use the live one.</p>

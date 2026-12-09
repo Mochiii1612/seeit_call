@@ -11,6 +11,12 @@ version was published has changes not yet live.
 Going live records the employee's greeting (dashboard/clips.py) when GREETING_CLIPS is on;
 paid requests count against the workspace's daily limit (dashboard/usage.py). Nothing here
 puts an employee on a phone number (Phase 5) or places a call.
+
+Each employee has its own business name (what callers hear it called; employees.business_name,
+set at hire step 2 and prefilled from the website's title when it is read), and the areas it
+serves (service_areas, Sarvam keyterms on the line when STT_KEYTERMS is on). A new employee
+starts with the workspace's name, unless that is one sign-up made up ("Asha's workspace"):
+then its opening line says compose.BUSINESS_PLACEHOLDER until the owner names the business.
 """
 
 from __future__ import annotations
@@ -19,7 +25,7 @@ import json
 import re
 import uuid
 
-from dashboard import activity, catalogue, compose
+from dashboard import activity, catalogue, compose, onboarding
 from dashboard.assistant import FactDraft, risk
 from dashboard.clips import ClipError, Recorder
 from dashboard.auth import Session
@@ -154,15 +160,18 @@ async def create(db: Database, session: Session, job_key: str, language: str, *,
     async with db.workspace(session.workspace_id, session.user_id) as q:
         workspace = await q.one("SELECT name, city FROM workspaces WHERE id = %(ws)s")
         name = catalogue.name_suggestions(voice.key, await _names_taken(q))[0]
+        business = "" if onboarding.is_default_name(workspace["name"]) else clean_line(
+            workspace["name"], catalogue.LIMITS["business"])
         row = await q.one(
             "INSERT INTO employees (workspace_id, name, template_key, job_type, direction, languages, voice,"
-            " opening_line, steps, never_say, status, industry, description, hire_step)"
+            " opening_line, steps, never_say, status, industry, description, hire_step, business_name)"
             " VALUES (%(ws)s, %(name)s, %(template)s, %(job)s, 'inbound', %(languages)s, %(voice)s, %(opening)s,"
-            " %(steps)s, %(never)s, 'draft', %(industry)s, %(words)s, 'business') RETURNING id",
-            name=name, template=job.template, job=job.key,
+            " %(steps)s, %(never)s, 'draft', %(industry)s, %(words)s, 'business', %(business)s) RETURNING id",
+            name=name, template=job.template, job=job.key, business=business,
             languages=[language] + [code for code in spoken if code != language],
             voice=json.dumps({"backend": voice.backend, "speaker": voice.key}),
-            opening=catalogue.opening_line(job, language, workspace["name"], workspace["city"]),
+            opening=catalogue.opening_line(job, language, business or compose.BUSINESS_PLACEHOLDER,
+                                           workspace["city"]),
             steps=json.dumps(draft.steps), never=draft.never_say[:catalogue.LIMITS["rules"]],
             industry=job.industry, words=clean_line(words, catalogue.LIMITS["description"]))
         taken: set[str] = set()
@@ -196,22 +205,32 @@ async def set_step(db: Database, session: Session, employee_id: str, step: str) 
                         " AND hire_step <> 'done'", step=step, id=eid)
 
 
-async def save_business(db: Database, session: Session, name: str, city: str, ip: str | None) -> None:
-    """The business's name and city (the workspace's): what callers hear it called, and where."""
+async def save_city(db: Database, session: Session, city: str, ip: str | None) -> None:
+    """The city the business is in (the workspace's). The business's name is the employee's
+    own now (save, "business_name"); the workspace's name is changed in Settings."""
     if not session.can("owner"):
-        raise Refused("Only the workspace's owner can change the business's name and city.")
-    name, city = clean_line(name, 80), clean_line(city, 60)
-    if len(name) < 2:
-        raise Refused("Enter the business's name.")
+        raise Refused("Only the workspace's owner can change the business's city.")
+    city = clean_line(city, 60)
     if len(city) < 2:
         raise Refused("Enter the city the business is in.")
     async with db.workspace(session.workspace_id, session.user_id) as q:
-        before = await q.one("SELECT name, city FROM workspaces WHERE id = %(ws)s FOR UPDATE")
-        await q.execute("UPDATE workspaces SET name = %(name)s, city = %(city)s WHERE id = %(ws)s", name=name, city=city)
-        if before["name"] != name:
-            await activity.add(q, session, "workspace.renamed", before=before["name"], after=name, ip=ip)
+        before = await q.one("SELECT city FROM workspaces WHERE id = %(ws)s FOR UPDATE")
         if before["city"] != city:
+            await q.execute("UPDATE workspaces SET city = %(city)s WHERE id = %(ws)s", city=city)
             await activity.add(q, session, "workspace.city", before=before["city"], after=city, ip=ip)
+
+
+def parse_areas(text: str) -> list[str]:
+    """"Areas you serve" as typed (one per line, or separated by commas): each once, tidied.
+    Refused beyond LIMITS["areas"]."""
+    out: list[str] = []
+    for area in re.split(r"[\n,;]+", text or ""):
+        area = clean_line(area, catalogue.LIMITS["area"])
+        if area and area.casefold() not in {a.casefold() for a in out}:
+            out.append(area)
+    if len(out) > catalogue.LIMITS["areas"]:
+        raise Refused(f"Up to {catalogue.LIMITS['areas']} areas: you listed {len(out)}. Keep the ones callers name most.")
+    return out
 
 
 # ------------------------------------------------------------------ knowledge
@@ -235,8 +254,11 @@ async def new_source(db: Database, session: Session, employee_id: str, kind: str
 
 
 async def finish_source(db: Database, session: Session, source_id: uuid.UUID, drafts: list[FactDraft],
-                        pages: int = 0) -> int:
-    """Adds the facts read from a source, after the ones already there; returns how many."""
+                        pages: int = 0, title: str = "") -> int:
+    """Adds the facts read from a source, after the ones already there; returns how many.
+    `title`: the business's name as its website gives it (knowledge.site_title), made the
+    employee's business name if it has none of its own yet (none, the workspace's or one
+    sign-up made up); its opening line follows."""
     async with db.workspace(session.workspace_id, session.user_id) as q:
         source = await q.one("SELECT employee_id FROM knowledge_sources WHERE workspace_id = %(ws)s AND id = %(id)s",
                              id=source_id)
@@ -260,11 +282,28 @@ async def finish_source(db: Database, session: Session, source_id: uuid.UUID, dr
                             " %(flagged)s, %(why)s, %(note)s, %(position)s, %(user)s)",
                             id=eid, source=source_id, text=draft.text, on=draft.enabled, flagged=bool(draft.flag),
                             why=draft.flag, note=draft.source, position=position, user=session.user_id)
+        await _name_from_site(q, eid, title)
         await q.execute("UPDATE knowledge_sources SET status = 'ready', fetched_at = now(), pages_read = %(pages)s,"
                         " facts_found = %(n)s, error = '' WHERE workspace_id = %(ws)s AND id = %(id)s",
                         pages=pages, n=added, id=source_id)
         await _touch(q, eid)
     return added
+
+
+async def _name_from_site(q: Scoped, eid: uuid.UUID, title: str) -> None:
+    title = clean_line(title, catalogue.LIMITS["business"])
+    if len(title) < 2:
+        return
+    row = await q.one("SELECT e.business_name, e.opening_line, w.name AS workspace FROM employees e"
+                      " JOIN workspaces w ON w.id = e.workspace_id WHERE e.workspace_id = %(ws)s AND e.id = %(id)s"
+                      " FOR UPDATE OF e", id=eid)
+    current = row["business_name"] if row else None
+    if row is None or current == title or (current and current != row["workspace"]
+                                           and not onboarding.is_default_name(current)):
+        return  # the owner's own name for it stays
+    await q.execute("UPDATE employees SET business_name = %(name)s, opening_line = %(opening)s"
+                    " WHERE workspace_id = %(ws)s AND id = %(id)s", id=eid, name=title,
+                    opening=compose.renamed_opening(row["opening_line"], current, title))
 
 
 async def fail_source(db: Database, session: Session, source_id: uuid.UUID, error: str) -> None:
@@ -401,7 +440,8 @@ async def _fields(q: Scoped, eid: uuid.UUID, form: dict[str, str]) -> bool:
 
 
 SECTIONS = {"review": "review", "script": "call script", "rules": "calling rules", "details": "details to collect",
-            "voice": "voice and language", "settings": "settings"}
+            "voice": "voice and language", "settings": "settings", "business": "business name",
+            "knowledge": "areas you serve"}
 
 
 async def save(db: Database, session: Session, employee_id: str, section: str, form: dict[str, str]) -> None:
@@ -426,6 +466,17 @@ async def save(db: Database, session: Session, employee_id: str, section: str, f
             if not opening:
                 raise Refused("Write the opening line it says when it answers.")
             updates["opening_line"] = opening
+        if "business_name" in form:
+            business = clean_line(form["business_name"], catalogue.LIMITS["business"])
+            if len(business) < 2:
+                raise Refused("Enter the business's name: what callers hear it called.")
+            updates["business_name"] = business
+            if business != employee["business_name"] and "opening_line" not in form:
+                renamed = compose.renamed_opening(employee["opening_line"], employee["business_name"], business)
+                if renamed != employee["opening_line"]:
+                    updates["opening_line"] = renamed
+        if "areas" in form:
+            updates["service_areas"] = parse_areas(form["areas"])
         if "voice" in form:
             updates["voice"] = json.dumps({"backend": "sarvam", "speaker": catalogue.voice(form["voice"]).key})
             # A suggested name the owner left as it was follows the voice: a male voice gets a
@@ -462,8 +513,9 @@ async def save(db: Database, session: Session, employee_id: str, section: str, f
         else:
             return
         if employee["hire_step"] == "done":
-            await activity.add(q, session, "employee.edited", target=f"{normal.get('name', employee['name'])}: "
-                                                                     f"{SECTIONS[section]}")
+            what = ("business name" if normal.get("business_name", employee["business_name"]) != employee["business_name"]
+                    else SECTIONS[section])
+            await activity.add(q, session, "employee.edited", target=f"{normal.get('name', employee['name'])}: {what}")
 
 
 async def propose(db: Database, session: Session, employee_id: str, steps: list[dict], note: str) -> None:

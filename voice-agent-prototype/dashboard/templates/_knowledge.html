@@ -35,6 +35,19 @@
   </section>
 </div>
 
+<section class="areas-card" aria-labelledby="areas-heading">
+  <h3 id="areas-heading">Areas you serve</h3>
+  <p class="source-sub">Up to 40 localities, one per line or separated by commas. They help the phone line hear a caller's area as you spell it.</p>
+  <form method="post" action="/employees/{{ employee.id }}/save/knowledge" class="areas-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="from" value="{{ origin }}">
+    <label class="sr-only" for="areas">Areas you serve</label>
+    <textarea id="areas" name="areas" class="field" rows="3" maxlength="3000" placeholder="Old Town, Station Road, Lake View Colony"
+              {% if not editable %}readonly{% endif %}>{{ employee.service_areas | join("\n") }}</textarea>
+    <p class="card-sub">{{ employee.service_areas | count }} of 40{% if editable %} · <button class="btn btn-quiet" type="submit">Save areas</button>{% endif %}</p>
+  </form>
+</section>
+
 <section class="facts-card" aria-labelledby="facts-heading">
   <div class="facts-head">
     <h3 id="facts-heading">Facts {{ employee.name }} will use</h3>

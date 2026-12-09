@@ -206,6 +206,56 @@ def read_site(typed: str, get=fetch, sleep=time.sleep) -> dict[str, str]:
     return fetched
 
 
+class _Title(HTMLParser):
+    """A page's <title> and its og:site_name / application-name, if it has them."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.title, self.site_name, self._in_title = "", "", False
+
+    def handle_starttag(self, tag, attrs):
+        a = {k.lower(): (v or "") for k, v in attrs}
+        if tag == "title" and not self.title:
+            self._in_title = True
+        elif tag == "meta" and not self.site_name and (
+                a.get("property", "").lower() == "og:site_name" or a.get("name", "").lower() == "application-name"):
+            self.site_name = a.get("content", "")
+
+    def handle_endtag(self, tag):
+        if tag == "title":
+            self._in_title = False
+
+    def handle_data(self, data):
+        if self._in_title:
+            self.title += data
+
+
+# "Power Astra Solar | Rooftop solar in Nellore": the business is before the first separator.
+_TITLE_SEPARATOR = re.compile(r"\s+[|\-\u2013\u2014:\u2022\u00b7\u00bb]\s+|\s*\|\s*|:\s+")
+_GENERIC = {"home", "home page", "homepage", "welcome", "index", "official website", "official site"}
+TITLE_CHARS = 80
+
+
+def site_title(pages: dict[str, str], site: str = "") -> str:
+    """The business's name as its website gives it, for the employee's business name: the
+    home page's og:site_name, else its <title> up to the first separator, skipping "Home" and
+    the like; "" when there is neither. The home page is `site`'s, else the shortest URL read."""
+    if not pages:
+        return ""
+    home = pages.get(site) or pages[min(pages, key=lambda u: (len(urlsplit(u).path.strip("/")), len(u)))]
+    parser = _Title()
+    try:
+        parser.feed(home[:200_000])
+    except Exception:  # noqa: BLE001 - a page too broken to parse has no title for us
+        return ""
+    for text in (parser.site_name, parser.title):
+        for part in _TITLE_SEPARATOR.split(" ".join(text.split())):
+            part = part.strip(" .")
+            if len(part) >= 2 and part.lower() not in _GENERIC:
+                return part[:TITLE_CHARS].strip()
+    return ""
+
+
 def page_label(url: str) -> str:
     """"From: About us page" for https://example.in/about-us/, "From: Home page" for the root."""
     path = urlsplit(url).path.strip("/").split("/")[-1] if urlsplit(url).path.strip("/") else ""

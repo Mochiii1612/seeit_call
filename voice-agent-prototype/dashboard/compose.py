@@ -8,6 +8,9 @@ are kept word for word (they hold the exact lines and the rules tested on real c
 owner's choices go around them:
 
     # Identity    the job's identity, with the employee's name, the business and its city
+
+The business is the employee's own business name (employees.business_name, set at hire step 2),
+or the workspace's name for an employee that has none.
     # Style       the template's, as written
     # Task        how closely to follow the steps, the owner's steps, the details to collect
     # Guardrails  the template's, as written, then each thing the owner said never to say
@@ -24,7 +27,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
-from dashboard import catalogue
+from dashboard import catalogue, onboarding
 from voice_agent import templates
 
 SECTION = re.compile(r"^# (\w+)\s*$", re.M)
@@ -33,6 +36,11 @@ STRICTNESS_LINES = {
     "balanced": "Keep to these steps, in order. Answer a question when it comes, then go back to the step you were on.",
     "strict": "Go through these steps in order, one at a time, and keep to them.",
 }
+
+
+# In a new employee's opening line until it has a business name (employees.create): the owner
+# sees it at review, and it cannot go live with it.
+BUSINESS_PLACEHOLDER = "[business name]"
 
 
 class NotReady(ValueError):
@@ -79,17 +87,46 @@ def task(steps: list[dict], fields: list[dict], strictness: str) -> str:
     return "\n".join(lines)
 
 
+def business_name(employee: dict, workspace: dict) -> str:
+    """What callers hear the business called: the employee's own business name, else the
+    workspace's name (an employee from before 0009 that was never given one)."""
+    return clean_line(employee.get("business_name") or workspace.get("name", ""), catalogue.LIMITS["business"])
+
+
+def renamed_opening(opening: str, old: str, new: str) -> str:
+    """The opening line with the business's old name (or the placeholder) made `new`; the line
+    as it was when it names neither (the owner wrote their own)."""
+    for name in (old, BUSINESS_PLACEHOLDER):
+        if name and name in opening:
+            return opening.replace(name, new)
+    return opening
+
+
+def areas(employee: dict) -> list[str]:
+    """Its "Areas you serve", tidied, each once, at most LIMITS["areas"]."""
+    out: list[str] = []
+    for area in employee.get("service_areas") or ():
+        area = clean_line(area, catalogue.LIMITS["area"])
+        if area and area.casefold() not in {a.casefold() for a in out}:
+            out.append(area)
+    return out[:catalogue.LIMITS["areas"]]
+
+
 def check(employee: dict, fields: list[dict], workspace: dict, facts: int) -> list[str]:
     """What is missing before it can go live (empty: ready)."""
     missing = []
-    if not clean_line(workspace.get("name", ""), 80):
-        missing.append("the business's name")
+    business = business_name(employee, workspace)
+    if not business or onboarding.is_default_name(business):
+        missing.append("the business's name (what callers hear it called)")
     if not clean_line(workspace.get("city", ""), 80):
         missing.append("the city the business is in")
     if not clean_line(employee.get("name", ""), catalogue.LIMITS["name"]):
         missing.append("the employee's name")
-    if not clean_line(employee.get("opening_line", ""), catalogue.LIMITS["opening"]):
+    opening = clean_line(employee.get("opening_line", ""), catalogue.LIMITS["opening"])
+    if not opening:
         missing.append("an opening line")
+    elif BUSINESS_PLACEHOLDER in opening:
+        missing.append(f"the business's name in the opening line (in place of {BUSINESS_PLACEHOLDER})")
     if not employee.get("languages"):
         missing.append("a language")
     if not any(clean_line(s.get("title", "") or s.get("body", ""), 400) for s in employee.get("steps") or []):
@@ -111,7 +148,7 @@ def compose(employee: dict, fields: list[dict], workspace: dict, facts: int = 1)
         raise NotReady("Before it can go live, it needs " + ", ".join(missing) + ".")
     job = catalogue.job(employee["job_type"])
     template = templates.load(job.template)
-    business = clean_line(workspace["name"], 80)
+    business = business_name(employee, workspace)
     city = clean_line(workspace["city"], 80)
     name = clean_line(employee["name"], catalogue.LIMITS["name"])
     parts = sections(templates.system_prompt(template, business, city))
@@ -141,6 +178,7 @@ def compose(employee: dict, fields: list[dict], workspace: dict, facts: int = 1)
         "web_search": bool(template.get("web_search", False)),
         "keeps_locality": bool(template.get("keeps_locality", False)),
         "refusal_line": bool(template.get("refusal_line", True)),
+        "areas": areas(employee),  # Sarvam keyterms when STT_KEYTERMS is on (voice_agent/stt.py)
         # The owner's choices, for the record (and for the agent, once it reads them).
         "name": name,
         "job": job.key,

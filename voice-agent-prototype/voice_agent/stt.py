@@ -27,6 +27,23 @@ from websockets.asyncio.client import connect
 logger = logging.getLogger(__name__)
 
 SARVAM_STT_URL = "wss://api.sarvam.ai/speech-to-text-realtime/ws"
+# Keyterms (saaras:v4 only): words the recogniser is biased towards, for the whole session, such
+# as the places a business serves. Sarvam's limits: 50 terms of at most 64 characters each.
+MAX_KEYTERMS = 50
+MAX_KEYTERM_CHARS = 64
+
+
+def keyterm_list(terms) -> list[str]:
+    """`terms` as Sarvam takes them: tidied, each once (case aside), at most MAX_KEYTERMS of at
+    most MAX_KEYTERM_CHARS characters; empty ones dropped."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for term in terms or ():
+        term = " ".join(str(term).split())[:MAX_KEYTERM_CHARS].strip()
+        if term and term.casefold() not in seen:
+            seen.add(term.casefold())
+            out.append(term)
+    return out[:MAX_KEYTERMS]
 
 
 class SarvamSTTError(RuntimeError):
@@ -52,6 +69,7 @@ class SarvamSTT:
         sample_rate: int = 16000,
         silence_duration_ms: int | None = None,
         prompt: str | None = None,
+        keyterms=(),
     ) -> None:
         self._api_key = api_key
         self.model = model
@@ -79,6 +97,12 @@ class SarvamSTT:
         self.prompt = prompt
         if prompt:
             self._params["prompt"] = prompt
+        # Sent as a JSON array in the URL, as Sarvam asks (not comma-separated). None: not sent.
+        self.keyterms = keyterm_list(keyterms)
+        if self.keyterms:
+            if model != "saaras:v4":
+                raise ValueError(f"keyterms need saaras:v4, not {model}")
+            self._params["keyterms"] = json.dumps(self.keyterms, ensure_ascii=False)
 
     async def stream(self, audio_chunks: AsyncIterator[bytes]) -> AsyncIterator[STTEvent]:
         """Send PCM chunks to Sarvam and yield transcript/VAD events as they arrive.

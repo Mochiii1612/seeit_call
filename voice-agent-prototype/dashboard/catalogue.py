@@ -121,7 +121,8 @@ STRICTNESS = {
 }
 
 LIMITS = {"name": 40, "opening": 300, "title": 60, "body": 400, "steps": 12, "rule": 120, "rules": 12,
-          "label": 60, "ask": 200, "fields": 15, "fact": 500, "facts": 200, "description": 1000}
+          "label": 60, "ask": 200, "fields": 15, "fact": 500, "facts": 200, "description": 1000,
+          "business": 80, "area": 60, "areas": 40}
 
 
 def industry(key: str) -> Industry | None:

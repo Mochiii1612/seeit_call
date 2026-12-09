@@ -43,7 +43,8 @@ def example_employee(folder: Path) -> None:
     """Example Solar: made-up facts, the real solar template, a silent greeting clip."""
     (folder / "examplesolar").mkdir(parents=True)
     (folder / "examplesolar" / "employee.json").write_text(json.dumps(
-        {"template": "solar_inbound", "business": "Example Solar", "city": "Sampletown"}))
+        {"template": "solar_inbound", "business": "Example Solar", "city": "Sampletown",
+         "areas": ["Old Town", "Lake View Colony", "old town", " "]}))
     facts = [{"id": "ex-01", "topic": "About", "text": "Example Solar installs rooftop solar in Sampletown.",
               "keywords": [], "pinned": True, "source": "made up for tests"},
              {"id": "ex-02", "topic": "Subsidy", "text": "Homes can get a government subsidy for rooftop solar.",

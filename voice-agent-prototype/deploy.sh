@@ -36,6 +36,8 @@
 #                        outcome and 90-day retention that go with it); restarts the agent when quiet
 #   ./deploy.sh routing on|off  pick who answers by the dialled number, EMPLOYEE as the fallback;
 #                        restarts the agent when quiet
+#   ./deploy.sh keyterms on|off  send each employee's "Areas you serve" to Sarvam as keyterms, so
+#                        callers' areas are heard as spelled (STT_KEYTERMS); restarts the agent when quiet
 #   ./deploy.sh call-costs [write]  what each call in the ops history cost (voice_agent/call_cost.py,
 #                        rates in voice_agent/assets/rates.json), calls from before costing estimated
 #                        from the agent's log; read-only, unless "write" stores those estimates so
@@ -100,7 +102,7 @@ FORCE=0
 case "${1:-}" in
   owners|fingerprints) ;;  # take paths, for the tests
   # Take an argument of their own (on|off, a number, an employee id); each checks it itself.
-  calls-to-pg|routing|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs)
+  calls-to-pg|routing|keyterms|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs)
      [ -z "${3:-}" ] || { echo "unexpected ${3}: ./deploy.sh $1 takes one argument" >&2; exit 1; } ;;
   *) if [ "${2:-}" = "--force" ]; then
        FORCE=1
@@ -466,11 +468,13 @@ case "${1:-status}" in
     printf '%s\n%s\n%s\n' "$owner_email" "$employee" "$number" | ssh "$HOST" "cd $APP && sudo -u postgres env \
       PYTHONDONTWRITEBYTECODE=1 venv/bin/python -m dashboard.assign_number assign"
     ;;
-  calls-to-pg|routing)
+  calls-to-pg|routing|keyterms)
     case "${2:-}" in on|off) ;; *) echo "  usage: ./deploy.sh $1 on|off" >&2; exit 1 ;; esac
     if [ "$1" = calls-to-pg ]; then line="CALLS_TO_PG=$([ "$2" = on ] && echo 1 || echo 0)"; key=CALLS_TO_PG
+    elif [ "$1" = keyterms ]; then line="STT_KEYTERMS=$([ "$2" = on ] && echo 1 || echo 0)"; key=STT_KEYTERMS
     else line="ROUTING=$([ "$2" = on ] && echo db || echo off)"; key=ROUTING; fi
-    ssh "$HOST" "[ -f /opt/trana/data/agent-db.env ] && grep -q '^$key=' /opt/trana/data/agent-db.env" \
+    # STT_KEYTERMS came later than setup-calls, so its line may not be there yet: it is added.
+    ssh "$HOST" "[ -f /opt/trana/data/agent-db.env ] && { [ $key = STT_KEYTERMS ] || grep -q '^$key=' /opt/trana/data/agent-db.env; }" \
       || { echo "  run ./deploy.sh setup-calls first" >&2; exit 1; }
     ssh "$HOST" "set -e; f=/opt/trana/data/agent-db.env; umask 077; \
       { grep -v '^$key=' \$f; echo '$line'; } > \$f.new; chown root:trana \$f.new; chmod 640 \$f.new; mv \$f.new \$f"
@@ -510,7 +514,7 @@ case "${1:-status}" in
       if [ -z \"\$pg\" ]; then echo '  -        Postgres not listening'; \
       elif echo \"\$pg\" | grep -vqE '^(127\.0\.0\.1|\[::1\]):5432\$'; then echo '  CHECK    Postgres listens beyond this machine'; \
       else echo '  ok       Postgres listens on this machine only'; fi; \
-      f=/opt/trana/data/agent-db.env; [ -f \$f ] && printf '  %-8s %s\n' flags \"\$(grep -E '^(CALLS_TO_PG|ROUTING)=' \$f | tr '\n' ' ')\" || true"
+      f=/opt/trana/data/agent-db.env; [ -f \$f ] && printf '  %-8s %s\n' flags \"\$(grep -E '^(CALLS_TO_PG|ROUTING|STT_KEYTERMS)=' \$f | tr '\n' ' ')\" || true"
     for addr in "$DOMAIN" "$APP_DOMAIN" "$IP"; do
       if curl -s -m 10 "https://$addr/health" | grep -q '"ok":true'; then
         echo "  ok       https://$addr/health from here (certificate valid)"

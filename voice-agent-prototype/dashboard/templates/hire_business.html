@@ -9,19 +9,21 @@
 
 <section class="about-card" aria-labelledby="about-heading">
   <h3 id="about-heading">Your business</h3>
-  {% if session.can("owner") %}
+  {% set business = employee.business_name %}
   <form method="post" action="/hire/{{ employee.id }}/business/about" class="about-form">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <label class="field-label">Business name
-      <input name="name" class="field" maxlength="80" required value="{{ workspace_name }}" autocomplete="organization"></label>
+      <input name="business_name" class="field" maxlength="80" required value="{{ business }}" autocomplete="organization"
+             placeholder="What callers hear it called"></label>
+    {% if session.can("owner") %}
     <label class="field-label">City
       <input name="city" class="field" maxlength="60" required value="{{ workspace_city }}" placeholder="Where the business is"></label>
+    {% else %}
+    <p class="read-only">{{ workspace_city }}</p>
+    {% endif %}
     <button class="btn btn-quiet" type="submit">Save</button>
   </form>
-  {% else %}
-  <p class="read-only">{{ workspace_name }}{% if workspace_city %} · {{ workspace_city }}{% endif %}</p>
-  {% endif %}
-  <p class="card-sub">{{ employee.name }} tells callers it works for {{ workspace_name }}{% if workspace_city %}, in {{ workspace_city }}{% endif %}.</p>
+  <p class="card-sub">{% if business %}{{ employee.name }} tells callers it works for {{ business }}{% if workspace_city %}, in {{ workspace_city }}{% endif %}, in its opening line too.{% else %}Add the name callers should hear. Reading your website fills it in from the site's title; you can change it.{% endif %}</p>
 </section>
 
 {% with origin = "business" %}{% include "_knowledge.html" %}{% endwith %}

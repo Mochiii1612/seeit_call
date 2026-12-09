@@ -7,7 +7,9 @@ EmployeeConfig the files make (voice_agent/employee.py), so the call code does n
 A version freezes, in its settings column:
 
     {"template", "business", "city", "greeting", "languages", "details": [{"key", "label", "ask"}],
-     "web_search", "keeps_locality", "refusal_line", "voice": {"backend", "speaker"}}
+     "web_search", "keeps_locality", "refusal_line", "voice": {"backend", "speaker"}, "areas": [...]}
+
+("areas": the places it serves, Sarvam keyterms when STT_KEYTERMS is on; absent before 9 Dec.)
 
 and beside it the whole system prompt (system_prompt), which facts it may state (fact_ids, in
 order) and its greeting clip (greeting_clip: a path under EMPLOYEES_DIR, "{backend}" standing
@@ -35,6 +37,7 @@ from voice_agent.details import Detail
 from voice_agent.employee import NUDGE_TEXT, EmployeeConfig, EmployeeNotFound, _read, employees_dir, greeting_file
 from voice_agent.facts import Fact, FactStore
 from voice_agent.goodbye import clip_set_for
+from voice_agent.stt import keyterm_list
 from voice_agent.tts_backend import VoiceConfig, voice_from
 
 log = logging.getLogger(__name__)
@@ -56,6 +59,7 @@ def from_files(employee_id: str) -> tuple[dict, str, list[Fact]]:
         "web_search": bool(template.get("web_search", False)),
         "keeps_locality": bool(template.get("keeps_locality", False)),
         "refusal_line": bool(template.get("refusal_line", True)),
+        "areas": keyterm_list(config.get("areas") or ()),
     }
     prompt = templates.system_prompt(template, business, city)
     store = FactStore(folder / "facts.json")
@@ -117,6 +121,7 @@ def from_version(settings: Settings, version: dict, facts: list[Fact], *, label:
         details=details,
         greeting_path=((clips or employees_dir()) / clip) if clip else None,
         clip_set=clip_set,
+        stt_keyterms=tuple(keyterm_list(s.get("areas") or ())),
     )
 
 

@@ -58,7 +58,7 @@ NAV = '<nav><a href="/">Home</a> <a href="/about-us/">About us</a> <a href="/ser
       '<a href="https://elsewhere.example/">Partner</a> <a href="/brochure.pdf">Brochure</a></nav>'
 FOOT = "<footer><p>Example Solar, Sampletown. All rights reserved by the company that made this up.</p></footer>"
 PAGES = {
-    SITE: f"<html><body>{NAV}<h1>Rooftop solar in Sampletown</h1><p>Example Solar installs rooftop solar systems "
+    SITE: f"<html><head><title>Example Solar | Rooftop solar in Sampletown</title></head><body>{NAV}<h1>Rooftop solar in Sampletown</h1><p>Example Solar installs rooftop solar systems "
           f"for homes and shops across Sampletown and nearby villages.</p><h2>Why solar</h2><p>Save up to 40% on "
           f"your electricity bill with a rooftop system sized for your home.</p>{FOOT}</body></html>",
     SITE + "about-us/": f"<html><body>{NAV}<h1>About us</h1><p>The team has fitted rooftop systems in the district "
@@ -150,6 +150,24 @@ def parts() -> None:
           settings_["greeting"] == "Namaste, Example Solar here." and settings_["languages"] == ["te", "en"]
           and [d["key"] for d in settings_["details"]] == [f["key"] for f in fields]
           and settings_["voice"] == {"backend": "sarvam", "speaker": "kavya"} and settings_["template"] == "solar_inbound")
+    own, _ = compose.compose({**employee, "business_name": "Sun Rooftops", "service_areas": [
+        " Old  Town", "old town", "", "Lake View Colony"]}, fields, {"name": "Asha's workspace", "city": "Sampletown"})
+    check("the employee's own business name, not the workspace's, in Identity and the settings",
+          own["business"] == "Sun Rooftops", own["business"])
+    check("its areas in the settings, tidied, each once (the agent's keyterms)",
+          own["areas"] == ["Old Town", "Lake View Colony"] and settings_["areas"] == [], own["areas"])
+    for label, emp, ws in (("a sign-up name for the workspace, and none of its own", employee,
+                            {"name": "Asha's workspace", "city": "Sampletown"}),
+                           ("'My workspace'", employee, {"name": "My workspace", "city": "Sampletown"}),
+                           ("its own name is a sign-up name", {**employee, "business_name": "Asha's workspace"}, workspace)):
+        missing = compose.check(emp, fields, ws, 1)
+        check(f"not ready: {label}", any("the business's name" in m for m in missing), missing)
+    missing = compose.check({**employee, "opening_line": f"Hi, {compose.BUSINESS_PLACEHOLDER} here."}, fields, workspace, 1)
+    check("not ready while the opening line still says [business name]", any("opening line" in m for m in missing), missing)
+    check("renaming: the old name, or the placeholder, in the opening line becomes the new one; a line of their own stays",
+          compose.renamed_opening("Hi, Old Co here.", "Old Co", "New Co") == "Hi, New Co here."
+          and compose.renamed_opening(f"Hi, {compose.BUSINESS_PLACEHOLDER} here.", "", "New Co") == "Hi, New Co here."
+          and compose.renamed_opening("Hi, the solar people here.", "Old Co", "New Co") == "Hi, the solar people here.")
     try:
         compose.compose({**employee, "opening_line": " ", "steps": []}, fields, {"name": "Example Solar", "city": ""}, facts=0)
         check("not ready: refused, saying what is missing", False)
@@ -501,12 +519,33 @@ def flow(urls, clips_dir: Path) -> None:
         check("no facts: Next is not offered", "Add at least one fact to go on." in text)
         check("the step shows the AI actions left today", "15 AI actions left today" in text)
         check("its employee page waits until it is hired", client.get(f"/employees/{eid}").headers.get("location") == business)
+        with psycopg.connect(urls.admin, autocommit=True) as admin:
+            started = admin.execute("SELECT business_name, opening_line FROM employees WHERE id = %s", (eid,)).fetchone()
+        check("the workspace has a sign-up name, so no business name yet, and the opening line says so",
+              started[0] == "" and compose.BUSINESS_PLACEHOLDER in started[1] and 'name="business_name"' in text
+              and "Add the name callers should hear" in text, started)
         r = post(client, f"/employees/{eid}/website", {"url": "localhost", "from": "business"})
         check("a website address that isn't one: said so", r.status_code == 303 and "error=" in r.headers["location"])
         r = post(client, f"/employees/{eid}/website", {"url": "examplesolar.in", "from": "business"})
         check("Read site: back to the step while it reads", r.status_code == 303 and r.headers["location"] == business)
         text = wait_until_read(client, business)
         check("read: pages and facts counted", "3 pages read · " in text and "facts found" in text, re.findall(r"\d+ pages? read[^<]*", text))
+        with psycopg.connect(urls.admin, autocommit=True) as admin:
+            named = admin.execute("SELECT business_name, opening_line FROM employees WHERE id = %s", (eid,)).fetchone()
+        check("the business name from the site's title, up to its first separator; the opening line follows",
+              named[0] == "Example Solar" and "Example Solar" in named[1] and compose.BUSINESS_PLACEHOLDER not in named[1]
+              and 'value="Example Solar"' in text and "tells callers it works for Example Solar" in text, named)
+        r = post(client, f"/employees/{eid}/save/knowledge", {"areas": "Old Town, Lake View Colony\nold town\n", "from": "business"})
+        text = client.get(business).text
+        with psycopg.connect(urls.admin, autocommit=True) as admin:
+            served = admin.execute("SELECT service_areas FROM employees WHERE id = %s", (eid,)).fetchone()[0]
+        check("Areas you serve: saved from the step, each once, back to the step",
+              r.headers["location"].startswith(business) and served == ["Old Town", "Lake View Colony"]
+              and "2 of 40" in text and "Old Town\nLake View Colony" in text, (r.headers.get("location"), served))
+        r = post(client, f"/employees/{eid}/save/knowledge", {"areas": ", ".join(f"Area {n}" for n in range(41)),
+                                                               "from": "business"})
+        check("41 areas: refused, saying the limit", "error=" in r.headers["location"]
+              and "Up to 40 areas" in client.get(r.headers["location"]).text)
         check("facts with where they came from", "From: About us page" in text and "From: Services page" in text)
         check("a saving flagged, unticked, saying why", re.search(r'<input type="checkbox" class="fact-on" name="on_[^"]+" value="1" '
               r'id="on-[^"]+"\s*>\s*<span class="fact-body">\s*<label[^>]*>[^<]*</label>\s*<textarea[^>]*>Save up to 40%', text)
@@ -571,7 +610,7 @@ def flow(urls, clips_dir: Path) -> None:
               and re.search(r'value="live"\s+disabled', text) is not None)
         r = post(client, f"/employees/{eid}/save/review", {"action": "live", "name": "Priya", "opening_line": "Hi"})
         check("Go live before it is ready: refused, saying why", "error=" in r.headers["location"] and "city" in r.headers["location"])
-        post(client, f"/hire/{eid}/business/about", {"name": "Example Solar", "city": "Sampletown"})
+        post(client, f"/hire/{eid}/business/about", {"business_name": "Example Solar", "city": "Sampletown"})
         form = {"action": "save", "name": "Asha", "opening_line": "నమస్తే అండి, Example Solar నుండి Asha మాట్లాడుతున్నాను.",
                 "voice": "kavya", "mode_monthly_bill": "off", "mode_roof_type": "required", "new_rule": "Discounts on old panels"}
         rules = list(catalogue.job("solar_enquiry").never_say)
@@ -597,6 +636,8 @@ def flow(urls, clips_dir: Path) -> None:
             fact_rows = admin.execute("SELECT * FROM facts WHERE employee_id = %s AND enabled ORDER BY position, created_at",
                                       (eid,)).fetchall()
         check("live, hired, version 1", e[0] == "live" and e[1] == "done" and e[2] is not None and len(v) == 1 and v[0][0] == 1, e)
+        check("the version carries the business name and the areas", v[0][1]["business"] == "Example Solar"
+              and v[0][1]["areas"] == ["Old Town", "Lake View Colony"], (v[0][1].get("business"), v[0][1].get("areas")))
         n, s, prompt, fact_ids, clip = v[0]
         check("the version holds what was chosen", s["name"] == "Asha" and s["voice"]["speaker"] == "kavya"
               and s["languages"][0] == "te" and "monthly_bill" not in [d["key"] for d in s["details"]]
@@ -709,6 +750,36 @@ def flow(urls, clips_dir: Path) -> None:
                               (ws, call, kind))
         check("a call's usage rows are not AI actions: the count is unchanged",
               actions_left(client.get("/").text) == left - 1, actions_left(client.get("/").text))
+        # migrations/0009 gives the employees from before it the workspace's name, and leaves
+        # updated_at alone so a live one shows no unpublished changes. Run again on this one, undone.
+        backfill = (Path(__file__).resolve().parent / "dashboard" / "migrations" / "0009_business_name_areas.sql").read_text()
+        backfill = backfill[backfill.index("ALTER TABLE employees DISABLE TRIGGER"):]
+        with psycopg.connect(urls.admin) as admin:
+            admin.execute("UPDATE employees SET business_name = '' WHERE id = %s", (eid,))
+            touched = admin.execute("SELECT updated_at FROM employees WHERE id = %s", (eid,)).fetchone()[0]
+            admin.execute(backfill)
+            after = admin.execute("SELECT e.business_name = w.name, e.updated_at FROM employees e JOIN workspaces w"
+                                  " ON w.id = e.workspace_id WHERE e.id = %s", (eid,)).fetchone()
+            admin.rollback()
+        check("0009: an employee without a business name gets the workspace's; updated_at unchanged",
+              after == (True, touched), (after, touched))
+        settings_tab = client.get(f"{page}?tab=settings").text
+        check("Settings: its business name, to change", 'id="business-name"' in settings_tab
+              and 'name="business_name"' in settings_tab and 'value="Example Solar"' in settings_tab)
+        post(client, f"{page}/save/settings", {"business_name": "Example Solar Rooftops"})
+        with psycopg.connect(urls.admin, autocommit=True) as admin:
+            renamed = admin.execute("SELECT business_name, opening_line FROM employees WHERE id = %s", (eid,)).fetchone()
+        check("renamed there: the opening line that named it follows, and it waits to be published",
+              renamed == ("Example Solar Rooftops", "Hello, Example Solar Rooftops here. Shall I book a survey?")
+              and "Publish changes" in client.get(f"{page}?tab=settings").text, renamed)
+        r = post(client, f"{page}/save/settings", {"business_name": " "})
+        check("an empty business name: refused", "error=" in r.headers["location"])
+        knowledge_tab = client.get(f"{page}?tab=knowledge").text
+        check("the Knowledge tab: Areas you serve, as saved", "Areas you serve" in knowledge_tab
+              and "Old Town\nLake View Colony" in knowledge_tab)
+        r = post(client, f"{page}/save/knowledge", {"areas": "Old Town", "from": "knowledge"})
+        check("saved from the tab: back to the tab", r.headers["location"].startswith(f"{page}?tab=knowledge"),
+              r.headers["location"])
         try:
             with psycopg.connect(urls.dashboard, autocommit=True) as dash:
                 dash.execute("UPDATE employee_versions SET system_prompt = 'x'")
@@ -759,7 +830,8 @@ def flow(urls, clips_dir: Path) -> None:
         text = client.get("/activity").text
         for label in ("Started hiring an employee", "Put an employee live", "Edited an employee: Asha: call script",
                       "Published changes to an employee", "Paused an employee", "Resumed an employee",
-                      "Deleted a draft employee", "Changed the workspace&#39;s city", "Renamed the workspace"):
+                      "Deleted a draft employee", "Changed the workspace&#39;s city",
+                      "Edited an employee: Asha: business name"):
             check(f"logged: {label}", label in text)
         owner = dict(client.cookies)
 

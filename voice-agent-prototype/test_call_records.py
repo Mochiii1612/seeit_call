@@ -384,6 +384,45 @@ async def read_back_call(urls, employee) -> None:
           [k for k, v in seen.items() if v] == [None, "", "on", "1"], seen)
 
 
+async def keyterms_on_the_line(employee) -> None:
+    print("\nthe areas it serves, as Sarvam keyterms (STT_KEYTERMS, off unless on)")
+    import exotel_app
+    from voice_agent import stt as stt_module
+
+    made: list[dict] = []
+
+    class FakeSTT:
+        def __init__(self, api_key, **kw):
+            made.append(kw)
+            self.model, self.keyterms = "saaras:v4", stt_module.keyterm_list(kw.get("keyterms"))
+            self.sample_rate, self.audio_bytes = kw.get("sample_rate", 8000), 0
+
+        async def stream(self, chunks):
+            return
+            yield
+
+    real = stt_module.SarvamSTT
+    stt_module.SarvamSTT = FakeSTT
+    try:
+        for flag in (None, "1"):
+            os.environ.pop("STT_KEYTERMS", None) if flag is None else os.environ.__setitem__("STT_KEYTERMS", flag)
+            call, wire = phone_call(FakeLLM(), employee=employee)
+            await call._transcribe_loop()
+    finally:
+        stt_module.SarvamSTT = real
+        os.environ.pop("STT_KEYTERMS", None)
+    check("the employee's areas, from employee.json", employee.stt_keyterms == ("Old Town", "Lake View Colony"),
+          employee.stt_keyterms)
+    check("STT_KEYTERMS unset: none sent, the session as before", made[0].get("keyterms") == (), made[0])
+    check("STT_KEYTERMS=1: the areas sent", tuple(made[1].get("keyterms")) == ("Old Town", "Lake View Colony"), made[1])
+    seen = {}
+    for value in (None, "", "0", "off", "1", "on", "ON "):
+        os.environ.pop("STT_KEYTERMS", None) if value is None else os.environ.__setitem__("STT_KEYTERMS", value)
+        seen[value] = exotel_app.stt_keyterms_on()
+    os.environ.pop("STT_KEYTERMS", None)
+    check("STT_KEYTERMS: on only for 1 or on", [k for k, v in seen.items() if v] == ["1", "on", "ON "], seen)
+
+
 async def recordings_timeline(employee) -> None:
     print("\nthe recording's timeline (for the dashboard to mix the two files)")
     import exotel_app
@@ -470,6 +509,7 @@ def main() -> None:
         asyncio.run(never_waits(urls))
         asyncio.run(through_a_call(urls, employee))
         asyncio.run(read_back_call(urls, employee))
+        asyncio.run(keyterms_on_the_line(employee))
         asyncio.run(recordings_timeline(employee))
         retention(urls, ids)
     print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")

@@ -59,8 +59,10 @@ def load(admin_url: str, bundle: dict, *, owner_email: str, number: str, employe
                      (workspace_id, user_id))
         employee_id = conn.execute(
             "INSERT INTO employees (workspace_id, name, template_key, job_type, direction, languages, voice,"
-            " opening_line, status) VALUES (%s, %s, %s, 'Answer calls', 'inbound', %s, '{}', %s, 'live') RETURNING id",
-            (workspace_id, employee_name, s["template"], s["languages"], s["greeting"])).fetchone()[0]
+            " opening_line, status, business_name, service_areas)"
+            " VALUES (%s, %s, %s, 'Answer calls', 'inbound', %s, '{}', %s, 'live', %s, %s) RETURNING id",
+            (workspace_id, employee_name, s["template"], s["languages"], s["greeting"], s["business"][:80],
+             list(s.get("areas") or ())[:40])).fetchone()[0]
         for position, d in enumerate(s["details"]):
             conn.execute("INSERT INTO employee_fields (workspace_id, employee_id, key, label, ask, position)"
                          " VALUES (%s, %s, %s, %s, %s, %s)",

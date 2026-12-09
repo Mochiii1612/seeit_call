@@ -285,6 +285,12 @@ def read_back_on() -> bool:
     return (os.getenv("READ_BACK") or "on").strip().lower() not in ("off", "0", "no", "false")
 
 
+def stt_keyterms_on() -> bool:
+    """STT_KEYTERMS: the employee's areas go to Sarvam as keyterms (EmployeeConfig.stt_keyterms).
+    Off unless STT_KEYTERMS=1 or on: off, the STT session is exactly what it was before."""
+    return (os.getenv("STT_KEYTERMS") or "").strip().lower() in ("1", "on", "yes", "true")
+
+
 def barge_in_providers() -> set[str]:
     """The providers whose callers can interrupt the agent: BARGE_IN, else BARGE_IN_DEFAULT."""
     raw = os.getenv("BARGE_IN")
@@ -1332,9 +1338,12 @@ class LoopbackCall:
         from voice_agent.stt import SarvamSTT
 
         settings = load_settings()
+        areas = self.employee.stt_keyterms if stt_keyterms_on() else ()
         stt = self.stt_client = SarvamSTT(settings.sarvam_api_key, sample_rate=self.rate,
-                                          silence_duration_ms=SILENCE_DURATION_MS)
-        self.say(f"STT: Sarvam {stt.model}, {self.rate} Hz, silence_duration_ms={SILENCE_DURATION_MS}")
+                                          silence_duration_ms=SILENCE_DURATION_MS, keyterms=areas)
+        self.say(f"STT: Sarvam {stt.model}, {self.rate} Hz, silence_duration_ms={SILENCE_DURATION_MS}; keyterms: "
+                 + (f"{len(stt.keyterms)} area(s)" if stt.keyterms else
+                    "off (STT_KEYTERMS)" if self.employee.stt_keyterms else "none (no areas)"))
 
         async def audio():
             while True:

@@ -108,6 +108,24 @@ def main() -> None:
     check("frozen: a call cannot change its employee",
           _raises(lambda: setattr(e, "greeting_text", "changed")))
     check("EmployeeConfig is exported", EmployeeConfig is type(e))
+    check("Trana has no areas, so no keyterms", e.stt_keyterms == ())
+
+    print("\nkeyterms for Sarvam (the areas an employee serves)")
+    import json as _json
+    from urllib.parse import parse_qs, urlencode
+    from voice_agent.stt import MAX_KEYTERM_CHARS, MAX_KEYTERMS, SarvamSTT, keyterm_list
+    terms = keyterm_list([" Old  Town ", "old town", "", "x" * 100] + [f"Area {n}" for n in range(60)])
+    check("tidied, each once (case aside), blanks dropped, cut to 64 characters, at most 50",
+          terms[0] == "Old Town" and terms.count("Old Town") == 1 and len(terms[1]) == MAX_KEYTERM_CHARS
+          and len(terms) == MAX_KEYTERMS and "" not in terms, terms[:3])
+    stt = SarvamSTT("key", sample_rate=8000, keyterms=("Old Town", "వేదాయపాలెం"))
+    sent = parse_qs(urlencode(stt._params))["keyterms"][0]
+    check("sent in the URL as one JSON array, Indian scripts as they are",
+          _json.loads(sent) == ["Old Town", "వేదాయపాలెం"] and "వేదాయపాలెం" in sent, sent)
+    check("none: no keyterms parameter at all (the session as before)",
+          "keyterms" not in SarvamSTT("key", sample_rate=8000)._params)
+    check("keyterms on saaras:v3-realtime are refused here, as Sarvam would",
+          _raises(lambda: SarvamSTT("key", model="saaras:v3-realtime", keyterms=("Old Town",))))
 
     print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")
     sys.exit(1 if failures else 0)

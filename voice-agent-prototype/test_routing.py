@@ -62,6 +62,8 @@ async def main_async(urls, ids, settings, trana) -> None:
     picked = await r.pick(NUMBER)
     check("its live version answers, with its own greeting clip", picked.from_database
           and picked.employee.business == "Example Solar" and picked.prompt != b"TRANA", picked.how)
+    check("its areas, from the version (frozen at import), are its keyterms: each once, blanks dropped",
+          picked.employee.stt_keyterms == ("Old Town", "Lake View Colony"), picked.employee.stt_keyterms)
     check("and the route names its workspace, number, employee and version",
           (picked.route.workspace_id, picked.route.phone_number_id, picked.route.employee_id, picked.route.version_id)
           == (ids["workspace_id"], ids["phone_number_id"], ids["employee_id"], ids["version_id"]))

@@ -35,6 +35,13 @@ def workspace_name(first_name: str | None) -> str:
     return f"{first}'s workspace" if first else UNNAMED
 
 
+def is_default_name(name: str) -> bool:
+    """Whether `name` is one sign-up made up ("Asha's workspace", "My workspace"), not a
+    business's: an employee may not tell callers it works for one."""
+    name = " ".join((name or "").split())
+    return name == UNNAMED or name.endswith(("'s workspace", "\u2019s workspace"))
+
+
 def check_name(name: str) -> str | None:
     if not NAME_CHARS[0] <= len(name) <= NAME_CHARS[1]:
         return f"Enter a name of {NAME_CHARS[0]} to {NAME_CHARS[1]} characters."
