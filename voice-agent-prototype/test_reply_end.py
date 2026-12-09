@@ -142,7 +142,7 @@ async def empty_replies() -> None:
     check("two requests for the first turn, the same both times",
           len(llm.requests) == 3 and llm.requests[0]["messages"] == llm.requests[1]["messages"], len(llm.requests))
     check("the second answer is spoken", tts.texts()[0] == "Sure. What is your name?", tts.texts())
-    check("a WARNING says so", any("EMPTY LLM REPLY to reply-1" in w and "asking Groq once more" in w
+    check("a WARNING says so", any("EMPTY LLM REPLY to reply-1" in w and "asking Fake once more" in w
                                    for w in LEVELS.warnings()), LEVELS.warnings())
     turn_1 = [t for t in bus.calls[call.call_id]["turns"] if t["n"] == 1][0]
     check("the dashboard marks it", "LLM: empty reply, asked again" in turn_1["guards"], turn_1["guards"])

@@ -66,10 +66,11 @@ from voice_agent.location import CITY_ANSWER, CallerLocation
 from voice_agent.ops import bus, mount_ops
 from voice_agent.language import SCRIPTS, LanguageTracker, base_language, script_of, voice_language
 from voice_agent.search import TOOL_NAME, CallSearch, SearchOutcome, search_provider, tool_messages
-from voice_agent.style import (CALL_BACK, LANGUAGE_NAMES, NUDGE_TEXTS, SAY_AGAIN, SEARCH_FAILED, SEARCH_FILLER,
+from voice_agent.style import (CALL_BACK, LANGUAGE_NAMES, MOVE_ON, NUDGE_TEXTS, SAY_AGAIN, SEARCH_FAILED, SEARCH_FILLER,
                                english_fallbacks, language_note)
 from voice_agent.llm import DEFAULT_MODELS, DEFAULT_TEMPERATURES, MIN_REASONING_EFFORT, GroqLLM, ToolCall, describe_finish, make_llm
 from voice_agent.resample import at_rate, resample_pcm, warm_at_rate
+from voice_agent import questions
 from voice_agent.questions import AskedQuestions
 from voice_agent.sanitize import ReplyFilter, whole_sentences
 from voice_agent.tts_backend import VoiceConfig
@@ -156,8 +157,15 @@ def reply_reminder(language: str, languages: tuple[str, ...] = tuple(LANGUAGE_NA
     script = f", in the {name} script" if language in {code for code, _, _ in SCRIPTS} else ""
     offered = [LANGUAGE_NAMES[code] for code in languages if code in LANGUAGE_NAMES]
     can_speak = ", ".join(offered[:-1]) + f" and {offered[-1]}" if len(offered) > 1 else "".join(offered)
+    # The speech recogniser writes an Indian language in English letters when it takes the turn
+    # for English: on 9 Dec 2026 "Telugulo matladagalara?" ("can you speak Telugu?") reached
+    # the model as "Delhulo matladagalara?", and it answered "Sorry, I didn't catch that" twice.
+    indian = [LANGUAGE_NAMES[code] for code in languages if code in LANGUAGE_NAMES and code != "en"]
+    romanised = (f" The caller's words may be {' or '.join(indian)} written in English letters "
+                 f"(\"meeru ekkada unnaru\", \"aapka naam kya hai\"): if they are, the caller is speaking "
+                 f"that language, so reply in it, in its own script." if language == "en" and indian else "")
     return (f"The caller is speaking {name}. Reply in {name}{script}, keeping the English words "
-            f"people normally mix in. Do not switch language on your own. You can speak "
+            f"people normally mix in. Do not switch language on your own.{romanised} You can speak "
             f"{can_speak}: if the caller asks you to speak one of them, reply in that language, "
             f"in its own script. 1-2 short spoken sentences, about 20 words in total, with at "
             f"most one question. No lists.")
@@ -285,6 +293,14 @@ FALLBACK_ECHO_MS = 3000
 LEVEL_LOG_EVERY_S = 2.0
 
 log = logging.getLogger("exotel")
+
+
+def yes_answers_on() -> bool:
+    """YES_ANSWERS: a short "yes" ("అవును", "haan", "okay") to a yes/no question is the caller's
+    answer, and a reply whose every question the guard cut out ends on a move-on question
+    (style.MOVE_ON) instead of nothing or "say that again" (voice_agent/questions.py). On unless
+    YES_ANSWERS=off; off, the questions are handled as before 9 Dec 2026 21:05."""
+    return (os.getenv("YES_ANSWERS") or "on").strip().lower() not in ("off", "0", "no", "false")
 
 
 def read_back_on() -> bool:
@@ -540,7 +556,7 @@ class LoopbackCall:
         self._held: list[tuple[str, str, float]] = []  # said over the greeting or a nudge
         self._carry = ""  # the caller's words of a turn interrupted before they heard any reply
         self._cut_note = ""  # what the caller heard of a reply they interrupted, for the next request
-        self.asked = AskedQuestions()  # the questions the caller heard, and one they cut off (voice_agent/questions.py)
+        self.asked = AskedQuestions(yes_answers_on())  # the questions the caller heard, and one they cut off (voice_agent/questions.py)
         self._speech_rate: list[tuple[int, float]] = []  # (characters, seconds) of replies played whole
         self.barge_ins: Counter[str] = Counter()
         self._barged_at: float | None = None  # the first barge-in since the agent's audio last went out
@@ -1397,6 +1413,20 @@ class LoopbackCall:
         text = texts.get(language, texts[FALLBACK_LANGUAGE])
         self.play_stream(line, self.speak_line(line, text, language))
 
+    def move_on(self, kept: str, language: str) -> str:
+        """What is said when the question guard has cut every question out of a reply (`kept`:
+        what is left of it): that, and a question that leaves the next step to the caller
+        (style.MOVE_ON), never "say that again" to a caller who answered clearly. The opening
+        "okay" only when nothing is left; the question only while the caller has heard it fewer
+        than questions.MAX_ASKS times."""
+        okay, question = MOVE_ON.get(language, MOVE_ON[FALLBACK_LANGUAGE])
+        parts = [kept or okay]
+        if self.asked.times(question) < questions.MAX_ASKS:
+            parts.append(question)
+        line = " ".join(parts)
+        self.say(f"QUESTION GUARD: no question left in the reply; saying {line!r} instead")
+        return line
+
     async def speak_line(self, name: str, text: str, language: str):
         """One of the watchdog's lines, through the live TTS. The TTS may be what is stuck, so it
         is given LINE_AUDIO_WAIT_S for each piece of audio: after that the line ends where it is
@@ -1688,6 +1718,8 @@ class LoopbackCall:
                 if broken := guard.broken(text):
                     kept = guard.strip(text)
                     self.say(f"QUESTION GUARD: asked {broken[0][0]!r} again; that question cut out, not spoken")
+                    if not questions.questions_in(kept) and self.asked.yes_answers:
+                        kept = self.move_on(kept, language)
                     spoken[before:] = [kept] if kept else []
                     text = kept
             if text.strip():
@@ -1777,9 +1809,10 @@ class LoopbackCall:
                     break
                 empty[0] = attempt
                 if attempt < EMPTY_REPLY_TRIES:
-                    log.warning("[%6.2f s] EMPTY LLM REPLY to %s (nothing to say: %s); asking Groq once more",
+                    log.warning("[%6.2f s] EMPTY LLM REPLY to %s (nothing to say: %s); asking %s once more",
                                 self.now(), name, describe_finish(self.llm.last_finish_reason, self.llm.last_usage,
-                                                                  getattr(self.llm, "last_reasoning", "")))
+                                                                  getattr(self.llm, "last_reasoning", "")),
+                                self.llm_name)
             else:
                 line = SAY_AGAIN.get(language, SAY_AGAIN[FALLBACK_LANGUAGE])
                 log.warning("[%6.2f s] EMPTY LLM REPLY AGAIN to %s (%d tries): saying the say-again line "

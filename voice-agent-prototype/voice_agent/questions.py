@@ -20,7 +20,18 @@ and if it still breaks them, the offending question is dropped from it.
 "The same thing" is judged on content words (same_question): two questions are the same when
 most of their words, apart from the ones every question has ("what", "is", "your", "could you
 tell me"), are shared. "What is your name?" and "May I know your name?" are the same; "Did I get
-your name right, Ravi?" (the read-back) is not.
+your name right, Ravi?" (the read-back) is not. Indian-language words are matched on their
+stem, so "కోరుకుంటున్నారు" and "కోరుకుంటున్న" are one word, and the pronouns, honorifics and
+question words of each language are left out as the English ones are.
+
+A short "yes" is an answer to a yes/no question. The 9 Dec 21:05 Telugu call asked "Ravi, అంటే
+సరైనదా?", the caller said "అవును", and the rule above told the model that was only an
+acknowledgement, so it asked again in other words: three times, and "Home కోసం solar
+చూస్తున్నారా?" twice, until the caller asked how many times they had to say it. Now, when the
+last question was a yes/no question (no question word, no "or"), an acknowledgement-only turn
+("అవును", "haan", "yes", "okay", "hmm") is taken as yes: the model is told so, and a reply that
+asks it again, in any words, is caught by the guard for the rest of the call (close_question,
+a looser test than same_question, used only for these).
 """
 
 from __future__ import annotations
@@ -33,15 +44,44 @@ from voice_agent.barge_in import words
 MAX_ASKS = 2  # the most times the caller hears the same question in one call
 SAME_SHARE = 0.6  # of the two questions' content words together (Jaccard), shared: the same question
 
-# Words that every question has, in English: left out when comparing two questions. Indian-
-# language questions are compared on all their words (their question words are few and short,
-# and the content words dominate).
+# Words that every question has: left out when comparing two questions. English, then the
+# pronouns, honorifics, small words and question words of Hindi (both scripts), Telugu, Tamil,
+# Kannada and Malayalam. NATIVE REVIEW NEEDED for the Indian-language ones.
 _FILLER = frozenset("""
     a an the is are am was were be do does did can could would will shall should may might must
     i me my we our you your yours it its this that these those there here what which who whom
     whose when where why how please kindly tell know let share give say just also now okay ok
-    so and or of for to in on at by with from about any some sir madam ji
+    so and or of for to in on at by with from about any some sir madam ji d ll s re ve m t
+    आप आपका आपकी आपके आपको मैं मेरा मेरी हम हमारा जी क्या है हैं हो का की के को में से तो भी
+    कौन कहाँ कहां कब कैसे क्यों कितना कितने कितनी किस
+    aap aapka aapki aapke aapko main mera hum kya hai hain ho ka ki ke ko mein se bhi kaun kahan
+    kab kaise kyon kyun kitna kitne kitni kis
+    మీరు మీ మీకు మీది నేను నా నాకు మేము మా గారు అండి అంటే కదా ఒకసారి కొంచెం లో ఏమిటి ఏంటి ఏం
+    ఏమి ఏ ఏది ఎక్కడ ఎప్పుడు ఎవరు ఎలా ఎందుకు ఎన్ని ఎంత
+    நீங்க நீங்கள் உங்க உங்கள் உங்களுக்கு நான் என் என்ன எங்கே எங்க எப்போ எப்போது யார் எப்படி ஏன்
+    எத்தனை எவ்வளவு எந்த சார் மேடம்
+    ನೀವು ನಿಮ್ಮ ನಿಮಗೆ ನಾನು ನನ್ನ ಏನು ಎಲ್ಲಿ ಯಾವಾಗ ಯಾರು ಹೇಗೆ ಯಾಕೆ ಎಷ್ಟು ಯಾವ ರೀ
+    നിങ്ങൾ നിങ്ങളുടെ നിങ്ങൾക്ക് ഞാൻ എന്റെ എന്ത് എന്താ എവിടെ എപ്പോൾ ആര് എങ്ങനെ എത്ര ഏത് ആണ്
 """.split())
+
+# A question with one of these is not a yes/no question: question words, whole or as the start
+# of a word ("ఎక్కడుంది"), and "or". Hindi "क्या" / "kya" as a question's first word only asks
+# yes or no ("क्या आप घर के लिए ..."); anywhere else it is "what". NATIVE REVIEW NEEDED.
+_QUESTION_WORDS = frozenset("""
+    what which where when who whom whose why how
+    कौन कहाँ कहां कब कैसे कैसा कैसी क्यों कितना कितने कितनी किस किसका किसकी कौनसा
+    kaun kahan kahaan kab kaise kaisa kyon kyun kitna kitne kitni kis kiska konsa kaunsa
+    ఏ ఏం ఏమి ఏది ఏవి ఎవరు
+    ஏன் எது யார்
+    ಏನು ಯಾರು ಯಾವ ಏಕೆ ಯಾಕೆ
+    ആര് ആരാ ആരാണ് ഏത്
+""".split())
+_QUESTION_STEMS = ("ఎక్కడ", "ఎప్పుడ", "ఎవర", "ఎలా", "ఎందుక", "ఎన్ని", "ఎంత", "ఏమిట", "ఏంట",
+                   "என்ன", "எங்க", "எங்கே", "எப்ப", "எத்தனை", "எவ்வளவு", "எந்த",
+                   "ಎಲ್ಲಿ", "ಯಾವಾಗ", "ಹೇಗೆ", "ಎಷ್ಟು",
+                   "എന്ത", "എവിടെ", "എപ്പോ", "എങ്ങനെ", "എത്ര")
+_OR_WORDS = frozenset("or या ya yaa లేదా కాదా அல்லது ಅಥವಾ അതോ അല്ലെങ്കിൽ".split())
+_YES_NO_OPENERS = frozenset("क्या kya".split())
 
 _SENTENCE = re.compile(r"[^.!?।…]*[.!?।…]+|[^.!?।…]+$")
 
@@ -66,12 +106,75 @@ def content_words(text: str) -> set[str]:
     return {w for w in words(text) if w not in _FILLER}
 
 
+STEM_MIN = 4  # an Indian-language word's shared start must be at least this long ...
+STEM_SHARE = 0.7  # ... and this much of the shorter word, for the two to be one word
+
+
+def same_word(a: str, b: str) -> bool:
+    """One word, or one Indian-language word with another ending: "కోరుకుంటున్నారు" and
+    "కోరుకుంటున్న", "సరైనదా" and "సరైనదేనా". English words must be equal."""
+    if a == b:
+        return True
+    if a.isascii() or b.isascii():
+        return False
+    shared = 0
+    for x, y in zip(a, b):
+        if x != y:
+            break
+        shared += 1
+    return shared >= max(STEM_MIN, STEM_SHARE * min(len(a), len(b)))
+
+
+def _shared(x: set[str], y: set[str]) -> int:
+    """How many words of the smaller set have their word (same_word) in the other."""
+    small, big = (x, y) if len(x) <= len(y) else (y, x)
+    return sum(any(same_word(w, v) for v in big) for w in small)
+
+
 def same_question(a: str, b: str) -> bool:
     """`a` and `b` ask the same thing (see the module's note)."""
     x, y = content_words(a), content_words(b)
     if not x or not y:
         return words(a) == words(b) and bool(words(a))
-    return len(x & y) / len(x | y) >= SAME_SHARE
+    shared = _shared(x, y)
+    return shared / (len(x) + len(y) - shared) >= SAME_SHARE
+
+
+CLOSE_MIN_SHARED = 2
+CLOSE_SHARE = 2 / 3  # of the shorter question's content words
+
+
+def close_question(a: str, b: str) -> bool:
+    """`a` asks again what `b` asked, loosely: the same question, or most of the shorter one's
+    content words (at least two) in the other. "Ravi, అంటే సరైనదా?" and "Ravi గారు, మీరు
+    చెప్పిన పేరు సరైనదేనా?" are close; "Ravi గారు, మీరు ఏ area లో ఉన్నారు?" is not. Only for
+    a question the caller has already answered yes to, where asking again is the worse mistake."""
+    if same_question(a, b):
+        return True
+    x, y = content_words(a), content_words(b)
+    if not x or not y:
+        return False
+    shared = _shared(x, y)
+    return shared >= CLOSE_MIN_SHARED and shared >= CLOSE_SHARE * min(len(x), len(y))
+
+
+def yes_no(question: str) -> bool:
+    """`question` asks yes or no: no question word and no "or". "Ravi, అంటే సరైనదా?", "Did I get
+    your name right, Ravi?" and "क्या आप घर के लिए देख रहे हैं?" do; "What is your name?", "మీరు
+    ఏ area లో ఉన్నారు?" and "Is this for a home, a shop, or a factory?" do not."""
+    said = words(question)
+    if not said:
+        return False
+    for i, w in enumerate(said):
+        if w in _OR_WORDS:
+            return False
+        if w in _YES_NO_OPENERS:
+            if i:
+                return False
+            continue
+        if w in _QUESTION_WORDS or w.startswith(_QUESTION_STEMS):
+            return False
+    return True
 
 
 def word_for_word(a: str, b: str) -> bool:
@@ -83,15 +186,19 @@ def word_for_word(a: str, b: str) -> bool:
 class Guard:
     """What a reply to this turn must not ask: `repeat` is the last question, which must not
     come back word for word (the caller only acknowledged it); `exhausted` are questions the
-    caller has already heard MAX_ASKS times."""
+    caller has already heard MAX_ASKS times; `answered` are questions the caller has answered
+    yes to, which must not come back in any words (close_question)."""
     repeat: str = ""
     exhausted: list[str] = field(default_factory=list)
+    answered: list[str] = field(default_factory=list)
 
     def broken(self, text: str) -> list[str]:
         """The questions in `text` this guard forbids, each with why."""
         found = []
         for q in questions_in(text):
-            if self.repeat and word_for_word(q, self.repeat):
+            if any(close_question(q, old) for old in self.answered):
+                found.append((q, "the caller already said yes to it"))
+            elif self.repeat and word_for_word(q, self.repeat):
                 found.append((q, "the same words as the last question, after only an acknowledgement"))
             elif any(same_question(q, old) for old in self.exhausted):
                 found.append((q, f"asked {MAX_ASKS} times already"))
@@ -110,15 +217,20 @@ class Guard:
                 "or ask if they have any other question.")
 
     def __bool__(self) -> bool:
-        return bool(self.repeat or self.exhausted)
+        return bool(self.repeat or self.exhausted or self.answered)
 
 
 class AskedQuestions:
-    """The questions the caller heard in one call, and the one they cut off."""
+    """The questions the caller heard in one call, the one they cut off, and the ones they
+    answered yes to."""
 
-    def __init__(self) -> None:
+    def __init__(self, yes_answers: bool = True) -> None:
+        # yes_answers=False (YES_ANSWERS=off): an acknowledgement is never a yes, and no "any
+        # time" note: the rules as they were before 9 Dec 21:05.
+        self.yes_answers = yes_answers
         self.heard: list[str] = []  # each question the caller heard in full, in order
         self.cut: str = ""  # the question of a reply the caller cut off before hearing it all
+        self.answered: list[str] = []  # the yes/no questions the caller has said yes to
 
     def times(self, question: str) -> int:
         return sum(same_question(question, q) for q in self.heard)
@@ -143,19 +255,40 @@ class AskedQuestions:
         elif self.times(question) < MAX_ASKS:
             self.cut = question
 
+    def said_yes_to(self, acknowledged: bool) -> str:
+        """The question this turn says yes to: the last one the caller heard, when it asks yes or
+        no and their words are only an acknowledgement ("అవును", "haan", "okay"); else ''."""
+        last = self.heard[-1] if self.heard else ""
+        return last if self.yes_answers and acknowledged and not self.cut and last and yes_no(last) else ""
+
     def notes(self, acknowledged: bool) -> list[str]:
         """What the model is told on the next request. `acknowledged`: the caller's words are
-        only an acknowledgement. Takes the cut-off question: it is asked for once."""
+        only an acknowledgement. Takes the cut-off question: it is asked for once. A yes is
+        remembered for the rest of the call (call it after guard())."""
         out = []
+        yes = self.said_yes_to(acknowledged)
+        before = [q for q in self.answered if q != yes]
+        if yes and yes not in self.answered:
+            self.answered.append(yes)
         cut, self.cut = self.cut, ""
         if cut:
             out.append(f'The caller cut you off before they heard your question: "{cut}". Answer what they '
                        "say now, then ask that question again in full, unless what they say now answers it.")
         last = self.heard[-1] if self.heard else ""
-        if acknowledged and last and not cut:
+        if yes:
+            out.append(f'The caller said yes to your question "{yes}": a short "yes", "అవును", "haan", "ஆமா", '
+                       '"okay" or "hmm" is a yes. Take it as their answer and go on to the next thing you need '
+                       "to know. Do not ask it again, in any words.")
+        elif acknowledged and last and not cut:
             out.append(f'The caller only acknowledged (like "hmm" or "okay"); that does not answer your question '
                        f'"{last}". Do not ask it again in the same words: ask it in different, simpler words, '
                        "or move on to the next thing you need to know.")
+        elif last and not cut and self.yes_answers:
+            out.append('An answer such as "any time", "anything is fine" or "you decide" is an answer: take it '
+                       "and go on. Do not ask the same thing again.")
+        if before:
+            out.append("The caller has already said yes to " + ", ".join(f'"{q}"' for q in before)
+                       + ". Do not ask that again, in any words.")
         for q in self.exhausted():
             out.append(f'You have asked "{q}" {MAX_ASKS} times already. Do not ask it again, in any words: '
                        "move on to something else.")
@@ -164,4 +297,6 @@ class AskedQuestions:
     def guard(self, acknowledged: bool) -> Guard:
         """What the reply to this turn must not ask."""
         last = self.heard[-1] if self.heard else ""
-        return Guard(repeat=last if acknowledged else "", exhausted=self.exhausted())
+        yes = self.said_yes_to(acknowledged)
+        return Guard(repeat=last if acknowledged and not yes else "", exhausted=self.exhausted(),
+                     answered=self.answered + ([yes] if yes and yes not in self.answered else []))

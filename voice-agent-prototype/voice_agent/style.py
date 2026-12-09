@@ -25,7 +25,10 @@ STYLE_NOTES = {
     "te": "Spoken Telugu, always \"మీరు\", with a polite \"అండి\".\n"
           "Avoid grantha and Sanskrit-heavy words: say \"price\" not \"మూల్యం\", \"help\" not \"సహాయం\", "
           "\"details\" not \"వివరములు\".\n"
-          "Spoken verb forms: \"చెప్తాను\", \"కావాలా\", not \"తెలియజేస్తాను\".",
+          "Spoken verb forms: \"చెప్తాను\", \"కావాలా\", not \"తెలియజేస్తాను\".\n"
+          "Ask the way people talk: \"ఇంటి కోసమా, లేదా business కోసమా?\" (\"or\" is \"లేదా\", never \"కాదా\"); "
+          "\"Ravi అండి, కరెక్టేనా?\" not \"అంటే సరైనదా?\"; \"ఎప్పుడు call చేయమంటారు?\" not "
+          "\"ఎప్పుడు call చేయమని కోరుకుంటున్నారు?\".",
     "ta": "Spoken Tamil, always \"நீங்க\" (neenga), with a polite \"ங்க\".\n"
           "Colloquial verb endings: \"இருக்கு\" (irukku), \"பண்ணலாம்\" (pannalaam), \"சொல்றேன்\".\n"
           "Never literary forms such as \"இருக்கிறது\", \"விரும்புகிறீர்களா\" or \"வழங்க முடியும்\".",
@@ -92,6 +95,20 @@ SAY_AGAIN = {
     "ta": "Sorry, இன்னொரு தடவை சொல்லுங்களேன்?",
     "kn": "Sorry, ಇನ್ನೊಮ್ಮೆ ಹೇಳ್ತೀರಾ?",
     "ml": "Sorry, ഒന്നുകൂടി പറയാമോ?",
+}
+# When the question guard (voice_agent/questions.py) has cut every question out of a reply:
+# the caller must not be left with nothing to answer, and must not be asked to say again what
+# they said clearly (the 9 Dec 21:05 call: "అవును" to "is the name right?", then "Sorry అండి,
+# మళ్ళీ ఒకసారి చెప్తారా?", and the caller gave their name a third time). The word that opens the
+# line is said only when nothing else of the reply is left. Needs native-speaker review (all
+# but English).
+MOVE_ON = {
+    "en": ("Okay.", "Is there anything else you'd like to know?"),
+    "hi": ("ठीक है जी।", "और कुछ जानना है?"),
+    "te": ("సరే అండి.", "ఇంకా ఏమైనా తెలుసుకోవాలా?"),
+    "ta": ("சரிங்க.", "வேற ஏதாவது தெரிஞ்சுக்கணுமா?"),
+    "kn": ("ಸರಿ.", "ಇನ್ನೇನಾದ್ರೂ ತಿಳ್ಕೋಬೇಕಾ?"),
+    "ml": ("ശരി.", "വേറെ എന്തെങ്കിലും അറിയണോ?"),
 }
 CALL_BACK = {
     "en": "Sorry, we're having trouble. Please call back in a minute.",

@@ -6,15 +6,22 @@ calls: the LLM and the TTS are stand-ins (call_fakes), scripted from the 9 Dec 1
 """
 
 import asyncio
+import os
 import sys
 
 import call_fakes  # noqa: F401  (fake keys and a throwaway database, before the app loads)
 from call_fakes import LOG, FakeLLM, FakeTTS, agent_call, caller_says, end_call
 from voice_agent import questions
-from voice_agent.questions import AskedQuestions, Guard, same_question
+from voice_agent.questions import AskedQuestions, Guard, close_question, same_question, yes_no
+from voice_agent.style import MOVE_ON, SAY_AGAIN, STYLE_NOTES
 
 failures = 0
 TYPE = "Is this for a home, a shop, or a factory?"  # 9 Dec: asked five times in a row
+# The 9 Dec 21:05 Telugu call (the caller's name is Ravi here)
+NAME_CHECK = "Ravi, అంటే సరైనదా?"
+NAME_AGAIN = "Ravi గారు, మీరు చెప్పిన పేరు సరైనదేనా?"
+HOME = "Ravi గారు, మీరు Home కోసం solar చూస్తున్నారా?"
+WHEN = "మీరు ఎప్పుడు call చేయమని కోరుకుంటున్నారు?"
 
 
 def check(label: str, ok: bool, detail: object = "") -> None:
@@ -42,6 +49,28 @@ def rules() -> None:
     check("Telugu: the same words are the same question",
           same_question("మీ పేరు ఏమిటి?", "మీ పేరు ఏమిటి అండి?"))
 
+    print("\nTelugu: the same question with other word endings (9 Dec 21:05)")
+    check("'call చేయమని కోరుకుంటున్న time ఏమిటి?' is the same as the 'when' question",
+          same_question("Ravi గారు, మీరు call చేయమని కోరుకుంటున్న time ఏమిటి?", WHEN))
+    check("'ఇంటి కోసం' for 'Home కోసం' is the same question",
+          same_question("Ravi గారు, మీరు ఇంటి కోసం solar చూస్తున్నారా?", HOME))
+    check("the name asked another way is close to the read-back", close_question(NAME_AGAIN, NAME_CHECK))
+    check("  the next question (the area) is not", not close_question("Ravi గారు, మీరు ఏ area లో ఉన్నారు?", NAME_CHECK)
+          and not same_question("Ravi గారు, మీరు ఏ area లో ఉన్నారు?", NAME_CHECK))
+    check("  nor the name question itself", not close_question("మీ పేరు ఏమిటి అండి?", NAME_CHECK))
+    check("'you'd' is not a content word 'd'",
+          same_question("Is there anything else?", "Is there anything else you'd like to know?"))
+    check("English words still have to be equal", not same_question("Is it for your home?", "Is it for your homes?"))
+
+    print("\nyes/no questions")
+    for q in (NAME_CHECK, "Gandhi Nagar, Guntur, అంటే సరైనదా?", HOME, "Did I get your name right, Ravi?",
+              "क्या आप घर के लिए देख रहे हैं?", "Shall our team call you tomorrow?"):
+        check(f"yes/no: {q!r}", yes_no(q))
+    for q in (TYPE, "What is your name?", "మీరు ఏ area లో ఉన్నారు?", "మీ పేరు ఏమిటి అండి?", WHEN,
+              "మీరు Home కోసం కాదా Business కోసం solar చూస్తున్నారు?", "ఇంటి కోసమా, లేదా business కోసమా?",
+              "आपका नाम क्या है?", "आप घर के लिए देख रहे हैं या business के लिए?", "எந்த area-ல இருக்கீங்க?"):
+        check(f"not yes/no: {q!r}", not yes_no(q))
+
     print("\nwhat the caller heard, and what they cut off")
     asked = AskedQuestions()
     asked.finished("Sure. " + TYPE, None)
@@ -63,6 +92,27 @@ def rules() -> None:
     notes = asked.notes(acknowledged=True)
     check("after only 'hmm': do not ask the last question in the same words",
           any("only acknowledged" in n and "same words" in n for n in notes), notes)
+
+    print("\n'అవును' to a yes/no question is a yes")
+    asked = AskedQuestions()
+    asked.finished("Ravi. " + NAME_CHECK, None)
+    guard = asked.guard(acknowledged=True)
+    notes = asked.notes(acknowledged=True)
+    check("the model is told the caller said yes, and not to ask it again in any words",
+          any(f'said yes to your question "{NAME_CHECK}"' in n and "in any words" in n for n in notes), notes)
+    check("  not that it was only an acknowledgement", not any("only acknowledged" in n for n in notes))
+    check("the guard catches it asked another way", guard.broken(NAME_AGAIN), guard)
+    check("  and lets the next question through", not guard.broken("సరే అండి. మీరు ఏ area లో ఉన్నారు?"))
+    asked.finished("సరే అండి. మీరు ఏ area లో ఉన్నారు?", None)
+    notes = asked.notes(acknowledged=False)
+    check("later in the call: still remembered, in the notes", any("already said yes to" in n and NAME_CHECK in n
+                                                                   for n in notes), notes)
+    check("  and in the guard", asked.guard(acknowledged=False).broken(NAME_AGAIN))
+    check("a real answer: 'any time' is an answer", any('"any time"' in n for n in notes), notes)
+    asked = AskedQuestions()
+    asked.finished(TYPE, None)
+    check("'అవును' to an either-or question is not a yes",
+          asked.said_yes_to(True) == "" and any("only acknowledged" in n for n in asked.notes(acknowledged=True)))
 
     print("\nthe guard on a reply")
     guard = Guard(repeat=TYPE)
@@ -104,9 +154,10 @@ async def never_a_third_time() -> None:
     await caller_says(call, "Okay.")
     check("the third request says it was asked twice and must not be asked again",
           "2 times already. Do not ask it again, in any words" in notes_of(llm, 2), notes_of(llm, 2)[-400:])
-    check("asked once more, then the question cut out: the caller hears only 'Okay.'",
-          len(llm.requests) == 4 and tts.texts()[-1] == "Okay.", (len(llm.requests), tts.texts()))
+    check("asked once more, then the question cut out: 'Okay.' and the move-on question",
+          len(llm.requests) == 4 and tts.texts()[-1] == "Okay. " + MOVE_ON["en"][1], (len(llm.requests), tts.texts()))
     check("  the log says so", any("that question cut out, not spoken" in line for line in LOG.lines[-20:]))
+    check("  and what was said instead", any("saying" in line and MOVE_ON["en"][1] in line for line in LOG.lines[-20:]))
     check("no guard on a turn with nothing to guard: one request each",
           all("Do not ask that" not in notes_of(llm, i) for i in (0, 1)))
     await end_call(call)
@@ -123,9 +174,66 @@ async def a_real_answer_is_not_guarded() -> None:
     await end_call(call)
 
 
+async def telugu_yes() -> None:
+    print("\n9 Dec 21:05: 'అవును' to the name read-back, and the model asks it again anyway")
+    llm = FakeLLM(NAME_CHECK, NAME_AGAIN, NAME_AGAIN)
+    tts = FakeTTS()
+    call = agent_call(llm, tts=tts)
+    await caller_says(call, "నా పేరు Ravi.", "te-IN")
+    await caller_says(call, "అవును.", "te-IN")
+    check("the request says the caller said yes",
+          f'said yes to your question "{NAME_CHECK}"' in notes_of(llm, 1), notes_of(llm, 1)[-500:])
+    check("the name asked again was not spoken: asked once more, then cut out",
+          len(llm.requests) == 3 and "already said yes" in notes_of(llm, 2), len(llm.requests))
+    okay, more = MOVE_ON["te"]
+    check("  the caller hears the Telugu move-on line, not 'say that again'",
+          tts.texts()[-1] == f"{okay} {more}" and SAY_AGAIN["te"] not in tts.texts(), tts.texts())
+    check("  three requests, not five (no empty-reply retry)", len(llm.requests) == 3, len(llm.requests))
+    await end_call(call)
+
+    print("\n'అవును' to the read-back, and the model goes on: one request, spoken as it is")
+    llm = FakeLLM(NAME_CHECK, "సరే అండి. మీరు ఏ area లో ఉన్నారు?")
+    tts = FakeTTS()
+    call = agent_call(llm, tts=tts)
+    await caller_says(call, "నా పేరు Ravi.", "te-IN")
+    await caller_says(call, "అవును.", "te-IN")
+    check("two requests, and the area question spoken",
+          len(llm.requests) == 2 and tts.texts()[-1] == "సరే అండి. మీరు ఏ area లో ఉన్నారు?", (len(llm.requests), tts.texts()))
+    await end_call(call)
+
+
+def telugu_style() -> None:
+    print("\nthe Telugu style note")
+    note = STYLE_NOTES["te"]
+    check("'or' is 'లేదా', never 'కాదా'", "లేదా" in note and "never \"కాదా\"" in note, note)
+    check("the read-back the way people say it", "కరెక్టేనా" in note and "సరైనదా" in note)
+
+
+async def flag_off() -> None:
+    print("\nYES_ANSWERS=off: as before")
+    asked = AskedQuestions(yes_answers=False)
+    asked.finished(NAME_CHECK, None)
+    check("'అవును' is only an acknowledgement again", asked.said_yes_to(True) == ""
+          and any("only acknowledged" in n for n in asked.notes(acknowledged=True)))
+    llm = FakeLLM("Sure. " + TYPE, "No problem. Is the solar for a home, a shop, or a factory?",
+                  "Okay. " + TYPE, "Okay. " + TYPE)
+    tts = FakeTTS()
+    os.environ["YES_ANSWERS"] = "off"
+    try:
+        call = agent_call(llm, tts=tts)
+    finally:
+        del os.environ["YES_ANSWERS"]
+    for said in ("Naya kaam hai.", "I am not sure.", "Okay."):
+        await caller_says(call, said)
+    check("  a guarded reply with no question left is only what is left", tts.texts()[-1] == "Okay.", tts.texts())
+    await end_call(call)
+
+
 async def main() -> None:
     rules()
-    for scenario in (hmm_then_the_same_words, never_a_third_time, a_real_answer_is_not_guarded):
+    telugu_style()
+    for scenario in (hmm_then_the_same_words, never_a_third_time, a_real_answer_is_not_guarded, telugu_yes,
+                     flag_off):
         await scenario()
     print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")
     sys.exit(1 if failures else 0)

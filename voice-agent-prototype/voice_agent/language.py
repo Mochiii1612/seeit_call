@@ -111,6 +111,18 @@ MAX_SUFFIX = 6
 # "Tamil Nadu", "Telugu Desam", "Hindi medium": a name followed by these is not a request.
 _NOT_A_LANGUAGE = {"nadu", "desam", "medium", "movie", "movies", "film", "films", "song", "songs",
                    "teacher", "people", "நாடு", "దేశం"}
+# "Can you speak?" / "speak" in each language, in Latin letters: a turn with one of these and no
+# language name it could make out asks for the verb's own language. On 9 Dec 2026 "Telugulo
+# matladagalara?" ("can you speak Telugu?") came back en-IN as "Delhulo matladagalara?", the
+# name lost, and the agent answered in English twice. NATIVE REVIEW NEEDED.
+SPEAK_VERBS = {
+    "te": ("matladagalara", "maatladagalara", "matladagalaru", "matladatara", "maatladataara", "matladandi",
+           "maatladandi", "matladu", "maatladu", "matladava"),
+    "hi": ("boliye", "bolie", "boliyega", "bol sakte", "baat kariye", "baat karo", "baat kijiye"),
+    "ta": ("pesunga", "pesungal", "pesuveengala", "pesuvingala", "pesureengala"),
+    "kn": ("mathadi", "matadi", "maathadi", "mathadtira", "matadtira"),
+    "ml": ("samsarikkamo", "samsarikku", "samsarikkoo"),
+}
 REQUEST_WINDOW = 3  # words before or after the name in which a request word must be
 MAX_REQUEST_WORDS = 12  # a longer turn is about something else, even if it names a language
 _WORD_EDGES = ".,!?;:'\"“”‘’()।॥…-"
@@ -119,7 +131,9 @@ _WORD_EDGES = ".,!?;:'\"“”‘’()।॥…-"
 def requested_language(text: str, supported: tuple[str, ...] = SUPPORTED) -> str | None:
     """The language `text` asks the agent to speak, if it is an explicit request for one of
     `supported`; else None. "Telugu lo cheppandi" -> "te", "Can you speak in Hindi?" -> "hi",
-    "தமிழ்ல பேசுங்க" -> "ta"; "I'm from Tamil Nadu" -> None.
+    "தமிழ்ல பேசுங்க" -> "ta"; "I'm from Tamil Nadu" -> None. With no language name it can make out,
+    a "speak" verb of one language asks for that language (SPEAK_VERBS): "Delhulo matladagalara?"
+    -> "te".
 
     Two different languages named in one turn ("not Hindi, Telugu lo cheppandi") are
     ambiguous, so nothing is switched; the model still hears the words and can answer in
@@ -145,6 +159,10 @@ def requested_language(text: str, supported: tuple[str, ...] = SUPPORTED) -> str
             # caller's whole request.
             if glued or any(w in REQUEST_WORDS for w in nearby) or len(words) <= 2:
                 asked.add(code)
+    if not asked:
+        asked = {code for code, verbs in SPEAK_VERBS.items()
+                 if any(said == verb.split() for verb in verbs
+                        for said in (words[i:i + len(verb.split())] for i in range(len(words))))}
     asked &= set(supported)
     return asked.pop() if len(asked) == 1 else None
 

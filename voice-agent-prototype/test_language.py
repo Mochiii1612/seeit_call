@@ -112,12 +112,16 @@ REQUESTS = [
     ("Hindi mein baat karo", "hi"), ("हिंदी में बोलिए", "hi"), ("தமிழ்ல பேசுங்க", "ta"), ("தமிழில் பேசுங்க", "ta"),
     ("Tamil la pesunga", "ta"), ("Please continue in English", "en"), ("English please?", "en"),
     ("ఇంగ్లీష్\u200cలో చెప్పండి", "en"), ("Telugu.", "te"), ("Do you speak Hindi?", "hi"),
+    # 9 Dec 21:05: "Telugulo matladagalara?" came back en-IN with the name misheard
+    ("Hello, Delhulo matladagalara?", "te"), ("Hmm. What is Hello, Delhulo matladagalara?", "te"),
+    ("Tamizh la pesuveengala?", "ta"),
 ]
 NOT_REQUESTS = [
     "I'm from Tamil Nadu.", "My Telugu is not very good but okay", "I watch Telugu movies",
     "Hi, I'm thinking of getting solar for my house.", "మా ఇంటికి సోలార్ పెట్టాలి, సబ్సిడీ ఎంత వస్తుంది?",
     "I studied in an English medium school", "Okay Okay आप Okay cut the call.",
     "not Hindi, Telugu lo cheppandi",  # two languages: ambiguous, nothing switched
+    "Haan bolo, what is the price?",  # "bolo" ("tell me") alone is no request
 ]
 
 
