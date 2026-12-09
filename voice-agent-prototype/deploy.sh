@@ -17,6 +17,10 @@
 #   ./deploy.sh sarvam-key  the dashboard's own Sarvam API key (for the assistant and greeting
 #                        clips): asks here (hidden), writes it into the server's
 #                        /opt/callvilo/dashboard.env over SSH, restarts the dashboard only
+#   ./deploy.sh agent-sarvam-key  the phone agent's Sarvam API key (its speech recognition, voice
+#                        and LLM): asks here (hidden), changes only the SARVAM_API_KEY line of the
+#                        server's /opt/trana/app/.env (never ./deploy.sh env), offers to change this
+#                        machine's .env too, then restarts the agent once no call is live
 #   ./deploy.sh assistant on|off  the hire flow's assistant on Sarvam (paid) or off; dashboard only
 #   ./deploy.sh greeting-clips on|off  record each employee's greeting with Bulbul when it goes
 #                        live (paid) or not; dashboard only
@@ -84,7 +88,7 @@ OFFLINE_TESTS=(test_exit_intent test_language test_resample test_sanitize test_c
                test_mulaw test_vobiz test_style test_clock test_location test_search
                test_no_trana_homes test_playback test_groq_429 test_barge_in test_barge_in_stuck
                test_prompt_cache test_templates test_retrieval test_ingest test_details
-               test_reply_end test_llm_provider test_call_cost test_latency test_questions)
+               test_reply_end test_llm_provider test_call_cost test_latency test_questions test_failures)
 # Run here only, before copying: they need this git checkout, which the server does not have.
 # The dashboard's need the laptop's Postgres (docker compose -f dev/compose.yaml up -d --wait).
 LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashboard_google test_dashboard_leads test_dashboard_hire
@@ -294,6 +298,31 @@ wait_for_quiet() {
 
 secret() { grep '^EXOTEL_STREAM_SECRET=' "$PROJECT/.env" | cut -d= -f2-; }
 
+env_line_script() {
+  # A script that sets one line, $2=<value>, of the env file $1, the value read from its stdin:
+  # never on a command line (ps) or in any file but that one. Every other line stays as it was,
+  # in its place; the file keeps its owner and mode and is replaced in one move, so the agent
+  # never reads half of it. It prints SAME when the file already has that value, else CHANGED.
+  printf 'f=%q; name=%q\n' "$1" "$2"
+  cat <<'EOF'
+set -e
+IFS= read -r value
+[ -f "$f" ] || { echo "  $f is not there; nothing changed" >&2; exit 1; }
+found=0; same=0; umask 077
+{ while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      "$name="*) [ "$line" != "$name=$value" ] || same=1
+                 [ $found = 1 ] || printf '%s=%s\n' "$name" "$value"; found=1 ;;
+      *) printf '%s\n' "$line" ;;
+    esac
+  done < "$f"
+  [ $found = 1 ] || printf '%s=%s\n' "$name" "$value"; } > "$f.new"
+if [ $same = 1 ]; then rm -f "$f.new"; echo SAME; exit 0; fi
+chown --reference="$f" "$f.new" 2>/dev/null || true; chmod --reference="$f" "$f.new"; mv "$f.new" "$f"
+echo CHANGED
+EOF
+}
+
 case "${1:-status}" in
   setup)
     push_code || { echo "  Nothing was copied." >&2; exit 1; }
@@ -418,6 +447,45 @@ case "${1:-status}" in
       systemctl restart callvilo-dashboard'
     unset sarvam_key
     echo "  saved in /opt/callvilo/dashboard.env; the dashboard restarted (the agent did not)"
+    ;;
+  agent-sarvam-key)
+    # 9 Dec 2026: the agent's key ran out of credit and every call failed (voice_agent/failures.py).
+    # Only the SARVAM_API_KEY line changes; ./deploy.sh env would copy this machine's whole .env.
+    ssh "$HOST" "[ -f $APP/.env ]" || { echo "  the server has no $APP/.env; nothing changed" >&2; exit 1; }
+    read -r -s -p "  The phone agent's new Sarvam API key (hidden): " sarvam_key; echo
+    [[ "$sarvam_key" =~ ^[A-Za-z0-9_.-]{16,200}$ ]] \
+      || { echo "  that does not look like a Sarvam API key; nothing changed" >&2; exit 1; }
+    result="$(printf '%s\n' "$sarvam_key" | ssh "$HOST" "$(env_line_script "$APP/.env" SARVAM_API_KEY)")" \
+      || { echo "  could not change the server's .env; nothing changed" >&2; exit 1; }
+    if [ "$result" = SAME ]; then
+      echo "  the server's .env already has this key, so it is unchanged. If it is the key that ran"
+      echo "  out of credit, make a new one in Sarvam's dashboard and run this again."
+    else
+      echo "  SARVAM_API_KEY changed in the server's $APP/.env; no other line was touched"
+    fi
+    # This machine's .env: ./deploy.sh env copies it whole, and would bring the old key back.
+    if [ -f "$PROJECT/.env" ]; then
+      read -r -p "  Put the same key in this machine's .env too? [Y/n] " also
+      if [[ ! "$also" =~ ^[Nn] ]]; then
+        if here="$(printf '%s\n' "$sarvam_key" | bash -c "$(env_line_script "$PROJECT/.env" SARVAM_API_KEY)")"; then
+          echo "  this machine's .env: $([ "$here" = SAME ] && echo "already had it" || echo "changed")"
+        else
+          echo "  could not change this machine's .env: change its SARVAM_API_KEY line by hand" >&2
+        fi
+      else
+        echo "  this machine's .env keeps the old key: don't run ./deploy.sh env until it has the new one"
+      fi
+    fi
+    unset sarvam_key
+    if ! wait_for_quiet; then
+      echo "  Not restarted yet, so the agent still uses the old key: run the same command again"
+      echo "  (it will say the key is already there) when the line is quiet, or add --force."
+      exit 1
+    fi
+    ssh "$HOST" "systemctl restart trana-agent && sleep 4 && journalctl -u trana-agent --since '-15s' -o cat \
+      | grep -E 'employee:|LLM:|postgres:|call-back clip|ERROR' | tail -6"
+    echo "  the agent restarted with the new key (the dashboard did not: its own key is ./deploy.sh sarvam-key)"
+    "$0" status
     ;;
   assistant|greeting-clips|daily-limit|daily-limit-unpaid)
     if [ "$1" = daily-limit ] || [ "$1" = daily-limit-unpaid ]; then

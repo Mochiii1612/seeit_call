@@ -84,6 +84,13 @@ def clip_path(language: str, voice: str | None = None) -> Path:
     return voice_dir(voice or configured_tts_backend()) / f"goodbye_{language}.wav"
 
 
+def call_back_path(language: str, voice: str | None = None) -> Path:
+    """The call-back line (style.CALL_BACK) in `voice`'s clips: what a caller hears when a paid
+    service has stopped serving the agent (voice_agent/failures.py). It must be a clip, not
+    the live TTS: the TTS may be what has stopped."""
+    return voice_dir(voice or configured_tts_backend()) / f"call_back_{language}.wav"
+
+
 def pick_language(stt_language: str | None, phrase_language: str | None) -> str:
     """Choose which goodbye to play.
 
@@ -107,19 +114,31 @@ def load_goodbye(language: str, sample_rate: int, voice: str | None = None) -> b
 
     Never raises: a missing or mismatched clip must not stop the call from ending.
     """
-    path = clip_path(language, voice)
+    return _load_clip(clip_path(language, voice), sample_rate, "Goodbye clip")
+
+
+@lru_cache(maxsize=None)
+def load_call_back(language: str, sample_rate: int, voice: str | None = None) -> bytes | None:
+    """16-bit mono PCM for the call-back line in `language` and `voice`, or None if there is no
+    usable clip (generate_goodbyes.py records them). Never raises, and says nothing when the
+    clip is simply missing: the agent warns once at startup instead."""
+    path = call_back_path(language, voice)
+    return _load_clip(path, sample_rate, "Call-back clip") if path.exists() else None
+
+
+def _load_clip(path: Path, sample_rate: int, what: str) -> bytes | None:
     try:
         with wave.open(str(path), "rb") as w:
             fmt = (w.getnchannels(), w.getsampwidth(), w.getframerate())
             if fmt != (1, 2, sample_rate):
                 logger.warning(
-                    "Goodbye clip %s is %s (channels, bytes/sample, Hz), speaker needs (1, 2, %d); "
-                    "rerun generate_goodbyes.py", path, fmt, sample_rate,
+                    "%s %s is %s (channels, bytes/sample, Hz), speaker needs (1, 2, %d); "
+                    "rerun generate_goodbyes.py", what, path, fmt, sample_rate,
                 )
                 return None
             return w.readframes(w.getnframes())
     except (OSError, EOFError, wave.Error) as e:
-        logger.warning("Goodbye clip %s unavailable (%s); run generate_goodbyes.py", path, e)
+        logger.warning("%s %s unavailable (%s); run generate_goodbyes.py", what, path, e)
         return None
 
 

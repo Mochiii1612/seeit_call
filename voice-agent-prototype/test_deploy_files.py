@@ -137,6 +137,7 @@ def main() -> None:
 
     restarts()
     arguments()
+    env_line()
 
     print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")
     sys.exit(1 if failures else 0)
@@ -248,6 +249,48 @@ def arguments() -> None:
     readers -= {"fingerprints"}  # for the tests; takes a path
     check(f"commands that read an argument are let through: {', '.join(sorted(readers))}",
           bool(readers) and readers <= allowed, sorted(readers - allowed))
+
+
+def env_line() -> None:
+    """agent-sarvam-key's change to the server's .env (env_line_script), on a local file: one
+    line changes, every other stays as it was, and the key never appears on a command line."""
+    print("\nagent-sarvam-key: one line of an env file, the key on stdin")
+    text = (HERE / "deploy.sh").read_text()
+    function = text[text.index("env_line_script() {"):]
+    function = function[:function.index("\n}\n") + 3]
+    folder = Path(tempfile.mkdtemp())
+    try:
+        env = folder / ".env"
+        lines = ['A=1', 'SARVAM_API_KEY=old_key_0123456789', '# a note with $HOME and \\n in it', 'Z="q w"',
+                 'GROQ_API_KEY=gsk_untouched']
+        env.write_text("\n".join(lines))  # no newline at the end
+        env.chmod(0o640)
+
+        def run(key: str, path: Path = env) -> subprocess.CompletedProcess:
+            script = subprocess.run(["bash", "-c", function + '\nenv_line_script "$1" SARVAM_API_KEY', "x", str(path)],
+                                    capture_output=True, text=True, check=True).stdout
+            check("the script itself holds no key", "sk_new" not in script and "old_key" not in script)
+            return subprocess.run(["bash", "-c", script], input=key + "\n", capture_output=True, text=True, timeout=10)
+
+        r = run("sk_new_ABCdef_0123456789")
+        after = env.read_text().splitlines()
+        check("it says CHANGED", r.stdout.strip() == "CHANGED", (r.stdout, r.stderr))
+        check("only SARVAM_API_KEY changed, in its place", after == [lines[0], "SARVAM_API_KEY=sk_new_ABCdef_0123456789",
+                                                                    *lines[2:]], after)
+        check("the file keeps its mode", oct(env.stat().st_mode & 0o777) == "0o640", oct(env.stat().st_mode))
+        check("no .env.new is left behind", not (folder / ".env.new").exists())
+        r = run("sk_new_ABCdef_0123456789")
+        check("the same key again: SAME, and the file is untouched", r.stdout.strip() == "SAME"
+              and env.read_text().splitlines() == after, r.stdout)
+        env.write_text("A=1\n")
+        r = run("sk_added_0123456789abc")
+        check("a file without the line gets it added", r.stdout.strip() == "CHANGED"
+              and env.read_text() == "A=1\nSARVAM_API_KEY=sk_added_0123456789abc\n", env.read_text())
+        r = run("sk_x_0123456789abcdef", folder / "missing.env")
+        check("a missing file: an error, nothing made", r.returncode != 0 and not (folder / "missing.env").exists(),
+              r.stderr)
+    finally:
+        shutil.rmtree(folder)
 
 
 if __name__ == "__main__":

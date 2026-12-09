@@ -57,6 +57,8 @@ h1, h2, h3 { font-family: var(--display); font-weight: 600; margin: 0; }
 .alert { padding: 11px 14px; border-radius: 11px; font-size: 14px; }
 .alert-error { background: var(--danger-tint); color: var(--danger); }
 .alert-notice { background: var(--teal-tint); color: var(--teal-dark); }
+.alert-failing { display: flex; flex-direction: column; gap: 4px; margin: 0 0 18px; border: 1px solid var(--danger); }
+.alert-failing strong { font-size: 15px; }
 
 /* ------------------------------------------------------------------ sign-in */
 .login { min-height: 100vh; display: flex; flex-wrap: wrap; }

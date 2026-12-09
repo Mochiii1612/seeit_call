@@ -466,8 +466,9 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         chosen = request.query_params.get("industry", "solar")
         chosen = chosen if catalogue.industry(chosen) else "solar"
         stats = await leads.today(db, session, context["tz"]) if path == "/" else None
+        failing = await leads.failing(db, session) if path == "/" else None
         return render(request, "home.html", {
-            **context, "stats": stats, "industry": catalogue.industry(chosen), "jobs": catalogue.jobs_for(chosen),
+            **context, "stats": stats, "failing": failing, "when": leads.when, "industry": catalogue.industry(chosen), "jobs": catalogue.jobs_for(chosen),
             "employees": await employees.employee_list(db, session) if path == "/" else [],
             "solar_languages": catalogue.languages(catalogue.job("solar_enquiry")),
             "language": request.query_params.get("language", ""),

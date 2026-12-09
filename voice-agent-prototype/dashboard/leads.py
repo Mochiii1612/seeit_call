@@ -235,3 +235,20 @@ async def today(db: Database, session: Session, tz: ZoneInfo) -> dict:
         back = await q.one("SELECT count(*) AS n FROM leads WHERE workspace_id = %(ws)s AND outcome = 'call_back'"
                            " AND NOT done")
     return {"calls": calls["n"], "leads": new["n"], "call_back": back["n"]}
+
+
+async def failing(db: Database, session: Session) -> dict | None:
+    """Home's red warning, or None: the workspace's latest call failed because a paid service
+    stopped serving the phone agent (calls.failure, e.g. "Sarvam credit exhausted"; written by
+    the agent, voice_agent/failures.py). It shows until a call goes through again; `calls` is
+    how many have failed since the last one that did, `since` when the first of them came in."""
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        last = await q.one("SELECT failure, started_at FROM calls WHERE workspace_id = %(ws)s"
+                           " ORDER BY started_at DESC LIMIT 1")
+        if last is None or not last["failure"]:
+            return None
+        run = await q.one(
+            "SELECT count(*) AS n, min(started_at) AS since FROM calls WHERE workspace_id = %(ws)s"
+            " AND failure <> '' AND started_at > coalesce((SELECT max(started_at) FROM calls"
+            " WHERE workspace_id = %(ws)s AND failure = ''), '-infinity')")
+    return {"headline": last["failure"], "calls": run["n"], "since": run["since"], "last": last["started_at"]}

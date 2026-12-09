@@ -142,6 +142,7 @@ def pages(urls, root: Path, ids: dict) -> None:
     call_cost.RATES_FILE = rates
     with TestClient(app(), follow_redirects=False) as client:
         sign_in(client, sender, "9800000001")
+        owner = dict(client.cookies)
 
         print("\nLeads")
         r = client.get("/leads")
@@ -268,6 +269,7 @@ def pages(urls, root: Path, ids: dict) -> None:
 
     with TestClient(app(), follow_redirects=False) as viewer_client:
         sign_in(viewer_client, sender, "9800000002")
+        signed_in = {"viewer": dict(viewer_client.cookies)}
         print("\na viewer")
         check("sees the leads and conversations", "Anil Rao" in viewer_client.get("/leads").text
               and viewer_client.get(f"/conversations/{anil}").status_code == 200)
@@ -282,6 +284,7 @@ def pages(urls, root: Path, ids: dict) -> None:
         admin.execute("INSERT INTO users (phone) VALUES ('+919800000003')")
     with TestClient(app(), follow_redirects=False) as outsider:
         sign_in(outsider, sender, "9800000003")  # gets their own, empty workspace
+        signed_in["outsider"] = dict(outsider.cookies)
         print("\nsomeone from another workspace")
         check("sees no leads", "No leads yet" in outsider.get("/leads").text)
         check("cannot open the conversation, its recording or the CSV's rows",
@@ -291,6 +294,44 @@ def pages(urls, root: Path, ids: dict) -> None:
         check("cannot mark it done", post(outsider, f"/conversations/{anil}/done", {"done": "1"}).status_code == 403)
     with TestClient(app(), follow_redirects=False) as nobody:
         check("signed out: the recording is refused", nobody.get(f"/conversations/{anil}/recording.wav").status_code == 401)
+    failing_calls(urls, app, {"owner": owner, **signed_in})
+
+
+def failing_calls(urls, app, cookies: dict) -> None:
+    """9 Dec 2026: Sarvam's credit ran out and every call failed (voice_agent/failures.py). Home
+    says so in red while the latest call failed, and stops once a call goes through."""
+    print("\nHome: calls failing because a paid service stopped serving the agent")
+
+    def write(cid: str, minutes_ago: float, failure: str) -> None:
+        asyncio.run(call_records.write(urls.agent, record_from(
+            call(cid, "+919800000999", minutes_ago, [], {}), provider="vobiz", greeting="Hello, this is Example Solar.",
+            language="en", end_reason="hung up", failure=failure)))
+
+    def signed_in(who: str) -> TestClient:  # sessions from pages(): a new sign-in code would be rate-limited
+        client = TestClient(app(), follow_redirects=False)
+        client.cookies.update(cookies[who])
+        return client
+
+    with signed_in("owner") as client:
+        check("signed in", client.get("/").status_code == 200)
+        check("no warning while the latest call went through", "Calls are failing" not in client.get("/").text)
+        write("CALL-FAILED-1", 3, "Sarvam credit exhausted")
+        write("CALL-FAILED-2", 1, "Sarvam credit exhausted")
+        home = client.get("/").text
+        check("two failed calls since the last good one: the red warning, with how many",
+              'class="alert alert-error alert-failing" role="alert"' in home
+              and "Calls are failing: Sarvam credit exhausted" in home and "2 calls since" in home, home[-1500:])
+        with signed_in("viewer") as viewer:
+            check("a viewer sees it too", "Calls are failing: Sarvam credit exhausted" in viewer.get("/").text)
+        check("not on the hire page", "Calls are failing" not in client.get("/hire").text)
+        with psycopg.connect(urls.admin) as conn:
+            stored = conn.execute("SELECT failure FROM calls WHERE provider_call_id = 'CALL-FAILED-2'").fetchone()
+        check("calls.failure holds what failed", stored == ("Sarvam credit exhausted",), stored)
+        write("CALL-OK-AGAIN", 0.5, "")
+        check("a call goes through again: the warning is gone", "Calls are failing" not in client.get("/").text)
+    with signed_in("outsider") as outsider:
+        write("CALL-FAILED-3", 0.2, "Sarvam API key refused")
+        check("another workspace never sees this one's failures", "Calls are failing" not in outsider.get("/").text)
 
 
 def times() -> None:

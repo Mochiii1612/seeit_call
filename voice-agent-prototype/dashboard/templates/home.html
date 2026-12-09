@@ -16,6 +16,14 @@
   </ul>
   {% endif %}
 </div>
+{% if failing %}
+<div class="alert alert-error alert-failing" role="alert">
+  <strong>Calls are failing: {{ failing.headline }}</strong>
+  <span>Your employees can't hold a conversation until this is fixed: callers hear a short message and the call ends.
+  {{ failing.calls }} call{{ "" if failing.calls == 1 else "s" }} since {{ when(failing.since, tz) }}, the latest at {{ when(failing.last, tz) }}.
+  This goes away when a call goes through again.</span>
+</div>
+{% endif %}
 {% else %}
 <div class="page-head"><h1>Hire an employee</h1></div>
 {% endif %}

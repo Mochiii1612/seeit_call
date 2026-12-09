@@ -1,4 +1,5 @@
-"""Pre-synthesize the fixed spoken clips (greeting, nudges, goodbyes) in the agent's own voice.
+"""Pre-synthesize the fixed spoken clips (greeting, nudges, goodbyes, and the call-back line a
+call ends with when a paid service has stopped serving the agent) in the agent's own voice.
 
     python generate_goodbyes.py                      # for the voice TTS_BACKEND selects
     TTS_BACKEND=sarvam python generate_goodbyes.py   # Bulbul's set, in voice_agent/assets/sarvam/
@@ -18,9 +19,9 @@ Bulbul says the same text a little differently each time, and sometimes blurs "T
 the take closest to the text is kept.
 
 --speaker records into voice_agent/assets/sarvam/<speaker>/, in Bulbul's own pace and pauses
-(as the dashboard records an employee's greeting, dashboard/clips.py), only the nudges and
-goodbyes: a dashboard employee's greeting is its own, recorded when it goes live. A call in
-that voice then plays them (voice_agent/goodbye.py, clip_set_for). Commit the folder and push.
+(as the dashboard records an employee's greeting, dashboard/clips.py), only the nudges,
+goodbyes and call-back lines: a dashboard employee's greeting is its own, recorded when it goes
+live. A call in that voice then plays them (voice_agent/goodbye.py, clip_set_for). Commit the folder and push.
 
 Bulbul v3 costs ₹30 per 10,000 characters (each take is paid for); --cost prints the bill.
 """
@@ -30,8 +31,8 @@ import asyncio
 import wave
 
 from voice_agent.config import load_settings
-from voice_agent.goodbye import GOODBYES, _trim_silence, clip_path, speaker_set, stamp_clips, voice_dir, write_clip
-from voice_agent.style import NUDGE_TEXTS
+from voice_agent.goodbye import GOODBYES, _trim_silence, call_back_path, clip_path, speaker_set, stamp_clips, voice_dir, write_clip
+from voice_agent.style import CALL_BACK, NUDGE_TEXTS
 from voice_agent.tts_backend import VoiceConfig, make_tts
 from exotel_app import NUDGE, PROMPTS  # the texts the agent speaks from cached clips
 
@@ -47,6 +48,7 @@ def plan(clip_set: str, speaker_only: bool) -> list:
     jobs += [(voice_dir(clip_set) / f"{nudge_path.stem}_{language}{nudge_path.suffix}", language, text)
              for language, text in NUDGE_TEXTS.items()]
     jobs += [(clip_path(language, clip_set), language, text) for language, text in GOODBYES.items()]
+    jobs += [(call_back_path(language, clip_set), language, text) for language, text in CALL_BACK.items()]
     return jobs
 
 

@@ -60,7 +60,8 @@ from voice_agent.employee import (GREETING_CLIP, GREETING_TEXT, NUDGE_CLIP, NUDG
                                   active_store, load_employee)
 from voice_agent.exit_intent import detect_exit_intent
 from voice_agent.facts import claim_kind, honesty
-from voice_agent.goodbye import FALLBACK_LANGUAGE, GOODBYES, clips_voice, load_goodbye, pick_language
+from voice_agent import failures
+from voice_agent.goodbye import FALLBACK_LANGUAGE, GOODBYES, clips_voice, load_call_back, load_goodbye, pick_language
 from voice_agent.location import CITY_ANSWER, CallerLocation
 from voice_agent.ops import bus, mount_ops
 from voice_agent.language import SCRIPTS, LanguageTracker, base_language, script_of, voice_language
@@ -277,6 +278,7 @@ RESCUE_QUIET_S = 1.2  # and never over the caller: quiet this long, so their wor
 RESCUES_BEFORE_HANG_UP = 2  # stuck this often in one call: ask the caller to call back, and end it
 LINE_AUDIO_WAIT_S = 4.0  # the watchdog's lines use the live TTS, which may be what is stuck
 CALL_BACK_DEADLINE_S = 15.0  # the call ends this long after the call-back line was queued, at most
+FAILED_CALL_MAX_S = 60.0  # a call a paid service stopped serving ends this long after, whatever is still queued
 
 LISTEN_FALLBACK_S = 8.0  # if nothing counts as speech for this long, echo anyway (once)
 FALLBACK_ECHO_MS = 3000
@@ -427,12 +429,24 @@ def goodbye_at(language: str, sample_rate: int, voice: str) -> bytes | None:
 LINE_RATES = tuple(sorted({exotel.DEFAULT_SAMPLE_RATE, vobiz.SAMPLE_RATE}))
 
 
+@lru_cache(maxsize=32)
+def call_back_at(language: str, sample_rate: int, voice: str) -> bytes | None:
+    """The cached call-back line (style.CALL_BACK) in `voice`'s clips, converted once per
+    (language, rate, voice) and kept, like goodbye_at; None until generate_goodbyes.py has
+    recorded it. Played when a paid service stops serving the agent mid-call."""
+    pcm = load_call_back(language, 24000, voice)
+    return resample_pcm(pcm, 24000, sample_rate) if pcm else None
+
+
 def load_goodbyes(employee: EmployeeConfig) -> None:
-    """Every goodbye in the employee's clip set, loaded and converted (goodbye_at keeps them).
-    Blocking: at start-up, or in the router's thread."""
+    """Every goodbye and call-back line in the employee's clip set, loaded and converted
+    (goodbye_at and call_back_at keep them). Blocking: at start-up, or in the router's thread."""
     for language in GOODBYES:
         for rate in LINE_RATES:
             goodbye_at(language, rate, employee.clips)
+    for language in CALL_BACK:
+        for rate in LINE_RATES:
+            call_back_at(language, rate, employee.clips)
 
 
 def warm_clips(employee: EmployeeConfig, clips: list[bytes]) -> None:
@@ -503,6 +517,9 @@ class LoopbackCall:
         self.fuller_partials = 0  # finals replaced by a partial with more words (fuller_final)
         self.silence_ms = SILENCE_DURATION_MS  # the call's own, from silence_ms() when its STT starts
         self.stt_error: str | None = None
+        # A paid service stopped serving the agent: out of credit, or its key refused
+        # (voice_agent/failures.py). The call plays the call-back clip and ends; see provider_failed.
+        self.failure: failures.Failure | None = None
 
         # Barge-in (voice_agent/barge_in.py): Sarvam hears the line while the agent talks too,
         # and the caller can interrupt a reply.
@@ -835,6 +852,8 @@ class LoopbackCall:
         """Speak up when the caller has gone quiet, rather than leaving dead air."""
         while True:
             await asyncio.sleep(0.5)
+            if self.failure is not None:  # the call-back line is playing, and the call is ending
+                return
             busy = (self.state != "listening" or self._speech_started is not None
                     or (self._turn_task is not None and not self._turn_task.done()))
             if busy:
@@ -1012,7 +1031,9 @@ class LoopbackCall:
             if tail := chunker.flush():
                 await send(tail)
         except Exception as exc:  # noqa: BLE001 - one bad reply must not drop the call
-            if not self.line_gone(exc):
+            if (failure := failures.found(exc)) is not None:
+                self.provider_failed(failure)  # no traceback: the one CALLS FAILING line says it
+            elif not self.line_gone(exc):
                 self.say(f"ERROR while producing {name!r}: {type(exc).__name__}: {exc}")
                 self.errors.append(f"{name}: {type(exc).__name__}: {exc}")
 
@@ -1269,12 +1290,70 @@ class LoopbackCall:
                 self.rescue(name, now - barged)
                 return
 
+    @property
+    def tts_name(self) -> str:
+        """Who makes the agent's voice: "Sarvam" (Bulbul) or "Cartesia"."""
+        return getattr(self.tts, "provider", None) or ("Sarvam" if self.employee.voice.backend == "sarvam"
+                                                         else self.employee.voice.backend.capitalize())
+
+    def provider_failed(self, failure: failures.Failure) -> None:
+        """A paid service has stopped serving the agent: its credit is used up or it refused the
+        key (voice_agent/failures.py). Trying again in this call cannot help, and silence is the
+        worst answer, so the caller hears the cached call-back line ("Sorry, we're having
+        trouble. Please call back in a minute.") and the call ends. Not through the live TTS:
+        that may be what failed, and it is Sarvam's credit for both on this line.
+
+        One clear ERROR line says what failed and how to fix it; the call's record carries it
+        (calls.failure), and the dashboard's Home shows it in red until a call goes through.
+        Once per call: what else fails after it is the same failure."""
+        if self.failure is not None:
+            return
+        self.failure = failure
+        self.errors.append(f"CALLS FAILING: {failure.headline} ({failure.service})")
+        clip, which = self.call_back_clip()
+        log.error("[%6.2f s] CALLS FAILING: %s. %s refused this call: %s. %s; to fix it, %s.",
+                  self.now(), failure.headline, failure.service[0].upper() + failure.service[1:], failure.detail.rstrip(". "),
+                  f"Playing the cached {which} and ending the call" if clip else "No cached clip to play: ending the call",
+                  failure.fix)
+        if self.call_id:
+            bus.turn_update(self.call_id, max(1, self._turn_count), guards=[f"CALLS FAILING: {failure.headline}"])
+        if clip is None:
+            self.spawn(self.close_stream(), "close")
+            return
+        self._pause, self._carry = None, ""
+        self._unpaused.set()
+        self._hang_up_after = "call-back"
+
+        async def call_back():
+            # The deadline runs from when the line starts to play: a long greeting may still be
+            # ahead of it. FAILED_CALL_MAX_S is for a line that never gets to play at all.
+            self.spawn(self._end_by(CALL_BACK_DEADLINE_S), "call-back deadline")
+            yield clip
+
+        self.play_stream("call-back", call_back())
+        self.spawn(self._end_by(FAILED_CALL_MAX_S), "failed-call deadline")
+
+    def call_back_clip(self) -> tuple[bytes | None, str]:
+        """(the clip to end a failing call with, what it is, for the log): the call-back line in
+        the caller's language, else in English, else the goodbye (better than silence), else
+        nothing. All recorded in the employee's own voice set (generate_goodbyes.py)."""
+        language, voice = self.languages.language or FALLBACK_LANGUAGE, self.employee.clips
+        for code in dict.fromkeys((language, FALLBACK_LANGUAGE)):
+            if (clip := call_back_at(code, self.rate, voice)) is not None:
+                return clip, f"call-back line ({code})"
+        for code in dict.fromkeys((language, FALLBACK_LANGUAGE)):
+            if (clip := goodbye_at(code, self.rate, voice)) is not None:
+                return clip, f"goodbye ({code}; this voice has no call-back clip yet: run generate_goodbyes.py --missing)"
+        return None, ""
+
     def rescue(self, name: str, silent_s: float) -> None:
         """The agent is stuck after a barge-in: log the state it is stuck in as a WARNING (and
         an ERROR line in the call summary), drop the stuck reply, ask the caller to say it
         again in their language, and listen. This must never hide the bug that got it here.
         The second time in a call, the line asks them to call back in a minute, and the call
         ends after it: a call stuck twice is likely to be stuck again."""
+        if self.failure is not None:  # the call-back clip is already on its way, and the call ends
+            return
         marks = self._turns.pop(name, None) or {}
         sending = self._sending
         making = sending is not None and sending[0] == name and not sending[1].done()
@@ -1411,7 +1490,11 @@ class LoopbackCall:
             raise
         except Exception as exc:  # a dead STT must not kill the call we are measuring
             self.stt_error = f"{type(exc).__name__}: {exc}"
-            self.say(f"STT ERROR: {self.stt_error}")
+            failure = failures.classify(exc, "Sarvam", "speech recognition")
+            if failure is not None and self.mode == "agent":
+                self.provider_failed(failure)
+            else:
+                self.say(f"STT ERROR: {self.stt_error}")
 
     def on_stt_event(self, event) -> None:
         now = self.now()
@@ -1496,6 +1579,10 @@ class LoopbackCall:
         """One caller utterance -> one spoken reply. Runs as its own task so the websocket
         keeps reading while Groq and Cartesia work."""
         transcript = transcript.strip()
+        if self.failure is not None:
+            self.say(f"   (heard after {self.failure.headline}; the call is ending, not answered): "
+                     f"{self.shown(transcript)}")
+            return
         if not transcript:
             if self._pause is not None:
                 self.spawn(self.resume_reply("Sarvam heard no words"), "resume")
@@ -1619,16 +1706,19 @@ class LoopbackCall:
                                        replacements=english_fallbacks(language),
                                        whole_sentences=True, never_say=(CUT_OFF_MARKER,))
             got: list[str] = []
-            async with aclosing(self.llm.stream_reply(request, tools=tools)) as deltas:
-                async for delta in deltas:
-                    if "llm_first" not in marks:
-                        marks["llm_first"] = self.now()
-                    got.append(delta)
-                    if ready := reply_filter.feed(delta):
-                        spoken.append(ready)
-                        yield ready
-                    if reply_filter.capped:
-                        break  # closing the stream stops Groq generating what will not be spoken
+            try:
+                async with aclosing(self.llm.stream_reply(request, tools=tools)) as deltas:
+                    async for delta in deltas:
+                        if "llm_first" not in marks:
+                            marks["llm_first"] = self.now()
+                        got.append(delta)
+                        if ready := reply_filter.feed(delta):
+                            spoken.append(ready)
+                            yield ready
+                        if reply_filter.capped:
+                            break  # closing the stream stops Groq generating what will not be spoken
+            except Exception as exc:
+                raise failures.tag(exc, self.llm_name, "the LLM")
             truncated = self.llm.last_finish_reason == "length"
             if tail := reply_filter.finish(truncated=truncated):
                 spoken.append(tail)
@@ -1743,11 +1833,14 @@ class LoopbackCall:
             async for piece in text:
                 yield piece
 
-        async with aclosing(self.tts.synthesize_stream(whole(), language=speak_in)) as chunks:
-            async for chunk in chunks:
-                if mark not in marks:
-                    marks[mark] = self.now()
-                yield chunk
+        try:
+            async with aclosing(self.tts.synthesize_stream(whole(), language=speak_in)) as chunks:
+                async for chunk in chunks:
+                    if mark not in marks:
+                        marks[mark] = self.now()
+                    yield chunk
+        except Exception as exc:  # an LLM error comes through here too, and keeps its own tag
+            raise failures.tag(exc, self.tts_name, "the voice")
         if removed := getattr(self.tts, "last_silence_removed_ms", 0):
             self.say(f"TTS: cut {removed} ms of dead air and over-long pauses from {marks.get('name', 'a reply')}")
 
@@ -2056,7 +2149,8 @@ class LoopbackCall:
                 call, provider=self.telephony.name, greeting=self.employee.greeting_text,
                 language=self.languages.language or "", end_reason=self.stop_reason,
                 recording_path=self.recording_stem, summary=self.call_summary, outcome=self.outcome,
-                route=self.route, version_used=self.routed, usage=tuple(self.usage)))
+                route=self.route, version_used=self.routed, usage=tuple(self.usage),
+                failure=self.failure.headline if self.failure else ""))
         except Exception as exc:  # noqa: BLE001
             self.say(f"call record: could not be made ({type(exc).__name__}: {exc}); not written to Postgres")
 
@@ -2065,6 +2159,8 @@ class LoopbackCall:
         bill...), noted for the team: one LLM request on the transcript (voice_agent/details.py),
         stored with the call and shown on /ops. Nothing for Trana, or if the caller said nothing."""
         if not (self.mode == "agent" and self.employee.details and self.llm is not None and self.call_id):
+            return
+        if self.failure is not None:  # the LLM, or its key, may be what failed: not asked again
             return
         call = bus.calls.get(self.call_id)
         if not call or not caller_details.caller_spoke(call):
@@ -2155,6 +2251,9 @@ class LoopbackCall:
             lines.append("  outbound  NOTHING SENT")
         lines.append(f"  marks     {len(self.marks_sent)} sent, "
                      f"{sum(1 for name in self.marks_sent if name in self.marks_back)} came back")
+        if self.failure is not None:
+            lines.append(f"  FAILED    {self.failure.headline}: {self.failure.service} refused the call "
+                         f"({self.failure.detail})")
         if self.mode == "transcribe":
             if self.stt_error:
                 lines.append(f"  stt       FAILED: {self.stt_error}")
@@ -2332,6 +2431,11 @@ def build_app(mode: str = "loopback") -> FastAPI:
                 log.warning("no %s nudge clip for this voice; a quiet %s caller hears the English one "
                             "(run generate_goodbyes.py --missing)", code, code)
         await asyncio.to_thread(warm_clips, employee, [state["prompt"], state["nudge"], *nudges.values()])
+        if mode == "agent" and (missing := [code for code in dict.fromkeys(("en", *employee.languages))
+                                            if code in CALL_BACK and load_call_back(code, PROMPT_RATE, employee.clips) is None]):
+            log.warning("no call-back clip in %s for %s: if a paid service stops serving a call, the caller hears "
+                        "the goodbye instead of \"please call back\" (record them: generate_goodbyes.py --missing)",
+                        employee.clips, ",".join(missing))
         from voice_agent.tts_backend import make_tts
 
         speaking, recorded = make_tts(settings, voice=voice).label, clips_voice(voice.backend)

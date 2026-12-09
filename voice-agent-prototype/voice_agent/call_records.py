@@ -110,11 +110,13 @@ class CallRecord:
     route: Route | None = None  # None: found from to_number when written
     version_used: bool = False  # True: the route's version answered (ROUTING=db), not EMPLOYEE
     usage: tuple = ()  # call_cost.Use: what the call used, written to usage_log with the call's id
+    failure: str = ""  # e.g. "Sarvam credit exhausted": a paid service stopped serving it (voice_agent/failures.py)
 
 
 def record_from(call: dict, *, provider: str, greeting: str, language: str, end_reason: str,
                 recording_path: str = "", summary: str = "", outcome: str = "", route: Route | None = None,
-                version_used: bool = False, direction: str = "inbound", usage: tuple = ()) -> CallRecord:
+                version_used: bool = False, direction: str = "inbound", usage: tuple = (),
+                failure: str = "") -> CallRecord:
     """The record of a finished call, from its ops dict (OpsBus.calls[call_id])."""
     started = float(call.get("started") or time.time())
     turns: list[Turn] = [Turn("agent", greeting, at_ms=0)] if greeting else []
@@ -153,7 +155,7 @@ def record_from(call: dict, *, provider: str, greeting: str, language: str, end_
         summary=summary, outcome=outcome if outcome in OUTCOMES else "", turns=tuple(turns), details=details,
         checks=checks,
         caller_spoke=any(t.speaker == "caller" for t in turns), questions=tuple(questions), route=route,
-        version_used=version_used, usage=tuple(usage))
+        version_used=version_used, usage=tuple(usage), failure=failure[:80])
 
 
 def _ts(epoch: float | None) -> datetime | None:
@@ -182,14 +184,14 @@ async def write(url: str, record: CallRecord) -> str:
             row = await (await conn.execute(
                 "INSERT INTO calls (workspace_id, employee_id, employee_version_id, phone_number_id, provider,"
                 " provider_call_id, direction, from_number, to_number, started_at, ended_at, duration_s, language,"
-                " languages, end_reason, recording_path, summary, outcome)"
-                " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"
+                " languages, end_reason, recording_path, summary, outcome, failure)"
+                " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"
                 " ON CONFLICT (provider, provider_call_id) DO NOTHING RETURNING id",
                 (route.workspace_id, route.employee_id, route.version_id if record.version_used else None,
                  route.phone_number_id, record.provider, record.provider_call_id, record.direction,
                  record.from_number, record.to_number, _ts(record.started_at), _ts(record.ended_at), duration,
                  record.language, list(record.languages), record.end_reason, record.recording_path,
-                 record.summary, record.outcome))).fetchone()
+                 record.summary, record.outcome, record.failure))).fetchone()
             if row is None:
                 return "already written"
             call_id = row["id"]
