@@ -444,6 +444,16 @@ sentence is discarded unheard. The 716 ms saved is not worth answering the wrong
 700 ms keeps most of the win (348 ms, ~14% off voice-to-voice) while still tolerating an
 800 ms pause.
 
+On the phone line it can be changed without a code change: `./deploy.sh silence 500` sets
+`STT_SILENCE_MS` (300-1500) for the agent, `./deploy.sh silence default` goes back to 700, and
+`./deploy.sh latency` reports the wait stage by stage, per setting, from the agent's log. On
+9 Dec 2026 (77 replies at 700 ms) the agent took a median 644 ms from Sarvam's end of speech
+to the reply's first audio (STT 251, LLM 173, TTS 233, the server 0), so the caller waited
+about 1.34 s plus the phone network. The phone line recovers from a split better than the
+local pipeline: the caller's voice pauses the reply to the first half, and if they heard none
+of it, both halves are answered as one question. Test a shorter setting on real calls,
+with mid-sentence pauses and language switches, before keeping it.
+
 ## Web UI
 
 ```bash

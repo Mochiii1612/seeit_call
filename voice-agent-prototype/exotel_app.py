@@ -101,6 +101,9 @@ PROMPTS = {
 # PROMPTS["agent"] and NUDGE name the same lines for generate_goodbyes.py and --mode.
 NUDGE = (ROOT / "voice_agent" / "assets" / NUDGE_CLIP, NUDGE_TEXT)
 NUDGE_AFTER_S = 8.0  # of silence, measured from when the agent stopped speaking
+# Words answered this long after their transcript waited for the greeting or a nudge to play:
+# the latency log shows that wait as its own row. Otherwise the gap is a few milliseconds.
+HELD_ROW_S = 0.25
 # Phrases that mark a guard having done its job, for the ops dashboard. The refusals come
 # from the capability rule in the system prompt, the others from voice_agent/facts.py.
 REFUSALS = ("not able to do that", "नहीं कर सकत", "చేయలేను", "என்னால் முடியாது", "பண்ண முடியாது",
@@ -110,7 +113,9 @@ NO_FACT = ("don't have that information", "do not have that information", "ज�
 NUDGES_BEFORE_GOODBYE = 2
 
 # Same end-of-speech wait as the local pipeline (main.py), so the phone result is comparable.
+# STT_SILENCE_MS changes it for the phone line (silence_ms()); unset, it is this.
 SILENCE_DURATION_MS = 700
+SILENCE_MS_RANGE = (300, 1500)
 
 # The phone brief that keeps replies short is part of each employee's system prompt
 # (Trana's PHONE_STYLE in voice_agent/employee.py, or a template's own prompt) and of the
@@ -283,6 +288,23 @@ def read_back_on() -> bool:
     every request, voice_agent/details.read_back_note). On unless READ_BACK=off; off, the
     requests are exactly what they were before 9 Dec 2026."""
     return (os.getenv("READ_BACK") or "on").strip().lower() not in ("off", "0", "no", "false")
+
+
+def silence_ms() -> int:
+    """STT_SILENCE_MS: how long the caller must stay quiet before Sarvam ends their turn, kept
+    within SILENCE_MS_RANGE. Unset or not a whole number: SILENCE_DURATION_MS, as before.
+
+    It is the largest part of the wait after the caller stops talking (9 Dec 2026, 77 replies:
+    the 700 ms wait, then a median 644 ms for STT, the LLM and the TTS). Shorter splits a
+    sentence at a shorter pause: each setting tolerates about itself plus 150-200 ms (README,
+    "Tuning end-of-speech latency"). A split here is recovered by barge-in: the caller's voice
+    pauses the reply to the first half, and if they heard none of it, both halves are
+    answered as one question."""
+    raw = (os.getenv("STT_SILENCE_MS") or "").strip()
+    if not raw.isdigit():
+        return SILENCE_DURATION_MS
+    low, high = SILENCE_MS_RANGE
+    return min(max(int(raw), low), high)
 
 
 def stt_keyterms_on() -> bool:
@@ -475,6 +497,7 @@ class LoopbackCall:
         self.speech_spans: list[tuple[float, float]] = []
         self._speech_started: float | None = None
         self._last_partial_log = 0.0
+        self.silence_ms = SILENCE_DURATION_MS  # the call's own, from silence_ms() when its STT starts
         self.stt_error: str | None = None
 
         # Barge-in (voice_agent/barge_in.py): Sarvam hears the line while the agent talks too,
@@ -1339,9 +1362,11 @@ class LoopbackCall:
 
         settings = load_settings()
         areas = self.employee.stt_keyterms if stt_keyterms_on() else ()
+        self.silence_ms = silence_ms()
         stt = self.stt_client = SarvamSTT(settings.sarvam_api_key, sample_rate=self.rate,
-                                          silence_duration_ms=SILENCE_DURATION_MS, keyterms=areas)
-        self.say(f"STT: Sarvam {stt.model}, {self.rate} Hz, silence_duration_ms={SILENCE_DURATION_MS}; keyterms: "
+                                          silence_duration_ms=self.silence_ms, keyterms=areas)
+        self.say(f"STT: Sarvam {stt.model}, {self.rate} Hz, silence_duration_ms={self.silence_ms}"
+                 + ("" if self.silence_ms == SILENCE_DURATION_MS else " (STT_SILENCE_MS)") + "; keyterms: "
                  + (f"{len(stt.keyterms)} area(s)" if stt.keyterms else
                     "off (STT_KEYTERMS)" if self.employee.stt_keyterms else "none (no areas)"))
 
@@ -1478,6 +1503,7 @@ class LoopbackCall:
                  f"(~{self.conversation.history_tokens} tokens)"
                  + (f"; web search offered ({self.search.left} left in this call)" if tools else ""))
 
+        marks["asked"] = self.now()
         raw: list[str] = []
         spoken: list[str] = []
         cleaners: list[tuple[ReplyFilter, bool]] = []  # per LLM request: its filter, and whether it hit the token cap
@@ -1778,13 +1804,20 @@ class LoopbackCall:
         first_out = self.first_audio_out
         rows = []
         if marks.get("speech_end") is not None:
-            rows.append((f"waiting for end of speech (Sarvam VAD, {SILENCE_DURATION_MS} ms)", None))
+            rows.append((f"waiting for end of speech (Sarvam VAD, {self.silence_ms} ms)", None))
             rows.append(("STT: end of speech -> final transcript",
                          marks["transcript"] - marks["speech_end"]))
+        # Words said over the greeting or a nudge are answered once it has played: that wait is
+        # its own row, not the LLM's (on 8-9 Dec it made five first replies look like 1.4-5.2 s
+        # LLM stalls, when the LLM took 0.2-0.3 s).
+        held = marks.get("asked", marks["transcript"]) - marks["transcript"]
+        held = held if held >= HELD_ROW_S else 0.0
+        if held:
+            rows.append(("held: the greeting or a nudge was still playing", held))
         searched = "search_asked" in marks
         if searched:
             # The caller hears the filler while the search runs, so the rows overlap.
-            rows.append(("LLM: transcript -> web search asked for", marks["search_asked"] - marks["transcript"]))
+            rows.append(("LLM: transcript -> web search asked for", marks["search_asked"] - marks["transcript"] - held))
             if "filler_audio" in marks:
                 rows.append(("TTS: search asked for -> filler audio", marks["filler_audio"] - marks["search_asked"]))
             if "search_done" in marks:
@@ -1792,7 +1825,7 @@ class LoopbackCall:
                 if marks.get("llm_first", 0) > marks["search_done"]:
                     rows.append(("LLM: search results -> first token", marks["llm_first"] - marks["search_done"]))
         elif "llm_first" in marks:
-            rows.append(("LLM: transcript -> first token", marks["llm_first"] - marks["transcript"]))
+            rows.append(("LLM: transcript -> first token", marks["llm_first"] - marks["transcript"] - held))
         if "tts_first" in marks and "llm_first" in marks and marks["tts_first"] > marks["llm_first"]:
             rows.append(("TTS: first token -> first audio", marks["tts_first"] - marks["llm_first"]))
         heard_first = marks.get("filler_audio", marks.get("tts_first"))
@@ -1809,18 +1842,19 @@ class LoopbackCall:
                                  "llm_first_ms": timings.get("LLM: transcript -> first token"),
                                  "tts_first_ms": timings.get("TTS: first token -> first audio"),
                                  "search_ms": timings.get("web search (the filler plays meanwhile)"),
+                                 "held_ms": timings.get("held: the greeting or a nudge was still playing"),
                                  "total_ms": total},
 )
         lines = [f"turn {name} latency"]
         for label, seconds in rows:
             lines.append(f"    {label:<48s}{'' if seconds is None else f'{seconds * 1000:6.0f} ms'}")
         if first_out is not None and marks.get("speech_end") is not None:
-            # Sarvam reports end of speech only after SILENCE_DURATION_MS of quiet, so the
+            # Sarvam reports end of speech only after the silence wait (silence_ms), so the
             # caller actually stopped that much earlier. An earlier version of this line
             # measured from the VAD event and called it "caller stopped", understating the
             # real wait by ~0.7-0.9 s (checked against the recording on the first call).
             after_vad = first_out - marks["speech_end"]
-            estimated = after_vad + SILENCE_DURATION_MS / 1000
+            estimated = after_vad + self.silence_ms / 1000
             lines.append(f"    {'-' * 54}")
             lines.append(f"    {'Sarvam end-of-speech -> reply audio on the wire':<48s}{after_vad * 1000:6.0f} ms")
             lines.append(f"    {'caller went quiet -> reply audio (est., +VAD wait)':<48s}{estimated * 1000:6.0f} ms"

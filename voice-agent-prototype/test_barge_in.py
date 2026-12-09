@@ -513,6 +513,15 @@ async def over_the_greeting() -> None:
           "prompt" in call.marks_back and history(llm, 0)[-1]["content"] == "Hello?", history(llm, 0))
     check("and the caller's words counted towards the call's language", call.languages.current == "en",
           call.languages.current)
+
+    def timings() -> dict:
+        turns = [t for t in bus.calls[call.call_id]["turns"] if t["n"] == 1]
+        return (turns[0].get("timings") or {}) if turns else {}
+
+    await until(lambda: timings().get("total_ms") is not None, timeout=10)
+    got = timings()
+    check("its latency shows the wait for the greeting as its own row, not as the LLM's",
+          (got.get("held_ms") or 0) >= exotel_app.HELD_ROW_S * 1000 and (got.get("llm_first_ms") or 0) < 100, got)
     await hang_up(call, caller)
 
     print("\nwords over the greeting with no voice on the line, or that are the greeting itself: echo, "
