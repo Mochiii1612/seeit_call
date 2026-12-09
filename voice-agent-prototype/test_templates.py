@@ -390,9 +390,34 @@ def broken_employees() -> None:
     check("a template that names the city, and no city set", refused("nocity", '"city"'))
 
 
+def spoken_telugu() -> None:
+    print("\nits Telugu: a sample call to copy the way people talk (SPOKEN_EXAMPLES)")
+    os.environ["EMPLOYEE"] = "example"
+    e = load_employee(settings())
+    note = e.language_note("te")
+    check("the sample call is in the Telugu note, the caller's lines and its replies",
+          "A CALL IN TELUGU" in note and "Caller: ధర ఎంత అవుతుంది?" in note and "You: అలాగే అండి. మీ పేరు చెప్తారా?" in note)
+    check("it asks like a person: no \"మీ పేరు ఏమిటి\" or \"కోరుకుంటారా\" except as what not to say",
+          note.count("మీ పేరు ఏమిటి") == 1 and note.count("కోరుకుంటారా") == 1)
+    check("it tells the model to copy the tone, never the facts, names or places",
+          "never the facts, names, places or times" in note)
+    check("no other language gets it (only Telugu has one yet)",
+          all("A CALL IN" not in e.language_note(code) for code in ("en", "hi", "ta")))
+    check("a sample reply is short, like a phone reply",
+          max(len(reply) for _, reply in e.conversations["te"]) <= 110, max(len(r) for _, r in e.conversations["te"]))
+    os.environ["SPOKEN_EXAMPLES"] = "off"
+    try:
+        off = e.language_note("te")
+    finally:
+        del os.environ["SPOKEN_EXAMPLES"]
+    check("SPOKEN_EXAMPLES=off: the note as it was, without the sample call",
+          "A CALL IN TELUGU" not in off and off == note[:note.index("\nA CALL IN TELUGU")])
+
+
 def main() -> None:
     trana_is_unchanged()
     the_solar_employee()
+    spoken_telugu()
     locality()
     asyncio.run(a_call())
     broken_employees()

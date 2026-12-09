@@ -36,7 +36,7 @@ from voice_agent.facts import FactStore, default_store
 from voice_agent.goodbye import voice_dir
 from voice_agent.language import SUPPORTED
 from voice_agent.llm import PHONE_SYSTEM_PROMPT
-from voice_agent.style import language_note
+from voice_agent.style import language_note, spoken_examples_on
 from voice_agent.tts_backend import VoiceConfig, voice_from
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -133,6 +133,8 @@ class EmployeeConfig:
     refusal_line: bool = True
     # Its own lines for a language's style note, after the shared ones; none for Trana.
     style_notes: dict[str, str] = field(default_factory=dict, compare=False)
+    # A sample call per language, (caller, reply) pairs, from its template (SPOKEN_EXAMPLES).
+    conversations: dict[str, tuple[tuple[str, str], ...]] = field(default_factory=dict, compare=False)
     # Its exact lines per language, (label, line) pairs: the words its prompt's quoted English
     # lines are said in. The English ones are in the prompt, so only the others go in a note.
     exact_lines: dict[str, tuple[tuple[str, str], ...]] = field(default_factory=dict, compare=False)
@@ -178,7 +180,8 @@ class EmployeeConfig:
         """How to sound in `language`, with this employee's own example lines."""
         return language_note(language, self.examples, refusal=self.refusal_line,
                              extra=self.style_notes.get(language, ""),
-                             lines=() if language == "en" else self.exact_lines.get(language, ()))
+                             lines=() if language == "en" else self.exact_lines.get(language, ()),
+                             conversation=self.conversations.get(language, ()) if spoken_examples_on() else ())
 
 
 def default_employee(settings: Settings) -> EmployeeConfig:
@@ -279,6 +282,7 @@ def load_employee(settings: Settings, employee_id: str | None = None) -> Employe
         keeps_locality=bool(template.get("keeps_locality", False)),
         refusal_line=bool(template.get("refusal_line", True)),
         style_notes=dict(template.get("style_notes") or {}),
+        conversations=templates.conversations(template, business, city),
         exact_lines=exact_lines,
         details=tuple(Detail(d["key"], d["label"], d["ask"]) for d in template.get("details", ())),
         stt_keyterms=tuple(keyterm_list(config.get("areas") or ())),

@@ -126,6 +126,7 @@ def from_version(settings: Settings, version: dict, facts: list[Fact], *, label:
         keeps_locality=bool(s.get("keeps_locality", False)),
         refusal_line=bool(s.get("refusal_line", True)),
         style_notes=dict(template.get("style_notes") or {}),
+        conversations=templates.conversations(template, business, city),
         exact_lines=templates.exact_lines(template, business, city),
         details=details,
         greeting_path=((clips or employees_dir()) / clip) if clip else None,

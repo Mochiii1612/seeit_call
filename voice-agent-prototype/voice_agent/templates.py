@@ -55,6 +55,13 @@ def examples(template: dict, business: str, city: str = "") -> dict[str, tuple[t
             for language, pairs in (template.get("examples") or {}).items()}
 
 
+def conversations(template: dict, business: str, city: str = "") -> dict[str, tuple[tuple[str, str], ...]]:
+    """Its sample exchanges per language, as (caller, reply) pairs: how a call in that language
+    sounds, for the model to copy the wording and length of (voice_agent/style.py)."""
+    return {language: tuple((fill(caller, business, city), fill(reply, business, city)) for caller, reply in pairs)
+            for language, pairs in (template.get("conversations") or {}).items()}
+
+
 def exact_lines(template: dict, business: str, city: str = "") -> dict[str, tuple[tuple[str, str], ...]]:
     """Its exact lines per language, as (label, line) pairs in the template's order, with the
     business named: the words its prompt's quoted lines must be said in, in each language."""

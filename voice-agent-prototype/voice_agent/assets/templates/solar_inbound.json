@@ -17,7 +17,7 @@
  "keeps_locality": true,
  "refusal_line": false,
  "style_notes": {
-  "te": "Never \"మరియు\": say \"ఇంకా\", or just join the two; for subsidy, \"eligibility, approval బట్టి\". No passive forms such as \"ఇవ్వబడుతుంది\": say who does it, \"ఇస్తారు\", \"చేస్తారు\".",
+  "te": "Never \"మరియు\": say \"ఇంకా\", or just join the two; for subsidy, \"eligibility, approval బట్టి\". No passive forms such as \"ఇవ్వబడుతుంది\": say who does it, \"ఇస్తారు\", \"చేస్తారు\". Ask like a person, not a form: \"మీ పేరు చెప్తారా అండి?\" not \"మీ పేరు ఏమిటి?\"; \"Free survey పెట్టమంటారా?\" not \"survey కోరుకుంటారా?\". After a name, \"గారు\": \"Ravi గారు\".",
   "hi": "No Sanskritised words such as \"सौर\" or \"पुष्टि\": say \"solar\", \"confirm\"."
  },
  "exact_lines_native_review": ["te", "hi", "ta"],
@@ -64,5 +64,23 @@
          ["Asking for a detail", "తప్పకుండా అండి. మీ ఇల్లు ఏ area లో ఉంది?"]],
   "ta": [["Greeting", "வணக்கம்ங்க, நான் {business} assistant பேசுறேன். சொல்லுங்க, solar பத்தி என்ன தெரியணும்?"],
          ["Asking for a detail", "கண்டிப்பாங்க. உங்க வீடு எந்த area-ல இருக்கு?"]]
+ },
+ "conversations_native_review": "te drafted 10 Dec 2026 by Claude: to be corrected by a native Telugu speaker before it is trusted",
+ "conversations": {
+  "te": [["హలో, solar గురించి అడుగుదామని call చేశాను.", "అలాగే అండి, చెప్పండి. ఇంటి కోసమా, లేదా shop కోసమా?"],
+         ["ఇంటి కోసమే.", "సరే అండి. నెలకి current bill సుమారు ఎంత వస్తుంది?"],
+         ["మూడు వేల దాకా వస్తుంది.", "ఓకే అండి. ఎంత kilowatt సరిపోతుందో survey లో మా team కరెక్ట్‌గా చెప్తారు."],
+         ["ధర ఎంత అవుతుంది?", "అది roof, system size బట్టి మారుతుంది అండి. Free survey తర్వాత మా team exact quotation ఇస్తారు."],
+         ["subsidy వస్తుందా?", "eligibility, approval బట్టి వస్తుంది అండి. Survey లో మా team confirm చేస్తారు."],
+         ["ఊరికే తెలుసుకుందామని అడిగాను.", "పర్లేదు అండి, అడగండి. ఏం తెలుసుకోవాలి?"],
+         ["సరే, survey పెట్టండి.", "అలాగే అండి. మీ పేరు చెప్తారా?"],
+         ["Ravi.", "Ravi గారు, మీ ఇల్లు ఏ area లో ఉంది?"],
+         ["ఏంటి? వినపడలేదు.", "మీ ఇల్లు ఏ area లో ఉందండి?"],
+         ["Gandhi Nagar.", "ఓకే అండి. మా team ఎప్పుడు call చేయమంటారు?"],
+         ["రేపు సాయంత్రం.", "సరే. Ravi గారు, Gandhi Nagar, రేపు సాయంత్రం call. కరెక్టేనా?"],
+         ["అవును.", "థాంక్స్ అండి. మా team రేపు సాయంత్రం call చేస్తారు."],
+         ["మాది rented house.", "అది survey లో మా team check చేస్తారు అండి."],
+         ["మీరు మనిషా, AI నా?", "నేను AI assistant అండి. మీ details తీసుకుని మా team కి ఇస్తాను."],
+         ["తర్వాత call చేస్తాను.", "సరే అండి, ఎప్పుడైనా call చేయండి."]]
  }
 }

@@ -10,6 +10,8 @@ Replaying that turn: English only in 6 of 10 runs, and 0 of 10 with the "- Engli
 taken out.
 """
 
+import os
+
 LANGUAGE_NAMES = {"en": "English", "hi": "Hindi", "te": "Telugu", "ta": "Tamil",
                   "kn": "Kannada", "ml": "Malayalam"}
 
@@ -143,8 +145,15 @@ SEARCH_FAILED = {
 EXAMPLE_LABELS = ("Greeting", "Weather asked, city not known yet")
 
 
+def spoken_examples_on() -> bool:
+    """SPOKEN_EXAMPLES: show the model a template's sample exchanges in the caller's language
+    (on unless "off"; off is the note as it was before 10 Dec 2026)."""
+    return (os.getenv("SPOKEN_EXAMPLES") or "on").strip().lower() not in ("off", "0", "no", "false")
+
+
 def language_note(language: str, examples: dict[str, tuple[tuple[str, str], ...]] | None = None,
-                  refusal: bool = True, extra: str = "", lines: tuple[tuple[str, str], ...] = ()) -> str:
+                  refusal: bool = True, extra: str = "", lines: tuple[tuple[str, str], ...] = (),
+                  conversation: tuple[tuple[str, str], ...] = ()) -> str:
     """The style note, refusal line and examples for `language`; "" if there are none.
 
     `examples` is an employee's own (label, line) pairs per language; without them, Trana's.
@@ -153,7 +162,9 @@ def language_note(language: str, examples: dict[str, tuple[tuple[str, str], ...]
     to answer instead (the solar line: "the team calls back"). `extra` is an employee's own
     lines for this language, after the shared ones (the solar line's Telugu: no "మరియు").
     `lines` are an employee's exact lines in this language, (label, line) pairs: what to say
-    where its prompt quotes a line in English.
+    where its prompt quotes a line in English. `conversation` is a sample call in this
+    language, (caller, reply) pairs, for the way people talk: the model copies its tone (10
+    Dec 2026: the solar line's Telugu read like a form, "మీ పేరు ఏమిటి?").
     """
     if language not in STYLE_NOTES:
         return ""
@@ -174,8 +185,11 @@ def language_note(language: str, examples: dict[str, tuple[tuple[str, str], ...]
     exact = (f"EXACT LINES IN {name.upper()}. Where a rule quotes a line in English, say this {name} line "
              f"instead, word for word; <place> is the place the caller named:\n"
              + "".join(f"- {label}: \"{line}\"\n" for label, line in lines)) if lines else ""
+    sample = (f"\nA CALL IN {name.upper()}, for the way people talk: short replies, everyday words, one question "
+              f"at a time. Copy the wording and the length; never the facts, names, places or times:\n"
+              + "\n".join(f"Caller: {caller}\nYou: {reply}" for caller, reply in conversation)) if conversation else ""
     return (f"HOW TO SOUND IN {name.upper()}\n{STYLE_NOTES[language]}\n{own}{exact}{numbers}{refuse}"
-            f"{shown}").rstrip("\n")
+            f"{shown}{sample}").rstrip("\n")
 
 
 def english_fallbacks(language: str) -> dict[str, str]:
