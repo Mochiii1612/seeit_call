@@ -164,7 +164,9 @@ async def own_voice(urls, ids, settings, trana) -> None:
     real_assets = goodbye.ASSET_DIR
     with tempfile.TemporaryDirectory() as tmp:
         assets = Path(tmp)
-        shutil.copytree(real_assets / "sarvam", assets / "sarvam")  # the shared set: priya's
+        # The shared set (priya's) only: not the speakers' own sets beside it (rahul's is in the repo).
+        shutil.copytree(real_assets / "sarvam", assets / "sarvam",
+                        ignore=lambda folder, names: [n for n in names if (Path(folder) / n).is_dir()])
         goodbye.ASSET_DIR = assets
         exotel_app.goodbye_at.cache_clear()
         warnings = []
