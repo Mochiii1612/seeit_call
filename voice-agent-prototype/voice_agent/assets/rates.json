@@ -11,9 +11,9 @@
   "usd_to_inr": 94,
   "line": {
     "vobiz": {
-      "rupees_per_minute": 0.65,
-      "increment_s": 60,
-      "checked": "NOT VERIFIED: Vobiz's seed-round press (2026) gives Rs 0.65/min for streaming calls (ours stream audio) and Rs 0.45/min standard; its own pages say Rs 0.42/min. Per-minute billing assumed. Check an invoice and set this."
+      "rupees_per_minute": 0.58,
+      "increment_s": 1,
+      "checked": "from Vobiz console 9 Dec 2026: Rs 28 for 48 min across 50 calls = Rs 0.58/min; billed per second (the 50 calls' minutes are not rounded up per call)"
     },
     "exotel": {
       "rupees_per_minute": null,

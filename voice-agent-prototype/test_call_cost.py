@@ -39,6 +39,7 @@ from voice_agent.tts_sarvam import SarvamTTS
 
 failures = 0
 RATES = call_cost.load_rates()
+STEP = RATES["line"]["vobiz"]["increment_s"]  # 1: Vobiz bills per second
 
 
 def check(label: str, ok: bool, detail: object = "") -> None:
@@ -226,7 +227,8 @@ def estimates() -> None:
     got = {u.part: u for u in call_cost.collect(provider="vobiz", seconds=101.2, stt=stt, tts=tts, llm=llm)}
     check("a finished call: line, speech recognition, voice, replies, notes",
           list(got) == ["line", "stt", "tts", "llm", "details"]
-          and (got["line"].billed_minutes, got["stt"].audio_seconds, got["tts"].characters) == (2, 100.0, 420), got)
+          and (got["line"].billed_minutes, got["stt"].audio_seconds, got["tts"].characters)
+          == (billed_minutes(101.2, STEP), 100.0, 420), got)
     check("no counters (a test call, an STT that never started): only what is known",
           [u.part for u in call_cost.collect(provider="vobiz", seconds=5)] == ["line"])
 
@@ -267,7 +269,8 @@ def history() -> None:
                      {"n": 2, "reply": "Shall I book a visit? …", "raw": "Shall I book a visit? It is free."},
                      {"n": 3, "reply": "(cached goodbye clip)"}]}
     uses = {u.part: u for u in history_uses(old, log, RATES, sizes)}
-    check("the line from the call's length", uses["line"].billed_minutes == 1 and not uses["line"].estimated, uses)
+    check("the line from the call's length, at the rates file's billing step",
+          uses["line"].billed_minutes == billed_minutes(40, STEP) and not uses["line"].estimated, uses)
     check("speech recognition: the whole call, estimated", uses["stt"].audio_seconds == 40 and uses["stt"].estimated)
     check("voice: the replies' text, not the clips or notes, estimated",
           uses["tts"].characters == len("Yes, we install rooftop solar.") + len("Shall I book a visit?")
