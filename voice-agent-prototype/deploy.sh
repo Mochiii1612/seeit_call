@@ -100,7 +100,7 @@ FORCE=0
 case "${1:-}" in
   owners|fingerprints) ;;  # take paths, for the tests
   # Take an argument of their own (on|off, a number, an employee id); each checks it itself.
-  calls-to-pg|routing|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid)
+  calls-to-pg|routing|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs)
      [ -z "${3:-}" ] || { echo "unexpected ${3}: ./deploy.sh $1 takes one argument" >&2; exit 1; } ;;
   *) if [ "${2:-}" = "--force" ]; then
        FORCE=1
@@ -482,7 +482,7 @@ case "${1:-status}" in
     "$0" status
     ;;
   call-costs)
-    [ "${2:-}" = "" ] || [ "${2:-}" = write ] || { echo "usage: $0 call-costs [write]" >&2; exit 1; }
+    [ "${2:-}" = "" ] || [ "${2:-}" = write ] || { echo "  usage: ./deploy.sh call-costs [write]" >&2; exit 1; }
     write=""; [ "${2:-}" = write ] && write="--write"
     # The log goes in on stdin; the script runs as the agent's user, which owns the ops history.
     ssh "$HOST" "cd $APP && journalctl -u trana-agent -o cat | sudo -u trana env PYTHONDONTWRITEBYTECODE=1 \

@@ -13,6 +13,7 @@ the agent could not start: the copy itself is checked too, with deploy.sh's own 
 
 import fnmatch
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -222,10 +223,30 @@ def arguments() -> None:
                         (("calls-to-pg", "maybe"), "usage: ./deploy.sh calls-to-pg on|off"),
                         (("routing", "maybe"), "usage: ./deploy.sh routing on|off"),
                         (("import-employee", "a b"), "usage: ./deploy.sh import-employee"),
+                        (("call-costs", "maybe"), "usage: ./deploy.sh call-costs [write]"),
                         (("assistant", "on", "now"), "takes one argument"),
                         (("push", "--soon"), "unknown option --soon")]:
         r = deploy(HERE, *args)
         check(f"./deploy.sh {' '.join(args)}: {usage}", r.returncode != 0 and usage in r.stderr, r.stderr[-200:])
+
+    # 9 Dec 2026: call-costs was missed ("unknown option write"). Every command that reads an
+    # argument of its own ($2) must be on the list the --force check lets through.
+    text = (HERE / "deploy.sh").read_text()
+    allowed = set()
+    for line in text.split('case "${1:-}" in', 1)[1].split("esac", 1)[0].splitlines():
+        line = line.strip()
+        if ")" in line and not line.startswith(("*", "#", "[")):
+            allowed.update(line.split(")", 1)[0].split("|"))
+    readers, command = set(), None
+    for line in text.split('case "${1:-status}" in', 1)[1].splitlines():
+        head = re.match(r"  ([a-z][a-z|-]*)\)", line)
+        if head:
+            command = head.group(1).split("|")
+        elif command and re.search(r"(?<!\\)\$\{?[2-9]", line):  # \$4 is the server's awk
+            readers.update(command)
+    readers -= {"fingerprints"}  # for the tests; takes a path
+    check(f"commands that read an argument are let through: {', '.join(sorted(readers))}",
+          bool(readers) and readers <= allowed, sorted(readers - allowed))
 
 
 if __name__ == "__main__":
