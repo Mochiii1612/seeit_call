@@ -14,6 +14,9 @@ The rules (decided on 5 Dec 2026):
   * A longer sound pauses the agent at once. What Sarvam then transcribes decides: an
     acknowledgement only (or our own words, or nothing) and the reply carries on from where
     it paused; anything else stops it, and the caller's words are answered.
+  * LONG_SPEECH_MS or more of speech (by Sarvam's VAD) is never "a short sound", however few
+    words Sarvam returned for it (added 9 Dec 2026): unless it is only an acknowledgement, it
+    stops the reply and is answered.
   * Every acknowledgement and stop word, of every language and with the polite forms
     ("avunandi", "seringa", "sari ri"), is on the shared core lists (CORE_ACKNOWLEDGEMENTS,
     CORE_STOP_WORDS), which count on every call. Callers mix languages, and Sarvam's language
@@ -58,6 +61,10 @@ CONFIRM_VOICED_MS = 600  # this much voiced in one sound: the caller is talking,
 HEARD_MIN_MS = 100  # voiced over a playback before Sarvam's words there count as the caller's
 ECHO_WORD_SHARE = 0.6  # of a transcript's words (2 or more) found in our own reply: echo
 MANY_WORDS = 3  # a transcript this long is the caller talking, however short the sound seemed
+# This much of the caller's speech (Sarvam's VAD span for the utterance) is never "a short sound",
+# whatever Sarvam's words for it: on 9 Dec a caller spoke full sentences for 4.4 s over a reply
+# still being made, Sarvam's final was only "Hello.", and the reply carried on over them.
+LONG_SPEECH_MS = 1000
 # A sound long enough to pause the agent, peaking at this many times the threshold, is the caller
 # and not our echo, even when Sarvam's words for it are the agent's own: on 5 Dec a caller's
 # "check చేస్తాను." (peak 7,416, threshold 250) was dropped as echo of a reply that said it.
@@ -292,13 +299,14 @@ class Verdict:
 
 
 def verdict(text: str, *, languages: tuple[str, ...], paused: bool, heard_ms: int, ours: str,
-            ends_call: bool = False, loud: bool = False) -> Verdict:
+            ends_call: bool = False, loud: bool = False, spoke_ms: int = 0) -> Verdict:
     """What the caller's words, transcribed while a reply played, mean for that reply.
 
     `paused`: the sound was long enough to pause the agent. `heard_ms`: how much of the
     caller's voice the detector heard over this reply. `ours`: the reply's text so far.
     `ends_call`: the words are an end-call phrase (voice_agent/exit_intent.py). `loud`: the
     detector heard a loud voice (TalkOver.loud), so the words are the caller's even if ours.
+    `spoke_ms`: how long the caller spoke for these words (Sarvam's VAD span for them).
     """
     if heard_ms < HEARD_MIN_MS:
         return Verdict(False, "no voice on the line, so not the caller's words")
@@ -312,6 +320,8 @@ def verdict(text: str, *, languages: tuple[str, ...], paused: bool, heard_ms: in
         return Verdict(False, "an acknowledgement")
     if paused:
         return Verdict(True, "the caller talked over the reply")
+    if spoke_ms >= LONG_SPEECH_MS:
+        return Verdict(True, f"{spoke_ms / 1000:.1f} s of speech")
     if len(words(text)) >= MANY_WORDS:
         return Verdict(True, f"{len(words(text))} words")
     return Verdict(False, "a short sound with no stop word")

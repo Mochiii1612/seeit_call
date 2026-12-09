@@ -642,10 +642,165 @@ async def exotel() -> None:
     await end_call(call)
 
 
+# ---------------------------------------------------------------- the 9 Dec 18:11 test call
+
+
+def long_speech_rule() -> None:
+    print("\n1 s or more of speech is never 'a short sound' (9 Dec: 4.4 s came back as 'Hello.')")
+    en = ("en",)
+    said = barge_in.verdict("Hello.", languages=en, paused=False, heard_ms=4400, ours=REPLY, spoke_ms=4410)
+    check("'Hello.' after 4.4 s of speech: stops the reply", said.stop and said.why == "4.4 s of speech", said)
+    said = barge_in.verdict("Hello.", languages=en, paused=False, heard_ms=1000, ours=REPLY, spoke_ms=1000)
+    check("  exactly 1.0 s: stops it too", said.stop, said)
+    said = barge_in.verdict("I", languages=en, paused=False, heard_ms=800, ours=REPLY, spoke_ms=820)
+    check("'I' after 0.8 s: still a short sound, the reply carries on", not said.stop
+          and said.why == "a short sound with no stop word", said)
+    said = barge_in.verdict("Okay.", languages=en, paused=False, heard_ms=1600, ours=REPLY, spoke_ms=1620)
+    check("'Okay.' after 1.6 s: an acknowledgement still carries on", not said.stop
+          and said.why == "an acknowledgement", said)
+    said = barge_in.verdict("Hello.", languages=en, paused=False, heard_ms=40, ours=REPLY, spoke_ms=4410)
+    check("no voice on our side of the line: still not the caller's", not said.stop, said)
+
+
+async def talks_with_vad(call, caller, seconds: float, text: str, language: str = "en-IN") -> None:
+    """The caller talks for `seconds`, with Sarvam's VAD events around it, then Sarvam's final."""
+    call.on_stt_event(SimpleNamespace(kind="speech_start"))
+    await caller.say(seconds)
+    call.on_stt_event(SimpleNamespace(kind="speech_end"))
+    await asyncio.sleep(0.25)
+    call.on_stt_event(SimpleNamespace(kind="final", text=text, language=language))
+
+
+async def long_speech_over_a_reply_being_made() -> None:
+    print("\nthe caller talks 4.4 s while a reply is still being made, and Sarvam returns only 'Hello.' "
+          "(9 Dec reply-9)")
+    llm = FakeLLM("I speak English, Telugu, Hindi and Tamil. How can I help with your home solar setup?",
+                  "Sure, what would you like to learn?", word_delay=0.3)
+    call, wire, caller, _ = await greeted()
+    call.llm = llm
+    ask(call, "Can you speak in Japanese?")
+    await asyncio.sleep(0.2)
+    await talks_with_vad(call, caller, 4.4, "Hello.")
+    await until(lambda: len(llm.requests) == 2, timeout=10)
+    check("the reply was stopped, not carried on over them", len(llm.requests) == 2
+          and any("4.4 s of speech" in line for line in LOG.lines[-30:]), [l for l in LOG.lines[-30:] if "barge-in" in l])
+    check("  and their words are answered", llm.requests[1]["messages"][-1]["content"].endswith("Hello.")
+          or any(m["role"] == "user" and "Hello." in m["content"] for m in llm.requests[1]["messages"]),
+          history(llm, 1))
+    await hang_up(call, caller)
+
+    print("  the same with 0.6 s of speech: a short sound, the reply carries on")
+    llm = FakeLLM("I speak English, Telugu, Hindi and Tamil.", "unused", word_delay=0.1)
+    call, wire, caller, _ = await greeted()
+    call.llm = llm
+    ask(call, "Can you speak in Japanese?")
+    await asyncio.sleep(0.2)
+    await talks_with_vad(call, caller, 0.6, "Hello.")
+    await until(lambda: call.state == "listening", timeout=10)
+    check("  one request only, and the reply played", len(llm.requests) == 1 and call._sent_s.get("reply-1", 0) > 1,
+          (len(llm.requests), call._sent_s))
+    await hang_up(call, caller)
+
+
+async def fuller_final() -> None:
+    print("\nSarvam's final has fewer words than its last partial: the partial is used (9 Dec, twice)")
+    call = agent_call(FakeLLM())
+    call.mode = "transcribe"  # the finals are recorded, and no turn starts
+
+    def utterance(idx, partials, final, language="en-IN", final_idx=None):
+        for text in partials:
+            call.on_stt_event(SimpleNamespace(kind="partial", text=text, utterance_idx=idx, language=None))
+        call.on_stt_event(SimpleNamespace(kind="final", text=final, utterance_idx=idx if final_idx is None
+                                          else final_idx, language=language))
+        return call.finals[-1][1]
+
+    got = utterance(7, ["I", "I mean, exactly", "I mean, exactly. I speak"], "Hello.")
+    check("'Hello.' after the partial 'I mean, exactly. I speak': the partial", got == "I mean, exactly. I speak", got)
+    check("  and the log says so", "has fewer words than its last partial" in LOG.lines[-2], LOG.lines[-2])
+    check("  the final's line names its utterance", "(utterance 7)" in LOG.lines[-1], LOG.lines[-1])
+    got = utterance(8, ["I want to learn"], "")
+    check("an empty final after the partial 'I want to learn': the partial", got == "I want to learn", got)
+    got = utterance(9, ["Can you"], "Can you speak in Japanese?")
+    check("a final with more words than the partial: the final", got == "Can you speak in Japanese?", got)
+    telugu = "నాకు తెలిసినంతవరకు అంతే"
+    got = utterance(10, ["However, whatever happens been said, whatever happens, with"], telugu, "te-IN")
+    check("a partial in another script (an English rendering of Telugu): the final", got == telugu, got)
+    got = utterance(11, ["I mean, exactly. I speak"], "Hello.", final_idx=12)
+    check("a partial of another utterance: the final", got == "Hello.", got)
+    call.on_stt_event(SimpleNamespace(kind="partial", text="Some words here", utterance_idx=13, language=None))
+    call.on_stt_event(SimpleNamespace(kind="final", text="Words.", utterance_idx=13, language="en-IN"))
+    got = utterance(14, [], "Yes.")
+    check("a partial is used once, for its own final only", got == "Yes.", got)
+    check("three finals in all were replaced by their partial", call.fuller_partials == 3, call.fuller_partials)
+
+
+async def cut_off_question() -> None:
+    print("\nthe caller cuts off the agent's question: it is asked again in full next turn (9 Dec 'What is your name?')")
+    call, wire, caller, llm = await greeted("Got it, for a home. What is your name, please?", "Sure.",
+                                            "Okay.")
+    ask(call, "Home.")
+    await into_reply(call, "reply-1", 1.6)  # "Got it, for a home." is 19 characters: ~1.3 s
+    await caller.say(1.0, "Can you speak in Telugu?")
+    await until(lambda: len(llm.requests) == 2, timeout=10)
+    note = "\n".join(m["content"] for m in llm.requests[1]["messages"] if m["role"] == "system")
+    check("the model is told the question they did not hear, and to ask it again in full",
+          'cut you off before they heard your question: "What is your name, please?"' in note
+          and "ask that question again in full" in note, note[-500:])
+    check("  and not to say the rest 'only if it still matters'", "only if it still matters" not in note)
+    await until(lambda: call.state == "listening", timeout=10)
+    ask(call, "Hmm.")
+    await until(lambda: len(llm.requests) == 3, timeout=10)
+    note = "\n".join(m["content"] for m in llm.requests[2]["messages"] if m["role"] == "system")
+    check("  once: not on the request after", "cut you off" not in note, note[-300:])
+    await hang_up(call, caller)
+
+
+class HangingUpWire(call_fakes.FakeWire):
+    """A Vobiz line the caller hangs up: every send after that fails, as Starlette's does."""
+
+    def __init__(self, error: BaseException) -> None:
+        super().__init__()
+        self.error, self.gone = error, False
+
+    async def send_text(self, raw: str) -> None:
+        if self.gone:
+            raise self.error
+        await super().send_text(raw)
+
+
+async def hang_up_mid_reply() -> None:
+    print("\nthe caller hangs up while a reply plays: no ERROR (9 Dec: two ERRORs and a traceback a call)")
+    for label, error, noticed in (
+            ("the socket's close seen first, then the send fails", RuntimeError(
+                'Cannot call "send" once a close message has been sent.'), True),
+            ("the send fails first", exotel_app.WebSocketDisconnect(1000), False)):
+        llm = FakeLLM(REPLY)
+        wire = HangingUpWire(error)
+        call, wire = phone_call(llm, wire=wire, tts=FakeTTS(chars_per_s=PACE))
+        caller = Line(call, wire)
+        call.play("prompt", tone(1.0))
+        await until(lambda: call.state == "listening")
+        ask(call, "What does Trana do?")
+        await into_reply(call, "reply-1", 0.5)
+        wire.gone = True
+        call.line_closed = noticed
+        await until(lambda: call._sending is None, timeout=10)
+        await asyncio.sleep(0.1)
+        lines = LOG.lines[-15:]
+        check(f"{label}: no ERROR, nothing in the call's errors",
+              not call.errors and not any("ERROR" in line for line in lines), (call.errors, lines))
+        check("  the log says the line closed mid-reply",
+              any("the line closed while 'reply-1' was going out" in line for line in lines), lines)
+        await caller.stop()
+        await end_call(call)
+
+
 async def main() -> None:
     rules()
+    long_speech_rule()
     for scenario in (talk_over, talk_over_after_a_sentence, blip, echo_noise, acknowledgements, stop_words, over_the_greeting,
-                     echo_and_language, loud_own_words, heard_nothing, goodbye, exotel):
+                     echo_and_language, loud_own_words, heard_nothing, goodbye, exotel,
+                     long_speech_over_a_reply_being_made, fuller_final, cut_off_question, hang_up_mid_reply):
         await scenario()
     print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")
     sys.exit(1 if failures else 0)

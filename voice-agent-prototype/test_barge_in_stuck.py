@@ -213,7 +213,7 @@ async def rate_limited() -> None:
     said = tts.texts()[1:]
     rescue = stuck_warnings(loud_mark)
     check("the watchdog logged it loudly (a WARNING that says STUCK, with the state it found)",
-          len(rescue) == 1 and "Groq had sent no word of it" in rescue[0], LOUD.lines[loud_mark:][-3:])
+          len(rescue) == 1 and "Fake had sent no word of it" in rescue[0], LOUD.lines[loud_mark:][-3:])
     check("and asked the caller to say it again, in Telugu", SAY_AGAIN["te"] in said, said)
     check("the stuck reply never played afterwards", TELUGU_A2 not in said, said)
     check("the call was listening again, not ended", call.state == "listening" and not wire.closed,

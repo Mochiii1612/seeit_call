@@ -45,7 +45,7 @@ from urllib.parse import parse_qsl
 
 import numpy as np
 import uvicorn
-from fastapi import FastAPI, Request, Response, WebSocket
+from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 
 from voice_agent import barge_in, call_cost, exotel, telephony, vobiz
 from voice_agent.barge_in import TalkOver
@@ -69,6 +69,7 @@ from voice_agent.style import (CALL_BACK, LANGUAGE_NAMES, NUDGE_TEXTS, SAY_AGAIN
                                english_fallbacks, language_note)
 from voice_agent.llm import DEFAULT_MODELS, DEFAULT_TEMPERATURES, MIN_REASONING_EFFORT, GroqLLM, ToolCall, describe_finish, make_llm
 from voice_agent.resample import at_rate, resample_pcm, warm_at_rate
+from voice_agent.questions import AskedQuestions
 from voice_agent.sanitize import ReplyFilter, whole_sentences
 from voice_agent.tts_backend import VoiceConfig
 
@@ -260,6 +261,7 @@ BARGE_IN_DEFAULT = "vobiz"
 RESUME_AFTER_S = 1.5  # paused, and the caller's voice came to nothing: carry on after this
 WAIT_FOR_WORDS_S = 3.0  # paused, the caller talked and went quiet: how long to wait for Sarvam's words
 MAX_PAUSE_S = 15.0  # still talking after this: the reply is dropped and their words will be a new turn
+SPAN_FOR_FINAL_S = 3.0  # a final this soon after a VAD span ended is that span's words (spoke_ms)
 CLEAR_ACK_WAIT_S = 1.0  # at most, for Vobiz's clearedAudio before audio goes out again
 DEFAULT_CHARS_PER_S = 15.0  # Bulbul at pace 1.0 (~90 characters in ~6 s), until the call has its own
 HELD = ("prompt", "nudge-", "say-again-")  # what the caller says over these is answered once they have played
@@ -497,6 +499,8 @@ class LoopbackCall:
         self.speech_spans: list[tuple[float, float]] = []
         self._speech_started: float | None = None
         self._last_partial_log = 0.0
+        self._partial: tuple[int, str] | None = None  # (utterance_idx, text): Sarvam's latest partial
+        self.fuller_partials = 0  # finals replaced by a partial with more words (fuller_final)
         self.silence_ms = SILENCE_DURATION_MS  # the call's own, from silence_ms() when its STT starts
         self.stt_error: str | None = None
 
@@ -519,6 +523,7 @@ class LoopbackCall:
         self._held: list[tuple[str, str, float]] = []  # said over the greeting or a nudge
         self._carry = ""  # the caller's words of a turn interrupted before they heard any reply
         self._cut_note = ""  # what the caller heard of a reply they interrupted, for the next request
+        self.asked = AskedQuestions()  # the questions the caller heard, and one they cut off (voice_agent/questions.py)
         self._speech_rate: list[tuple[int, float]] = []  # (characters, seconds) of replies played whole
         self.barge_ins: Counter[str] = Counter()
         self._barged_at: float | None = None  # the first barge-in since the agent's audio last went out
@@ -551,6 +556,9 @@ class LoopbackCall:
         self.dtmf: list[str] = []
         self.unknown: Counter[str] = Counter()
         self.stop_reason = "websocket closed without a stop event"
+        # The provider closed the socket or sent "stop": nothing more can be sent, and a send that
+        # fails now is the caller hanging up mid-playback, not an error (line_gone).
+        self.line_closed = False
 
         self.call_id = ""
         self._stt_language = ""
@@ -575,16 +583,18 @@ class LoopbackCall:
         never stored, and a word of it anywhere else is blanked."""
         return CITY_ANSWER if self.location.awaiting else repr(self.location.redact(transcript))
 
-    def turn_context(self) -> str:
+    def turn_context(self, acknowledged: bool = False) -> str:
         """This moment, for the model: the time in India, the caller's city if they gave it,
-        whether the call's web searches are used up, and whether the caller cut the last
-        reply short."""
+        whether the call's web searches are used up, whether the caller cut the last reply
+        short, and the rules about its questions (voice_agent/questions.py). `acknowledged`:
+        the caller's words this turn are only an acknowledgement."""
         cut, self._cut_note = self._cut_note, ""
         interrupted = (f"The caller interrupted your last reply; they heard only: \"{cut}\". Answer what "
-                       f"they say now. Do not repeat what they heard; say the rest only if it still matters."
+                       f"they say now. Do not repeat what they heard."
+                       + ("" if self.asked.cut else " Say the rest only if it still matters.")
                        if cut else "")
-        return "\n\n".join(note for note in (time_note(), self.location.prompt(), self.search.note(), interrupted)
-                           if note)
+        return "\n\n".join(note for note in (time_note(), self.location.prompt(), self.search.note(), interrupted,
+                                             *self.asked.notes(acknowledged)) if note)
 
     def spawn(self, coro, label: str) -> asyncio.Task:
         """Start a background task that reports its own failure.
@@ -631,6 +641,7 @@ class LoopbackCall:
                         self.say(f"{self.telephony.label} sent no start within {limit:g} s; closing the socket")
                         return  # the caller of run() closes it, and the call stops counting as live
                 if message["type"] == "websocket.disconnect":
+                    self.line_closed = True
                     self.say(f"websocket closed (code {message.get('code')})")
                     return
                 raw = message.get("text")
@@ -643,6 +654,7 @@ class LoopbackCall:
                     self.say(f"non-JSON frame ignored: {raw[:80]!r}")
                     continue
                 if await self.dispatch(event):
+                    self.line_closed = True
                     return
         finally:
             await self.finish()
@@ -1000,14 +1012,28 @@ class LoopbackCall:
             if tail := chunker.flush():
                 await send(tail)
         except Exception as exc:  # noqa: BLE001 - one bad reply must not drop the call
-            self.say(f"ERROR while producing {name!r}: {type(exc).__name__}: {exc}")
-            self.errors.append(f"{name}: {type(exc).__name__}: {exc}")
+            if not self.line_gone(exc):
+                self.say(f"ERROR while producing {name!r}: {type(exc).__name__}: {exc}")
+                self.errors.append(f"{name}: {type(exc).__name__}: {exc}")
 
         duration = sent * per_chunk
         self.playbacks.append((name, duration))
+        if self.line_closed:  # the caller hung up while it played: no marker, nothing more to send
+            self.say(f"the line closed while {name!r} was going out: {duration:.2f} s of it had been sent")
+            return
         self.say(f"sent {name!r}: {duration:.2f} s in {sent} x {chunker.chunk_bytes}-byte chunks, "
                  f"then {self.telephony.marker_word}")
         await self.send_marker(name)
+
+    def line_gone(self, exc: BaseException) -> bool:
+        """`exc` is a send failing because the provider has closed the socket: the caller hung up
+        while the agent spoke. Until 9 Dec 2026 each such call logged two ERRORs and a traceback
+        ("Cannot call "send" once a close message has been sent")."""
+        closed = self.line_closed or isinstance(exc, WebSocketDisconnect) or (
+            isinstance(exc, RuntimeError) and "close message has been sent" in str(exc))
+        if closed:
+            self.line_closed = True
+        return closed
 
     def record_out(self, chunk: bytes, starts: float) -> None:
         """Keep what was sent for the _out.wav, and when it plays (`starts`, event-loop time):
@@ -1190,7 +1216,8 @@ class LoopbackCall:
         talked_over = pause is not None and self._sent_s.get(name, 0.0) > pause.cleared_s
         result = barge_in.verdict(transcript, languages=barge_in.lists_for(self.languages.current),
                                   paused=talked_over, heard_ms=self.talk.heard_ms, ours=ours,
-                                  ends_call=detect_exit_intent(transcript) is not None, loud=self.talk.loud)
+                                  ends_call=detect_exit_intent(transcript) is not None, loud=self.talk.loud,
+                                  spoke_ms=self.spoke_ms(at))
         if result.stop:
             self.interrupt(transcript, language, at, result.why)
         elif self._pause is not None:
@@ -1200,7 +1227,7 @@ class LoopbackCall:
             self.say(f"barge-in: {result.why} over {name!r} -> carrying on: {self.shown(transcript)}")
 
     def interrupt(self, transcript: str | None, language: str = "", at: float = 0.0, why: str = "") -> None:
-        """Stop the reply for good: Groq, the TTS and any web search still making it stop, the
+        """Stop the reply for good: the LLM, the TTS and any web search still making it stop, the
         call's memory keeps only the part the caller heard, and their words are answered."""
         name = self._awaiting_mark or ""
         if self._pause is None:
@@ -1216,7 +1243,7 @@ class LoopbackCall:
         self.barge_ins["interrupted"] += 1
         self.say(f"barge-in: {why} -> {name!r} stopped after {heard_s:.1f} s of the "
                  f"{self._sent_s.get(name, 0.0):.1f} s sent"
-                 + ("; Groq and the TTS were still making it, and are stopped" if making else "")
+                 + (f"; {self.llm_name} and the TTS were still making it, and are stopped" if making else "")
                  + (f"; the caller heard: {heard!r}" if heard else "; the caller heard none of it"))
         if heard and self.location.note_reply(heard):
             self.say("the agent asked which city the caller is in: the answer will not be logged or stored")
@@ -1253,7 +1280,7 @@ class LoopbackCall:
         making = sending is not None and sending[0] == name and not sending[1].done()
         where = ("being made" if making else f"queued behind {sending[0]!r}, which has not let go of the line"
                  if sending is not None else "queued")
-        stage = ("Groq had sent no word of it" if "llm_first" not in marks
+        stage = (f"{self.llm_name} had sent no word of it" if "llm_first" not in marks
                  else "the TTS had sent no audio for it" if "tts_first" not in marks
                  else "its audio was made but not sent")
         language = self.languages.language
@@ -1273,7 +1300,7 @@ class LoopbackCall:
                         reply=("(stuck after a barge-in again: the caller was asked to call back, call ended)"
                                if hang_up else "(stuck after a barge-in: the caller was asked to say it again)"),
                         guards=[f"STUCK after barge-in: {silent_s:.1f} s silent ({stage})"])
-        # Stop Groq, the TTS and a search still making it, or drop it from the queue. None of it
+        # Stop the LLM, the TTS and a search still making it, or drop it from the queue. None of it
         # was heard, so nothing goes into memory; the caller will say their words again, so
         # they are not kept to join the next ones either.
         if making:
@@ -1400,28 +1427,68 @@ class LoopbackCall:
             self._last_speech_end = now
             self.say(f"STT: end of speech after {now - began:.2f} s of speech (Sarvam VAD)")
         elif event.kind == "final":
-            if why := self.echo(event.text):
+            text = self.fuller_final(event)
+            if why := self.echo(text):
                 self.barge_ins["echo"] += 1
                 self.say(f"STT FINAL [{event.language}] over {self._awaiting_mark!r}: {why}, so echo; "
-                         f"ignored completely (no turn, the language unchanged): {self.shown(event.text)}")
+                         f"ignored completely (no turn, the language unchanged): {self.shown(text)}")
                 return
             gap = f", {now - self.finals[-1][0]:.2f} s after the previous one" if self.finals else ""
-            settled = self.languages.observe(event.language, event.text)
-            self.finals.append((now, event.text, event.language or ""))
+            settled = self.languages.observe(event.language, text)
+            self.finals.append((now, text, event.language or ""))
             label = f"{event.language}"
             if base_language(event.language) != settled:
                 label += f" -> answering in {settled}"
-            self.say(f"STT FINAL #{len(self.finals)} [{label}]{gap}: {self.shown(event.text)}")
+            idx = getattr(event, "utterance_idx", None)
+            self.say(f"STT FINAL #{len(self.finals)} [{label}]" + (f" (utterance {idx})" if idx is not None else "")
+                     + f"{gap}: {self.shown(text)}")
             self._stt_language = event.language or ""
             self._nudges = 0  # the caller is there after all
             if self.mode == "agent":
-                self.start_turn(event.text, settled, now)
+                self.start_turn(text, settled, now)
         elif event.kind == "partial":
+            if event.text.strip():
+                self._partial = (getattr(event, "utterance_idx", None), event.text)
             if self._pause is not None and barge_in.words(event.text):
                 self._pause.signs = True
             if now - self._last_partial_log > 1.0:
                 self._last_partial_log = now
                 self.say(f"STT partial: {self.shown(event.text)}")
+
+    def fuller_final(self, event) -> str:
+        """Sarvam's final for an utterance, or its last partial when that has more words in the
+        same script. On 9 Dec 2026 a caller's full sentences (partials "I mean, exactly. I
+        speak", "I want to learn") came back as the final "Hello.", twice. A partial in another
+        script is not used: with language_code=auto the partials are often an English
+        rendering of Telugu or Kannada speech that the final then gives in its own script."""
+        partial, self._partial = self._partial, None
+        final = event.text or ""
+        if partial is None or partial[0] != getattr(event, "utterance_idx", None):
+            return final
+        text = partial[1].strip()
+        if len(barge_in.words(text)) <= len(barge_in.words(final)):
+            return final
+        if barge_in.words(final) and script_of(text) != script_of(final):
+            return final
+        self.fuller_partials += 1
+        self.say(f"STT: the final for utterance {partial[0]} has fewer words than its last partial; "
+                 f"using the partial ({self.shown(final)} -> {self.shown(text)})")
+        return text
+
+    @property
+    def llm_name(self) -> str:
+        """The LLM's provider, for the log ("Sarvam", "Groq"): the barge-in lines said "Groq" on
+        every call, also after the line moved to Sarvam's LLM."""
+        return str(getattr(self.llm, "provider", "") or "the LLM")
+
+    def spoke_ms(self, at: float) -> int:
+        """How long the caller spoke for the words Sarvam finalised at `at`: the VAD span that
+        ended last, if it ended at most SPAN_FOR_FINAL_S before them (0 if none did)."""
+        if self.speech_spans:
+            began, ended = self.speech_spans[-1]
+            if 0.0 <= at - ended <= SPAN_FOR_FINAL_S:
+                return int(round((ended - began) * 1000))
+        return 0
 
     # ------------------------------------------------------------------- agent
 
@@ -1494,11 +1561,16 @@ class LoopbackCall:
         # Groq renders all of them at the top either way (see call_notes). The search tool is
         # offered while this call has searches left (voice_agent/search.py).
         tools = self.search.tools()
+        # Only "hmm" / "okay": the last question must not come back word for word, and no question
+        # the caller has heard MAX_ASKS times may come back at all (voice_agent/questions.py).
+        acknowledged = barge_in.only_acknowledgement(transcript, barge_in.lists_for(self.languages.current))
+        guard = self.asked.guard(acknowledged)
         notes = call_notes(self.facts, hits, language, self.employee.language_note)
         if read_back_on():
             notes.append(caller_details.read_back_note(self.employee.details))
         messages = self.conversation.messages(transcript, notes) \
-            + turn_instructions(self.facts, hits, language, self.employee.languages, self.turn_context())
+            + turn_instructions(self.facts, hits, language, self.employee.languages,
+                                self.turn_context(acknowledged))
         self.say(f"LLM request: {self.conversation.turns} earlier turns of this call in context "
                  f"(~{self.conversation.history_tokens} tokens)"
                  + (f"; web search offered ({self.search.left} left in this call)" if tools else ""))
@@ -1511,6 +1583,34 @@ class LoopbackCall:
         searched: list[SearchOutcome] = []
 
         async def reply_text(request: list[dict]):
+            """One LLM request's reply, cleaned, as it streams; held until it is whole when this
+            turn has a question guard, and asked for once more if it asks what it must not."""
+            if not guard:
+                async with aclosing(streamed(request)) as pieces:
+                    async for piece in pieces:
+                        yield piece
+                return
+            before = len(spoken)
+            text = await whole_reply(request)
+            if broken := guard.broken(text):
+                self.say(f"QUESTION GUARD: the reply asked {broken[0][0]!r} ({broken[0][1]}); not spoken, "
+                         f"asking {self.llm_name} once more")
+                bus.turn_update(self.call_id, n, guards=[f"question guard: {broken[0][1]}, asked again"])
+                del spoken[before:]
+                text = await whole_reply(request + [{"role": "system", "content": guard.retry_note(text)}])
+                if broken := guard.broken(text):
+                    kept = guard.strip(text)
+                    self.say(f"QUESTION GUARD: asked {broken[0][0]!r} again; that question cut out, not spoken")
+                    spoken[before:] = [kept] if kept else []
+                    text = kept
+            if text.strip():
+                yield text
+
+        async def whole_reply(request: list[dict]) -> str:
+            async with aclosing(streamed(request)) as pieces:
+                return "".join([piece async for piece in pieces])
+
+        async def streamed(request: list[dict]):
             """One LLM request's reply, cleaned, as it streams. A turn that searches makes two."""
             reply_filter = ReplyFilter(max_tokens=self.llm.max_tokens, max_sentences=PHONE_MAX_SENTENCES,
                                        soft_max_chars=PHONE_SOFT_MAX_CHARS,
@@ -1780,6 +1880,8 @@ class LoopbackCall:
         # 8 Dec 2026 Qwen copied the cut-off turns in its history until it said nothing at all.
         # A turn answered with the say-again line (no_memory) is not kept either: the caller
         # will say their words again.
+        if not marks.get("no_memory"):
+            self.asked.finished(said, heard)
         if heard is None:
             if said and self._sent_s.get(name):
                 self._speech_rate.append((len(said), self._sent_s[name]))
