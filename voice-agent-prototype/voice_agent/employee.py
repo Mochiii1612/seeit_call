@@ -20,6 +20,7 @@ dialled number; the call code that reads an EmployeeConfig does not change.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from dataclasses import dataclass, field
@@ -101,6 +102,12 @@ GREETING_CLIP = "phone_greeting.wav"
 NUDGE_CLIP = "phone_nudge.wav"
 
 
+def greeting_file(text: str, backend: str = "{backend}") -> str:
+    """A file employee's greeting clip, named after what it says: a new greeting is a new
+    file, recorded at start-up, never the old recording under the new words."""
+    return f"phone_greeting_{backend}_{hashlib.sha256(text.encode()).hexdigest()[:10]}.wav"
+
+
 @dataclass(frozen=True)
 class EmployeeConfig:
     id: str  # "default" for Trana; the folder name under EMPLOYEES_DIR for the others
@@ -128,11 +135,19 @@ class EmployeeConfig:
     # Its exact lines per language, (label, line) pairs: the words its prompt's quoted English
     # lines are said in. The English ones are in the prompt, so only the others go in a note.
     exact_lines: dict[str, tuple[tuple[str, str], ...]] = field(default_factory=dict, compare=False)
+    # The clip set its nudges and goodbyes come from (voice_agent/goodbye.py, clip_set_for):
+    # "sarvam/rahul" for a dashboard employee with that voice's own set; "": its backend's.
+    clip_set: str = ""
+
+    @property
+    def clips(self) -> str:
+        """Its clip set, as voice_dir() and the goodbye loader take it."""
+        return self.clip_set or self.voice.backend
 
     @property
     def clip_dir(self) -> Path:
         """Where this voice's cached nudge and goodbye clips live (and Trana's greeting)."""
-        return voice_dir(self.voice.backend)
+        return voice_dir(self.clips)
 
     @property
     def greeting_clip(self) -> Path:
@@ -263,7 +278,7 @@ def load_employee(settings: Settings, employee_id: str | None = None) -> Employe
         exact_lines=exact_lines,
         details=tuple(Detail(d["key"], d["label"], d["ask"]) for d in template.get("details", ())),
         # Its greeting names the business, so its clip lives with its other private files.
-        greeting_path=folder / f"phone_greeting_{voice.backend}.wav",
+        greeting_path=folder / greeting_file(greeting, voice.backend),
     )
 
 

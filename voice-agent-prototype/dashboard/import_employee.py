@@ -39,7 +39,7 @@ def export(employee_id: str) -> dict:
 
     settings, prompt, facts = from_files(employee_id)
     return {"employee_id": employee_id, "settings": settings, "system_prompt": prompt,
-            "greeting_clip": greeting_clip_of(employee_id), "facts": [f.as_dict() for f in facts]}
+            "greeting_clip": greeting_clip_of(employee_id, settings["greeting"]), "facts": [f.as_dict() for f in facts]}
 
 
 def load(admin_url: str, bundle: dict, *, owner_email: str, number: str, employee_name: str = EMPLOYEE_NAME) -> dict:

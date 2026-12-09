@@ -25,7 +25,7 @@ import psycopg  # noqa: E402
 from dashboard import import_employee  # noqa: E402
 from dashboard.testdb import throwaway_database  # noqa: E402
 from voice_agent.config import load_settings  # noqa: E402
-from voice_agent.employee import load_employee  # noqa: E402
+from voice_agent.employee import greeting_file, load_employee  # noqa: E402
 from voice_agent.routing import Router  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent
@@ -51,7 +51,8 @@ def example_employee(folder: Path) -> None:
              {"id": "ex-03", "topic": "Hours", "text": "The office is open 9 to 6, Monday to Saturday.",
               "keywords": ["time", "open"]}]
     (folder / "examplesolar" / "facts.json").write_text(json.dumps({"employee": "Example Solar", "facts": facts}))
-    silent(folder / "examplesolar" / "phone_greeting_sarvam.wav")
+    greeting = "Hello, this is the AI assistant for Example Solar. How can I help you with solar today?"
+    silent(folder / "examplesolar" / greeting_file(greeting, "sarvam"))
 
 
 def silent(path: Path) -> None:

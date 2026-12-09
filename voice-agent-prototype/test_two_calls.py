@@ -53,6 +53,7 @@ import exotel_app  # noqa: E402
 from dashboard import import_employee  # noqa: E402
 from dashboard.testdb import throwaway_database  # noqa: E402
 from test_employee_import import example_employee  # noqa: E402
+from voice_agent.employee import greeting_file  # noqa: E402
 from voice_agent import tts_backend  # noqa: E402
 from voice_agent.mulaw import pcm16_to_ulaw, ulaw_to_pcm16  # noqa: E402
 from voice_agent.ops import bus  # noqa: E402
@@ -339,8 +340,10 @@ def main() -> None:
     with throwaway_database() as urls, tempfile.TemporaryDirectory() as tmp:
         example_employee(Path(tmp))
         greeting = ASSETS / "phone_greeting.wav"  # a real recorded greeting, for Example Solar's
-        (Path(tmp) / "examplesolar" / "phone_greeting_sarvam.wav").write_bytes(greeting.read_bytes())
         os.environ.update({"EMPLOYEES_DIR": tmp, "AGENT_DATABASE_URL": urls.agent, "CALLS_TO_PG": "1", "ROUTING": "db"})
+        greeting_path = Path(tmp) / "examplesolar" / greeting_file(
+            import_employee.export("examplesolar")["settings"]["greeting"], "sarvam")
+        greeting_path.write_bytes(greeting.read_bytes())
         ids = import_employee.load(urls.admin, import_employee.export("examplesolar"), owner_email="o@example.com",
                                    number="+918000000001")
         with psycopg.connect(urls.admin) as conn:  # B's number: the same workspace, no employee on it

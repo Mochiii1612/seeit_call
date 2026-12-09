@@ -16,7 +16,10 @@ size produces exactly the same samples as the whole signal fed at once, so there
 clicks at 20 ms frame boundaries.
 """
 
+import asyncio
 import math
+import threading
+from collections import OrderedDict
 
 import numpy as np
 
@@ -123,3 +126,56 @@ def resample_pcm(pcm: bytes, in_rate: int, out_rate: int) -> bytes:
     out = np.frombuffer(resampler.process(pcm[: 2 * n_in] + tail), dtype="<i2")
     skip = round(resampler.delay_samples)
     return out[skip : skip + expected].tobytes()
+
+
+# ------------------------------------------------------------------ clips at the line's rate
+#
+# A recorded clip (a greeting, a nudge) is stored at 24 kHz and played at the line's rate.
+# Converting a 5 s greeting takes tens of milliseconds of CPU, and done on the event loop at a
+# call's start it stalled every other call's audio for that long. So a clip is converted once,
+# off the event loop, and kept: at start-up for the fallback employee's clips, when routing
+# first loads an employee's, and otherwise on the first call that needs it (in a thread).
+#
+# The cache is keyed by the clip's bytes themselves (CPython keeps a bytes object's hash, and a
+# lookup with the same object compares by identity), so a re-recorded greeting is a new entry,
+# never a stale one. It holds at most CACHE_CLIPS clips, the least recently used going first.
+
+
+CACHE_CLIPS = 64
+_at_rate: OrderedDict[tuple[bytes, int, int], bytes] = OrderedDict()
+_lock = threading.Lock()
+conversions = 0  # how many clips were actually converted, for the tests
+
+
+def cached_at_rate(pcm: bytes, in_rate: int, out_rate: int) -> bytes | None:
+    """The clip at `out_rate` if it is already converted (or needs no conversion), else None."""
+    if in_rate == out_rate or not pcm:
+        return pcm
+    with _lock:
+        found = _at_rate.get((pcm, in_rate, out_rate))
+        if found is not None:
+            _at_rate.move_to_end((pcm, in_rate, out_rate))
+        return found
+
+
+def warm_at_rate(pcm: bytes, in_rate: int, out_rate: int) -> bytes:
+    """Converts and keeps the clip; blocking, so call it from a thread or at start-up."""
+    global conversions
+    found = cached_at_rate(pcm, in_rate, out_rate)
+    if found is not None:
+        return found
+    out = resample_pcm(pcm, in_rate, out_rate)
+    with _lock:
+        conversions += 1
+        _at_rate[(pcm, in_rate, out_rate)] = out
+        while len(_at_rate) > CACHE_CLIPS:
+            _at_rate.popitem(last=False)
+    return out
+
+
+async def at_rate(pcm: bytes, in_rate: int, out_rate: int) -> bytes:
+    """The clip at `out_rate`: from the cache, or converted in a thread (never on the loop)."""
+    found = cached_at_rate(pcm, in_rate, out_rate)
+    if found is not None:
+        return found
+    return await asyncio.to_thread(warm_at_rate, pcm, in_rate, out_rate)

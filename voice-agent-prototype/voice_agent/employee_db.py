@@ -7,27 +7,38 @@ EmployeeConfig the files make (voice_agent/employee.py), so the call code does n
 A version freezes, in its settings column:
 
     {"template", "business", "city", "greeting", "languages", "details": [{"key", "label", "ask"}],
-     "web_search", "keeps_locality", "refusal_line"}
+     "web_search", "keeps_locality", "refusal_line", "voice": {"backend", "speaker"}}
 
 and beside it the whole system prompt (system_prompt), which facts it may state (fact_ids, in
 order) and its greeting clip (greeting_clip: a path under EMPLOYEES_DIR, "{backend}" standing
 for the voice's TTS backend, as the clip is recorded once per voice). The template's example
 lines, exact lines, style notes and glossary are read from the template it names, with the
 business and city filled in, exactly as load_employee does: they are code, in git.
+
+A version with a Bulbul voice (the dashboard's: "voice": {"backend": "sarvam", "speaker":
+"rahul"}) speaks in it, as dashboard/clips.py recorded its greeting (Bulbul's own pace and
+pauses), and its nudges and goodbyes come from that speaker's clip set when it has one
+(voice_agent/goodbye.py, clip_set_for). A version without one (imported from files) speaks in
+.env's voice, as before.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
+import logging
+import re
+
 from voice_agent import templates
 from voice_agent.config import Settings
 from voice_agent.details import Detail
-from voice_agent.employee import NUDGE_TEXT, EmployeeConfig, EmployeeNotFound, _read, employees_dir
+from voice_agent.employee import NUDGE_TEXT, EmployeeConfig, EmployeeNotFound, _read, employees_dir, greeting_file
 from voice_agent.facts import Fact, FactStore
-from voice_agent.tts_backend import voice_from
+from voice_agent.goodbye import clip_set_for
+from voice_agent.tts_backend import VoiceConfig, voice_from
 
-GREETING_CLIP = "{folder}/phone_greeting_{{backend}}.wav"  # as load_employee names it
+log = logging.getLogger(__name__)
+SPEAKER = re.compile(r"[a-z][a-z0-9_-]{1,30}")  # a Bulbul speaker's name, safe in a path
 
 
 def from_files(employee_id: str) -> tuple[dict, str, list[Fact]]:
@@ -53,8 +64,18 @@ def from_files(employee_id: str) -> tuple[dict, str, list[Fact]]:
     return settings, prompt, list(store.facts)
 
 
-def greeting_clip_of(employee_id: str) -> str:
-    return GREETING_CLIP.format(folder=employee_id)
+def greeting_clip_of(employee_id: str, greeting: str) -> str:
+    """The greeting clip load_employee names for this employee, "{backend}" left in."""
+    return f"{employee_id}/{greeting_file(greeting)}"
+
+
+def voice_of(settings: Settings, version_settings: dict) -> VoiceConfig:
+    """The voice a version speaks in: its own Bulbul speaker, or .env's when it names none."""
+    v = version_settings.get("voice") or {}
+    speaker = str(v.get("speaker") or "")
+    if v.get("backend") == "sarvam" and SPEAKER.fullmatch(speaker):
+        return VoiceConfig(backend="sarvam", speaker=speaker)  # as dashboard/clips.py records the greeting
+    return voice_from(settings)
 
 
 def from_version(settings: Settings, version: dict, facts: list[Fact], *, label: str = "",
@@ -71,7 +92,12 @@ def from_version(settings: Settings, version: dict, facts: list[Fact], *, label:
         raise ValueError(f"version settings unusable: {type(exc).__name__}: {exc}") from None
     if not version.get("system_prompt") or not s.get("greeting") or not languages:
         raise ValueError("version has no prompt, greeting or languages")
-    voice = voice_from(settings)
+    voice = voice_of(settings, s)
+    clip_set, matches = clip_set_for(voice)
+    if not matches:
+        log.warning("voice: %s speaks as %s, but %s's nudges and goodbyes are another voice's; "
+                    "record its own with generate_goodbyes.py --speaker %s", label or business, voice.speaker,
+                    clip_set, voice.speaker)
     clip = (version.get("greeting_clip") or "").replace("{backend}", voice.backend)
     return EmployeeConfig(
         id=label or f"db:{business}",
@@ -90,6 +116,7 @@ def from_version(settings: Settings, version: dict, facts: list[Fact], *, label:
         exact_lines=templates.exact_lines(template, business, city),
         details=details,
         greeting_path=((clips or employees_dir()) / clip) if clip else None,
+        clip_set=clip_set,
     )
 
 

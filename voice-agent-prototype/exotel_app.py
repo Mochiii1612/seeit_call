@@ -15,7 +15,8 @@ Modes:
   transcribe  STT only, for measuring end-of-speech behaviour over a real phone line
   loopback    plays the caller's own words back; proves audio flows both ways
 
-Nothing is resampled on the live path: Exotel, Sarvam and Cartesia all run at 8 kHz.
+Nothing is resampled on the live path: Exotel, Sarvam and Cartesia all run at 8 kHz. The
+recorded clips (greetings, nudges, goodbyes; 24 kHz) are converted once, in a thread, and kept.
 
 Vobiz calls arrive the same way through a second provider: its answer webhook
 (/vobiz/answer/<VOBIZ_STREAM_SECRET>) is answered with XML that opens a stream to
@@ -59,7 +60,7 @@ from voice_agent.employee import (GREETING_CLIP, GREETING_TEXT, NUDGE_CLIP, NUDG
                                   active_store, load_employee)
 from voice_agent.exit_intent import detect_exit_intent
 from voice_agent.facts import claim_kind, honesty
-from voice_agent.goodbye import FALLBACK_LANGUAGE, clips_voice, load_goodbye, pick_language
+from voice_agent.goodbye import FALLBACK_LANGUAGE, GOODBYES, clips_voice, load_goodbye, pick_language
 from voice_agent.location import CITY_ANSWER, CallerLocation
 from voice_agent.ops import bus, mount_ops
 from voice_agent.language import SCRIPTS, LanguageTracker, base_language, script_of, voice_language
@@ -67,7 +68,7 @@ from voice_agent.search import TOOL_NAME, CallSearch, SearchOutcome, search_prov
 from voice_agent.style import (CALL_BACK, LANGUAGE_NAMES, NUDGE_TEXTS, SAY_AGAIN, SEARCH_FAILED, SEARCH_FILLER,
                                english_fallbacks, language_note)
 from voice_agent.llm import DEFAULT_MODELS, DEFAULT_TEMPERATURES, MIN_REASONING_EFFORT, GroqLLM, ToolCall, describe_finish, make_llm
-from voice_agent.resample import resample_pcm
+from voice_agent.resample import at_rate, resample_pcm, warm_at_rate
 from voice_agent.sanitize import ReplyFilter, whole_sentences
 from voice_agent.tts_backend import VoiceConfig
 
@@ -384,6 +385,28 @@ def goodbye_at(language: str, sample_rate: int, voice: str) -> bytes | None:
     return resample_pcm(pcm, 24000, sample_rate) if pcm else None
 
 
+# The rates calls run at: Exotel and Vobiz both stream 8 kHz. Clips are converted to these
+# in advance, in a thread, so a call's start and its goodbye convert nothing on the event loop.
+LINE_RATES = tuple(sorted({exotel.DEFAULT_SAMPLE_RATE, vobiz.SAMPLE_RATE}))
+
+
+def load_goodbyes(employee: EmployeeConfig) -> None:
+    """Every goodbye in the employee's clip set, loaded and converted (goodbye_at keeps them).
+    Blocking: at start-up, or in the router's thread."""
+    for language in GOODBYES:
+        for rate in LINE_RATES:
+            goodbye_at(language, rate, employee.clips)
+
+
+def warm_clips(employee: EmployeeConfig, clips: list[bytes]) -> None:
+    """These 24 kHz clips and the employee's goodbyes, converted to the line rates. Blocking."""
+    for pcm in clips:
+        for rate in LINE_RATES:
+            if pcm:
+                warm_at_rate(pcm, PROMPT_RATE, rate)
+    load_goodbyes(employee)
+
+
 class LoopbackCall:
     """One call. In "loopback" mode it echoes the caller; in "transcribe" mode it sends the
     caller's audio to Sarvam and only logs what comes back, so end-of-speech behaviour can
@@ -656,7 +679,9 @@ class LoopbackCall:
                         if self.employee.web_search else "web search: off for this employee")
                      + f"; barge-in: {'on' if self.barge_in else 'off'} for {self.telephony.label} (BARGE_IN)")
 
-        prompt = resample_pcm(self._prompt_24k, PROMPT_RATE, i.sample_rate)
+        # Converted once per clip and kept, off the event loop (voice_agent/resample.py): at
+        # start-up for EMPLOYEE's greeting, by the router for a routed employee's.
+        prompt = await at_rate(self._prompt_24k, PROMPT_RATE, i.sample_rate)
         self.play("prompt", prompt)
         if self.mode == "agent" and self._nudge_24k:
             self.spawn(self.watch_silence(), "silence watchdog")
@@ -674,6 +699,8 @@ class LoopbackCall:
             self.routed = True
             self.employee = picked.employee
             self._prompt_24k = picked.prompt
+            if picked.nudge:  # its own voice's nudges; without them it keeps EMPLOYEE's
+                self._nudge_24k, self._nudges_24k = picked.nudge, picked.nudges
             self.languages = LanguageTracker(supported=self.employee.languages)
             self.location = CallerLocation(private=not self.employee.keeps_locality)
         self.say(f"routing: {self.employee.id} answers ({picked.how})")
@@ -767,9 +794,9 @@ class LoopbackCall:
                 self.say(f"nobody has said anything for {quiet_for:.0f} s -> asking if the caller "
                          f"is there ({self._nudges} of {NUDGES_BEFORE_GOODBYE})")
                 nudge = self._nudges_24k.get(self.languages.language, self._nudge_24k)
-                self.play(f"nudge-{self._nudges}", resample_pcm(nudge, PROMPT_RATE, self.rate))
+                self.play(f"nudge-{self._nudges}", await at_rate(nudge, PROMPT_RATE, self.rate))
                 continue
-            voice = self.employee.voice.backend
+            voice = self.employee.clips  # its voice's clip set (voice_agent/goodbye.py)
             clip = (goodbye_at(self.languages.language, self.rate, voice)
                     or goodbye_at(FALLBACK_LANGUAGE, self.rate, voice))
             self.say(f"still nothing after {self._nudges} nudges -> "
@@ -1780,7 +1807,7 @@ class LoopbackCall:
     async def hang_up(self, transcript: str, match, language: str) -> None:
         """Play a cached goodbye in the caller's language, then close the stream."""
         clip_language = pick_language(language, match.language)
-        voice = self.employee.voice.backend
+        voice = self.employee.clips  # its voice's clip set (voice_agent/goodbye.py)
         clip = goodbye_at(clip_language, self.rate, voice)
         if clip is None and clip_language != FALLBACK_LANGUAGE:
             # e.g. the Cartesia voice has no Tamil clip yet: a goodbye in English beats silence
@@ -2115,6 +2142,7 @@ def build_app(mode: str = "loopback") -> FastAPI:
             else:
                 log.warning("no %s nudge clip for this voice; a quiet %s caller hears the English one "
                             "(run generate_goodbyes.py --missing)", code, code)
+        await asyncio.to_thread(warm_clips, employee, [state["prompt"], state["nudge"], *nudges.values()])
         from voice_agent.tts_backend import make_tts
 
         speaking, recorded = make_tts(settings, voice=voice).label, clips_voice(voice.backend)
@@ -2132,7 +2160,7 @@ def build_app(mode: str = "loopback") -> FastAPI:
             background.append(asyncio.create_task(prune_forever(pg.url, RECORDINGS_ROOT), name="retention"))
         if mode == "agent" and pg.routing:
             state["router"] = Router(pg.url, fallback=employee, fallback_prompt=state["prompt"], settings=settings,
-                                     clip=recorded_clip)
+                                     clip=recorded_clip, rates=LINE_RATES, warm=load_goodbyes)
         log.info("postgres: calls written %s; routing %s", "on (CALLS_TO_PG=1)" if state["records"] else "off",
                  f"by the dialled number, {employee.id} as the fallback (ROUTING=db)" if state["router"]
                  else f"off: {employee.id} answers every call")

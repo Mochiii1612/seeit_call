@@ -36,7 +36,7 @@ import exotel_app  # noqa: E402
 from voice_agent import templates  # noqa: E402
 from voice_agent.config import Settings  # noqa: E402
 from voice_agent.clock import time_note  # noqa: E402
-from voice_agent.employee import (PHONE_STYLE, SEARCH_RULES, EmployeeNotFound, active_employee_id,  # noqa: E402
+from voice_agent.employee import (PHONE_STYLE, SEARCH_RULES, EmployeeNotFound, active_employee_id, greeting_file,  # noqa: E402
                                   active_store, default_employee, employee_store, load_employee)
 from voice_agent.facts import ALL_FACTS_BELOW, default_store, honesty  # noqa: E402
 from voice_agent.goodbye import ASSET_DIR  # noqa: E402
@@ -120,12 +120,14 @@ def the_solar_employee() -> None:
     e = load_employee(settings(tavily_api_key="tavily-test"))
     p = e.system_prompt
     check("it is the employee EMPLOYEE names", active_employee_id() == "example" and e.id == "example" and e.business == BUSINESS)
-    check("the greeting says it is a demo assistant for the business",
-          e.greeting_text == "Hello, this is a demo AI assistant for Example Solar. How can I help you with solar today?",
+    check("the greeting says it is the business's AI assistant, not a demo",
+          e.greeting_text == "Hello, this is the AI assistant for Example Solar. How can I help you with solar today?",
           e.greeting_text)
+    check("nothing it says calls it a demo (the prompt, the greeting, its exact lines)",
+          "demo" not in (p + e.greeting_text + repr(e.exact_lines)).lower())
     check("its prompt is the hand-written one, whole and exactly as written, with the business and city named",
           p == HAND_WRITTEN.replace("{business}", BUSINESS).replace("{city}", CITY) and "{" not in p and "}" not in p)
-    check("it starts with who it is", p.startswith("# Identity\nYou are a demo AI phone assistant for Example Solar, "
+    check("it starts with who it is", p.startswith("# Identity\nYou are the AI phone assistant for Example Solar, "
                                                    "a rooftop solar company in Sampletown."))
     check("the tracked prompt names no business and no city", "{business}" in HAND_WRITTEN and "{city}" in HAND_WRITTEN
           and "Nellore" not in HAND_WRITTEN and "Example Solar" not in HAND_WRITTEN)
@@ -197,7 +199,8 @@ def the_solar_employee() -> None:
           ok, detail)
     e.greeting_clip.unlink(missing_ok=True)
     check("its greeting clip lives with its private files; the nudge clips are the shared ones",
-          e.greeting_clip == TMP / "example" / "phone_greeting_sarvam.wav"
+          e.greeting_clip == TMP / "example" / greeting_file(e.greeting_text, "sarvam")
+          and e.greeting_clip.name.startswith("phone_greeting_sarvam_")
           and e.nudge_clip == ASSET_DIR / "sarvam" / "phone_nudge.wav" and e.nudge_clip.exists())
     check("its facts: its own store, answer only from them, all given every turn, no glossary",
           e.facts is employee_store("example") is active_store() and e.facts.only_facts and e.facts.gives_all
@@ -274,7 +277,7 @@ async def a_call() -> None:
     check("  how to sound in English, with its own examples", content[2] == e.language_note("en")
           and "Example Solar" in content[2])
     check("  the greeting, as the agent's first turn", content[3] == e.greeting_text
-          and content[3].startswith("Hello, this is a demo AI assistant"), content[3])
+          and content[3].startswith("Hello, this is the AI assistant"), content[3])
     check("  the caller's words", content[4] == "My name is Ravi, I live in Vedayapalem and I want solar for my house.")
     check("  the time in India", content[5] == time_note() and content[5].startswith("RIGHT NOW in India"))
     check("  the reminder, last: English, and its four languages",
@@ -289,7 +292,7 @@ async def a_call() -> None:
           len(llm.completions) == 1 and "Vedayapalem" in llm.completions[0][1]["content"]
           and all(f'"{d.key}"' in llm.completions[0][0]["content"] for d in e.details))
     check("and the greeting at the top of the transcript",
-          llm.completions[0][1]["content"].startswith("Assistant: Hello, this is a demo AI assistant"))
+          llm.completions[0][1]["content"].startswith("Assistant: Hello, this is the AI assistant"))
     details = {d["key"]: d["value"] for d in record.get("details") or []}
     check("the details are on the call, a value or None for each",
           details == {"name": "Ravi", "locality": "Vedayapalem", "monthly_bill": "about 3,000 rupees",

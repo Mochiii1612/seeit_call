@@ -1,12 +1,16 @@
 """Who answers a call, by the number that was dialled (ROUTING=db, voice_agent/agent_db.py).
 
-    router = Router(url, fallback=employee, fallback_prompt=pcm, settings=settings, clip=load_clip)
+    router = Router(url, fallback=employee, fallback_prompt=pcm, settings=settings, clip=load_clip,
+                    rates=(8000,), warm=load_goodbyes)
     picked = await router.pick("+918000000000")    # at the call's start
-    picked.employee, picked.prompt, picked.route, picked.how
+    picked.employee, picked.prompt, picked.nudge, picked.nudges, picked.route, picked.how
 
 The dialled number's workspace and live employee version come from Postgres (number_route(),
 then the version and its facts, as callvilo_agent under row-level security), and are made into
-an EmployeeConfig (voice_agent/employee_db.py) with its recorded greeting.
+an EmployeeConfig (voice_agent/employee_db.py) with its recorded greeting, in its own voice, and
+the nudges of that voice's clip set. All of that, and converting the clips to the line's rate
+(`rates`; `warm` does the same for its goodbyes), happens in a worker thread when the version is
+first looked up: nothing of it runs on the event loop, which every live call shares.
 
 Whatever goes wrong, EMPLOYEE answers, exactly as with routing off:
   * Postgres takes longer than TIMEOUT_S, is down, or refuses;
@@ -23,18 +27,20 @@ import asyncio
 import logging
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from voice_agent import agent_db
 from voice_agent.call_records import Route, route_of
 from voice_agent.employee import EmployeeConfig
 from voice_agent.employee_db import fact_from_row, from_version
+from voice_agent.resample import warm_at_rate
 
 log = logging.getLogger(__name__)
 TIMEOUT_S = 1.5
 CACHE_S = 60.0
 FAILED_CACHE_S = 15.0
+CLIP_RATE = 24000  # recorded clips (exotel_app.PROMPT_RATE)
 
 
 @dataclass(frozen=True)
@@ -43,6 +49,8 @@ class Picked:
     prompt: bytes  # the greeting at 24 kHz, as the app's state["prompt"]
     route: Route | None  # the dialled number's workspace, even when EMPLOYEE answers
     how: str  # for the log: "database" or why it fell back
+    nudge: bytes = b""  # its English nudge at 24 kHz, in its voice's clip set; b"": the call keeps its own
+    nudges: dict = field(default_factory=dict)  # language -> its nudge in that language, 24 kHz
 
     @property
     def from_database(self) -> bool:
@@ -52,7 +60,8 @@ class Picked:
 class Router:
     def __init__(self, url: str, *, fallback: EmployeeConfig, fallback_prompt: bytes, settings,
                  clip: Callable[[Path], bytes | None], timeout_s: float = TIMEOUT_S, cache_s: float = CACHE_S,
-                 failed_cache_s: float = FAILED_CACHE_S) -> None:
+                 failed_cache_s: float = FAILED_CACHE_S, rates: tuple[int, ...] = (),
+                 warm: Callable[[EmployeeConfig], None] | None = None) -> None:
         self.url = url
         self.fallback = fallback
         self.fallback_prompt = fallback_prompt
@@ -61,6 +70,8 @@ class Router:
         self.timeout_s = timeout_s
         self.cache_s = cache_s
         self.failed_cache_s = failed_cache_s
+        self.rates = rates  # the line rates its clips are converted to in advance
+        self.warm = warm  # loads (and converts) an employee's goodbyes, in the same thread
         self._cache: dict[str, tuple[float, Picked]] = {}
         self.lookups = 0  # trips to Postgres, for the tests
 
@@ -111,12 +122,26 @@ class Router:
             await conn.close()
         if employee is None or employee["status"] != "live" or version is None:
             return self._fall_back("employee not live", route)
+        return await asyncio.to_thread(self._build, version, facts, route)
+
+    def _build(self, version: dict, facts: list[dict], route: Route) -> Picked:
+        """The version as the call's employee, with its clips loaded and converted: blocking
+        (disk, CPU), so in a worker thread."""
         try:
             config = from_version(self.settings, version, [fact_from_row(f) for f in facts],
                                   label=f"db:{str(route.employee_id)[:8]}:v{version['n']}")
         except ValueError as exc:
             return self._fall_back(f"version unusable ({exc})", route)
-        prompt = await asyncio.to_thread(self.clip, config.greeting_clip) if config.greeting_path else None
+        prompt = self.clip(config.greeting_clip) if config.greeting_path else None
         if not prompt:
             return self._fall_back("its greeting is not recorded", route)
-        return Picked(config, prompt, route, "database")
+        nudge = self.clip(config.nudge_clip) or b""
+        nudges = {code: pcm for code in config.languages if code != "en"
+                  if (pcm := self.clip(config.nudge_clip_for(code)))}
+        for pcm in (prompt, nudge, *nudges.values()):
+            for rate in self.rates:
+                if pcm:
+                    warm_at_rate(pcm, CLIP_RATE, rate)
+        if self.warm is not None:
+            self.warm(config)
+        return Picked(config, prompt, route, "database", nudge, nudges)

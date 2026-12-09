@@ -3,10 +3,13 @@
     python test_resample.py
 """
 
+import asyncio
 import sys
+import threading
 
 import numpy as np
 
+from voice_agent import resample
 from voice_agent.resample import Resampler, resample_pcm
 
 failures = 0
@@ -36,6 +39,33 @@ def peak_frequency(pcm: bytes, rate: int) -> float:
     x = samples(pcm)
     spectrum = np.abs(np.fft.rfft(x * np.hanning(x.size)))
     return float(np.fft.rfftfreq(x.size, 1 / rate)[spectrum.argmax()])
+
+
+def clip_cache() -> None:
+    print("\nclips at the line's rate, converted once and off the event loop")
+    greeting = tone(440, 24000, 2.0)
+
+    async def run() -> tuple[bytes, bytes, list[int], int]:
+        threads, real = [], resample.resample_pcm
+        resample.resample_pcm = lambda *a: (threads.append(threading.get_ident()), real(*a))[1]
+        try:
+            first = await resample.at_rate(greeting, 24000, 8000)
+            again = await resample.at_rate(bytes(greeting), 24000, 8000)  # an equal clip, another object
+        finally:
+            resample.resample_pcm = real
+        return first, again, threads, threading.get_ident()
+
+    before = resample.conversions
+    first, again, threads, loop = asyncio.run(run())
+    check("the first call's greeting is converted in a worker thread, not on the event loop",
+          threads and loop not in threads and first == resample_pcm(greeting, 24000, 8000), threads)
+    check("every later call's comes from the cache: converted once", again is first and resample.conversions == before + 1,
+          resample.conversions - before)
+    check("a clip already at the line's rate is not converted", resample.cached_at_rate(greeting, 8000, 8000) is greeting)
+    for n in range(resample.CACHE_CLIPS + 5):
+        resample.warm_at_rate(tone(200 + n, 24000, 0.05), 24000, 8000)
+    check(f"the cache keeps at most {resample.CACHE_CLIPS} clips, the oldest going first",
+          len(resample._at_rate) == resample.CACHE_CLIPS and resample.cached_at_rate(greeting, 24000, 8000) is None)
 
 
 def main() -> None:
@@ -96,6 +126,8 @@ def main() -> None:
     loud = np.full(8000, 32767, dtype="<i2").tobytes()
     out = samples(resample_pcm(loud, 8000, 16000))
     check("full-scale input clips instead of wrapping around", out.min() > 0, out.min())
+
+    clip_cache()
 
     print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")
     sys.exit(1 if failures else 0)

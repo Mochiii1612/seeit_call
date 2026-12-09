@@ -5,8 +5,11 @@ clips are synthesized once, ahead of time, by generate_goodbyes.py, in the agent
 voice. Hanging up is then just playing PCM that is already in memory.
 
 Each TTS backend has its own set, so a call never switches voice at the goodbye:
-voice_agent/assets/ for Cartesia, voice_agent/assets/sarvam/ for Bulbul. The set in use
-follows TTS_BACKEND. Rerun generate_goodbyes.py after changing a voice or GOODBYES, or the
+voice_agent/assets/ for Cartesia, voice_agent/assets/sarvam/ for Bulbul (recorded in .env's
+voice, priya). A dashboard employee speaks in the Bulbul voice its owner picked, and its
+nudges and goodbyes come from that voice's own set, voice_agent/assets/sarvam/<speaker>/
+(generate_goodbyes.py --speaker), when there is one: clip_set_for() says which set a voice
+uses. The set in use otherwise follows TTS_BACKEND. Rerun generate_goodbyes.py after changing a voice or GOODBYES, or the
 goodbye will be spoken in the old voice or say the old words. It writes voice.json next to
 the clips, naming the voice that recorded them, so the agent can warn at startup when the
 configured voice (speaker, pace, pauses) no longer matches.
@@ -38,8 +41,30 @@ FALLBACK_LANGUAGE = "en"
 
 
 def voice_dir(voice: str) -> Path:
-    """Where `voice`'s cached clips live: the greeting and the goodbyes."""
+    """Where `voice`'s cached clips live: the greeting and the goodbyes. `voice` is a clip set:
+    "cartesia", "sarvam", or "sarvam/<speaker>" for one Bulbul speaker's own set."""
     return ASSET_DIR if voice == "cartesia" else ASSET_DIR / voice
+
+
+def speaker_set(speaker: str) -> str:
+    """The clip set recorded for one Bulbul speaker (it may not exist yet)."""
+    return f"sarvam/{speaker}"
+
+
+def clip_set_for(voice) -> tuple[str, bool]:
+    """(the clip set a call in `voice` plays its nudges and goodbyes from, whether that set was
+    recorded in exactly this voice). A Bulbul voice uses its speaker's own set when that set's
+    voice.json names this voice; otherwise the shared Bulbul set, which may be another speaker
+    (False: the call changes voice at a nudge or the goodbye; generate_goodbyes.py --speaker)."""
+    if voice.backend != "sarvam":
+        return voice.backend, True
+    from voice_agent.tts_sarvam import SarvamTTS
+
+    label = SarvamTTS("", voice.speaker, pace=voice.pace, temperature=voice.temperature, pauses=voice.pauses).label
+    own = speaker_set(voice.speaker)
+    if clips_voice(own) == label:
+        return own, True
+    return "sarvam", clips_voice("sarvam") == label
 
 
 def stamp_clips(voice: str, label: str) -> None:

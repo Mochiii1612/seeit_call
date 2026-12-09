@@ -7,12 +7,18 @@ Fakes for the phone line (call_fakes.py): no network, no API key, no real call.
 """
 
 import asyncio
+import logging
 import os
+import shutil
 import socket
 import sys
+import threading
 import tempfile
 import time
+import wave
 from pathlib import Path
+
+import numpy as np
 
 from call_fakes import FakeLLM, phone_call  # noqa: E402  (sets fake keys first)
 
@@ -24,7 +30,10 @@ from dashboard.testdb import throwaway_database  # noqa: E402
 from test_employee_import import example_employee  # noqa: E402
 from voice_agent.config import load_settings  # noqa: E402
 from voice_agent.employee import load_employee  # noqa: E402
+from voice_agent import goodbye, resample  # noqa: E402
 from voice_agent.routing import Router  # noqa: E402
+from voice_agent.tts_backend import make_tts  # noqa: E402
+from voice_agent.tts_sarvam import SarvamTTS  # noqa: E402
 
 NUMBER = "+918000000001"
 failures = 0
@@ -126,6 +135,108 @@ async def main_async(urls, ids, settings, trana) -> None:
     for c in (call, call2):
         for task in c._tasks:
             task.cancel()
+
+    await own_voice(urls, ids, settings, trana)
+
+
+def tone(path: Path, hz: float, seconds: float = 0.6) -> bytes:
+    """A 24 kHz clip that is recognisably this one, written at `path`."""
+    t = np.arange(int(24000 * seconds)) / 24000
+    pcm = np.rint(5000 * np.sin(2 * np.pi * hz * t)).astype("<i2").tobytes()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(24000)
+        w.writeframes(pcm)
+    return pcm
+
+
+async def own_voice(urls, ids, settings, trana) -> None:
+    print("\nits own voice (the voice its owner picked), with that voice's nudges and goodbyes")
+    with psycopg.connect(urls.admin) as conn:
+        v2 = conn.execute(
+            "INSERT INTO employee_versions (workspace_id, employee_id, n, settings, system_prompt, fact_ids,"
+            " greeting_clip, published_by) SELECT workspace_id, employee_id, 2, settings ||"
+            " '{\"voice\": {\"backend\": \"sarvam\", \"speaker\": \"rahul\"}}', system_prompt, fact_ids,"
+            " greeting_clip, published_by FROM employee_versions WHERE id = %s RETURNING id",
+            (ids["version_id"],)).fetchone()[0]
+        conn.execute("UPDATE employees SET live_version_id = %s WHERE id = %s", (v2, ids["employee_id"]))
+
+    real_assets = goodbye.ASSET_DIR
+    with tempfile.TemporaryDirectory() as tmp:
+        assets = Path(tmp)
+        shutil.copytree(real_assets / "sarvam", assets / "sarvam")  # the shared set: priya's
+        goodbye.ASSET_DIR = assets
+        exotel_app.goodbye_at.cache_clear()
+        warnings = []
+        handler = logging.Handler()
+        handler.emit = lambda record: warnings.append(record.getMessage())
+        logging.getLogger("voice_agent.employee_db").addHandler(handler)
+        try:
+            def router():
+                return Router(urls.agent, fallback=trana, fallback_prompt=b"TRANA", settings=settings,
+                              clip=exotel_app.recorded_clip, rates=exotel_app.LINE_RATES, warm=exotel_app.load_goodbyes)
+
+            picked = await router().pick(NUMBER)
+            e = picked.employee
+            check("version 2 speaks as rahul, Bulbul's own pace and pauses (as its greeting was recorded)",
+                  picked.from_database and (e.voice.backend, e.voice.speaker, e.voice.pace, e.voice.pauses)
+                  == ("sarvam", "rahul", 1.0, "tight"), e.voice)
+            check("  its replies are synthesized in that voice", "speaker rahul" in make_tts(settings, voice=e.voice).label)
+            check("no rahul set yet: the shared set's nudges, and a warning naming the command to record it",
+                  e.clips == "sarvam" and picked.nudge == exotel_app.recorded_clip(assets / "sarvam" / "phone_nudge.wav")
+                  and any("generate_goodbyes.py --speaker rahul" in w for w in warnings), (e.clips, warnings))
+
+            rahul = assets / "sarvam" / "rahul"
+            nudge = tone(rahul / "phone_nudge.wav", 300)
+            nudge_te = tone(rahul / "phone_nudge_te.wav", 320)
+            bye = tone(rahul / "goodbye_en.wav", 340)
+            (rahul / "voice.json").write_text('{"label": "%s"}\n' % SarvamTTS("", "rahul").label)
+            warnings.clear()
+            before = resample.conversions
+            picked = await router().pick(NUMBER)
+            e = picked.employee
+            check("rahul's own set recorded: its nudges, in English and Telugu, and no warning",
+                  e.clips == "sarvam/rahul" and picked.nudge == nudge and picked.nudges.get("te") == nudge_te
+                  and not warnings, (e.clips, sorted(picked.nudges), warnings))
+            check("  its goodbye is rahul's, already at 8 kHz", exotel_app.goodbye_at("en", 8000, "sarvam/rahul")
+                  == resample.resample_pcm(bye, 24000, 8000))
+            check("  a language its set lacks has no goodbye of its own (the call falls back to English)",
+                  exotel_app.goodbye_at("kn", 8000, "sarvam/rahul") is None)
+            converted = resample.conversions - before
+            check("  its greeting and nudges are at 8 kHz from the lookup: the two new nudges converted, the "
+                  "greeting kept from the last lookup (the cache goes by what a clip holds)",
+                  all(resample.cached_at_rate(pcm, 24000, 8000) is not None
+                      for pcm in (picked.prompt, nudge, nudge_te)) and converted == 2, converted)
+
+            call, _ = phone_call(FakeLLM(), employee=trana)
+            call.router = router()
+            await call.pick_employee(NUMBER)
+            before = resample.conversions
+            loop_thread = threading.get_ident()
+            real, seen = resample.resample_pcm, []
+            resample.resample_pcm = lambda *a: (seen.append(threading.get_ident()), real(*a))[1]
+            try:
+                await resample.at_rate(call._prompt_24k, 24000, 8000)
+                await resample.at_rate(call._nudges_24k["te"], 24000, 8000)
+            finally:
+                resample.resample_pcm = real
+            check("the call takes its nudges; at the call, nothing is converted again (and never on the loop)",
+                  call._nudge_24k == nudge and call._nudges_24k.get("te") == nudge_te and call.employee.clips ==
+                  "sarvam/rahul" and resample.conversions == before and loop_thread not in seen)
+            for task in call._tasks:
+                task.cancel()
+        finally:
+            goodbye.ASSET_DIR = real_assets
+            exotel_app.goodbye_at.cache_clear()
+            logging.getLogger("voice_agent.employee_db").removeHandler(handler)
+
+    with psycopg.connect(urls.admin) as conn:
+        conn.execute("UPDATE employees SET live_version_id = %s WHERE id = %s", (ids["version_id"], ids["employee_id"]))
+    picked = await Router(urls.agent, fallback=trana, fallback_prompt=b"TRANA", settings=settings,
+                          clip=exotel_app.recorded_clip).pick(NUMBER)
+    check("a version that names no voice (imported from files) speaks in .env's, as before",
+          picked.from_database and picked.employee.voice == exotel_app.load_employee(settings, "default").voice
+          and picked.employee.clips == settings.tts_backend, picked.employee.voice)
 
 
 def main() -> None:

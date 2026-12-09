@@ -4,6 +4,9 @@
     TTS_BACKEND=sarvam python generate_goodbyes.py   # Bulbul's set, in voice_agent/assets/sarvam/
     python generate_goodbyes.py --takes 3            # keep the clearest of 3 takes per clip
     python generate_goodbyes.py --missing            # only clips this voice does not have yet
+    python generate_goodbyes.py --speaker rahul      # one Bulbul speaker's nudges and goodbyes, for
+                                                     # dashboard employees with that voice
+    python generate_goodbyes.py --speaker rahul --cost   # what that would cost; nothing is sent
 
 Run once per voice, and again after changing the voice (SARVAM_TTS_SPEAKER, _PACE, _PAUSES,
 _TEMPERATURE) or the phrases in voice_agent/goodbye.py. This is the only time these clips
@@ -13,6 +16,13 @@ clips, records the voice, and the agent warns at startup if the configured voice
 Bulbul says the same text a little differently each time, and sometimes blurs "Trana". With
 --takes, each clip is recorded several times, Whisper (on Groq) transcribes every take, and
 the take closest to the text is kept.
+
+--speaker records into voice_agent/assets/sarvam/<speaker>/, in Bulbul's own pace and pauses
+(as the dashboard records an employee's greeting, dashboard/clips.py), only the nudges and
+goodbyes: a dashboard employee's greeting is its own, recorded when it goes live. A call in
+that voice then plays them (voice_agent/goodbye.py, clip_set_for). Commit the folder and push.
+
+Bulbul v3 costs ₹30 per 10,000 characters (each take is paid for); --cost prints the bill.
 """
 
 import argparse
@@ -20,12 +30,31 @@ import asyncio
 import wave
 
 from voice_agent.config import load_settings
-from voice_agent.goodbye import GOODBYES, _trim_silence, clip_path, stamp_clips, voice_dir, write_clip
+from voice_agent.goodbye import GOODBYES, _trim_silence, clip_path, speaker_set, stamp_clips, voice_dir, write_clip
 from voice_agent.style import NUDGE_TEXTS
-from voice_agent.tts_backend import make_tts
+from voice_agent.tts_backend import VoiceConfig, make_tts
 from exotel_app import NUDGE, PROMPTS  # the texts the agent speaks from cached clips
 
 CLIP_RATE = 24000  # the local speaker's rate; the phone path converts to 8 kHz once, at startup
+RUPEES_PER_CHARACTER = 30 / 10_000  # Bulbul v3
+
+
+def plan(clip_set: str, speaker_only: bool) -> list:
+    """(path, language, text) for every clip of `clip_set`; a speaker's set has no greeting."""
+    nudge_path, nudge_text = NUDGE
+    jobs = [] if speaker_only else [(voice_dir(clip_set) / PROMPTS["agent"][0].name, "en", PROMPTS["agent"][1])]
+    jobs.append((voice_dir(clip_set) / nudge_path.name, "en", nudge_text))
+    jobs += [(voice_dir(clip_set) / f"{nudge_path.stem}_{language}{nudge_path.suffix}", language, text)
+             for language, text in NUDGE_TEXTS.items()]
+    jobs += [(clip_path(language, clip_set), language, text) for language, text in GOODBYES.items()]
+    return jobs
+
+
+def cost(jobs: list, takes: int, missing: bool) -> tuple[int, int, float]:
+    """(clips, characters, rupees) that recording `jobs` would send to Bulbul."""
+    todo = [text for path, _, text in jobs if not (missing and path.exists())]
+    characters = sum(len(t) for t in todo) * takes
+    return len(todo), characters, characters * RUPEES_PER_CHARACTER
 
 
 async def record(tts, language: str, text: str, takes: int, groq) -> tuple[bytes, str]:
@@ -44,30 +73,26 @@ async def record(tts, language: str, text: str, takes: int, groq) -> tuple[bytes
     return best[1], f"best of {takes}, character error {best[0][0]:.2f}, Whisper heard {best[2]!r}"
 
 
-async def run(takes: int, missing: bool = False) -> list:
+async def run(takes: int, missing: bool = False, speaker: str = "") -> list:
     settings = load_settings()
     groq = None
     if takes > 1:
         from groq import Groq
 
         groq = Groq(api_key=settings.groq_api_key)
-    voice = settings.tts_backend
-    voice_dir(voice).mkdir(parents=True, exist_ok=True)
+    clip_set = speaker_set(speaker) if speaker else settings.tts_backend
+    voice = VoiceConfig(backend="sarvam", speaker=speaker) if speaker else None  # None: .env's voice
+    voice_dir(clip_set).mkdir(parents=True, exist_ok=True)
     written = []
-    async with make_tts(settings, sample_rate=CLIP_RATE) as tts:
+    async with make_tts(settings, sample_rate=CLIP_RATE, voice=voice) as tts:
         print(f"Recording the fixed clips with {tts.label}...")
-        jobs = [(voice_dir(voice) / spoken.name, "en", text) for spoken, text in (PROMPTS["agent"], NUDGE)]
-        nudge = NUDGE[0]
-        jobs += [(voice_dir(voice) / f"{nudge.stem}_{language}{nudge.suffix}", language, text)
-                 for language, text in NUDGE_TEXTS.items()]
-        jobs += [(clip_path(language, voice), language, text) for language, text in GOODBYES.items()]
-        for path, language, text in jobs:
+        for path, language, text in plan(clip_set, bool(speaker)):
             if missing and path.exists():
                 continue
             pcm, note = await record(tts, language, text, takes, groq)
             write_clip(path, pcm, CLIP_RATE)
             written.append((path, text, note))
-        stamp_clips(voice, tts.label)
+        stamp_clips(clip_set, tts.label)
     return written
 
 
@@ -75,8 +100,20 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--takes", type=int, default=1, help="record each clip N times, keep the clearest")
     parser.add_argument("--missing", action="store_true", help="skip clips this voice already has")
+    parser.add_argument("--speaker", default="", help="a Bulbul speaker: its own nudges and goodbyes")
+    parser.add_argument("--cost", action="store_true", help="print what it would cost; send nothing")
     args = parser.parse_args()
-    for path, text, note in asyncio.run(run(max(1, args.takes), args.missing)):
+    speaker = args.speaker.strip().lower()
+    if speaker and not speaker.isalpha():
+        parser.error("--speaker: a Bulbul speaker's name, such as rahul")
+    takes = max(1, args.takes)
+    if args.cost:
+        clip_set = speaker_set(speaker) if speaker else load_settings().tts_backend
+        clips, characters, rupees = cost(plan(clip_set, bool(speaker)), takes, args.missing)
+        print(f"{clip_set}: {clips} clips, {characters} characters to Bulbul ({takes} take(s) each), "
+              f"about ₹{rupees:.2f}" + (" plus Whisper on Groq to pick the takes" if takes > 1 else ""))
+        return
+    for path, text, note in asyncio.run(run(takes, args.missing, speaker)):
         with wave.open(str(path), "rb") as w:
             seconds = w.getnframes() / w.getframerate()
         print(f"  {path}  {seconds:.2f} s  {text}" + (f"\n      {note}" if note else ""))
