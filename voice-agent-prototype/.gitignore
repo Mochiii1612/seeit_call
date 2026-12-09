@@ -24,6 +24,7 @@ __pycache__/
 # ...except the cached goodbye clips, which the exit path needs
 !voice_agent/assets/*.wav
 !voice_agent/assets/sarvam/*.wav
+!voice_agent/assets/sarvam/*/*.wav
 !dashboard/static/voices/*.wav
 
 # Telephony test recordings (real caller audio)
