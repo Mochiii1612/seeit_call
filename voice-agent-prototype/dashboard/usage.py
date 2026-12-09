@@ -10,6 +10,9 @@ Every request the assistant makes (dashboard/assistant.py) and every greeting re
 (dashboard/clips.py) goes through one, so one workspace cannot spend without bound. A workspace
 that has never topped up its credits may make ASSISTANT_DAILY_LIMIT_UNPAID (15 if unset) a day;
 from its first top-up (a 'topup' row in credit_ledger), ASSISTANT_DAILY_LIMIT (50 if unset).
+Only requests that worked count (usage_log.ok): one that failed or that the provider refused
+(Sarvam out of credit, a reply with no answer in it, a recording that couldn't be saved) is
+logged with ok = false and gives the action back, so the owner doesn't pay for our failures.
 The stand-ins (ASSISTANT=fake, GREETING_CLIPS=fake) count too, so a laptop behaves as production
 would. Two requests at the same moment may both pass the check; the limit can be passed by one
 or two, not more.
@@ -46,9 +49,9 @@ class Meter:
     unpaid_limit: int | None = None  # a day before it; None: `limit` either way
 
     async def today(self) -> tuple[int, int, bool]:
-        """(requests made today, today's limit, whether the workspace has topped up)."""
+        """(requests that worked today, today's limit, whether the workspace has topped up)."""
         async with self.db.workspace(self.session.workspace_id, self.session.user_id) as q:
-            row = await q.one("SELECT (SELECT count(*) FROM usage_log WHERE workspace_id = %(ws)s"
+            row = await q.one("SELECT (SELECT count(*) FROM usage_log WHERE workspace_id = %(ws)s AND ok"
                               "  AND at >= date_trunc('day', now() AT TIME ZONE %(tz)s) AT TIME ZONE %(tz)s) AS n,"
                               " EXISTS (SELECT 1 FROM credit_ledger WHERE workspace_id = %(ws)s"
                               "  AND kind = 'topup' AND amount_paise > 0) AS paid", tz=DAY_TZ)

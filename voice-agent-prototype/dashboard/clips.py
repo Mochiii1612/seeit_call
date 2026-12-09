@@ -17,14 +17,25 @@ GREETING_CLIPS:
   sarvam  Bulbul v3, the voice the employee was given (paid, ₹30 per 10,000 characters)
 
 On the server the folder is /opt/callvilo-clips, callvilo:trana 2750 (deploy/dashboard_setup.sh):
-the dashboard writes, the agent's user reads, nobody else sees in.
+the dashboard writes, the agent's user reads, nobody else sees in. An employee's folder is made
+750 and takes the setgid bit (so group trana for its clips) from that parent: the kernel passes
+it down. The dashboard never sets the bit itself: its unit has RestrictSUIDSGID=yes, which
+refuses any chmod or mkdir that asks for setgid with EPERM. Setting it by hand failed every
+Go live on 9 Dec 2026, after Bulbul had already been paid for the audio.
+
+The folder is made before Bulbul is asked, so a folder that can't be written costs nothing.
+When a recording fails, the owner is told why (Sarvam out of credit, key refused, voice not
+available, busy, no answer, not saved on our side), and the failure is logged (usage_log
+ok = false) but not counted against the workspace's daily limit (dashboard/usage.py).
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import os
+import re
 import wave
 from pathlib import Path
 
@@ -37,8 +48,65 @@ MAX_TEXT = 300
 TIMEOUT_S = 30
 
 
+NOT_USED = " No AI action was used."
+NOT_SAVED = ("Couldn't save its greeting on our server. This is a problem on our side, not with your account."
+             + NOT_USED)
+
+
 class ClipError(RuntimeError):
-    """The greeting could not be recorded; the owner is told to try again."""
+    """The greeting could not be recorded; the message says why, in words for the owner."""
+
+
+class EmptyClip(RuntimeError):
+    """Bulbul answered, with less than 0.1 s of audio."""
+
+
+def http_status(exc: BaseException) -> int | None:
+    """The HTTP status of a refused request: a websocket handshake Sarvam turned down
+    (websockets' InvalidStatus), or the code in a SarvamTTSError ("... (code 402)")."""
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if isinstance(status, int):
+        return status
+    found = re.search(r"\(code (\d{3})\)|HTTP (\d{3})", str(exc))
+    return int(found.group(1) or found.group(2)) if found else None
+
+
+def explain(exc: BaseException, speaker: str) -> str:
+    """What the owner is told when Bulbul fails: the reason, and whether trying again helps.
+    Sarvam's codes (docs.sarvam.ai, errors): 402 insufficient_quota_error, 403
+    invalid_api_key_error, 429 rate_limit_exceeded_error."""
+    status, text = http_status(exc), str(exc).lower()
+    head = "Couldn't record its greeting: "
+    if isinstance(exc, EmptyClip):
+        return head + "the voice service (Sarvam) sent back no audio. Try again in a minute." + NOT_USED
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+        return head + f"the voice service (Sarvam) didn't answer within {TIMEOUT_S} seconds. Try again in a minute." + NOT_USED
+    if status == 402 or any(w in text for w in ("insufficient_quota", "credit", "balance", "quota")):
+        return (head + "our voice service account (Sarvam) is out of credit. Trying again won't help until it's"
+                " topped up." + NOT_USED)
+    if status in (401, 403) or any(w in text for w in ("api key", "api_key", "subscription key")):
+        return (head + "the voice service (Sarvam) refused our API key. This is on our side; trying again won't"
+                " help until it's fixed." + NOT_USED)
+    if "speaker" in text or "voice" in text:
+        return (head + f"the voice \u201c{speaker.title()}\u201d isn't available from the voice service (Sarvam)."
+                " Pick another voice under Voice & language." + NOT_USED)
+    if status == 429 or "rate limit" in text or "rate_limit" in text:
+        return head + "the voice service (Sarvam) is busy. Try again in a minute." + NOT_USED
+    if status is not None and status >= 500:
+        return head + "the voice service (Sarvam) had an error on its side. Try again in a minute." + NOT_USED
+    if status is not None and 400 <= status < 500:
+        message = re.sub(r"\s*\(code \d{3}\)\s*$", "", str(exc)).strip()[:160]
+        return head + f"the voice service (Sarvam) turned down the opening line ({message}). Try rewording it." + NOT_USED
+    if isinstance(exc, OSError):
+        return head + "couldn't reach the voice service (Sarvam). Try again in a minute." + NOT_USED
+    return head + f"something went wrong ({type(exc).__name__}). Try again in a minute." + NOT_USED
+
+
+def describe(exc: BaseException) -> str:
+    """For the log: the type, the HTTP status if any, and Sarvam's message (never the key: it
+    travels in a header, which neither carries)."""
+    status = http_status(exc)
+    return f"{type(exc).__name__}{f' HTTP {status}' if status else ''}: {str(exc)[:200]}"
 
 
 class FakeSpeaker:
@@ -90,18 +158,29 @@ def clip_key(model: str, speaker: str, language: str, text: str) -> str:
     return hashlib.sha256(f"{model}\n{speaker}\n{language}\n{text}".encode()).hexdigest()[:20]
 
 
+def make_folder(folder: Path) -> None:
+    """An employee's clip folder, 750, writable by us; the setgid bit comes from the parent (see
+    the module docstring: asking for it here is refused on the server)."""
+    folder.mkdir(mode=0o750, parents=True, exist_ok=True)
+    if not os.access(folder, os.W_OK | os.X_OK):
+        raise PermissionError(f"can't write to {folder}")
+
+
 def write_wav(path: Path, pcm: bytes) -> None:
     """Written whole or not at all (a reader never sees half a file), readable by the group."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    os.chmod(path.parent, 0o2750)
+    make_folder(path.parent)
     tmp = path.with_suffix(".tmp")
-    with wave.open(str(tmp), "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(CLIP_RATE)
-        w.writeframes(pcm)
-    os.chmod(tmp, 0o640)
-    os.replace(tmp, path)
+    try:
+        with wave.open(str(tmp), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(CLIP_RATE)
+            w.writeframes(pcm)
+        os.chmod(tmp, 0o640)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 class Recorder:
@@ -124,26 +203,43 @@ class Recorder:
 
     async def clip_for(self, employee_id, settings: dict, meter=None) -> str:
         """The clip the version should name, recording it first if it is new; "" when clips
-        are off. LimitReached past the workspace's daily limit, ClipError if recording fails."""
+        are off. LimitReached past the workspace's daily limit; ClipError, saying why, if the
+        recording fails (logged as failed, not counted against the limit)."""
         found = self.paths(employee_id, settings)
         if found is None:
             return ""
         path, stored = found
         if path.exists():
             return stored
+        try:
+            make_folder(path.parent)  # before anything is paid for
+        except OSError as exc:
+            log.warning("greeting clip for %s: its folder can't be written, nothing asked of Sarvam: %s",
+                        employee_id, describe(exc))
+            raise ClipError(NOT_SAVED) from None
         if meter is not None:
             await meter.check()
         text, language, speaker = settings["greeting"][:MAX_TEXT], settings["languages"][0], settings["voice"]["speaker"]
+
+        async def failed() -> None:
+            if meter is not None:
+                await meter.record("greeting", model=self.speaker.model, characters=len(text), ok=False)
+
         try:
             pcm = await self.speaker.speak(text, language, speaker)
             if len(pcm) < CLIP_RATE // 5:  # under 0.1 s: nothing was said
-                raise ClipError("the recording came back empty")
+                raise EmptyClip("the recording came back empty")
+        except Exception as exc:  # noqa: BLE001 - the owner gets the reason in words, the log the details
+            log.warning("greeting clip for %s failed at Sarvam (%s, %s, %d characters): %s", employee_id, speaker,
+                        language, len(text), describe(exc))
+            await failed()
+            raise ClipError(explain(exc, speaker)) from None
+        try:
             write_wav(path, pcm)
-        except Exception as exc:  # noqa: BLE001 - the owner gets a message, the log the reason
-            log.warning("greeting clip for %s failed: %s: %s", employee_id, type(exc).__name__, str(exc)[:200])
-            if meter is not None:
-                await meter.record("greeting", model=self.speaker.model, characters=len(text), ok=False)
-            raise ClipError("Couldn't record its greeting just now. Try again in a minute.") from None
+        except OSError as exc:
+            log.warning("greeting clip for %s recorded by Sarvam but not saved: %s", employee_id, describe(exc))
+            await failed()
+            raise ClipError(NOT_SAVED) from None
         if meter is not None:
             await meter.record("greeting", model=self.speaker.model, characters=len(text))
         log.info("greeting clip recorded for %s (%s, %s, %.1f s)", employee_id, speaker, language,

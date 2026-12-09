@@ -17,6 +17,7 @@ stand-in (ASSISTANT=fake) or a fake LLM object. Needs the laptop's Postgres (dev
 import asyncio
 import io
 import json
+import os
 import re
 import sys
 import tempfile
@@ -314,6 +315,7 @@ def parts() -> None:
 
     print("\ngreeting clips (a stand-in voice: no request)")
     with tempfile.TemporaryDirectory() as tmp:
+        os.chmod(tmp, 0o2750)  # as /opt/callvilo-clips is on the server
         spoken = []
 
         class Counting(clips.FakeSpeaker):
@@ -323,30 +325,119 @@ def parts() -> None:
 
         recorder = clips.Recorder(Counting(), Path(tmp))
         version = {"greeting": "Namaste, Example Solar here.", "languages": ["te", "en"], "voice": {"speaker": "kavya"}}
-        stored = asyncio.run(recorder.clip_for("e1", version))
+        with no_setgid():  # the server's RestrictSUIDSGID=yes: asking for setgid is EPERM
+            stored = asyncio.run(recorder.clip_for("e1", version))
         path = Path(stored.replace("{backend}", "sarvam"))
         with wave.open(str(path)) as w:
             shape = (w.getnchannels(), w.getsampwidth(), w.getframerate())
         check("recorded once, as the agent plays clips (16-bit mono 24 kHz), named with {backend}",
               shape == (1, 2, 24000) and stored.endswith("_{backend}.wav") and path.parent == Path(tmp) / "e1", (shape, stored))
-        check("readable by the agent's group, nobody else", oct(path.stat().st_mode & 0o777) == "0o640"
-              and oct(path.parent.stat().st_mode & 0o7777) == "0o2750", oct(path.stat().st_mode))
+        check("readable by the agent's group, nobody else; setgid passed down by the parent, never asked for",
+              oct(path.stat().st_mode & 0o777) == "0o640" and oct(path.parent.stat().st_mode & 0o7777) == "0o2750",
+              (oct(path.stat().st_mode), oct(path.parent.stat().st_mode)))
         again = asyncio.run(recorder.clip_for("e1", dict(version)))
         check("the same line and voice again: the same clip, nothing paid", again == stored and len(spoken) == 1)
         other = asyncio.run(recorder.clip_for("e1", {**version, "voice": {"speaker": "rahul"}}))
         check("another voice: a new clip", other != stored and len(spoken) == 2)
         check("off: no clip", asyncio.run(clips.Recorder(None, Path(tmp)).clip_for("e1", version)) == "")
 
-        class Broken(clips.FakeSpeaker):
-            async def speak(self, text, language, speaker):
-                raise OSError("no network")
+        from voice_agent.tts_sarvam import SarvamTTSError
 
+        class Meter:
+            def __init__(self):
+                self.checked, self.recorded = 0, []
+
+            async def check(self):
+                self.checked += 1
+
+            async def record(self, kind, **kw):
+                self.recorded.append(kw.get("ok", True))
+
+        def failing(exc):
+            class Broken(clips.FakeSpeaker):
+                async def speak(self, text, language, speaker):
+                    raise exc
+            return Broken()
+
+        def reason(exc, employee="e2"):
+            meter = Meter()
+            try:
+                asyncio.run(clips.Recorder(failing(exc), Path(tmp)).clip_for(employee, version, meter))
+                return "", meter
+            except clips.ClipError as e:
+                return str(e), meter
+
+        for label, exc, words in [
+            ("Sarvam out of credit (402)", SarvamTTSError("Insufficient credits (code 402)"), "out of credit"),
+            ("the key refused (handshake 403)", type("InvalidStatus", (Exception,), {})("rejected"), None),
+            ("a voice Bulbul doesn't have", SarvamTTSError("speaker 'kavya' is not valid for bulbul:v3 (code 400)"),
+             "voice \u201cKavya\u201d isn't available"),
+            ("busy (429)", SarvamTTSError("Too many requests (code 429)"), "busy. Try again in a minute"),
+            ("no answer in time", asyncio.TimeoutError(), "didn't answer within 30 seconds"),
+            ("no network", OSError("no network"), "couldn't reach the voice service"),
+        ]:
+            if words is None:  # websockets' InvalidStatus carries the status on .response
+                exc.response = type("R", (), {"status_code": 403})()
+                words = "refused our API key"
+            message, meter = reason(exc)
+            check(f"Bulbul failing, {label}: the owner told why, no file, logged as failed",
+                  words in message and "No AI action was used" in message and not any((Path(tmp) / "e2").glob("*"))
+                  and meter.recorded == [False], (message, meter.recorded))
+
+        class Silent(clips.FakeSpeaker):
+            async def speak(self, text, language, speaker):
+                return b""
+
+        meter = Meter()
         try:
-            asyncio.run(clips.Recorder(Broken(), Path(tmp)).clip_for("e2", version))
-            check("Bulbul failing: a message to try again, no file", False)
+            asyncio.run(clips.Recorder(Silent(), Path(tmp)).clip_for("e2", version, meter))
+            check("no audio back: said so", False)
         except clips.ClipError as exc:
-            check("Bulbul failing: a message to try again, no file", "Try again" in str(exc)
-                  and not any((Path(tmp) / "e2").glob("*")))
+            check("no audio back: said so", "sent back no audio" in str(exc) and meter.recorded == [False], str(exc))
+
+        locked = Path(tmp) / "locked"
+        locked.mkdir(mode=0o500)
+        meter = Meter()
+        try:
+            asyncio.run(clips.Recorder(Counting(), locked).clip_for("e3", version, meter))
+            check("a folder we can't write: refused before Bulbul is asked, nothing counted", False)
+        except clips.ClipError as exc:
+            check("a folder we can't write: refused before Bulbul is asked, nothing counted",
+                  "on our side" in str(exc) and len(spoken) == 2 and meter.checked == 0 and meter.recorded == [],
+                  (str(exc), len(spoken), meter.checked, meter.recorded))
+
+        real_write = clips.write_wav
+        clips.write_wav = lambda path, pcm: (_ for _ in ()).throw(PermissionError(1, "Operation not permitted"))
+        meter = Meter()
+        try:
+            asyncio.run(clips.Recorder(Counting(), Path(tmp)).clip_for("e4", version, meter))
+            check("recorded but not saved: on our side, logged as failed", False)
+        except clips.ClipError as exc:
+            check("recorded but not saved: on our side, logged as failed", "on our side" in str(exc)
+                  and meter.recorded == [False], (str(exc), meter.recorded))
+        finally:
+            clips.write_wav = real_write
+        os.chmod(locked, 0o700)
+
+
+class no_setgid:
+    """os.chmod and os.mkdir refuse a mode with setuid or setgid, as systemd's RestrictSUIDSGID=yes
+    makes them on the server (EPERM), whatever the folder's owner."""
+
+    def __enter__(self):
+        self.chmod, self.mkdir = os.chmod, os.mkdir
+
+        def guard(real):
+            def call(path, mode=0o777, *a, **kw):
+                if mode & 0o6000:
+                    raise PermissionError(1, "Operation not permitted", str(path))
+                return real(path, mode, *a, **kw)
+            return call
+
+        os.chmod, os.mkdir = guard(self.chmod), guard(self.mkdir)
+
+    def __exit__(self, *exc):
+        os.chmod, os.mkdir = self.chmod, self.mkdir
 
 
 # ------------------------------------------------------------------ the flow over HTTP
@@ -361,10 +452,15 @@ def wait_until_read(client: TestClient, url: str) -> str:
     return text
 
 
-def usage(urls, kind: str | None = None) -> int:
+def usage(urls, kind: str | None = None, ok: bool = True) -> int:
+    """Requests logged (that worked, unless ok=False: that failed)."""
     with psycopg.connect(urls.admin, autocommit=True) as admin:
-        return admin.execute("SELECT count(*) FROM usage_log" + (" WHERE kind = %s" if kind else ""),
-                             (kind,) if kind else ()).fetchone()[0]
+        return admin.execute("SELECT count(*) FROM usage_log WHERE ok = %s" + (" AND kind = %s" if kind else ""),
+                             (ok, kind) if kind else (ok,)).fetchone()[0]
+
+
+def actions_left(text: str) -> int:
+    return int(re.search(r"(\d+) AI actions? left today", text).group(1))
 
 
 def flow(urls, clips_dir: Path) -> None:
@@ -578,6 +674,31 @@ def flow(urls, clips_dir: Path) -> None:
                                                       " ORDER BY n", (eid,))]
         check("published again unchanged: the same clip, not recorded again", "published=3" in r.headers["location"]
               and clips_[2] == clips_[1] != clips_[0] and usage(urls, "greeting") == 2)
+
+        from voice_agent.tts_sarvam import SarvamTTSError
+        left = actions_left(client.get("/").text)
+        real_speak = clips.FakeSpeaker.speak
+
+        async def out_of_credit(self, text, language, speaker):
+            raise SarvamTTSError("Insufficient credits (code 402)")
+
+        clips.FakeSpeaker.speak = out_of_credit
+        try:
+            post(client, f"{page}/save/script", {"opening_line": "Hello, Example Solar here. Shall I book a survey?"})
+            r = post(client, f"{page}/publish", {"tab": "script"})
+            text = client.get(r.headers["location"]).text
+        finally:
+            clips.FakeSpeaker.speak = real_speak
+        with psycopg.connect(urls.admin, autocommit=True) as admin:
+            versions = admin.execute("SELECT count(*) FROM employee_versions WHERE employee_id = %s", (eid,)).fetchone()[0]
+        check("Go live with Sarvam out of credit: the page says so, nothing published", "error=" in r.headers["location"]
+              and "out of credit" in text and "No AI action was used" in text and versions == 3,
+              (r.headers["location"], versions))
+        check("the failed recording logged, and the AI action given back", usage(urls, "greeting", ok=False) == 1
+              and actions_left(client.get("/").text) == left, (usage(urls, "greeting", ok=False), left))
+        r = post(client, f"{page}/publish", {"tab": "script"})
+        check("tried again once Sarvam works: published, one action used", "published=4" in r.headers["location"]
+              and actions_left(client.get("/").text) == left - 1, r.headers["location"])
         try:
             with psycopg.connect(urls.dashboard, autocommit=True) as dash:
                 dash.execute("UPDATE employee_versions SET system_prompt = 'x'")
