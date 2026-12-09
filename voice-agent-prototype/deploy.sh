@@ -513,10 +513,11 @@ case "${1:-status}" in
     else
       echo "  DOWN     https://$DOMAIN/ landing page"
     fi
-    # Real calls in the last 24 h. Exotel sometimes stops connecting its media servers even
+    # Real calls in the last 24 h (a rolling window, not since midnight), from either provider's
+    # "<provider>: start" line. Exotel sometimes stops connecting its media servers even
     # though it still asks for the address; re-saving the applet URL fixes it (see README).
     ssh "$HOST" "journalctl -u trana-agent --since '-24h' -o cat | \
-      awk '/Exotel: start /{c++} /MISSED CALL/{m++} END{printf \"  %-8s calls today: %d connected, %d dropped before the audio stream\\n\", (m>0 && m>=c ? \"CHECK\" : \"ok\"), c, m}'; \
+      awk '/(Exotel|Vobiz): start /{c++} /MISSED CALL/{m++} END{printf \"  %-8s calls in the last 24 h: %d connected, %d dropped before the audio stream\\n\", (m>0 && m>=c ? \"CHECK\" : \"ok\"), c, m}'; \
       journalctl -u trana-agent --since '-24h' -o cat | grep -q 'calls in a row have been dropped' && \
       echo '           re-paste the URL from ./deploy.sh url into the Exotel Voicebot applet and save it' || true"
     ;;
