@@ -83,6 +83,7 @@ OFFLINE_TESTS=(test_exit_intent test_language test_resample test_sanitize test_c
 # Run here only, before copying: they need this git checkout, which the server does not have.
 # The dashboard's need the laptop's Postgres (docker compose -f dev/compose.yaml up -d --wait).
 LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashboard_google test_dashboard_leads test_dashboard_hire
+             test_dashboard_performance
              test_employee_import test_call_records test_routing test_two_calls test_assign_number)
 DRAIN_MAX_S=900   # how long push and env wait for live calls to end
 

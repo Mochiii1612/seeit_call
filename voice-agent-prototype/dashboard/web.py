@@ -12,8 +12,8 @@ nothing: the first sign-in makes the user's own workspace (onboarding.py) and go
 Settings renames it. Phase 2: Leads, Conversations (leads.py, with the recording mixed on
 demand by recording.py) and, for the owner, Activity (activity.py). Phase 3: hiring an
 employee (Home, then "your business" and "review") and its page with tabs (employees.py,
-knowledge.py, assistant.py, compose.py). The other sections behind the sidebar links say which
-phase builds them.
+knowledge.py, assistant.py, compose.py). Phase 4: Performance (performance.py). The other
+sections behind the sidebar links say which phase builds them.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ import secrets
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 import psycopg
@@ -39,7 +39,7 @@ from psycopg_pool import PoolTimeout
 from email.parser import BytesParser
 from email.policy import HTTP
 
-from dashboard import activity, auth, catalogue, employees, google, knowledge, leads, onboarding, recording
+from dashboard import activity, auth, catalogue, employees, google, knowledge, leads, onboarding, performance, recording
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, make_speaker
 from dashboard.config import DashboardSettings
@@ -65,7 +65,6 @@ NAV = (
 OWNER_ONLY = {"/activity"}
 # The sections not built yet, and the phase of the plan that builds each.
 LATER = {
-    "/performance": ("Performance", "Phase 4"),
     "/billing": ("Numbers & credits", "Phase 5"),
 }
 SECURITY_HEADERS = {
@@ -590,6 +589,49 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         rows = await activity.recent(db, session)
         return render(request, "activity.html", {**await shell(request, session, "/activity"), "rows": rows,
                                                  "when": leads.when})
+
+    # ------------------------------------------------------------------ performance
+
+    PERFORMANCE_FILTERS = ("employee", "period", "from", "to")
+
+    @app.get("/performance")
+    async def performance_page(request: Request) -> Response:
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        context = await shell(request, session, "/performance")
+        query = request.query_params
+        period, period_error = performance.period_of(query.get("period", performance.DEFAULT_PERIOD),
+                                                     query.get("from", ""), query.get("to", ""),
+                                                     datetime.now(context["tz"]).date())
+        found = await performance.report(db, session, context["tz"], period, query.get("employee", ""))
+        answered = next((e for e in found["employees"] if str(e["id"]) == query.get("answered", "")), None)
+        filters = urlencode({k: query[k][:40] for k in PERFORMANCE_FILTERS if query.get(k)})
+        here = "/performance" + ("?" + filters if filters else "")
+        return render(request, "performance.html", {
+            **context, **found, "PERIODS": performance.PERIODS, "period_error": period_error,
+            "answered": answered, "error": query.get("error", "")[:300], "here": here,
+            "can_answer": employees.can_edit(session), "hour_label": performance.hour_label,
+            "seconds_text": performance.seconds_text, "day_label": performance.day_label})
+
+    @app.post("/performance/answer")
+    async def performance_answer(request: Request) -> Response:
+        fields = await form(request, BIG_FORM_BYTES)
+        if fields is None:
+            return forbidden()
+        session = await editor(request)
+        if isinstance(session, Response):
+            return session
+        back = fields.get("back", "")
+        back = back if back.startswith("/performance") and not back.startswith("//") else "/performance"
+        employee_id = fields.get("employee", "")
+        try:
+            await employees.add_fact(db, session, employee_id, fields.get("answer", ""),
+                                     answers=performance.answer_ids(fields.get("questions", "")))
+        except employees.Refused as exc:
+            return with_error(back, str(exc))
+        return RedirectResponse(back + ("&" if "?" in back else "?") + urlencode({"answered": employee_id}) + "#questions",
+                                status_code=303)
 
     # ------------------------------------------------------------------ hiring and employees
 

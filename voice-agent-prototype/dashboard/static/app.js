@@ -118,3 +118,15 @@ if (nameInput && nameSets.length) {
     });
   }
 }
+
+// Performance's filters: picking an employee or a period shows it at once; the dates show
+// only for "Custom dates" (without this script they are always there, with a Show button).
+const perf = document.querySelector("[data-perf-filters]");
+if (perf) {
+  const period = perf.elements.period;
+  const dates = perf.querySelector("[data-perf-dates]");
+  const sync = () => { dates.hidden = period.value !== "custom"; };
+  sync();
+  period.addEventListener("change", () => { sync(); if (period.value !== "custom") perf.requestSubmit(); });
+  perf.elements.employee.addEventListener("change", () => perf.requestSubmit());
+}

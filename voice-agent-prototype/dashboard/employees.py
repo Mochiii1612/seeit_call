@@ -342,7 +342,11 @@ async def save_facts(db: Database, session: Session, employee_id: str, form: dic
             await activity.add(q, session, "employee.edited", target=f"{name}: knowledge")
 
 
-async def add_fact(db: Database, session: Session, employee_id: str, text: str) -> None:
+async def add_fact(db: Database, session: Session, employee_id: str, text: str, *,
+                   answers: tuple[uuid.UUID, ...] = ()) -> uuid.UUID:
+    """Adds a fact the owner wrote; returns its id. `answers`: unanswered questions of this
+    employee that the fact answers (Performance's "Add the answer"), marked resolved with it.
+    Calls use it once the employee is published."""
     eid = _editable(session, employee_id)
     text = clean_line(text, catalogue.LIMITS["fact"])
     if len(text) < 5:
@@ -356,12 +360,17 @@ async def add_fact(db: Database, session: Session, employee_id: str, text: str) 
                             " WHERE workspace_id = %(ws)s AND employee_id = %(id)s", id=eid)
         if count["n"] >= catalogue.LIMITS["facts"]:
             raise Refused(f"An employee can have at most {catalogue.LIMITS['facts']} facts.")
-        await q.execute("INSERT INTO facts (workspace_id, employee_id, text, enabled, flagged, flag_reason, source_note,"
-                        " position, created_by) VALUES (%(ws)s, %(id)s, %(text)s, true, %(flagged)s, %(why)s, %(note)s,"
-                        " %(position)s, %(user)s)", id=eid, text=text, flagged=bool(why), why=why, note=MANUAL_SOURCE,
-                        position=count["last"] + 1, user=session.user_id)
+        fact = await q.one("INSERT INTO facts (workspace_id, employee_id, text, enabled, flagged, flag_reason, source_note,"
+                           " position, created_by) VALUES (%(ws)s, %(id)s, %(text)s, true, %(flagged)s, %(why)s, %(note)s,"
+                           " %(position)s, %(user)s) RETURNING id", id=eid, text=text, flagged=bool(why), why=why,
+                           note=MANUAL_SOURCE, position=count["last"] + 1, user=session.user_id)
+        if answers:
+            await q.execute("UPDATE unanswered_questions SET resolved_fact_id = %(fact)s WHERE workspace_id = %(ws)s"
+                            " AND employee_id = %(id)s AND id = ANY(%(ids)s) AND resolved_fact_id IS NULL",
+                            fact=fact["id"], id=eid, ids=list(answers))
         await _touch(q, eid)
         await activity.add(q, session, "employee.edited", target=f"{employee['name']}: knowledge", after=text)
+    return fact["id"]
 
 
 # ------------------------------------------------------------------ editing

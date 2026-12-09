@@ -77,7 +77,8 @@ CALLS = [
                 {"name": "corrected", "locality": "unconfirmed"}),
      "Asked for a call back in the evening.", "call_back", ""),
     (call("CALL-FORMULA", "+917000000552", 200, [{"at": 5, "transcript": "Just asking the price", "language": "hi",
-                                                   "reply": "Okay."}], {"name": "=HYPERLINK(\"x\")"}),
+                                                   "reply": "Okay."}], {"name": "=HYPERLINK(\"x\")"},
+                {"name": "confirmed"}),  # only asking: a lead because the name was confirmed
      "Asked the price only.", "just_asking", ""),
     (call("CALL-SILENT", "+919000000000", 300, [], {}), "", "", ""),
     # Not interested, and the name it heard was never confirmed: a conversation, not a lead.

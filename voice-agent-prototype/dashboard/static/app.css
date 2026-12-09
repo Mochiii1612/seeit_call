@@ -592,3 +592,68 @@ button.voice-play.playing { background: #E89B3C; }
 .name-chip:hover { border-color: var(--teal); }
 .name-chip-on { border-color: var(--teal); background: var(--teal-tint); color: var(--teal-dark); font-weight: 600; }
 .name-note { margin: 0; font-size: 12px; color: var(--muted); }
+
+/* Performance (Phase 4). The charts are SVG bars sized by attributes (the Content-Security-Policy
+   allows no inline style), one small SVG per bar so the labels under them line up at any count. */
+.perf-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
+.perf-filter { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 500; color: var(--muted); }
+.perf-filter .field { width: auto; background: var(--white); color: var(--ink); }
+.perf-dates { display: flex; flex-wrap: wrap; gap: 10px; }
+.perf-dates[hidden] { display: none; }
+.perf-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.stat-sub { font-size: 12px; line-height: 1.4; color: var(--muted); }
+.perf-row { display: flex; flex-wrap: wrap; gap: 16px; align-items: stretch; }
+.perf-wide { flex: 999 1 520px; min-width: 0; }
+.perf-narrow { flex: 1 1 280px; min-width: 0; }
+.panel-note { font-size: 13px; color: var(--muted); }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--muted); }
+.legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.key { width: 10px; height: 10px; border-radius: 2px; }
+.key-main { background: var(--teal); }
+.key-other { background: #8FB8AF; }
+.bar-main { fill: var(--teal); }
+.bar-other { fill: #8FB8AF; }
+.track { fill: #EFECE6; }
+.chart { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; margin-top: 14px; }
+.chart-axis { display: flex; flex-direction: column; justify-content: space-between; height: calc(200px + 1em);
+  margin-top: -0.5em; font-size: 11px; line-height: 1; color: var(--muted); text-align: right; }
+.chart-body { min-width: 0; }
+.bars { display: flex; height: 200px; border-bottom: 1px solid var(--field);
+  background: linear-gradient(var(--line) 1px, transparent 1px) 0 0 / 100% 50%; }
+.bar-col { flex: 1 1 0; min-width: 0; display: flex; }
+.bar-col svg { display: block; width: 100%; height: 100%; }
+.bars-few { justify-content: center; }
+.bars-few .bar-col { max-width: 64px; }
+.bar-ticks { height: auto; margin-top: 6px; border: 0; background: none; font-size: 11px; color: var(--muted); }
+.bar-ticks .bar-col { justify-content: center; white-space: nowrap; }
+.bar-ticks:not(.bars-few) .bar-col:first-child { justify-content: flex-start; }
+.bar-ticks:not(.bars-few) .bar-col:last-child { justify-content: flex-end; }
+.chart-table summary { margin-top: 12px; font-size: 13px; font-weight: 600; color: var(--teal-dark); cursor: pointer; }
+.chart-table .table-wrap { margin-top: 10px; max-height: 320px; overflow: auto; }
+.outcomes { display: flex; flex-direction: column; gap: 14px; margin: 14px 0 0; padding: 0; list-style: none; }
+.outcomes li { display: flex; flex-direction: column; gap: 6px; }
+.outcome-row { display: flex; justify-content: space-between; gap: 10px; font-size: 14px; }
+.outcome-n { font-weight: 600; }
+.outcome-pct { font-weight: 400; color: var(--muted); }
+.outcome-bar { display: block; width: 100%; height: 8px; border-radius: 4px; }
+.gaps { margin: 8px 0 0; padding: 0; list-style: none; }
+.gap { padding: 12px 0; border-top: 1px solid #EFECE6; }
+.gap-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.gap-q { flex: 1 1 280px; display: flex; flex-direction: column; gap: 2px; font-size: 15px; }
+.gap-who { font-size: 12px; color: var(--muted); }
+.gap-n { font-size: 13px; color: var(--muted); }
+.gap-answer summary { list-style: none; }
+.gap-answer summary::-webkit-details-marker { display: none; }
+.gap-answer[open] { flex-basis: 100%; }
+.gap-answer[open] summary { display: none; }
+.gap-form { display: flex; flex-direction: column; gap: 10px; }
+.gap-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+@media (max-width: 760px) {
+  .perf-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .perf-filters { width: 100%; }
+  .perf-filter { flex: 1 1 140px; }
+  .perf-filter .field { width: 100%; }
+  .perf-dates { flex: 1 1 100%; }
+  .bars:not(.bar-ticks) { height: 160px; }
+  .chart-axis { height: calc(160px + 1em); }
+}

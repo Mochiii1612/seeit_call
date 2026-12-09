@@ -1,0 +1,184 @@
+{% extends "app.html" %}
+{% block title %}Callvilo · Performance{% endblock %}
+{% macro chart(c, name, legend) %}
+<div class="chart">
+  <div class="chart-axis" aria-hidden="true"><span>{{ c.top }}</span><span>{% if c.half %}{{ c.half | int }}{% endif %}</span><span>0</span></div>
+  <div class="chart-body">
+    <div class="bars{% if c.bars | count <= 7 %} bars-few{% endif %}" role="img" aria-label="{{ name }}: the table below has the numbers">
+      {% for b in c.bars %}
+      <div class="bar-col" title="{{ b.label }}: {{ legend(b) }}">
+        <svg viewBox="0 0 10 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+          {% if b.high %}<rect class="bar-other" x="1.5" width="7" y="{{ b.high_y }}" height="{{ b.high_h }}"/>{% endif %}
+          {% if b.low %}<rect class="bar-main" x="1.5" width="7" y="{{ b.low_y }}" height="{{ b.low_h }}"/>{% endif %}
+        </svg>
+      </div>
+      {% endfor %}
+    </div>
+    <div class="bars bar-ticks{% if c.bars | count <= 7 %} bars-few{% endif %}" aria-hidden="true">
+      {% for b in c.bars %}<span class="bar-col">{% if b.tick %}<span>{{ b.label_short }}</span>{% endif %}</span>{% endfor %}
+    </div>
+  </div>
+</div>
+{% endmacro %}
+{% macro day_legend(b) %}{{ b.low + b.high }} call{{ "" if b.low + b.high == 1 else "s" }}, {{ b.low }} became {{ "a lead" if b.low == 1 else "leads" }}{% endmacro %}
+{% macro hour_legend(b) %}{{ b.low }} call{{ "" if b.low == 1 else "s" }}{% endmacro %}
+{% block main %}
+<div class="page-head page-head-row">
+  <div>
+    <h1>Performance</h1>
+    <p class="page-sub">How {{ employee_name or "your AI employees" }} handled calls{% if ever %}, {{ period.phrase() }}{% endif %}.</p>
+  </div>
+  {% if ever %}
+  <form class="perf-filters" method="get" action="/performance" data-perf-filters>
+    <label class="perf-filter"><span>Employee</span>
+      <select class="field field-small" name="employee">
+        <option value="">All employees</option>
+        {% for e in employees %}<option value="{{ e.id }}"{% if employee == e.id | string %} selected{% endif %}>{{ e.name }}</option>{% endfor %}
+      </select>
+    </label>
+    <label class="perf-filter"><span>Period</span>
+      <select class="field field-small" name="period">
+        {% for key, label in PERIODS.items() %}<option value="{{ key }}"{% if period.key == key %} selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select>
+    </label>
+    <span class="perf-dates" data-perf-dates>
+      <label class="perf-filter"><span>From</span><input class="field field-small" type="date" name="from" value="{{ period.first.isoformat() }}"></label>
+      <label class="perf-filter"><span>To</span><input class="field field-small" type="date" name="to" value="{{ period.last.isoformat() }}"></label>
+    </span>
+    <button class="btn btn-dark btn-small" type="submit">Show</button>
+  </form>
+  {% endif %}
+</div>
+
+{% if period_error %}<div class="alert alert-error" role="alert">{{ period_error }}</div>{% endif %}
+
+{% if not ever %}
+<section class="empty">
+  {% if employees %}
+  <h2>No calls yet</h2>
+  <p>When {{ employee_name or "your AI employee" }} answers its first call, you'll see here how many calls it took, how many became leads, and what callers asked that it couldn't answer.</p>
+  <p><a class="btn-link" href="/employees">See your employees</a></p>
+  {% else %}
+  <h2>Nothing to show yet</h2>
+  <p>Hire an AI employee and connect a phone number. Once it answers calls, you'll see how it's doing here.</p>
+  {% if can_answer %}<p><a class="btn btn-primary btn-small" href="/hire">Hire an employee</a></p>{% endif %}
+  {% endif %}
+</section>
+{% else %}
+
+<section class="stats perf-stats" aria-label="Numbers for {{ period.label() | lower }}">
+  <div class="stat"><span class="stat-label">Calls answered</span><span class="stat-value">{{ calls }}</span>
+    <span class="stat-sub">{% if period.days > 1 %}About {{ "%.1f" | format(per_day_average) }} a day{% else %}Since midnight{% endif %}</span></div>
+  <div class="stat"><span class="stat-label">Leads created</span><span class="stat-value">{{ leads }}</span>
+    <span class="stat-sub">On your Leads page</span></div>
+  <div class="stat"><span class="stat-label">Conversion</span><span class="stat-value">{% if conversion is none %}—{% else %}{{ conversion }}%{% endif %}</span>
+    <span class="stat-sub">Calls that became leads</span></div>
+  <div class="stat"><span class="stat-label">Average call</span><span class="stat-value">{% if average_s is none %}—{% else %}{{ average_s | length }}{% endif %}</span>
+    <span class="stat-sub">From answer to hang-up</span></div>
+  {% if see_costs %}
+  <div class="stat" id="cost-per-call"><span class="stat-label">Average cost per call</span>
+    <span class="stat-value">{% if cost.average is none %}—{% else %}{{ cost.average | money }}{% endif %}</span>
+    <span class="stat-sub">{% if cost.calls %}{{ cost.total | money }} for {{ cost.calls }} call{{ "" if cost.calls == 1 else "s" }}{% if cost.estimated or not cost.complete %}, partly estimated{% endif %}{% if cost.unpriced %}; {{ cost.unpriced }} without cost data{% endif %}{% else %}No cost data for these calls{% endif %}</span></div>
+  {% endif %}
+  <div class="stat"><span class="stat-label">Reply speed</span><span class="stat-value">{{ seconds_text(reply_ms) }}</span>
+    <span class="stat-sub">Median, from the caller finishing to its reply</span></div>
+</section>
+
+{% if not calls %}
+<section class="empty">
+  <h2>No calls {{ period.phrase() }}</h2>
+  <p>{% if employee %}This employee{% else %}Your AI employees{% endif %} answered no calls in this period.{% if period.key != "30d" %} <a class="btn-link" href="/performance?period=30d{% if employee %}&amp;employee={{ employee }}{% endif %}">See the last 30 days</a>{% endif %}</p>
+</section>
+{% else %}
+
+<div class="perf-row">
+  <section class="panel perf-wide" aria-labelledby="per-day">
+    <div class="panel-head">
+      <h2 class="panel-title" id="per-day">Calls per day</h2>
+      <span class="legend"><span class="legend-item"><span class="key key-main"></span>Became a lead</span><span class="legend-item"><span class="key key-other"></span>Other calls</span></span>
+    </div>
+    {{ chart(day_chart, "Calls per day", day_legend) }}
+    <details class="chart-table">
+      <summary>Show as a table</summary>
+      <div class="table-wrap"><table class="table">
+        <thead><tr><th scope="col">Day</th><th scope="col">Calls</th><th scope="col">Became leads</th></tr></thead>
+        <tbody>{% for b in day_chart.bars %}<tr><td>{{ b.label }}</td><td>{{ b.low + b.high }}</td><td>{{ b.low }}</td></tr>{% endfor %}</tbody>
+      </table></div>
+    </details>
+  </section>
+
+  <section class="panel perf-narrow" aria-labelledby="ended">
+    <h2 class="panel-title" id="ended">How calls ended</h2>
+    <ul class="outcomes">
+      {% for o in outcomes %}
+      <li>
+        <span class="outcome-row"><span>{{ o.label }}</span><span class="outcome-n">{{ o.n }}<span class="outcome-pct"> · {{ o.pct }}%</span></span></span>
+        <svg class="outcome-bar" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+          <rect class="track" width="100" height="8"/>{% if o.n %}<rect class="bar-main" width="{{ [o.pct, 1] | max }}" height="8"/>{% endif %}
+        </svg>
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+</div>
+
+<section class="panel" id="questions" aria-labelledby="questions-title">
+  <div class="panel-head">
+    <h2 class="panel-title" id="questions-title">Questions {{ employee_name or "your employees" }} couldn't answer</h2>
+    {% if questions_asked %}<span class="panel-note">{{ questions_asked }} time{{ "" if questions_asked == 1 else "s" }} {{ period.phrase() }}</span>{% endif %}
+  </div>
+  {% if answered %}<div class="alert alert-notice" role="status">Added to {{ answered.name }}'s knowledge. Calls use it once you publish: <a class="btn-link" href="/employees/{{ answered.id }}?tab=knowledge">Publish changes</a></div>{% endif %}
+  {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+  {% if questions %}
+  <p class="card-sub">Similar questions are counted together. Give the answer once, and it learns it.</p>
+  <ul class="gaps">
+    {% for g in questions %}
+    <li class="gap">
+      <div class="gap-row">
+        <span class="gap-q">{{ g.text }}{% if many_employees and g.employee_name %}<span class="gap-who">Asked of {{ g.employee_name }}</span>{% endif %}</span>
+        <span class="gap-n">Asked {{ g.n }} time{{ "" if g.n == 1 else "s" }}</span>
+      {% if can_answer and g.employee_id %}
+      <details class="gap-answer">
+        <summary class="btn btn-quiet btn-small">Add the answer</summary>
+        <form method="post" action="/performance/answer" class="gap-form">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="employee" value="{{ g.employee_id }}">
+          <input type="hidden" name="questions" value="{{ g.ids | join(' ') }}">
+          <input type="hidden" name="back" value="{{ here }}">
+          <label class="field-label">The answer, as a fact {{ g.employee_name }} can tell callers
+            <textarea class="field" name="answer" rows="2" maxlength="400" required placeholder="For example: We offer EMI through partner banks, from 12 to 60 months."></textarea>
+          </label>
+          <div class="gap-actions">
+            <button class="btn btn-teal btn-small" type="submit">Add to {{ g.employee_name }}'s knowledge</button>
+            <span class="cost-note">Calls use it after you publish the change.</span>
+          </div>
+        </form>
+      </details>
+      {% endif %}
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% if more_questions %}<p class="cost-note">And {{ more_questions }} more question{{ "" if more_questions == 1 else "s" }} asked fewer times.</p>{% endif %}
+  {% else %}
+  <p class="card-sub">None {{ period.phrase() }}: it had an answer for every question callers asked.</p>
+  {% endif %}
+</section>
+
+<section class="panel" aria-labelledby="hours">
+  <div class="panel-head">
+    <h2 class="panel-title" id="hours">Busiest hours</h2>
+    {% if busiest is not none %}<span class="panel-note">Most calls: {{ hour_label(busiest) }} – {{ hour_label((busiest + 1) % 24) }} ({{ per_hour[busiest] }})</span>{% endif %}
+  </div>
+  {{ chart(hour_chart, "Calls by hour of the day", hour_legend) }}
+  <details class="chart-table">
+    <summary>Show as a table</summary>
+    <div class="table-wrap"><table class="table">
+      <thead><tr><th scope="col">Hour</th><th scope="col">Calls</th></tr></thead>
+      <tbody>{% for b in hour_chart.bars if b.low %}<tr><td>{{ b.label }}</td><td>{{ b.low }}</td></tr>{% endfor %}</tbody>
+    </table></div>
+  </details>
+</section>
+{% endif %}
+{% endif %}
+{% endblock %}

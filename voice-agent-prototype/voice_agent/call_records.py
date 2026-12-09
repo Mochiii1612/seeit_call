@@ -19,10 +19,11 @@ on disk either way.
 With the call go its usage_log rows (kind 'call_line', 'call_stt', 'call_tts', 'call_llm',
 'call_details'): what it used, for its cost on the Conversation page (voice_agent/call_cost.py).
 
-A caller who was not interested and confirmed none of their details (details.CHECKS) is not a
-lead: the call and its transcript are written, and show under Conversations, but nothing goes
-to Leads (9 Dec 2026: such a call put a misheard name on the Leads page). Each lead carries
-which of its fields the caller confirmed (leads.field_checks, migrations/0008).
+A caller who was only asking or not interested, and confirmed neither their name nor their area
+when it was read back (details.READ_BACK_KEYS, details.CHECKS), is not a lead: the call and its
+transcript are written, and show under Conversations, but nothing goes to Leads (9 Dec 2026:
+such a call put a misheard name on the Leads page). Each lead carries which of its fields the
+caller confirmed (leads.field_checks, migrations/0008).
 
 The workspace is the one whose number was dialled (number_route() in migrations/0004), or the
 route the call was answered by when ROUTING=db picked it. A call to a number Postgres does not
@@ -43,7 +44,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from voice_agent import agent_db
-from voice_agent.details import CHECKS
+from voice_agent.details import CHECKS, READ_BACK_KEYS
 from voice_agent.goodbye import GOODBYES
 
 log = logging.getLogger(__name__)
@@ -54,14 +55,16 @@ PRUNE_EVERY_S = 24 * 3600
 NO_FACT_GUARD = "said it doesn't have that fact"  # exotel_app.LoopbackCall.guards
 OUTCOMES = ("booked", "call_back", "just_asking", "not_interested", "wrong_number")
 CONFIRMED = ("confirmed", "corrected")  # the caller said yes to it
+NO_LEAD_UNCONFIRMED = ("just_asking", "not_interested")  # outcomes that need a confirmed name or area
 
 
 def is_lead(record: "CallRecord") -> bool:
-    """Whether the call goes on the Leads page: the caller spoke, and did not say they were
-    not interested without confirming any of their details."""
+    """Whether the call goes on the Leads page: the caller spoke, and, if they were only asking
+    or not interested, confirmed their name or their area."""
     if not record.caller_spoke:
         return False
-    return record.outcome != "not_interested" or any(c in CONFIRMED for c in record.checks.values())
+    return (record.outcome not in NO_LEAD_UNCONFIRMED
+            or any(record.checks.get(key) in CONFIRMED for key in READ_BACK_KEYS))
 
 
 @dataclass(frozen=True)
@@ -216,7 +219,8 @@ async def write(url: str, record: CallRecord) -> str:
                     [(route.workspace_id, call_id, f"call_{u.part}", u.model[:60], u.input_tokens, u.cached_tokens,
                       u.output_tokens, u.characters, u.audio_seconds, u.billed_minutes, u.estimated)
                      for u in record.usage])
-        why = "" if lead or not record.caller_spoke else " (not interested, nothing confirmed)"
+        why = ("" if lead or not record.caller_spoke
+               else f" ({record.outcome.replace('_', ' ')}, no name or area confirmed)")
         return (f"written: {len(record.turns)} turn(s), {'a lead' if lead else 'no lead' + why}, "
                 f"{len(record.questions)} unanswered question(s), {len(record.usage)} usage row(s)")
     finally:

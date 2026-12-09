@@ -206,10 +206,25 @@ async def leads_or_not(urls) -> None:
           nobody.checks == {"name": "unconfirmed"}, nobody.checks)
     said = await call_records.write(urls.agent, nobody)
     check("not interested, nothing confirmed: the call is written, no lead",
-          said.startswith("written:") and "no lead (not interested, nothing confirmed)" in said, said)
+          said.startswith("written:") and "no lead (not interested, no name or area confirmed)" in said, said)
     named = made("CALL-N2", "not_interested", ("name", "Ravi", "confirmed"), ("locality", "Old Tonw", "unconfirmed"))
     said = await call_records.write(urls.agent, named)
     check("not interested, but the name confirmed: a lead", ", a lead," in said, said)
+    # 9 Dec 2026, Phase 4: "just asking" follows the same rule, and only the name or the area counts.
+    asking = made("CALL-N5", "just_asking", ("name", "Rvai", "unconfirmed"), ("locality", "Old Tonw", "unconfirmed"))
+    said = await call_records.write(urls.agent, asking)
+    check("just asking, name and area unconfirmed: no lead",
+          "no lead (just asking, no name or area confirmed)" in said, said)
+    area = made("CALL-N6", "just_asking", ("name", "Rvai", "unconfirmed"), ("locality", "Old Town", "corrected"))
+    said = await call_records.write(urls.agent, area)
+    check("just asking, but the area corrected and confirmed: a lead", ", a lead," in said, said)
+    other = made("CALL-N7", "not_interested", ("monthly_bill", "3000", "confirmed"))
+    said = await call_records.write(urls.agent, other)
+    check("not interested, only another field confirmed: no lead", "no lead (not interested" in said, said)
+    silent = made("CALL-N8", "just_asking")
+    check("just asking with nothing read back: not a lead", not call_records.is_lead(silent))
+    check("booked with nothing confirmed: still a lead",
+          call_records.is_lead(made("CALL-N9", "booked", ("name", "Rvai", "unconfirmed"))))
     fixed = made("CALL-N3", "call_back", ("name", "Ravi", "corrected"), ("locality", "Old Tonw", "unconfirmed"))
     unsure = made("CALL-N4", "call_back", ("name", "Rvai", "unconfirmed"))
     for r in (fixed, unsure):
@@ -225,7 +240,8 @@ async def leads_or_not(urls) -> None:
     check("each lead holds which of its fields the caller confirmed", {k: v for k, v in rows.items() if v} == {
         "CALL-N2": {"name": "confirmed", "locality": "unconfirmed"},
         "CALL-N3": {"name": "corrected", "locality": "unconfirmed"},
-        "CALL-N4": {"name": "unconfirmed"}}, rows)
+        "CALL-N4": {"name": "unconfirmed"},
+        "CALL-N6": {"name": "unconfirmed", "locality": "corrected"}}, rows)
     # migrations/0008 marks the leads from before it: nobody confirmed their name or locality.
     backfill = (Path(call_records.__file__).resolve().parents[1] / "dashboard" / "migrations" / "0008_lead_checks.sql")
     update = "UPDATE leads" + backfill.read_text().split("UPDATE leads", 1)[1]

@@ -7,8 +7,8 @@ Written by the phone agent after each call (voice_agent/call_records.py).
 
 A field the caller did not confirm when the agent read it back, or corrected, is marked "Check
 this" (leads.field_checks, check_note): the name and area are what the speech recognition gets
-wrong most. A caller who was not interested and confirmed nothing is not a lead at all; their
-call is under Conversations only.
+wrong most. A caller who was only asking or not interested, and confirmed neither their name
+nor their area, is not a lead at all; their call is under Conversations only.
 """
 
 from __future__ import annotations
