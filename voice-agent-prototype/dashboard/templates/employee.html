@@ -27,7 +27,7 @@
   </div>
 </div>
 
-{% if went_live %}<div class="alert alert-notice" role="status">{{ employee.name }} is live as version {{ live.n }}. It starts answering once a phone number is connected to it.</div>{% endif %}
+{% if went_live %}<div class="alert alert-notice" role="status">{{ employee.name }} is live as version {{ live.n }}. {% if number %}It answers {{ number | pretty }}.{% else %}It starts answering once a phone number is connected to it.{% endif %}</div>{% endif %}
 {% if published %}<div class="alert alert-notice" role="status">Published: version {{ published }} is now live.</div>{% endif %}
 {% if saved %}<div class="alert alert-notice" role="status">Saved.{% if unpublished %} Publish to put the change live.{% endif %}</div>{% endif %}
 {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
@@ -261,9 +261,18 @@
       </table>
     </div>
   </section>
-  <section class="panel">
+  <section class="panel" id="phone-number">
     <h2 class="panel-title">Phone number</h2>
-    <p class="card-sub">{% if number %}{{ number | pretty }}{% else %}No phone number yet. Connecting a number comes with Numbers &amp; credits.{% endif %}</p>
+    {% if number %}
+    <div class="inline-form">
+      <label class="field-label">The number it answers
+        <input class="field" value="{{ number | pretty }}" readonly aria-readonly="true"></label>
+    </div>
+    <p class="card-sub">{% if employee.status == "live" %}Calls to this number are answered by {{ employee.name }}{% if live %}, using version {{ live.n }}{% endif %}.{% else %}{{ employee.name }} is paused, so it isn't answering calls to this number. Resume it to answer them again.{% endif %}
+      To change the number, contact Callvilo.</p>
+    {% else %}
+    <p class="card-sub">No phone number yet. Connecting a number comes with Numbers &amp; credits.</p>
+    {% endif %}
   </section>
 </div>
 {% endif %}

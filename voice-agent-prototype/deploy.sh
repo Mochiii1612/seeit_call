@@ -28,6 +28,10 @@
 #   ./deploy.sh import-employee <id>  once: the employee in the server's /opt/trana/data/employees/<id>/
 #                        into Postgres as a workspace owned by a Google address, on its number (both
 #                        asked here, never on a command line or in a file)
+#   ./deploy.sh assign-number  puts a phone number on a workspace's live dashboard employee: asks
+#                        here for the owner's address, lists their employees, asks which one and
+#                        the number; refuses if the number is attached elsewhere. Calls reach it
+#                        once routing is on. Changes the database only; restarts nothing
 #   ./deploy.sh calls-to-pg on|off  write each call to Postgres for the dashboard (and the summary,
 #                        outcome and 90-day retention that go with it); restarts the agent when quiet
 #   ./deploy.sh routing on|off  pick who answers by the dialled number, EMPLOYEE as the fallback;
@@ -73,7 +77,7 @@ OFFLINE_TESTS=(test_exit_intent test_language test_resample test_sanitize test_c
 # Run here only, before copying: they need this git checkout, which the server does not have.
 # The dashboard's need the laptop's Postgres (docker compose -f dev/compose.yaml up -d --wait).
 LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashboard_google test_dashboard_leads test_dashboard_hire
-             test_employee_import test_call_records test_routing test_two_calls)
+             test_employee_import test_call_records test_routing test_two_calls test_assign_number)
 DRAIN_MAX_S=900   # how long push and env wait for live calls to end
 
 # What push copies: the files git tracks in this directory, as they are on disk (the files
@@ -441,6 +445,21 @@ case "${1:-status}" in
       EMPLOYEES_DIR=/opt/trana/data/employees PYTHONDONTWRITEBYTECODE=1 venv/bin/python -m dashboard.import_employee export '$id' \
       | sudo -u postgres env PYTHONDONTWRITEBYTECODE=1 venv/bin/python -m dashboard.import_employee load \
           --owner-email \"\$email\" --number \"\$number\""
+    ;;
+  assign-number)
+    # Typed here, sent over SSH on stdin: never on a command line (ps), in shell history or a file.
+    dashboard_ready || { echo "  set the dashboard up first (./deploy.sh setup-dashboard)" >&2; exit 1; }
+    read -r -p "  Workspace owner's email: " owner_email
+    [[ "$owner_email" =~ ^[^@[:space:]]+@[^@[:space:]]+$ ]] || { echo "  not an email address; nothing changed" >&2; exit 1; }
+    echo "  Their employees:"
+    printf '%s\n' "$owner_email" | ssh "$HOST" "cd $APP && sudo -u postgres env PYTHONDONTWRITEBYTECODE=1 \
+      venv/bin/python -m dashboard.assign_number list" || exit 1
+    read -r -p "  Which employee (its name, or the start of its id): " employee
+    read -r -p "  The number it answers (as dialled, e.g. +91 80000 00000): " number
+    [ -n "$employee" ] || { echo "  no employee given; nothing changed" >&2; exit 1; }
+    [[ "$number" =~ ^[+0-9\ -]{8,20}$ ]] || { echo "  not a phone number; nothing changed" >&2; exit 1; }
+    printf '%s\n%s\n%s\n' "$owner_email" "$employee" "$number" | ssh "$HOST" "cd $APP && sudo -u postgres env \
+      PYTHONDONTWRITEBYTECODE=1 venv/bin/python -m dashboard.assign_number assign"
     ;;
   calls-to-pg|routing)
     case "${2:-}" in on|off) ;; *) echo "  usage: ./deploy.sh $1 on|off" >&2; exit 1 ;; esac

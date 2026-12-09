@@ -32,7 +32,7 @@ import psycopg
 warnings.filterwarnings("ignore", message="Using `httpx` with `starlette.testclient`")
 from fastapi.testclient import TestClient  # noqa: E402
 
-from dashboard import assistant, catalogue, clips, compose, knowledge  # noqa: E402
+from dashboard import assign_number, assistant, catalogue, clips, compose, knowledge  # noqa: E402
 from dashboard.config import ConfigError, load_dashboard_settings  # noqa: E402
 from dashboard.otp import FakeSender  # noqa: E402
 from dashboard.testdb import throwaway_database  # noqa: E402
@@ -711,6 +711,19 @@ def flow(urls, clips_dir: Path) -> None:
         post(client, f"{page}/status", {"status": "live"})
         text = client.get("/").text
         check("Home lists it: live, no number yet", "Asha" in text and "chip-live" in text and "No phone number yet" in text)
+        with psycopg.connect(urls.admin, autocommit=True) as admin:
+            admin.execute("UPDATE users SET email = 'hire-owner@example.com' WHERE id = (SELECT m.user_id FROM memberships m"
+                          " JOIN employees e ON e.workspace_id = m.workspace_id WHERE e.id = %s AND m.role = 'owner')",
+                          (eid,))
+        assign_number.assign(urls.admin, "hire-owner@example.com", "Asha", "+91 80000 00099")
+        text = client.get(f"{page}?tab=settings").text
+        number_panel = text[text.index('id="phone-number"'):]
+        check("a number attached (./deploy.sh assign-number): read-only on its Settings tab, saying who answers it",
+              re.search(r'value="\+91 80000 00099" readonly', number_panel) is not None
+              and "Calls to this number are answered by Asha, using version" in number_panel
+              and "<form" not in number_panel.split("</section>")[0], number_panel[:400])
+        check("  and in its header and on Home", "+91 80000 00099" in text.split("employee-title")[1][:600]
+              and "+91 80000 00099" in client.get("/").text)
 
         print("\na described job, a draft, discarded")
         r = post(client, "/hire/describe", {"words": "Short", "language": "en"})
