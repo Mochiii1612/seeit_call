@@ -32,7 +32,7 @@ import psycopg
 warnings.filterwarnings("ignore", message="Using `httpx` with `starlette.testclient`")
 from fastapi.testclient import TestClient  # noqa: E402
 
-from dashboard import assign_number, assistant, catalogue, clips, compose, knowledge  # noqa: E402
+from dashboard import assign_number, assistant, catalogue, clips, compose, employees, knowledge  # noqa: E402
 from dashboard.config import ConfigError, load_dashboard_settings  # noqa: E402
 from dashboard.otp import FakeSender  # noqa: E402
 from dashboard.testdb import throwaway_database  # noqa: E402
@@ -535,6 +535,34 @@ def flow(urls, clips_dir: Path) -> None:
         check("the business name from the site's title, up to its first separator; the opening line follows",
               named[0] == "Example Solar" and "Example Solar" in named[1] and compose.BUSINESS_PLACEHOLDER not in named[1]
               and 'value="Example Solar"' in text and "tells callers it works for Example Solar" in text, named)
+        # A read that finishes while the page is being put together (it used to, now and then, between
+        # the page reading the employee and its sources): the page shows it still reading, or the name.
+        with psycopg.connect(urls.admin, autocommit=True) as admin:
+            source = admin.execute("SELECT id FROM knowledge_sources WHERE employee_id = %s AND kind = 'website'"
+                                   " ORDER BY created_at DESC LIMIT 1", (eid,)).fetchone()[0]
+            admin.execute("UPDATE knowledge_sources SET status = 'pending' WHERE id = %s", (source,))
+            admin.execute("UPDATE employees SET business_name = '' WHERE id = %s", (eid,))
+        real_employee, finished = employees._employee, []
+
+        async def employee_then_read_finishes(q, employee_id, lock=False):
+            row = await real_employee(q, employee_id, lock)
+            if not finished:
+                finished.append(True)
+                with psycopg.connect(urls.admin, autocommit=True) as admin, admin.transaction():
+                    admin.execute("UPDATE employees SET business_name = %s WHERE id = %s", (named[0], eid))
+                    admin.execute("UPDATE knowledge_sources SET status = 'ready' WHERE id = %s", (source,))
+            return row
+
+        employees._employee = employee_then_read_finishes
+        try:
+            text = client.get(business).text
+        finally:
+            employees._employee = real_employee
+        check("a read finishing mid-page: the page says it is still reading, or shows the name it found",
+              finished and ("Reading the website" in text or 'value="Example Solar"' in text),
+              re.findall(r'name="business_name"[^>]*>|\d+ pages? read[^<]*', text))
+        text = wait_until_read(client, business)
+        check("then it shows the name", 'value="Example Solar"' in text)
         r = post(client, f"/employees/{eid}/save/knowledge", {"areas": "Old Town, Lake View Colony\nold town\n", "from": "business"})
         text = client.get(business).text
         with psycopg.connect(urls.admin, autocommit=True) as admin:

@@ -105,19 +105,22 @@ async def load(db: Database, session: Session, employee_id: str) -> dict | None:
     if eid is None:
         return None
     async with db.workspace(session.workspace_id, session.user_id) as q:
-        employee = await _employee(q, eid)
-        if employee is None:
-            return None
+        # The sources first: each statement here sees what was committed when it ran, and a website
+        # read commits its facts, the business name and status 'ready' together (finish_source). Read
+        # after the sources, the employee and its facts are never older than a 'ready' shown beside them.
         await q.execute("UPDATE knowledge_sources SET status = 'failed',"
                         " error = 'Reading stopped part-way. Try again.' WHERE workspace_id = %(ws)s"
                         " AND employee_id = %(id)s AND status = 'pending'"
                         " AND created_at < now() - make_interval(mins => %(stale)s)", id=eid, stale=STALE_READ_MINUTES)
+        sources = await q.all("SELECT * FROM knowledge_sources WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
+                              " ORDER BY created_at DESC", id=eid)
+        employee = await _employee(q, eid)
+        if employee is None:
+            return None
         fields = await q.all("SELECT * FROM employee_fields WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
                              " ORDER BY position, key", id=eid)
         facts = await q.all("SELECT * FROM facts WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
                             " ORDER BY position, created_at", id=eid)
-        sources = await q.all("SELECT * FROM knowledge_sources WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
-                              " ORDER BY created_at DESC", id=eid)
         versions = await q.all("SELECT v.id, v.n, v.published_at, v.greeting_clip, u.name AS by_name, u.email AS by_email"
                                " FROM employee_versions v LEFT JOIN users u ON u.id = v.published_by"
                                " WHERE v.workspace_id = %(ws)s AND v.employee_id = %(id)s ORDER BY v.n DESC", id=eid)
