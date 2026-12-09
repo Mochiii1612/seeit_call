@@ -23,12 +23,14 @@ CREDIT = "credit exhausted"
 KEY = "API key refused"
 
 _CREDIT_WORDS = ("quota_exceeded", "insufficient_quota", "credits exhausted", "credit exhausted",
-                 "out of credits", "insufficient credit", "insufficient balance", "exceeded your current quota")
+                 "out of credits", "insufficient credit", "insufficient balance", "exceeded your current quota",
+                 "credits limit reached")  # Cartesia: "Model credits limit reached" (HTTP 402)
 _KEY_WORDS = ("invalid_api_key", "invalid api key", "api key is invalid", "invalid subscription key",
               "unauthorized", "authentication failed", "authentication_error")
 
 # Where each provider's key is changed on the server, for the log line.
-FIX = {"Sarvam": "replace the agent's key: ./deploy.sh agent-sarvam-key"}
+FIX = {"Sarvam": "replace the agent's key: ./deploy.sh agent-sarvam-key",
+       "Cartesia": "top up Cartesia (play.cartesia.ai) or replace the key: ./deploy.sh cartesia-key"}
 
 
 @dataclass(frozen=True)

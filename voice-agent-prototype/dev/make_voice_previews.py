@@ -1,5 +1,6 @@
 """Records the voice previews the hire flow plays (▶ beside each voice): one short sample per
-voice in dashboard/catalogue.py VOICES, with Bulbul v3, into dashboard/static/voices/<speaker>.wav.
+voice in dashboard/catalogue.py VOICES, with Bulbul v3 (or Cartesia, for a Cartesia voice: then
+CARTESIA_API_KEY is asked for too), into dashboard/static/voices/<speaker>.wav.
 They are the same for every workspace, so this runs once (on a laptop) and the files are
 committed; a push serves them. A voice that already has its file is skipped: nothing is paid twice.
 
@@ -23,7 +24,7 @@ HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 
 from dashboard import catalogue  # noqa: E402
-from dashboard.clips import CLIP_RATE, SarvamSpeaker, write_wav  # noqa: E402
+from dashboard.clips import CLIP_RATE, CartesiaSpeaker, SarvamSpeaker, write_wav  # noqa: E402
 
 OUT = HERE / "dashboard" / "static" / "voices"
 SAMPLE = "Hello, thank you for calling. I can answer your questions and note your details, so our team can call you back."
@@ -36,19 +37,26 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true", help="say what would be recorded and the cost; send nothing")
     args = parser.parse_args()
     todo = [v for v in catalogue.VOICES if not (OUT / f"{v.key}.wav").is_file()]
-    chars = len(SAMPLE) * len(todo)
+    bulbul = [v for v in todo if v.backend == "sarvam"]
+    cartesia = [v for v in todo if v.backend == "cartesia"]
+    chars = len(SAMPLE) * len(bulbul)
     print(f"{len(todo)} of {len(catalogue.VOICES)} voices to record: {', '.join(v.key for v in todo) or 'none'}")
-    print(f"{chars} characters, about ₹{chars * RUPEES_PER_CHARACTER:.2f}")
+    print(f"Bulbul: {chars} characters, about ₹{chars * RUPEES_PER_CHARACTER:.2f}; "
+          f"Cartesia: {len(SAMPLE) * len(cartesia)} characters (credits)")
     if not todo or args.dry_run:
         return
     if input("Record them now? This is a paid request. [y/N] ").strip().lower() != "y":
         print("Nothing sent.")
         return
-    key = os.environ.get("SARVAM_API_KEY") or getpass.getpass("Sarvam API key (hidden): ")
-    speaker = SarvamSpeaker(key.strip())
+    speakers = {}
+    if bulbul:
+        speakers["sarvam"] = SarvamSpeaker((os.environ.get("SARVAM_API_KEY") or getpass.getpass("Sarvam API key (hidden): ")).strip())
+    if cartesia:
+        speakers["cartesia"] = CartesiaSpeaker(
+            (os.environ.get("CARTESIA_API_KEY") or getpass.getpass("Cartesia API key (hidden): ")).strip())
     OUT.mkdir(parents=True, exist_ok=True)
     for voice in todo:
-        pcm = asyncio.run(speaker.speak(SAMPLE, LANGUAGE, voice.key))
+        pcm = asyncio.run(speakers[voice.backend].speak(SAMPLE, LANGUAGE, voice.key))
         write_wav(OUT / f"{voice.key}.wav", pcm)
         os.chmod(OUT / f"{voice.key}.wav", 0o644)
         print(f"  {voice.key}: {len(pcm) / 2 / CLIP_RATE:.1f} s")

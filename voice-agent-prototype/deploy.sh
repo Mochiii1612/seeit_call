@@ -21,6 +21,10 @@
 #                        and LLM): asks here (hidden), changes only the SARVAM_API_KEY line of the
 #                        server's /opt/trana/app/.env (never ./deploy.sh env), offers to change this
 #                        machine's .env too, then restarts the agent once no call is live
+#   ./deploy.sh cartesia-key  the Cartesia API key, for employees with a Cartesia voice (Divya):
+#                        asks here (hidden), sets only the CARTESIA_API_KEY line of the agent's
+#                        /opt/trana/app/.env and of /opt/callvilo/dashboard.env (which records their
+#                        greetings), restarts the dashboard, then the agent once no call is live
 #   ./deploy.sh assistant on|off  the hire flow's assistant on Sarvam (paid) or off; dashboard only
 #   ./deploy.sh greeting-clips on|off  record each employee's greeting with Bulbul when it goes
 #                        live (paid) or not; dashboard only
@@ -88,7 +92,8 @@ OFFLINE_TESTS=(test_exit_intent test_language test_resample test_sanitize test_c
                test_mulaw test_vobiz test_style test_clock test_location test_search
                test_no_trana_homes test_playback test_groq_429 test_barge_in test_barge_in_stuck
                test_prompt_cache test_templates test_retrieval test_ingest test_details
-               test_reply_end test_llm_provider test_call_cost test_latency test_questions test_failures)
+               test_reply_end test_llm_provider test_call_cost test_latency test_questions test_failures
+               test_cartesia_voice)
 # Run here only, before copying: they need this git checkout, which the server does not have.
 # The dashboard's need the laptop's Postgres (docker compose -f dev/compose.yaml up -d --wait).
 LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashboard_google test_dashboard_leads test_dashboard_hire
@@ -485,6 +490,42 @@ case "${1:-status}" in
     ssh "$HOST" "systemctl restart trana-agent && sleep 4 && journalctl -u trana-agent --since '-15s' -o cat \
       | grep -E 'employee:|LLM:|postgres:|call-back clip|ERROR' | tail -6"
     echo "  the agent restarted with the new key (the dashboard did not: its own key is ./deploy.sh sarvam-key)"
+    "$0" status
+    ;;
+  cartesia-key)
+    # 9 Dec 2026: the Cartesia voice Divya (voice_agent/tts.py CARTESIA_VOICES). The agent speaks
+    # with the key in its .env; the dashboard records greetings with the one in dashboard.env.
+    ssh "$HOST" "[ -f $APP/.env ]" || { echo "  the server has no $APP/.env; nothing changed" >&2; exit 1; }
+    read -r -s -p "  The Cartesia API key (hidden): " cartesia_key; echo
+    [[ "$cartesia_key" =~ ^[A-Za-z0-9_.-]{16,200}$ ]] \
+      || { echo "  that does not look like a Cartesia API key; nothing changed" >&2; exit 1; }
+    result="$(printf '%s\n' "$cartesia_key" | ssh "$HOST" "$(env_line_script "$APP/.env" CARTESIA_API_KEY)")" \
+      || { echo "  could not change the server's .env; nothing changed" >&2; exit 1; }
+    echo "  the agent's $APP/.env: CARTESIA_API_KEY $([ "$result" = SAME ] && echo "already had this key" || echo "changed"); no other line was touched"
+    if ssh "$HOST" "[ -f /opt/callvilo/dashboard.env ]"; then
+      dash="$(printf '%s\n' "$cartesia_key" | ssh "$HOST" "$(env_line_script /opt/callvilo/dashboard.env CARTESIA_API_KEY)")" \
+        || { echo "  could not change /opt/callvilo/dashboard.env (the agent's .env has the key)" >&2; exit 1; }
+      if [ "$dash" = SAME ]; then
+        echo "  /opt/callvilo/dashboard.env already had this key"
+      else
+        ssh "$HOST" "systemctl restart callvilo-dashboard"
+        echo "  /opt/callvilo/dashboard.env: CARTESIA_API_KEY changed; the dashboard restarted"
+      fi
+    else
+      echo "  no dashboard on the server (/opt/callvilo/dashboard.env): greetings in a Cartesia voice can't be recorded there"
+    fi
+    unset cartesia_key
+    if [ "$result" = SAME ]; then
+      echo "  the agent already had this key, so it was not restarted"
+    elif ! wait_for_quiet; then
+      echo "  Not restarted yet, so the agent still uses the old key: run the same command again"
+      echo "  when the line is quiet, or add --force."
+      exit 1
+    else
+      ssh "$HOST" "systemctl restart trana-agent && sleep 4 && journalctl -u trana-agent --since '-15s' -o cat \
+        | grep -E 'employee:|LLM:|postgres:|ERROR' | tail -4"
+      echo "  the agent restarted with the key"
+    fi
     "$0" status
     ;;
   assistant|greeting-clips|daily-limit|daily-limit-unpaid)

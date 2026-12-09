@@ -490,7 +490,8 @@ async def save(db: Database, session: Session, employee_id: str, section: str, f
         if "areas" in form:
             updates["service_areas"] = parse_areas(form["areas"])
         if "voice" in form:
-            updates["voice"] = json.dumps({"backend": "sarvam", "speaker": catalogue.voice(form["voice"]).key})
+            chosen = catalogue.voice(form["voice"])
+            updates["voice"] = json.dumps({"backend": chosen.backend, "speaker": chosen.key})
             # A suggested name the owner left as it was follows the voice: a male voice gets a
             # man's name. A name they typed or picked is theirs, whatever the voice.
             old = catalogue.voice((employee["voice"] or {}).get("speaker", "")).gender
@@ -592,7 +593,10 @@ async def publish(db: Database, session: Session, employee_id: str, ip: str | No
         employee, version, facts = await _composed(q, eid)
         settings, prompt = version["settings"], version["prompt"]
         if recorder is not None and recorder.mode != "off":
-            path, stored = recorder.paths(eid, settings)
+            try:
+                path, stored = recorder.paths(eid, settings)
+            except ClipError as exc:  # its voice became one that can't be recorded meanwhile
+                raise Refused(str(exc)) from None
             if stored != clip or not path.exists():  # changed while its greeting was recorded
                 raise Refused("The employee changed while it was being published. Publish again.")
         n = (await q.one("SELECT coalesce(max(n), 0) + 1 AS n FROM employee_versions WHERE workspace_id = %(ws)s"

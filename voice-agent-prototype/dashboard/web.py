@@ -41,7 +41,7 @@ from email.policy import HTTP
 
 from dashboard import activity, auth, catalogue, employees, google, knowledge, leads, onboarding, performance, recording
 from dashboard.assistant import NotAvailable, make_assistant
-from dashboard.clips import Recorder, make_speaker
+from dashboard.clips import Recorder, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
 from dashboard.db import Database
 from dashboard.otp import OtpSender, make_sender
@@ -103,7 +103,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     db = db or Database(settings.database_url)
     assistant = assistant or make_assistant(settings.assistant, api_key=settings.sarvam_api_key,
                                             model=settings.assistant_model)
-    recorder = recorder or Recorder(make_speaker(settings.greeting_clips, settings.sarvam_api_key), settings.clips_dir)
+    recorder = recorder or Recorder(make_speaker(settings.greeting_clips, settings.sarvam_api_key), settings.clips_dir,
+                                    make_cartesia_speaker(settings.greeting_clips, settings.cartesia_api_key))
 
     def meter(session: auth.Session) -> Meter:
         """Counts this workspace's paid requests against its daily limit: ASSISTANT_DAILY_LIMIT_UNPAID
@@ -132,9 +133,10 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             await auth.prune(db)
         except (psycopg.Error, PoolTimeout):
             log.warning("could not prune old sessions and codes: the database is not reachable yet")
-        log.info("dashboard: %s, sign-in codes sent by %s, Google sign-in %s, assistant %s, greeting clips %s,"
-                 " %d AI actions a workspace a day before its first top-up, %d after", settings.env, sender.name,
-                 "on" if settings.google_enabled else "off", assistant.mode, recorder.mode,
+        log.info("dashboard: %s, sign-in codes sent by %s, Google sign-in %s, assistant %s, greeting clips %s"
+                 " (Cartesia voices %s), %d AI actions a workspace a day before its first top-up, %d after",
+                 settings.env, sender.name, "on" if settings.google_enabled else "off", assistant.mode, recorder.mode,
+                 "on" if recorder.mode != "off" and recorder.cartesia is not None else "off",
                  settings.daily_limit_unpaid, settings.daily_limit)
         yield
         for task in list(reading):

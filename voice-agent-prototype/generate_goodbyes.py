@@ -8,6 +8,8 @@ call ends with when a paid service has stopped serving the agent) in the agent's
     python generate_goodbyes.py --speaker rahul      # one Bulbul speaker's nudges and goodbyes, for
                                                      # dashboard employees with that voice
     python generate_goodbyes.py --speaker rahul --cost   # what that would cost; nothing is sent
+    python generate_goodbyes.py --cartesia divya     # the same for a named Cartesia voice
+                                                     # (voice_agent/tts.py CARTESIA_VOICES)
 
 Run once per voice, and again after changing the voice (SARVAM_TTS_SPEAKER, _PACE, _PAUSES,
 _TEMPERATURE) or the phrases in voice_agent/goodbye.py. This is the only time these clips
@@ -23,7 +25,12 @@ the take closest to the text is kept.
 goodbyes and call-back lines: a dashboard employee's greeting is its own, recorded when it goes
 live. A call in that voice then plays them (voice_agent/goodbye.py, clip_set_for). Commit the folder and push.
 
+--cartesia records into voice_agent/assets/cartesia/<name>/ the same clips --speaker does, in
+that Cartesia voice with CARTESIA_TTS_PAUSES' pauses (as the agent speaks it), with the
+CARTESIA_API_KEY in .env.
+
 Bulbul v3 costs ₹30 per 10,000 characters (each take is paid for); --cost prints the bill.
+Cartesia bills 1 credit a character (Pro: $5 for 100,000); --cost prints the characters.
 """
 
 import argparse
@@ -33,7 +40,8 @@ import wave
 from voice_agent.config import load_settings
 from voice_agent.goodbye import GOODBYES, _trim_silence, call_back_path, clip_path, speaker_set, stamp_clips, voice_dir, write_clip
 from voice_agent.style import CALL_BACK, NUDGE_TEXTS
-from voice_agent.tts_backend import VoiceConfig, make_tts
+from voice_agent.tts import CARTESIA_VOICES
+from voice_agent.tts_backend import VoiceConfig, cartesia_voice, make_tts
 from exotel_app import NUDGE, PROMPTS  # the texts the agent speaks from cached clips
 
 CLIP_RATE = 24000  # the local speaker's rate; the phone path converts to 8 kHz once, at startup
@@ -75,15 +83,22 @@ async def record(tts, language: str, text: str, takes: int, groq) -> tuple[bytes
     return best[1], f"best of {takes}, character error {best[0][0]:.2f}, Whisper heard {best[2]!r}"
 
 
-async def run(takes: int, missing: bool = False, speaker: str = "") -> list:
+async def run(takes: int, missing: bool = False, speaker: str = "", backend: str = "sarvam") -> list:
     settings = load_settings()
     groq = None
     if takes > 1:
         from groq import Groq
 
         groq = Groq(api_key=settings.groq_api_key)
-    clip_set = speaker_set(speaker) if speaker else settings.tts_backend
-    voice = VoiceConfig(backend="sarvam", speaker=speaker) if speaker else None  # None: .env's voice
+    clip_set = speaker_set(speaker, backend) if speaker else settings.tts_backend
+    if not speaker:
+        voice = None  # .env's voice
+    elif backend == "cartesia":
+        if not settings.cartesia_api_key:
+            raise SystemExit("--cartesia needs CARTESIA_API_KEY in .env")
+        voice = cartesia_voice(settings, speaker)
+    else:
+        voice = VoiceConfig(backend="sarvam", speaker=speaker)
     voice_dir(clip_set).mkdir(parents=True, exist_ok=True)
     written = []
     async with make_tts(settings, sample_rate=CLIP_RATE, voice=voice) as tts:
@@ -103,19 +118,30 @@ def main() -> None:
     parser.add_argument("--takes", type=int, default=1, help="record each clip N times, keep the clearest")
     parser.add_argument("--missing", action="store_true", help="skip clips this voice already has")
     parser.add_argument("--speaker", default="", help="a Bulbul speaker: its own nudges and goodbyes")
+    parser.add_argument("--cartesia", default="", help="a named Cartesia voice: its own nudges and goodbyes")
     parser.add_argument("--cost", action="store_true", help="print what it would cost; send nothing")
     args = parser.parse_args()
-    speaker = args.speaker.strip().lower()
+    speaker, backend = args.speaker.strip().lower(), "sarvam"
+    if args.cartesia:
+        if speaker:
+            parser.error("--speaker or --cartesia, not both")
+        speaker, backend = args.cartesia.strip().lower(), "cartesia"
+        if speaker not in CARTESIA_VOICES:
+            parser.error(f"--cartesia: one of {', '.join(CARTESIA_VOICES)} (voice_agent/tts.py CARTESIA_VOICES)")
     if speaker and not speaker.isalpha():
         parser.error("--speaker: a Bulbul speaker's name, such as rahul")
     takes = max(1, args.takes)
     if args.cost:
-        clip_set = speaker_set(speaker) if speaker else load_settings().tts_backend
+        clip_set = speaker_set(speaker, backend) if speaker else load_settings().tts_backend
         clips, characters, rupees = cost(plan(clip_set, bool(speaker)), takes, args.missing)
-        print(f"{clip_set}: {clips} clips, {characters} characters to Bulbul ({takes} take(s) each), "
-              f"about ₹{rupees:.2f}" + (" plus Whisper on Groq to pick the takes" if takes > 1 else ""))
+        if backend == "cartesia":
+            print(f"{clip_set}: {clips} clips, {characters} characters to Cartesia ({takes} take(s) each), "
+                  f"{characters} credits")
+        else:
+            print(f"{clip_set}: {clips} clips, {characters} characters to Bulbul ({takes} take(s) each), "
+                  f"about ₹{rupees:.2f}" + (" plus Whisper on Groq to pick the takes" if takes > 1 else ""))
         return
-    for path, text, note in asyncio.run(run(takes, args.missing, speaker)):
+    for path, text, note in asyncio.run(run(takes, args.missing, speaker, backend)):
         with wave.open(str(path), "rb") as w:
             seconds = w.getnframes() / w.getframerate()
         print(f"  {path}  {seconds:.2f} s  {text}" + (f"\n      {note}" if note else ""))

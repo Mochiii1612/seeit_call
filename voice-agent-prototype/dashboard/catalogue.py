@@ -45,7 +45,7 @@ class Job:
 
 @dataclass(frozen=True)
 class Voice:
-    key: str  # the Bulbul v3 speaker (voice_agent/tts_sarvam.py)
+    key: str  # the Bulbul v3 speaker (voice_agent/tts_sarvam.py), or a CARTESIA_VOICES name (voice_agent/tts.py)
     name: str
     description: str
     gender: str = "female"  # which names it is offered (NAMES)
@@ -104,6 +104,9 @@ VOICES = (
     Voice("kavya", "Kavya", "Female voice"),
     Voice("rahul", "Rahul", "Male voice", "male"),
     Voice("aditya", "Aditya", "Male voice", "male"),
+    # Cartesia sonic-3.6, a native Telugu voice. Greetings in it need CARTESIA_API_KEY in
+    # /opt/callvilo/dashboard.env, and calls in it the agent's (./deploy.sh cartesia-key).
+    Voice("divya", "Divya", "Female voice, Telugu-first (Cartesia)", "female", "cartesia"),
 )
 
 # Names offered for an employee, by its voice: common across India and easy to say in every

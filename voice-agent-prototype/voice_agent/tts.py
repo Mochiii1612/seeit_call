@@ -2,6 +2,15 @@
 
 The websocket stays open across utterances, saving ~150 ms of connection setup
 per reply. Audio out: raw 16-bit mono PCM (pcm_s16le) at SAMPLE_RATE.
+
+Cartesia pauses 300-500 ms at commas and full stops in Telugu (measured 9 Dec 2026 on the
+21:50 call's replies), so its audio goes through the same SilenceShaper as Bulbul's
+(voice_agent/silence.py), as `pauses` names: "tight" by default, "off" for Cartesia's own
+pauses untouched (CARTESIA_TTS_PAUSES=off, how every Cartesia call sounded before).
+
+CARTESIA_VOICES are the Cartesia voices an employee can be given by name on the dashboard
+(dashboard/catalogue.py); the name is what an employee's settings store, and its clip set
+(voice_agent/assets/cartesia/<name>/) is named after it.
 """
 
 from __future__ import annotations
@@ -20,6 +29,8 @@ from typing import TYPE_CHECKING
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.protocol import State
 
+from voice_agent.silence import PAUSE_STYLES, SilenceShaper
+
 if TYPE_CHECKING:
     from voice_agent.audio import SpeakerPlayer
 
@@ -34,9 +45,19 @@ SAMPLE_RATE = 24000
 # Provisional: "Meera", friendly Hindi female. Replace once a voice is picked.
 DEFAULT_VOICE_ID = "a81fccdc-5595-4dfc-ae76-4de6a515b8a2"
 
+# name -> Cartesia voice id. "divya": native Telugu, female, made for customer support
+# (Cartesia's voice list, 9 Dec 2026); also speaks en, hi, ta, kn, ml with sonic-3.6.
+CARTESIA_VOICES = {"divya": "292708e4-1200-4214-a3b7-f522a88c7284"}
+PAUSES_OFF = "off"
+
 
 class CartesiaTTSError(RuntimeError):
-    """Error reported by the Cartesia TTS service."""
+    """Error reported by the Cartesia TTS service. `status_code` is Cartesia's HTTP-style
+    status (402: out of credit), so voice_agent/failures.py can tell credit from other errors."""
+
+    def __init__(self, message: str, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 def list_voices(api_key: str, language: str | None = None) -> list[dict]:
@@ -69,17 +90,26 @@ class CartesiaTTS:
                 ...
     """
 
-    def __init__(self, api_key: str, voice_id: str, *, model: str = MODEL, sample_rate: int = SAMPLE_RATE) -> None:
+    provider = "Cartesia"
+
+    def __init__(self, api_key: str, voice_id: str, *, model: str = MODEL, sample_rate: int = SAMPLE_RATE,
+                 pauses: str = PAUSES_OFF) -> None:
+        if pauses != PAUSES_OFF and pauses not in PAUSE_STYLES:
+            raise ValueError(f"pauses {pauses!r} is not one of {PAUSES_OFF}, {', '.join(PAUSE_STYLES)}")
         self._api_key = api_key
         self._voice_id = voice_id
         self._model = model
         self.sample_rate = sample_rate
+        self.pauses = pauses
         self.characters_sent = 0  # what Cartesia bills, for the call's cost (voice_agent/call_cost.py)
+        self.last_silence_removed_ms = 0  # for the call log, as SarvamTTS
         self._ws: ClientConnection | None = None
 
     @property
     def label(self) -> str:
-        return f"Cartesia {self._model} voice {self._voice_id[:8]}"
+        name = next((n for n, i in CARTESIA_VOICES.items() if i == self._voice_id), "")
+        extra = "" if self.pauses == PAUSES_OFF else f", {self.pauses} pauses"
+        return f"Cartesia {self._model} voice {self._voice_id[:8]}{f' ({name})' if name else ''}{extra}"
 
     @property
     def model(self) -> str:
@@ -116,6 +146,7 @@ class CartesiaTTS:
         must concatenate into the full text, spaces included.
         """
         ws = await self._ensure_connected()
+        shaper = None if self.pauses == PAUSES_OFF else SilenceShaper(self.sample_rate, **PAUSE_STYLES[self.pauses])
         context_id = str(uuid.uuid4())
         sender = asyncio.create_task(self._send_text(ws, context_id, text_chunks, language))
         recv: asyncio.Task | None = None
@@ -139,10 +170,20 @@ class CartesiaTTS:
                 if msg.get("context_id") not in (None, context_id):
                     continue  # Leftovers from an earlier, cancelled synthesis
                 if msg["type"] == "error":
-                    raise CartesiaTTSError(f"{msg.get('title')}: {msg.get('message')} (status {msg.get('status_code')})")
+                    status = msg.get("status_code")
+                    raise CartesiaTTSError(f"{msg.get('title')}: {msg.get('message')} (status {status})",
+                                           status if isinstance(status, int) else None)
                 if msg["type"] == "chunk":
-                    yield base64.b64decode(msg["data"])
+                    pcm = base64.b64decode(msg["data"])
+                    if shaper is not None:
+                        pcm = shaper.feed(pcm)
+                    if pcm:
+                        yield pcm
                 done = bool(msg.get("done"))
+                if done and shaper is not None:
+                    self.last_silence_removed_ms = shaper.dropped_ms
+                    if tail := shaper.flush():
+                        yield tail
         finally:
             if recv is not None:
                 recv.cancel()

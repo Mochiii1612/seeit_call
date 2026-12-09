@@ -39,6 +39,10 @@
     "cartesia:sonic-3": {
       "rupees_per_1k_characters": null,
       "checked": "not known (Cartesia bills in credits)"
+    },
+    "cartesia:sonic-3.6": {
+      "rupees_per_1k_characters": 4.5,
+      "checked": "play.cartesia.ai subscription page, 9 Dec 2026: Pro $5/month for 100,000 credits, text to speech 1 credit per character, so $0.05 per 1,000 characters, at about Rs 90 to the dollar"
     }
   },
   "llm": {

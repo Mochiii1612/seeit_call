@@ -39,6 +39,9 @@ dev/run_dashboard.sh sets them.
                      dashboard, readable by the agent: deploy/dashboard_setup.sh), data/clips on a laptop
     SARVAM_API_KEY   the dashboard's own Sarvam key, for sarvam above: in /opt/callvilo/dashboard.env
                      (./deploy.sh sarvam-key asks for it), never in a tracked file
+    CARTESIA_API_KEY optional: records the greeting of an employee with a Cartesia voice, when
+                     GREETING_CLIPS=sarvam (./deploy.sh cartesia-key puts it here and in the agent's
+                     .env); without it such a greeting is refused, saying why
     GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
                      "Continue with Google": both or neither (then the button is not shown).
                      The secret lives in /opt/callvilo/dashboard.env (./deploy.sh google-signin
@@ -97,6 +100,7 @@ class DashboardSettings:
     greeting_clips: str = "fake"
     clips_dir: Path = DEFAULT_CLIPS["development"]
     sarvam_api_key: str = field(default="", repr=False)
+    cartesia_api_key: str = field(default="", repr=False)
 
     @property
     def production(self) -> bool:
@@ -189,4 +193,5 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
                              daily_limit=limits["ASSISTANT_DAILY_LIMIT"],
                              daily_limit_unpaid=limits["ASSISTANT_DAILY_LIMIT_UNPAID"], greeting_clips=clips,
                              clips_dir=Path((e.get("CLIPS_DIR") or "").strip() or DEFAULT_CLIPS[env]),
-                             sarvam_api_key=sarvam_key)
+                             sarvam_api_key=sarvam_key,
+                             cartesia_api_key=(e.get("CARTESIA_API_KEY") or "").strip())

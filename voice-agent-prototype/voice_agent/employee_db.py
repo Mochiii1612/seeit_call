@@ -20,8 +20,10 @@ business and city filled in, exactly as load_employee does: they are code, in gi
 A version with a Bulbul voice (the dashboard's: "voice": {"backend": "sarvam", "speaker":
 "rahul"}) speaks in it, as dashboard/clips.py recorded its greeting (Bulbul's own pace and
 pauses), and its nudges and goodbyes come from that speaker's clip set when it has one
-(voice_agent/goodbye.py, clip_set_for). A version without one (imported from files) speaks in
-.env's voice, as before.
+(voice_agent/goodbye.py, clip_set_for). A version with a named Cartesia voice ("voice":
+{"backend": "cartesia", "speaker": "divya"}, voice_agent/tts.py CARTESIA_VOICES) speaks in that
+one, its pauses shaped as CARTESIA_TTS_PAUSES says. A version without one (imported from
+files), or naming a voice this code does not know, speaks in .env's voice, as before.
 """
 
 from __future__ import annotations
@@ -38,7 +40,7 @@ from voice_agent.employee import NUDGE_TEXT, EmployeeConfig, EmployeeNotFound, _
 from voice_agent.facts import Fact, FactStore
 from voice_agent.goodbye import clip_set_for
 from voice_agent.stt import keyterm_list
-from voice_agent.tts_backend import VoiceConfig, voice_from
+from voice_agent.tts_backend import VoiceConfig, cartesia_voice, voice_from
 
 log = logging.getLogger(__name__)
 SPEAKER = re.compile(r"[a-z][a-z0-9_-]{1,30}")  # a Bulbul speaker's name, safe in a path
@@ -74,11 +76,18 @@ def greeting_clip_of(employee_id: str, greeting: str) -> str:
 
 
 def voice_of(settings: Settings, version_settings: dict) -> VoiceConfig:
-    """The voice a version speaks in: its own Bulbul speaker, or .env's when it names none."""
+    """The voice a version speaks in: its own Bulbul speaker or named Cartesia voice, or .env's
+    when it names none (or one this code does not know)."""
     v = version_settings.get("voice") or {}
     speaker = str(v.get("speaker") or "")
     if v.get("backend") == "sarvam" and SPEAKER.fullmatch(speaker):
         return VoiceConfig(backend="sarvam", speaker=speaker)  # as dashboard/clips.py records the greeting
+    if v.get("backend") == "cartesia" and SPEAKER.fullmatch(speaker):
+        try:
+            return cartesia_voice(settings, speaker)
+        except KeyError:
+            log.warning("voice: Cartesia voice %r is not in voice_agent/tts.py CARTESIA_VOICES; .env's voice "
+                        "speaks instead", speaker)
     return voice_from(settings)
 
 
@@ -100,8 +109,8 @@ def from_version(settings: Settings, version: dict, facts: list[Fact], *, label:
     clip_set, matches = clip_set_for(voice)
     if not matches:
         log.warning("voice: %s speaks as %s, but %s's nudges and goodbyes are another voice's; "
-                    "record its own with generate_goodbyes.py --speaker %s", label or business, voice.speaker,
-                    clip_set, voice.speaker)
+                    "record its own with generate_goodbyes.py --%s %s", label or business, voice.speaker,
+                    clip_set, "cartesia" if voice.backend == "cartesia" else "speaker", voice.speaker)
     clip = (version.get("greeting_clip") or "").replace("{backend}", voice.backend)
     return EmployeeConfig(
         id=label or f"db:{business}",
