@@ -33,6 +33,7 @@ os.environ["EMPLOYEES_DIR"] = str(TMP)
 os.environ["EMPLOYEE"] = ""  # set, so a local .env cannot set it (load_dotenv never overrides)
 
 import exotel_app  # noqa: E402
+from voice_agent import details as caller_details  # noqa: E402
 from voice_agent import templates  # noqa: E402
 from voice_agent.config import Settings  # noqa: E402
 from voice_agent.clock import time_note  # noqa: E402
@@ -270,18 +271,20 @@ async def a_call() -> None:
     first = llm.requests[0]
     roles = [m["role"] for m in first["messages"]]
     content = [m["content"] for m in first["messages"]]
-    check("an English turn: the prompt, the facts, the English note; the greeting; the caller; the time, "
-          "the reminder", roles == ["system", "system", "system", "assistant", "user", "system", "system"], roles)
+    check("an English turn: the prompt, the facts, the English note, the read-back note; the greeting; the caller;"
+          " the time, the reminder", roles == ["system"] * 4 + ["assistant", "user", "system", "system"], roles)
     check("  the prompt is the employee's, as written", content[0] == e.system_prompt)
     check("  all eleven facts, as written, numbered, under \"# FACTS\"", content[1] == NUMBERED_FACTS, content[1])
     check("  how to sound in English, with its own examples", content[2] == e.language_note("en")
           and "Example Solar" in content[2])
-    check("  the greeting, as the agent's first turn", content[3] == e.greeting_text
-          and content[3].startswith("Hello, this is the AI assistant"), content[3])
-    check("  the caller's words", content[4] == "My name is Ravi, I live in Vedayapalem and I want solar for my house.")
-    check("  the time in India", content[5] == time_note() and content[5].startswith("RIGHT NOW in India"))
+    check("  reading back the name and the area as it gets them (READ_BACK, on by default)",
+          content[3] == caller_details.read_back_note(e.details) and content[3].startswith("Reading back:"), content[3])
+    check("  the greeting, as the agent's first turn", content[4] == e.greeting_text
+          and content[4].startswith("Hello, this is the AI assistant"), content[4])
+    check("  the caller's words", content[5] == "My name is Ravi, I live in Vedayapalem and I want solar for my house.")
+    check("  the time in India", content[6] == time_note() and content[6].startswith("RIGHT NOW in India"))
     check("  the reminder, last: English, and its four languages",
-          content[6] == exotel_app.reply_reminder("en", e.languages) and "English, Telugu, Hindi and Tamil" in content[6])
+          content[7] == exotel_app.reply_reminder("en", e.languages) and "English, Telugu, Hindi and Tamil" in content[7])
     check("  no second honesty rule, no Trana, no search tool",
           not any("FACTUAL HONESTY" in c or NO_INFO["en"] in c or "Trana" in c for c in content) and not first["tools"])
     record = bus.calls[call.call_id]
@@ -316,7 +319,7 @@ async def a_call() -> None:
     await caller_says(call, question, language="te-IN")
     content = [m["content"] for m in telugu.requests[0]["messages"]]
     check("the same layout", [m["role"] for m in telugu.requests[0]["messages"]]
-          == ["system", "system", "system", "assistant", "user", "system", "system"])
+          == ["system"] * 4 + ["assistant", "user", "system", "system"])
     check("  the same prompt and facts", content[0] == e.system_prompt and content[1] == NUMBERED_FACTS)
     check("  how to sound in Telugu, with its own examples naming the business",
           content[2] == e.language_note("te") and STYLE_NOTES["te"] in content[2] and "Example Solar" in content[2]
@@ -328,11 +331,12 @@ async def a_call() -> None:
     check("  and its own Hindi line, only in Hindi: solar and confirm, not सौर, पुष्टि",
           "\"सौर\" or \"पुष्टि\"" in e.language_note("hi")
           and not any("पुष्टि" in e.language_note(code) for code in ("en", "te", "ta")))
-    check("  the greeting, then the caller's Telugu words", content[3] == e.greeting_text and content[4] == question)
-    check("  the time, then the reply they cut short", content[5].startswith(time_note())
-          and 'they heard only: "Sure, our team can help."' in content[5], content[5])
-    check("  the reminder: Telugu, in the Telugu script", content[6] == exotel_app.reply_reminder("te", e.languages)
-          and "Reply in Telugu, in the Telugu script" in content[6])
+    check("  the read-back note, the same in every language", content[3] == caller_details.read_back_note(e.details))
+    check("  the greeting, then the caller's Telugu words", content[4] == e.greeting_text and content[5] == question)
+    check("  the time, then the reply they cut short", content[6].startswith(time_note())
+          and 'they heard only: "Sure, our team can help."' in content[6], content[6])
+    check("  the reminder: Telugu, in the Telugu script", content[7] == exotel_app.reply_reminder("te", e.languages)
+          and "Reply in Telugu, in the Telugu script" in content[7])
     check("  no second honesty rule, no Trana", not any("FACTUAL HONESTY" in c or NO_INFO["te"] in c or "Trana" in c
                                                        for c in content))
     await end_call(call)

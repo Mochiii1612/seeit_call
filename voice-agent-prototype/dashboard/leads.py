@@ -4,6 +4,11 @@ A lead is a caller the employee spoke to: what they said about themselves (leads
 the employee's field keys), the call's outcome and whether the team has dealt with it (done).
 Each lead has its call: when, how long, the transcript, the summary and the recording.
 Written by the phone agent after each call (voice_agent/call_records.py).
+
+A field the caller did not confirm when the agent read it back, or corrected, is marked "Check
+this" (leads.field_checks, check_note): the name and area are what the speech recognition gets
+wrong most. A caller who was not interested and confirmed nothing is not a lead at all; their
+call is under Conversations only.
 """
 
 from __future__ import annotations
@@ -25,6 +30,16 @@ OUTCOMES = {"booked": "Booked", "call_back": "Call back", "just_asking": "Just a
 LIST_LIMIT = 200
 LIST_FIELDS = 3  # the fields after the name shown as columns in the list
 SEARCH_CHARS = 60
+# Why a field is marked "Check this", by its leads.field_checks entry (voice_agent/details.py).
+CHECK_NOTES = {"unconfirmed": "Not confirmed by the caller: it may be misheard",
+               "corrected": "The caller corrected this on the call: it may still be misheard"}
+
+
+def check_note(lead: dict | None, key: str) -> str:
+    """Why `key` of `lead` needs checking, or "" if it does not (or the lead has no checks)."""
+    if not lead or not (lead.get("fields") or {}).get(key):
+        return ""
+    return CHECK_NOTES.get((lead.get("field_checks") or {}).get(key, ""), "")
 
 
 def outcome_label(code: str) -> str:
@@ -96,7 +111,8 @@ async def lead_list(db: Database, session: Session, *, search: str = "", outcome
     async with db.workspace(session.workspace_id, session.user_id) as q:
         fields = await fields_of(q)
         rows = await q.all(
-            "SELECT l.id, l.call_id, l.caller_number, l.fields, l.outcome, l.done, l.created_at, c.summary,"
+            "SELECT l.id, l.call_id, l.caller_number, l.fields, l.field_checks, l.outcome, l.done, l.created_at,"
+            " c.summary,"
             " c.started_at, c.duration_s FROM leads l LEFT JOIN calls c ON c.id = l.call_id"
             " WHERE l.workspace_id = %(ws)s AND (%(outcome)s = '' OR l.outcome = %(outcome)s)"
             " AND (%(search)s = '' OR l.caller_number ILIKE %(like)s OR l.fields::text ILIKE %(like)s"
@@ -195,13 +211,14 @@ def csv_text(listing: dict, tz: ZoneInfo) -> str:
     out = io.StringIO()
     writer = csv.writer(out)
     fields = listing["all_fields"]
-    writer.writerow(["When", "Phone"] + [f["label"] for f in fields] + ["Outcome", "Summary", "Done"])
+    writer.writerow(["When", "Phone"] + [f["label"] for f in fields] + ["Check this", "Outcome", "Summary", "Done"])
     for lead in listing["leads"]:
         at = (lead["started_at"] or lead["created_at"]).astimezone(tz)
         values = lead["fields"] or {}
         # The phone number is E.164 from the agent (+ and digits only), so it is written as it is.
         writer.writerow([f"{at:%Y-%m-%d %H:%M}", lead["caller_number"]]
                         + [_cell(values.get(f["key"], "")) for f in fields]
+                        + [", ".join(f["label"] for f in fields if check_note(lead, f["key"]))]
                         + [outcome_label(lead["outcome"]) if lead["outcome"] else "", _cell(lead["summary"] or ""),
                            "yes" if lead["done"] else "no"])
     return out.getvalue()

@@ -239,6 +239,11 @@ h1, h2, h3 { font-family: var(--display); font-weight: 600; margin: 0; }
 .done-mark { margin-left: 8px; padding: 2px 8px; border-radius: 999px; background: #EFEDE8; color: #4A4E56;
   font-size: 12px; font-weight: 500; }
 .not-given { color: #8A8E96; font-size: 13px; }
+/* A lead field the caller did not confirm when it was read back, or corrected (leads.field_checks). */
+.check-flag { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px; white-space: nowrap;
+  background: var(--saffron-tint); color: var(--saffron-ink); border: 1px solid var(--saffron-line);
+  font-size: 11px; font-weight: 600; vertical-align: 1px; }
+.check-note { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; }
 .chip { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
   white-space: nowrap; background: #EFEDE8; color: #4A4E56; }
 .chip-booked { background: var(--teal-tint); color: var(--teal-dark); }

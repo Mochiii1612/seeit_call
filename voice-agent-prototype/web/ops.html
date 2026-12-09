@@ -201,7 +201,9 @@ function detailsBlock(c) {
   // What the caller told the agent, noted for the team after the call (an employee that collects details).
   if (!c.details || !c.details.length) return "";
   const rows = c.details.map((d) => `<div class="line"><div class="who">${esc(d.label)}</div>
-      <div class="text">${d.value == null ? '<span class="sub">not given</span>' : esc(d.value)}</div></div>`).join("");
+      <div class="text">${d.value == null ? '<span class="sub">not given</span>' : esc(d.value)}${
+        d.value != null && (d.check === "unconfirmed" || d.check === "corrected")
+          ? ` <span class="sub">· check this (${d.check === "corrected" ? "corrected by the caller" : "not confirmed"})</span>` : ""}</div></div>`).join("");
   return `<div class="turn noted"><div class="meta"><span class="pill">noted for the team</span></div>${rows}</div>`;
 }
 

@@ -507,6 +507,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     templates.env.filters["language"] = leads.language
     templates.env.filters["outcome"] = leads.outcome_label
     templates.env.globals["OUTCOMES"] = leads.OUTCOMES
+    templates.env.globals["check_note"] = leads.check_note
 
     @app.get("/leads")
     async def leads_page(request: Request) -> Response:

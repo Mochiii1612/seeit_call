@@ -19,6 +19,11 @@ on disk either way.
 With the call go its usage_log rows (kind 'call_line', 'call_stt', 'call_tts', 'call_llm',
 'call_details'): what it used, for its cost on the Conversation page (voice_agent/call_cost.py).
 
+A caller who was not interested and confirmed none of their details (details.CHECKS) is not a
+lead: the call and its transcript are written, and show under Conversations, but nothing goes
+to Leads (9 Dec 2026: such a call put a misheard name on the Leads page). Each lead carries
+which of its fields the caller confirmed (leads.field_checks, migrations/0008).
+
 The workspace is the one whose number was dialled (number_route() in migrations/0004), or the
 route the call was answered by when ROUTING=db picked it. A call to a number Postgres does not
 know is not written.
@@ -38,6 +43,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from voice_agent import agent_db
+from voice_agent.details import CHECKS
 from voice_agent.goodbye import GOODBYES
 
 log = logging.getLogger(__name__)
@@ -47,6 +53,15 @@ WRITE_TIMEOUT_S = 15.0
 PRUNE_EVERY_S = 24 * 3600
 NO_FACT_GUARD = "said it doesn't have that fact"  # exotel_app.LoopbackCall.guards
 OUTCOMES = ("booked", "call_back", "just_asking", "not_interested", "wrong_number")
+CONFIRMED = ("confirmed", "corrected")  # the caller said yes to it
+
+
+def is_lead(record: "CallRecord") -> bool:
+    """Whether the call goes on the Leads page: the caller spoke, and did not say they were
+    not interested without confirming any of their details."""
+    if not record.caller_spoke:
+        return False
+    return record.outcome != "not_interested" or any(c in CONFIRMED for c in record.checks.values())
 
 
 @dataclass(frozen=True)
@@ -86,6 +101,7 @@ class CallRecord:
     outcome: str
     turns: tuple[Turn, ...]
     details: dict = field(default_factory=dict)  # key -> what the caller said; only what they gave
+    checks: dict = field(default_factory=dict)  # key -> details.CHECKS, for the fields read back
     caller_spoke: bool = False
     questions: tuple[tuple[int, str, str], ...] = ()  # (turn n, question, language)
     route: Route | None = None  # None: found from to_number when written
@@ -122,6 +138,8 @@ def record_from(call: dict, *, provider: str, greeting: str, language: str, end_
             turns.append(Turn("agent", reply.removesuffix(" …").strip(), said_in, reply_at, interrupted,
                               tuple(t.get("guards") or ())))
     details = {d["key"]: d["value"] for d in call.get("details") or [] if d.get("value") is not None}
+    checks = {d["key"]: d["check"] for d in call.get("details") or []
+              if d.get("value") is not None and d.get("check") in CHECKS}
     languages = sorted({t.language.split("-")[0] for t in turns if t.language})
     return CallRecord(
         provider=provider, provider_call_id=str(call["id"]), direction=direction,
@@ -130,6 +148,7 @@ def record_from(call: dict, *, provider: str, greeting: str, language: str, end_
         started_at=started, ended_at=call.get("ended"), language=language.split("-")[0],
         languages=tuple(languages), end_reason=end_reason[:200], recording_path=recording_path,
         summary=summary, outcome=outcome if outcome in OUTCOMES else "", turns=tuple(turns), details=details,
+        checks=checks,
         caller_spoke=any(t.speaker == "caller" for t in turns), questions=tuple(questions), route=route,
         version_used=version_used, usage=tuple(usage))
 
@@ -177,12 +196,14 @@ async def write(url: str, record: CallRecord) -> str:
                     " interrupted, guards) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                     [(route.workspace_id, call_id, n, t.speaker, t.text, t.language, t.at_ms, t.interrupted,
                       json.dumps(list(t.guards), ensure_ascii=False)) for n, t in enumerate(record.turns)])
-                if record.caller_spoke:
+                lead = is_lead(record)
+                if lead:
                     await cur.execute(
-                        "INSERT INTO leads (workspace_id, call_id, employee_id, caller_number, fields, outcome)"
-                        " VALUES (%s,%s,%s,%s,%s,%s)",
+                        "INSERT INTO leads (workspace_id, call_id, employee_id, caller_number, fields, outcome,"
+                        " field_checks) VALUES (%s,%s,%s,%s,%s,%s,%s)",
                         (route.workspace_id, call_id, route.employee_id, record.from_number,
-                         json.dumps(record.details, ensure_ascii=False), record.outcome))
+                         json.dumps(record.details, ensure_ascii=False), record.outcome,
+                         json.dumps(record.checks)))
                 await cur.executemany(
                     "INSERT INTO unanswered_questions (workspace_id, employee_id, call_id, turn_n, question, language)"
                     " VALUES (%s,%s,%s,%s,%s,%s)",
@@ -195,7 +216,8 @@ async def write(url: str, record: CallRecord) -> str:
                     [(route.workspace_id, call_id, f"call_{u.part}", u.model[:60], u.input_tokens, u.cached_tokens,
                       u.output_tokens, u.characters, u.audio_seconds, u.billed_minutes, u.estimated)
                      for u in record.usage])
-        return (f"written: {len(record.turns)} turn(s), {'a lead' if record.caller_spoke else 'no lead'}, "
+        why = "" if lead or not record.caller_spoke else " (not interested, nothing confirmed)"
+        return (f"written: {len(record.turns)} turn(s), {'a lead' if lead else 'no lead' + why}, "
                 f"{len(record.questions)} unanswered question(s), {len(record.usage)} usage row(s)")
     finally:
         await conn.close()

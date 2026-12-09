@@ -193,6 +193,61 @@ async def written(urls, ids) -> None:
     check("a route that mixes two workspaces is refused by the database", refused)
 
 
+async def leads_or_not(urls) -> None:
+    print("\nwhich calls are leads, and which fields to check (9 Dec 2026)")
+    def made(call_id: str, outcome: str, *details: tuple[str, str, str]) -> call_records.CallRecord:
+        return record_from({**CALL, "id": call_id, "details": [{"key": k, "label": k, "value": v, "check": c}
+                                                               for k, v, c in details]},
+                           provider="vobiz", greeting="Hello.", language="en", end_reason="caller hung up",
+                           outcome=outcome)
+
+    nobody = made("CALL-N1", "not_interested", ("name", "Rvai", "unconfirmed"))
+    check("the checks come from the ops record, for the fields with a value",
+          nobody.checks == {"name": "unconfirmed"}, nobody.checks)
+    said = await call_records.write(urls.agent, nobody)
+    check("not interested, nothing confirmed: the call is written, no lead",
+          said.startswith("written:") and "no lead (not interested, nothing confirmed)" in said, said)
+    named = made("CALL-N2", "not_interested", ("name", "Ravi", "confirmed"), ("locality", "Old Tonw", "unconfirmed"))
+    said = await call_records.write(urls.agent, named)
+    check("not interested, but the name confirmed: a lead", ", a lead," in said, said)
+    fixed = made("CALL-N3", "call_back", ("name", "Ravi", "corrected"), ("locality", "Old Tonw", "unconfirmed"))
+    unsure = made("CALL-N4", "call_back", ("name", "Rvai", "unconfirmed"))
+    for r in (fixed, unsure):
+        said = await call_records.write(urls.agent, r)
+        check(f"{r.provider_call_id}: wants a call back, confirmed or not: a lead", ", a lead," in said, said)
+    with psycopg.connect(urls.admin) as conn:
+        rows = dict(conn.execute("SELECT c.provider_call_id, l.field_checks FROM calls c LEFT JOIN leads l"
+                                 " ON l.call_id = c.id WHERE c.provider_call_id LIKE 'CALL-N%'").fetchall())
+        turns = conn.execute("SELECT count(*) FROM transcript_turns t JOIN calls c ON c.id = t.call_id"
+                             " WHERE c.provider_call_id = 'CALL-N1'").fetchone()[0]
+    check("the call that is not a lead keeps its transcript, for Conversations", rows.get("CALL-N1", 0) is None
+          and "CALL-N1" in rows and turns > 0, (rows, turns))
+    check("each lead holds which of its fields the caller confirmed", {k: v for k, v in rows.items() if v} == {
+        "CALL-N2": {"name": "confirmed", "locality": "unconfirmed"},
+        "CALL-N3": {"name": "corrected", "locality": "unconfirmed"},
+        "CALL-N4": {"name": "unconfirmed"}}, rows)
+    # migrations/0008 marks the leads from before it: nobody confirmed their name or locality.
+    backfill = (Path(call_records.__file__).resolve().parents[1] / "dashboard" / "migrations" / "0008_lead_checks.sql")
+    update = "UPDATE leads" + backfill.read_text().split("UPDATE leads", 1)[1]
+    with psycopg.connect(urls.admin) as conn:
+        ws = conn.execute("SELECT workspace_id FROM calls WHERE provider_call_id = 'CALL-N4'").fetchone()[0]
+        old = conn.execute("INSERT INTO leads (workspace_id, fields) VALUES (%s, %s), (%s, %s), (%s, %s) RETURNING id",
+                           (ws, json.dumps({"name": "Ravi", "locality": "", "monthly_bill": "3000"}),
+                            ws, json.dumps({"monthly_bill": "3000"}), ws, json.dumps({"locality": "Kovur"}))).fetchall()
+        conn.execute(update)
+        marked = [conn.execute("SELECT field_checks FROM leads WHERE id = %s", (i,)).fetchone()[0] for (i,) in old]
+        rows_after = dict(conn.execute("SELECT c.provider_call_id, l.field_checks FROM calls c JOIN leads l"
+                                       " ON l.call_id = c.id WHERE c.provider_call_id LIKE 'CALL-N%'").fetchall())
+        conn.rollback()
+    check("0008 marks an older lead's given name and locality unconfirmed, nothing else",
+          marked == [{"name": "unconfirmed"}, {}, {"locality": "unconfirmed"}], marked)
+    check("and leaves the leads written with checks as they were",
+          rows_after.get("CALL-N3") == {"name": "corrected", "locality": "unconfirmed"}
+          and rows_after.get("CALL-N2") == {"name": "confirmed", "locality": "unconfirmed"}, rows_after)
+    check("a check that is not one of the three is dropped",
+          made("CALL-N5", "call_back", ("name", "Ravi", "sure")).checks == {})
+
+
 async def never_waits(urls) -> None:
     print("\nPostgres down, slow or full: the call never waits")
     dead = CallWriter(f"postgresql://callvilo_agent@127.0.0.1:{closed_port()}/none", timeout_s=2)
@@ -271,8 +326,62 @@ async def through_a_call(urls, employee) -> None:
     bus.call_started(call.call_id, source="vobiz (agent)", caller="9800000003", callee="918000000001")
     await caller_says(call, plain, "hello")
     await end_call(call)
-    check("CALLS_TO_PG off: the post-call request is exactly the old one, and nothing is written",
+    check("CALLS_TO_PG off: the post-call request asks for no summary or outcome, and nothing is written",
           '"outcome"' not in plain.completions[0][0]["content"] and call.records is None)
+    check("but it does say whether the name was confirmed, on /ops: no read-back, so not",
+          [(d["key"], d["check"]) for d in bus.calls[call.call_id]["details"] if d["value"]] == [("name", "unconfirmed")],
+          bus.calls[call.call_id]["details"])
+
+
+async def read_back_call(urls, employee) -> None:
+    print("\nreading the name back (READ_BACK, on unless off)")
+    import exotel_app
+    writer = CallWriter(urls.agent)
+    writer.start()
+    llm = FakeLLM("Sure. What is your name?", "Asha, did I get that right?", "Thanks. Which area is your house in?",
+                  "Thank you, our team will call you back.")
+    llm.completion = json.dumps({"name": "Asha", "locality": "Old Town", "callback_time": None, "monthly_bill": None,
+                                 "roof_type": None, "ownership": None, "subsidy_interest": None,
+                                 "read_back": {"name": "confirmed", "locality": "confirmed"},
+                                 "summary": "Gave her name and area for a call back.", "outcome": "call_back"})
+    call, wire = phone_call(llm, employee=employee)
+    call.records = writer
+    bus.call_started(call.call_id, source="vobiz (agent)", caller="9800000004", callee="918000000001")
+    for said in ("Please collect my details.", "Asha.", "Yes.", "Old Town."):
+        await caller_says(call, llm, said)
+    await end_call(call)
+    await writer.stop()
+    notes = [[m["content"] for m in r["messages"] if m["role"] == "system" and m["content"].startswith("Reading back:")]
+             for r in llm.requests]
+    check("every reply request carries the read-back note, naming the name and the area",
+          len(notes) == 4 and all(len(n) == 1 for n in notes) and "their name" in notes[0][0]
+          and "locality" in notes[0][0], notes)
+    check("the post-call request asks whether each was confirmed", '"read_back"' in llm.completions[0][0]["content"])
+    with psycopg.connect(urls.admin) as conn:
+        checks = conn.execute("SELECT l.field_checks FROM calls c JOIN leads l ON l.call_id = c.id"
+                              " WHERE c.provider_call_id = %s", (call.call_id,)).fetchone()
+    check("the name was read back and the caller said yes: confirmed; the area was never read back, so the"
+          " model's 'confirmed' is not taken: unconfirmed",
+          checks == ({"name": "confirmed", "locality": "unconfirmed"},), checks)
+
+    os.environ["READ_BACK"] = "off"
+    try:
+        off = FakeLLM("Hello.")
+        call, wire = phone_call(off, employee=employee)
+        bus.call_started(call.call_id, source="vobiz (agent)", caller="9800000005", callee="918000000001")
+        await caller_says(call, off, "hello")
+        await end_call(call)
+    finally:
+        del os.environ["READ_BACK"]
+    check("READ_BACK=off: no read-back note, the request as before 9 Dec", not any(
+        m["content"].startswith("Reading back:") for m in off.requests[0]["messages"]))
+    seen = {}
+    for value in (None, "", "on", "1", "off", "OFF ", "0", "no", "false"):
+        os.environ.pop("READ_BACK", None) if value is None else os.environ.__setitem__("READ_BACK", value)
+        seen[value] = exotel_app.read_back_on()
+    os.environ.pop("READ_BACK", None)
+    check("READ_BACK: on when unset, empty or on; off for off, 0, no, false",
+          [k for k, v in seen.items() if v] == [None, "", "on", "1"], seen)
 
 
 async def recordings_timeline(employee) -> None:
@@ -357,8 +466,10 @@ def main() -> None:
         ids = import_employee.load(urls.admin, import_employee.export("examplesolar"),
                                    owner_email="owner@example.com", number=NUMBER)
         asyncio.run(written(urls, ids))
+        asyncio.run(leads_or_not(urls))
         asyncio.run(never_waits(urls))
         asyncio.run(through_a_call(urls, employee))
+        asyncio.run(read_back_call(urls, employee))
         asyncio.run(recordings_timeline(employee))
         retention(urls, ids)
     print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")

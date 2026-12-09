@@ -44,10 +44,11 @@
   <tr{% if l.done %} class="is-done"{% endif %}>
     <td class="cell-name">
       {% if l.call_id %}<a href="/conversations/{{ l.call_id }}">{{ l.fields.get("name") or "Caller" }}</a>{% else %}{{ l.fields.get("name") or "Caller" }}{% endif %}
+      {% set note = check_note(l, "name") %}{% if note %}<span class="check-flag" title="{{ note }}">Check this<span class="sr-only">: {{ note }}</span></span>{% endif %}
       {% if l.done %}<span class="done-mark">Done</span>{% endif %}
     </td>
     <td class="cell-phone">{{ l.caller_number | mask }}</td>
-    {% for f in columns %}<td>{{ l.fields.get(f.key) or "" }}{% if not l.fields.get(f.key) %}<span class="not-given">Not given</span>{% endif %}</td>{% endfor %}
+    {% for f in columns %}{% set note = check_note(l, f.key) %}<td>{{ l.fields.get(f.key) or "" }}{% if not l.fields.get(f.key) %}<span class="not-given">Not given</span>{% endif %}{% if note %} <span class="check-flag" title="{{ note }}">Check this<span class="sr-only">: {{ note }}</span></span>{% endif %}</td>{% endfor %}
     <td>{% if l.outcome %}<span class="chip chip-{{ l.outcome }}">{{ l.outcome | outcome }}</span>{% else %}<span class="not-given">Not noted</span>{% endif %}</td>
     <td class="cell-when">{{ when(l.started_at or l.created_at, tz) }}</td>
   </tr>

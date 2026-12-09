@@ -278,6 +278,13 @@ LEVEL_LOG_EVERY_S = 2.0
 log = logging.getLogger("exotel")
 
 
+def read_back_on() -> bool:
+    """READ_BACK: the agent reads the caller's name and area back as it gets them (a note on
+    every request, voice_agent/details.read_back_note). On unless READ_BACK=off; off, the
+    requests are exactly what they were before 9 Dec 2026."""
+    return (os.getenv("READ_BACK") or "on").strip().lower() not in ("off", "0", "no", "false")
+
+
 def barge_in_providers() -> set[str]:
     """The providers whose callers can interrupt the agent: BARGE_IN, else BARGE_IN_DEFAULT."""
     raw = os.getenv("BARGE_IN")
@@ -679,7 +686,10 @@ class LoopbackCall:
                      + (f"web search: {self.search.provider.name}, at most {self.search.limit} per call"
                         if self.search.configured else "web search: off (no TAVILY_API_KEY)"
                         if self.employee.web_search else "web search: off for this employee")
-                     + f"; barge-in: {'on' if self.barge_in else 'off'} for {self.telephony.label} (BARGE_IN)")
+                     + f"; barge-in: {'on' if self.barge_in else 'off'} for {self.telephony.label} (BARGE_IN)"
+                     + (f"; read-back: {', '.join(d.key for d in caller_details.read_back(self.employee.details))}"
+                        f" ({'on' if read_back_on() else 'off'}, READ_BACK)"
+                        if caller_details.read_back(self.employee.details) else ""))
 
         # Converted once per clip and kept, off the event loop (voice_agent/resample.py): at
         # start-up for EMPLOYEE's greeting, by the router for a routed employee's.
@@ -1450,8 +1460,10 @@ class LoopbackCall:
         # Groq renders all of them at the top either way (see call_notes). The search tool is
         # offered while this call has searches left (voice_agent/search.py).
         tools = self.search.tools()
-        messages = self.conversation.messages(transcript, call_notes(self.facts, hits, language,
-                                                                     self.employee.language_note)) \
+        notes = call_notes(self.facts, hits, language, self.employee.language_note)
+        if read_back_on():
+            notes.append(caller_details.read_back_note(self.employee.details))
+        messages = self.conversation.messages(transcript, notes) \
             + turn_instructions(self.facts, hits, language, self.employee.languages, self.turn_context())
         self.say(f"LLM request: {self.conversation.turns} earlier turns of this call in context "
                  f"(~{self.conversation.history_tokens} tokens)"
@@ -1915,22 +1927,25 @@ class LoopbackCall:
         if self.records is not None:  # CALLS_TO_PG=1: the same request, with a summary and an outcome
             notes = await caller_details.extract_notes(self.llm, self.employee.details, self.employee.business,
                                                        call, greeting=self.employee.greeting_text)
-            found = notes.details if notes else None
             if notes:
                 self.call_summary, self.outcome = notes.summary, notes.outcome
         else:
-            found = await caller_details.extract(self.llm, self.employee.details, self.employee.business, call,
-                                                 greeting=self.employee.greeting_text)
-        if found is None:
+            notes = await caller_details.extract_checked(self.llm, self.employee.details, self.employee.business,
+                                                         call, greeting=self.employee.greeting_text)
+        if notes is None:
             self.errors.append("details: could not be noted after the call (see the warning above)")
             return
-        self.details_noted = [{"key": d.key, "label": d.label, "value": found.get(d.key)}
-                              for d in self.employee.details]
+        found = notes.details
+        # "check": whether the caller said yes to it when read back (details.CHECKS); "" for a
+        # detail that is not read back, or not given.
+        self.details_noted = [{"key": d.key, "label": d.label, "value": found.get(d.key),
+                               "check": notes.checks.get(d.key, "")} for d in self.employee.details]
         bus.call_details(self.call_id, self.details_noted)
         usage = self.llm.last_usage
         self.say(f"details: {sum(d['value'] is not None for d in self.details_noted)} of "
                  f"{len(self.details_noted)} noted for the team"
-                 + (f" ({usage.prompt_tokens} + {usage.completion_tokens} tokens)" if usage else ""))
+                 + (f" ({usage.prompt_tokens} + {usage.completion_tokens} tokens)" if usage else "")
+                 + "".join(f"; {k} {v}" for k, v in notes.checks.items()))
 
     def write_recordings(self) -> None:
         if not (self.inbound or self.outbound):

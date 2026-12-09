@@ -53,11 +53,12 @@ def check(label: str, ok: bool, detail: object = "") -> None:
     print(f"  {'ok  ' if ok else 'FAIL'} {label}" + (f"  {str(detail)[:300]}" if detail != "" and not ok else ""))
 
 
-def call(cid: str, caller: str, minutes_ago: float, turns: list, details: dict) -> dict:
+def call(cid: str, caller: str, minutes_ago: float, turns: list, details: dict, checks: dict | None = None) -> dict:
     t0 = time.time() - minutes_ago * 60
     return {"id": cid, "caller": caller, "callee": NUMBER, "started": t0, "ended": t0 + 95,
             "turns": [{**t, "at": t0 + t.get("at", 0)} for t in turns],
-            "details": [{"key": k, "label": k, "value": v} for k, v in details.items()]}
+            "details": [{"key": k, "label": k, "value": v, "check": (checks or {}).get(k, "")}
+                        for k, v in details.items()]}
 
 
 CALLS = [
@@ -68,15 +69,21 @@ CALLS = [
         {"at": 25, "transcript": "Saturday morning works", "language": "en", "reply": "Good, then Saturday …",
          "interrupted": True},
         {"at": 33, "transcript": "Anil Rao, Lake View Colony", "language": "en", "reply": "Thank you Anil."}],
-        {"name": "Anil Rao", "locality": "Lake View Colony", "monthly_bill": "1,900 rupees"}),
+        {"name": "Anil Rao", "locality": "Lake View Colony", "monthly_bill": "1,900 rupees"},
+        {"name": "confirmed", "locality": "confirmed"}),
      "Asked about panels for the terrace; agreed to a site survey on Saturday morning.", "booked", "vobiz/r1"),
     (call("CALL-MEENA", "+919900000031", 90, [{"at": 5, "transcript": "Call me back later", "language": "te",
-                                                 "reply": "Okay."}], {"name": "Meena", "locality": "Station Road"}),
+                                                 "reply": "Okay."}], {"name": "Meena", "locality": "Station Road"},
+                {"name": "corrected", "locality": "unconfirmed"}),
      "Asked for a call back in the evening.", "call_back", ""),
     (call("CALL-FORMULA", "+917000000552", 200, [{"at": 5, "transcript": "Just asking the price", "language": "hi",
                                                    "reply": "Okay."}], {"name": "=HYPERLINK(\"x\")"}),
      "Asked the price only.", "just_asking", ""),
     (call("CALL-SILENT", "+919000000000", 300, [], {}), "", "", ""),
+    # Not interested, and the name it heard was never confirmed: a conversation, not a lead.
+    (call("CALL-NOPE", "+919000000077", 20, [{"at": 5, "transcript": "Not interested, cut the call", "language": "en",
+                                                "reply": "(cached goodbye clip)"}], {"name": "Rvai"},
+          {"name": "unconfirmed"}), "Said they were not interested.", "not_interested", ""),
 ]
 
 
@@ -150,6 +157,16 @@ def pages(urls, root: Path, ids: dict) -> None:
         for q, who in (("lake view", "Anil Rao"), ("99000", "Meena"), ("survey", "Anil Rao")):
             found = client.get("/leads", params={"q": q}).text
             check(f"search {q!r} finds {who} only", who in found and found.count('class="cell-name"') == 1)
+        meena = text[text.index("Meena"):]
+        meena = meena[:meena.index("</tr>")]
+        anil_row = text[text.index("Anil Rao"):]
+        anil_row = anil_row[:anil_row.index("</tr>")]
+        check("Check this on the fields the caller corrected or did not confirm, with why",
+              meena.count('class="check-flag"') == 2 and "The caller corrected this" in meena
+              and "Not confirmed by the caller" in meena, meena)
+        check("and not on the ones they confirmed, nor on a lead from before checks (none stored)",
+              "check-flag" not in anil_row and text.count('class="check-flag"') == 2)
+        check("not interested and nothing confirmed: not on Leads", "Rvai" not in text and "+91 90••• ••077" not in text)
         check("search treats % as a character", "No leads match" in client.get("/leads", params={"q": "%"}).text)
         booked = client.get("/leads", params={"outcome": "call_back"}).text
         check("the outcome filter", "Meena" in booked and "Anil Rao" not in booked
@@ -166,6 +183,9 @@ def pages(urls, root: Path, ids: dict) -> None:
         check("CSV: full phone numbers, for calling back", rows[1][1] == "+919800000567", rows[1])
         check("CSV: a value that starts like a formula is made harmless",
               any(row[2] == "'=HYPERLINK(\"x\")" for row in rows), [row[2] for row in rows])
+        check("CSV: a Check this column, naming the fields to check", rows[0][-4] == "Check this"
+              and {row[-4] for row in rows[1:]} == {"", "Name, Area / locality"}
+              and next(row for row in rows if "Meena" in row)[-4] == "Name, Area / locality", rows)
         check("CSV: the filter applies", len(list(csv.reader(io.StringIO(
             client.get("/leads.csv", params={"outcome": "booked"}).text)))) == 2)
 
@@ -193,6 +213,20 @@ def pages(urls, root: Path, ids: dict) -> None:
                                             "1 min 35 s of audio", "Voice", "₹1.80", "600 characters", "AI replies",
                                             "₹0.23*", "12,000 tokens in (4,000 cached), 300 out", "After-call notes",
                                             "₹0.03")), cost)
+        check("its details, confirmed: no Check this", 'class="check-flag"' not in text)
+        page = client.get(f"/conversations/{call_ids['CALL-MEENA']}").text
+        details = page[page.index("Details collected"):]
+        details = details[:details.index("</section>")]
+        check("Meena's: Check this on both, saying why",
+              details.count('class="check-flag">Check this') == 2
+              and "The caller corrected this on the call" in details and "Not confirmed by the caller" in details, details)
+        nope = client.get(f"/conversations/{call_ids['CALL-NOPE']}")
+        details = nope.text[nope.text.index("Details collected"):]
+        details = details[:details.index("</section>")]
+        check("the not-interested call is under Conversations, its page saying why it is not a lead",
+              nope.status_code == 200 and 'id="not-a-lead"' in details and "Not given" not in details
+              and "Said they were not interested." in nope.text, details)
+        check("and in the Conversations list", "Said they were not interested." in client.get("/conversations").text)
         check("a call from before costing says so", "Not recorded: this call was made before calls were costed."
               in client.get(f"/conversations/{call_ids['CALL-MEENA']}").text)
         check("the player, from this app (the Content-Security-Policy allows it)",
@@ -210,7 +244,7 @@ def pages(urls, root: Path, ids: dict) -> None:
               and client.get("/conversations/00000000-0000-4000-8000-000000000000").status_code == 404)
         silent = client.get(f"/conversations/{call_ids['CALL-SILENT']}").text
         check("a call with no lead: in Conversations, no mark-done", "Mark as done" not in silent
-              and client.get("/conversations").text.count('class="cell-name"') == 4)
+              and client.get("/conversations").text.count('class="cell-name"') == 5)  # CALL-NOPE too
 
         r = post(client, f"/conversations/{anil}/done", {"done": "1"})
         check("mark as done", r.status_code == 303 and "Done · mark as not done" in client.get(f"/conversations/{anil}").text)

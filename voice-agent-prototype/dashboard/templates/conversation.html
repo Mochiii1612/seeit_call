@@ -59,9 +59,13 @@
     </section>
     <section class="side-card">
       <span class="side-label">Details collected</span>
+      {% if not lead and call.outcome == "not_interested" %}
+      <p class="check-note" id="not-a-lead">Not on Leads: the caller wasn't interested and confirmed none of their details.</p>
+      {% endif %}
       <dl class="details">
-        {% for f in fields %}
-        <div><dt>{{ f.label }}</dt><dd>{% if lead and lead.fields.get(f.key) %}{{ lead.fields.get(f.key) }}{% else %}<span class="not-given">Not given</span>{% endif %}</dd></div>
+        {% for f in fields if lead or call.outcome != "not_interested" %}
+        {% set note = check_note(lead, f.key) %}
+        <div><dt>{{ f.label }}</dt><dd>{% if lead and lead.fields.get(f.key) %}{{ lead.fields.get(f.key) }}{% else %}<span class="not-given">Not given</span>{% endif %}{% if note %} <span class="check-flag">Check this</span><span class="check-note">{{ note }}</span>{% endif %}</dd></div>
         {% endfor %}
         <div><dt>Phone</dt><dd>{{ (call.from_number | pretty) or "Not known" }}</dd></div>
       </dl>

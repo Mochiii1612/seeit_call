@@ -196,11 +196,84 @@ async def groq_complete() -> None:
           body.get("model") == "qwen/qwen3.8-27b" and body.get("reasoning_effort") == "none", body)
 
 
+def turns(*pairs) -> dict:
+    """A call from (caller's words, the reply) pairs."""
+    return {"turns": [{"n": n, "transcript": heard, "reply": reply} for n, (heard, reply) in enumerate(pairs, 1)]}
+
+
+# Shaped like the two calls of 9 Dec 2026 (the names are made up): the agent repeated what it
+# heard as a statement and went on, and the caller never said yes to it.
+WENT_ON = turns(("Can you please collect my details?", "Sure. What is your name?"),
+                ("Raagam.", "Thanks, Raagam. Which locality is your house in?"),
+                ("Belhor.", "Okay, Belhor. What time would be best for our team to call you back?"),
+                ("Mm.", "No problem. What time works best for a callback today?"))
+SPELLED = turns(("Can you please collect my details?", "Sure. What is your name?"),
+                ("K A V I T H A reddi.", "Got it, Kavitha Reddi. Which area or locality is your property in?"),
+                ("Cut the call.", "(cached goodbye clip)"))
+READ_BACK = turns(("Collect my details please.", "Sure. What is your name?"),
+                  ("Raagam.", "Raagam, did I get that right?"),
+                  ("No, Bhagyam.", "Sorry. Could you spell it for me?"),
+                  ("B H A G Y A M.", "Bhagyam, did I get that right?"),
+                  ("Yes.", "Thanks. Which area is your house in?"),
+                  ("Kovur.", "Kovur, is that right?"),
+                  ("Yes.", "Thank you, our team will call you back."))
+
+
+async def reading_back() -> None:
+    print("\nreading the name and area back (9 Dec 2026)")
+    note = details.read_back_note(FIELDS)
+    check("the note names what is read back, as a question, with a spelling when it is wrong",
+          note.startswith("Reading back:") and "their name or the area" in note and "spell" in note
+          and "did I get that right?" in note, note)
+    check("an employee that collects neither: no note, and no read_back key asked for",
+          details.read_back_note(FIELDS[2:]) == "" and "read_back" not in details.messages(FIELDS[2:], "x", "t")[0]["content"])
+    asked = details.messages(FIELDS, "Example Solar", "t", notes=True)[0]["content"]
+    check("the post-call request asks for read_back for name and locality, with the three answers",
+          '"read_back"' in asked and '"name", "locality"' in asked
+          and all(f'"{c}"' in asked for c in details.CHECKS), asked[-900:])
+
+    check("the agent repeating the name as a statement is not a read-back",
+          not details.read_back_asked(WENT_ON, "Raagam") and not details.read_back_asked(WENT_ON, "Belhor"))
+    check("nor is 'Got it, <name>.' before the next question",
+          not details.read_back_asked(SPELLED, "Kavitha Reddi"))
+    check("a question with the value in it, answered, is",
+          details.read_back_asked(READ_BACK, "Bhagyam") and details.read_back_asked(READ_BACK, "Kovur"))
+    check("a value the agent never asked about is not, even in a call with read-backs",
+          not details.read_back_asked(READ_BACK, "Nellore"))
+    unanswered = turns(("Bhagyam.", "Bhagyam, did I get that right?"))
+    check("a read-back the caller never answered (they hung up) is not", not details.read_back_asked(unanswered, "Bhagyam"))
+    telugu = turns(("నా పేరు భాగ్యం", "భాగ్యం గారు, నేను సరిగ్గా విన్నానా?"), ("అవును", "Thanks."))
+    check("a question in an Indian script counts (the name is in that script, the value in Latin)",
+          details.read_back_asked(telugu, "Bhagyam"))
+
+    reply = json.dumps({"name": "Bhagyam", "locality": "Kovur", "monthly_bill": None, "subsidy_interest": None,
+                        "read_back": {"name": "corrected", "locality": "confirmed"},
+                        "summary": "Wants a callback.", "outcome": "call_back"})
+    notes = await details.extract_notes(Model(reply), FIELDS, "Example Solar", READ_BACK)
+    check("a corrected name and a confirmed area, as the model says and the transcript shows",
+          notes.checks == {"name": "corrected", "locality": "confirmed"}, notes.checks)
+    claims = json.dumps({"name": "Kavitha Reddi", "locality": None, "read_back": {"name": "confirmed"},
+                         "summary": "x", "outcome": "not_interested"})
+    notes = await details.extract_notes(Model(claims), FIELDS, "Example Solar", SPELLED)
+    check("the model says 'confirmed' but nobody asked the caller: unconfirmed",
+          notes.checks == {"name": "unconfirmed"}, notes.checks)
+    for label, given in (("no read_back at all", {}), ("an answer that is not one of the three", {"name": "yes"}),
+                         ("read_back that is not an object", "confirmed")):
+        text = json.dumps({"name": "Bhagyam", "locality": None, "read_back": given})
+        got = (await details.extract_checked(Model(text), FIELDS, "x", READ_BACK)).checks
+        check(f"{label}: unconfirmed, and nothing for a field not given", got == {"name": "unconfirmed"}, got)
+    plain = await details.extract_checked(Model(reply), FIELDS, "x", READ_BACK)
+    check("without the notes (CALLS_TO_PG=0): the checks, no summary or outcome",
+          plain.checks == {"name": "corrected", "locality": "confirmed"} and not plain.summary and not plain.outcome)
+    check("a detail named read_back would clash: details only", "read_back" in details.RESERVED)
+
+
 def main() -> None:
     parsing()
     transcript()
     asyncio.run(extracting())
     asyncio.run(summary_and_outcome())
+    asyncio.run(reading_back())
     storing()
     asyncio.run(groq_complete())
     print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")

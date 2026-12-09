@@ -13,6 +13,21 @@ one-line summary of the call and its outcome, for the customer dashboard: two mo
 "summary" and "outcome" (OUTCOMES), so no detail may use those names. Without it the request
 is exactly what it was before.
 
+Read-back (9 Dec 2026). The STT mishears names and place names more than anything else: on two
+calls that day it garbled a caller's name both times (once even spelled letter by letter) and
+their area once, and the agent repeated what it heard as a statement ("Thanks, <name>.") and
+went on, so the leads held the mishearings as fact. So:
+
+  * during the call (read_back_note, a note on every request unless READ_BACK=off), the agent
+    reads the name and the area back as a question as soon as it has them, and asks again,
+    for a spelling, if the caller says no;
+  * after the call, the same request says of each of those fields whether the caller said yes
+    to it ("confirmed"), said no and then yes to a new one ("corrected"), or neither
+    ("unconfirmed"): CallNotes.checks. The model's word is not taken alone: a field is
+    "unconfirmed" unless the transcript has the assistant asking a question with the value in
+    it (read_back_asked) and the caller answering. The dashboard marks "corrected" and
+    "unconfirmed" fields "Check this" (FLAGGED).
+
 One request per call, after the caller has hung up, so nobody waits for it: about 1,000
 tokens for a few minutes of call. It counts against the same Groq limits as the calls (8,000
 tokens a minute, shared). Trana collects nothing, so it never makes this request, and nor
@@ -25,7 +40,7 @@ import asyncio
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 log = logging.getLogger(__name__)
 
@@ -39,8 +54,8 @@ class Detail:
     ask: str  # what it is, for the request that notes it, e.g. "roughly how much their monthly bill is"
 
 
-MAX_TOKENS = 600  # the JSON is ~100 tokens; the rest is room for the model's reasoning
-NOTES_MAX_TOKENS = 700  # with the summary (~40 tokens) and the outcome
+MAX_TOKENS = 650  # the JSON is ~120 tokens; the rest is room for the model's reasoning
+NOTES_MAX_TOKENS = 750  # with the summary (~40 tokens) and the outcome
 MAX_SUMMARY_CHARS = 300
 # The outcome of a call, as the dashboard filters leads by it. Values, then what they mean.
 OUTCOMES = {
@@ -50,7 +65,13 @@ OUTCOMES = {
     "not_interested": "the caller said they are not interested",
     "wrong_number": "the caller meant to call someone else",
 }
-RESERVED = ("summary", "outcome")
+RESERVED = ("summary", "outcome", "read_back")
+# The details the agent reads back to the caller during the call, and whose read-back the
+# post-call request reports: the ones the STT gets wrong (see above), by key, so a dashboard
+# employee's own fields named so are read back too.
+READ_BACK_KEYS = ("name", "locality")
+CHECKS = ("confirmed", "corrected", "unconfirmed")
+FLAGGED = ("corrected", "unconfirmed")  # shown as "Check this"
 TIMEOUT_S = 25.0
 MAX_TRANSCRIPT_CHARS = 6000  # a longer call keeps its start (the name) and its end (the rest)
 MAX_VALUE_CHARS = 120
@@ -91,8 +112,42 @@ Two more keys, never null, for the team's list of calls:
 - "outcome": exactly one of {outcomes}."""
 
 
+READ_BACK = """
+
+One more key, "read_back": an object with a key for each of {keys} that has a value, saying
+whether the caller confirmed it. If the caller corrected a value, the value above is the
+corrected one.
+- "confirmed": the assistant read the value back to the caller as a question and the caller said yes.
+- "corrected": the caller said the assistant had it wrong and gave it again, and said yes when
+  the assistant read the new value back.
+- "unconfirmed": anything else: it was never read back as a question, the caller did not
+  clearly say yes, or the corrected value was not read back."""
+
+
+def read_back(details) -> tuple:
+    """The details that are read back to the caller (READ_BACK_KEYS), in order."""
+    return tuple(d for d in details if d.key in READ_BACK_KEYS)
+
+
+def read_back_note(details) -> str:
+    """The note that has the agent read the name and the area back as it gets them; "" for an
+    employee that collects neither. A system note on every request of the call, so it reaches
+    a dashboard employee whose prompt was frozen when it was published."""
+    asks = [d.ask for d in read_back(details)]
+    if not asks:
+        return ""
+    return ("Reading back: when the caller tells you " + " or ".join(asks) + ", your next reply reads it back "
+            "to them as a question, in the caller's language, and asks nothing else: for example \"Ravi, did I "
+            "get that right?\". If they say yes, go on. If they say no, ask for it again (for a name, ask them "
+            "to spell it), then read the new one back the same way. After two tries, thank them and go on. Do "
+            "this for each one as you get it, even if you read the details back together at the end.")
+
+
 def messages(details, business: str, transcript: str, notes: bool = False) -> list[dict]:
     fields = "\n".join(f'- "{d.key}": {d.ask}' for d in details)
+    checked = read_back(details)
+    if checked:
+        fields += READ_BACK.format(keys=", ".join(f'"{d.key}"' for d in checked))
     if notes:
         fields += NOTES.format(outcomes="; ".join(f'"{k}" ({v})' for k, v in OUTCOMES.items()))
     return [{"role": "system", "content": PROMPT.format(business=business, fields=fields)},
@@ -128,10 +183,61 @@ class CallNotes:
     details: dict[str, str | None]
     summary: str = ""
     outcome: str = ""  # one of OUTCOMES, or "" if the model gave none of them
+    # Each read-back detail that has a value: one of CHECKS. Others have no entry.
+    checks: dict[str, str] = field(default_factory=dict)
+
+
+def parse_checks(text: str, details, found: dict) -> dict[str, str]:
+    """The model's "read_back" for each read-back detail with a value; "unconfirmed" when it
+    gave none, or something that is not one of CHECKS."""
+    data = json.loads(re.search(r"\{.*\}", text, re.S).group())
+    said = data.get("read_back") if isinstance(data.get("read_back"), dict) else {}
+    checks = {}
+    for d in read_back(details):
+        if found.get(d.key) is not None:
+            value = str(said.get(d.key) or "").strip().lower()
+            checks[d.key] = value if value in CHECKS else "unconfirmed"
+    return checks
+
+
+_QUESTION = re.compile(r"[^.!?।]*\?")
+
+
+def read_back_asked(call: dict, value: str) -> bool:
+    """Whether the call has the assistant asking a question with `value` in it (one of its
+    words of three letters or more, or all of them if none is) and the caller answering. A
+    question in an Indian script counts without the value, as the agent writes the name in
+    that script and the value is in Latin letters."""
+    words = re.findall(r"\w+", value.casefold())
+    wanted = {w for w in words if len(w) >= 3} or set(words)
+    turns = call.get("turns") or []
+    for i, turn in enumerate(turns[:-1]):
+        reply = turn.get("reply") or ""
+        if reply.startswith("(") or not (turns[i + 1].get("transcript") or "").strip():
+            continue
+        for question in _QUESTION.findall(reply):
+            if wanted & set(re.findall(r"\w+", question.casefold())) or any(
+                    c.isalpha() and ord(c) > 0x24F for c in question):
+                return True
+    return False
+
+
+def verified(call: dict, found: dict, checks: dict[str, str]) -> dict[str, str]:
+    """`checks` with "confirmed" or "corrected" made "unconfirmed" where the transcript has no
+    read-back question for the value (read_back_asked)."""
+    out = {}
+    for key, check in checks.items():
+        if check != "unconfirmed" and not read_back_asked(call, found.get(key) or ""):
+            log.info("details: %s was noted %s, but the assistant never asked the caller about it; unconfirmed",
+                     key, check)
+            check = "unconfirmed"
+        out[key] = check
+    return out
 
 
 def parse_notes(text: str, details) -> CallNotes | None:
-    """The details as parse() finds them, and the summary and outcome; None if no JSON."""
+    """The details as parse() finds them, the read-back checks, and the summary and outcome;
+    None if no JSON."""
     found = parse(text, details)
     if found is None:
         return None
@@ -140,7 +246,7 @@ def parse_notes(text: str, details) -> CallNotes | None:
     if summary.lower().strip(".") in NOT_GIVEN:
         summary = ""
     outcome = str(data.get("outcome") or "").strip().lower().replace(" ", "_").replace("-", "_")
-    return CallNotes(found, summary, outcome if outcome in OUTCOMES else "")
+    return CallNotes(found, summary, outcome if outcome in OUTCOMES else "", parse_checks(text, details, found))
 
 
 def caller_spoke(call: dict) -> bool:
@@ -155,11 +261,17 @@ async def extract(llm, details, business: str, call: dict, greeting: str = "") -
 
 
 async def extract_notes(llm, details, business: str, call: dict, greeting: str = "") -> CallNotes | None:
-    """The details, a one-line summary and the outcome, from the same single request."""
+    """The details, their read-back checks, a one-line summary and the outcome, from the same
+    single request."""
     if any(d.key in RESERVED for d in details):
-        log.warning("details: a detail is named summary or outcome; asking for the details only")
+        log.warning("details: a detail is named summary, outcome or read_back; asking for the details only")
         return await _request(llm, details, business, call, greeting, notes=False)
     return await _request(llm, details, business, call, greeting, notes=True)
+
+
+async def extract_checked(llm, details, business: str, call: dict, greeting: str = "") -> CallNotes | None:
+    """The details and their read-back checks, without the summary and outcome (CALLS_TO_PG=0)."""
+    return await _request(llm, details, business, call, greeting, notes=False)
 
 
 async def _request(llm, details, business: str, call: dict, greeting: str, notes: bool) -> CallNotes | None:
@@ -173,8 +285,10 @@ async def _request(llm, details, business: str, call: dict, greeting: str, notes
     except Exception as exc:  # noqa: BLE001 - after the call; report and carry on
         log.warning("details: the request failed (%s: %s)", type(exc).__name__, str(exc)[:200])
         return None
-    found = parse_notes(text, details) if notes else (lambda d: CallNotes(d) if d is not None else None)(
-        parse(text, details))
+    found = parse_notes(text, details)
     if found is None:
         log.warning("details: the reply had no JSON object in it (%d characters)", len(text or ""))
-    return found
+        return None
+    if not notes:
+        found = CallNotes(found.details, checks=found.checks)
+    return CallNotes(found.details, found.summary, found.outcome, verified(call, found.details, found.checks))
