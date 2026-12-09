@@ -130,6 +130,10 @@ _STRONG_PHRASES = {
         # mixed script, as codemix STT returns it ("call cut చెయ్యి")
         "call cut చెయ్యి", "call cut చేయి", "call cut చెయ్", "cut చెయ్యి", "cut చేయి", "cut చెయ్",
         "phone cut చెయ్యి", "call ఆపు", "call ఆపేయ్", "కాల్ కట్ చెయ్యి", "కట్ చెయ్యి",
+        # "cut it off", said as a command: nobody says these about a power cut ("కట్" is the
+        # same token as "cut", so "cut చేసేయ్" is covered too)
+        "కట్ చేసేయ్", "కట్ చేసెయ్", "కట్ చేసేయి", "కట్ చేసెయ్యి", "కట్ చేసేయండి", "కట్ చేసెయ్యండి",
+        "cut chesey", "cut cheseyi", "cut chesei", "cut cheseyandi", "cut cheseyyandi",
     ],
     "ta": [
         # script ("போனை வை", "put the phone down", is how Tamil speakers say hang up)
@@ -179,7 +183,10 @@ _WEAK_PHRASES = {
     "hi": ["रुको", "बस", "ruko", "bas"],
     # "chalu" means "enough" in Telugu but "start" in Hindi, so it is only trusted
     # in a very short utterance.
-    "te": ["ఆపు", "చాలు", "aapu", "chalu", "saripoyindi"],
+    # "కట్ చేసి" alone ends the call (21:50 call, 9 Dec 2026: the caller said just that and
+    # the agent asked what "cut" means), but inside a sentence it is a power cut: "current
+    # కట్ చేసి రెండు గంటలు అయింది".
+    "te": ["ఆపు", "చాలు", "aapu", "chalu", "saripoyindi", "కట్ చేసి", "cut chesi"],
     # "வச்சிடு" alone is "put it down", but also "keep it" ("அதை அங்கே வச்சிடு").
     "ta": ["நிறுத்து", "போதும்", "வச்சிடு", "வச்சிடுங்க", "வெச்சிடு", "வெச்சிடுங்க", "வச்சுடு",
            "niruthu", "podhum", "pothum", "vachidu", "vachidunga", "vechidu", "vechidunga"],

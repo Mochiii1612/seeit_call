@@ -124,6 +124,7 @@ SILENCE_MS_RANGE = (300, 1500)
 # (Trana's PHONE_STYLE in voice_agent/employee.py, or a template's own prompt) and of the
 # reminder every turn ends with (reply_reminder); the token cap below backs it up.
 PHONE_MAX_TOKENS = 300
+SHUTDOWN_GRACE_S = 5  # how long a restart waits for open connections (an /ops page) to close
 # Reply length. A real call on 20 Sep averaged 12.6 s per reply and reached 20 s, with the
 # length rule only in the system prompt. Two fixes, measured on that call's questions:
 #   * reply_reminder() goes last in every request, right before the answer, where the
@@ -2672,7 +2673,11 @@ def run() -> None:
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s.%(msecs)03d %(message)s", datefmt="%H:%M:%S")
     log.info("Exotel %s test: ws://%s:%d%s", args.mode, HOST, args.port, STREAM_PATH)
-    uvicorn.run(build_app(args.mode), host=HOST, port=args.port, log_level="warning")
+    # On a restart, uvicorn waits for open connections to close. An open /ops page keeps its
+    # event stream open for ever, so every restart waited 90 s for systemd to kill the agent.
+    # ./deploy.sh only restarts once no call is live, so 5 s (as the dashboard) loses nothing.
+    uvicorn.run(build_app(args.mode), host=HOST, port=args.port, log_level="warning",
+                timeout_graceful_shutdown=SHUTDOWN_GRACE_S)
 
 
 if __name__ == "__main__":
