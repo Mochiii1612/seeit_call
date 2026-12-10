@@ -213,3 +213,22 @@ for (const form of document.querySelectorAll("form[data-autosubmit]")) {
     control.addEventListener("change", () => form.requestSubmit());
   }
 }
+
+// An employee card's ⋮ menu: one open at a time; closes on a click outside it or on Escape.
+const cardMenus = Array.from(document.querySelectorAll(".card-menu"));
+if (cardMenus.length) {
+  for (const menu of cardMenus) {
+    menu.addEventListener("toggle", () => {
+      if (menu.open) for (const other of cardMenus) if (other !== menu) other.removeAttribute("open");
+    });
+  }
+  document.addEventListener("click", (e) => {
+    for (const menu of cardMenus) if (!menu.contains(e.target)) menu.removeAttribute("open");
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    for (const menu of cardMenus) {
+      if (menu.open) { menu.removeAttribute("open"); menu.querySelector("summary").focus(); }
+    }
+  });
+}

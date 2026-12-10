@@ -645,13 +645,43 @@ async def set_status(db: Database, session: Session, employee_id: str, status: s
                            target=employee["name"], ip=ip)
 
 
-async def delete_draft(db: Database, session: Session, employee_id: str, ip: str | None) -> None:
+async def deletion(db: Database, session: Session, employee_id: str) -> dict | None:
+    """What deleting an employee would remove and keep, for the confirmation page; None if
+    there is no such employee here."""
+    eid = _editable(session, employee_id)
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        employee = await _employee(q, eid)
+        if employee is None:
+            return None
+        number = await q.one("SELECT e164 FROM phone_numbers WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
+                             " ORDER BY created_at LIMIT 1", id=eid)
+        kept = await q.one("SELECT (SELECT count(*) FROM calls WHERE workspace_id = %(ws)s AND employee_id = %(id)s) AS calls,"
+                           " (SELECT count(*) FROM leads WHERE workspace_id = %(ws)s AND employee_id = %(id)s) AS leads",
+                           id=eid)
+        facts = await q.one("SELECT count(*) AS n FROM facts WHERE workspace_id = %(ws)s AND employee_id = %(id)s", id=eid)
+    live = employee["status"] == "live" and employee["live_version_id"] is not None
+    return {"employee": employee, "live": live, "draft": employee["live_version_id"] is None,
+            "number": number["e164"] if number else "", "calls": kept["calls"], "leads": kept["leads"],
+            "facts": facts["n"]}
+
+
+async def delete(db: Database, session: Session, employee_id: str, ip: str | None) -> str:
+    """Deletes an employee that is not answering calls (a draft, or one that is paused), with its
+    versions, knowledge and facts. Its calls and leads stay, without its name; its phone
+    number, if it had one, is freed. Logged. Returns its name ("" if it was already gone)."""
     eid = _editable(session, employee_id)
     async with db.workspace(session.workspace_id, session.user_id) as q:
         employee = await _employee(q, eid, lock=True)
         if employee is None:
-            return
-        if employee["live_version_id"] is not None:
-            raise Refused("An employee that has gone live can't be deleted here; pause it instead.")
+            return ""
+        if employee["status"] == "live" and employee["live_version_id"] is not None:
+            raise Refused(f"{employee['name']} is answering calls. Pause {employee['name']} first, then delete.")
         await q.execute("DELETE FROM employees WHERE workspace_id = %(ws)s AND id = %(id)s", id=eid)
-        await activity.add(q, session, "employee.deleted", target=employee["name"], ip=ip)
+        await activity.add(q, session, "employee.deleted" if employee["live_version_id"] is None
+                           else "employee.removed", target=employee["name"], ip=ip)
+    return employee["name"]
+
+
+async def delete_draft(db: Database, session: Session, employee_id: str, ip: str | None) -> None:
+    """The hire pages' "Discard this draft"."""
+    await delete(db, session, employee_id, ip)

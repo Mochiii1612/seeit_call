@@ -952,6 +952,34 @@ def flow(urls, clips_dir: Path) -> None:
               and "midnight" in client.get(location).text and "top-up" not in client.get(location).text, location)
         check("nothing past it was paid for", usage(urls) == used + 2, usage(urls))
 
+    with TestClient(app(), follow_redirects=False, cookies=owner) as client:
+        print("\ndeleting an employee")
+        check("each card has a ⋮ menu with Delete", f'href="/employees/{eid}/delete">Delete Asha' in client.get(
+            "/employees").text)
+        text = client.get(f"/employees/{eid}/delete").text
+        check("live: asks to pause first, with a Pause button, and no Delete button",
+              "Asha is answering calls" in text and 'name="status" value="paused"' in text
+              and 'class="btn btn-danger' not in text)
+        r = post(client, f"/employees/{eid}/delete", {"from": "confirm"})
+        check("  and the delete itself is refused", "error=" in r.headers["location"] and "Pause Asha first" in client.get(
+            r.headers["location"]).text)
+        post(client, f"/employees/{eid}/status", {"status": "paused"})
+        text = client.get(f"/employees/{eid}/delete").text
+        check("paused: says what goes and what stays, with a Delete button",
+              "What happens" in text and "every published version" in text and 'class="btn btn-danger' in text, text[-1500:])
+        with psycopg.connect(urls.admin, autocommit=True) as admin:
+            versions = admin.execute("SELECT count(*) FROM employee_versions WHERE employee_id = %s", (eid,)).fetchone()[0]
+        r = post(client, f"/employees/{eid}/delete", {"from": "confirm"})
+        check("deleted: back to All employees, saying so", r.headers["location"] == "/employees?deleted=Asha"
+              and "Asha was deleted" in client.get(r.headers["location"]).text)
+        with psycopg.connect(urls.admin, autocommit=True) as admin:
+            left = admin.execute("SELECT (SELECT count(*) FROM employees WHERE id = %s),"
+                                 " (SELECT count(*) FROM employee_versions WHERE employee_id = %s),"
+                                 " (SELECT count(*) FROM facts WHERE employee_id = %s)", (eid, eid, eid)).fetchone()
+        check("  with its versions and facts", versions >= 1 and left == (0, 0, 0), (versions, left))
+        check("  logged", "Deleted an employee" in client.get("/activity").text)
+        check("  its page is gone", client.get(f"/employees/{eid}/delete").status_code == 404)
+
 
 def main() -> None:
     parts()

@@ -34,6 +34,16 @@
       {% if e.voice_key and previews.get(e.voice_key) %}
       <button class="voice-play" type="button" data-src="{{ previews[e.voice_key] }}" aria-label="Hear {{ e.voice_name }}'s voice" title="Hear the voice">▶</button>
       {% endif %}
+      {% if session.can("owner", "manager") %}
+      <details class="card-menu">
+        <summary title="More" aria-label="More for {{ e.name }}">⋮</summary>
+        <div class="card-menu-panel">
+          <a href="{{ href }}">{{ "Continue hiring" if e.state == "draft" else "Open" }}</a>
+          {% if e.state != "draft" %}<a href="/performance?employee={{ e.id }}">See performance</a>{% endif %}
+          <a class="card-menu-danger" href="/employees/{{ e.id }}/delete">Delete {{ e.name }}…</a>
+        </div>
+      </details>
+      {% endif %}
     </div>
   </li>
   {% endfor %}

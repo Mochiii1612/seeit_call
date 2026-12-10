@@ -8,6 +8,7 @@
   </div>
   {% if session.can("owner", "manager") %}<a class="btn btn-primary" href="/hire">Hire an employee</a>{% endif %}
 </div>
+{% if deleted %}<div class="alert alert-notice" role="status">{{ deleted }} was deleted. Their calls and leads are still on your Leads and Conversations pages.</div>{% endif %}
 {% if counts.all %}
 <nav class="segments" aria-label="Show employees">
   {% for key, label in (("", "All"), ("live", "Live"), ("paused", "Paused"), ("draft", "Draft")) %}

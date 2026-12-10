@@ -27,6 +27,7 @@ ACTIONS = {
     "employee.paused": "Paused an employee",
     "employee.resumed": "Resumed an employee",
     "employee.deleted": "Deleted a draft employee",
+    "employee.removed": "Deleted an employee",
     "workspace.city": "Changed the workspace's city",
 }
 TEXT_CHARS = 200

@@ -978,3 +978,29 @@ button.voice-play.playing { background: #E89B3C; }
   .live-line { margin-top: -8px; }
   .perf-tools .segments { width: 100%; }
 }
+
+/* ------------------------------------------------------------------ deleting an employee */
+.card-menu { position: relative; flex: none; }
+.card-menu summary { list-style: none; width: 34px; height: 34px; border-radius: 50%; display: flex; align-items: center;
+  justify-content: center; cursor: pointer; font-size: 18px; font-weight: 700; color: var(--muted); }
+.card-menu summary::-webkit-details-marker { display: none; }
+.card-menu summary:hover, .card-menu[open] summary { background: var(--base); color: var(--ink); }
+.card-menu-panel { position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 20; min-width: 210px; padding: 6px;
+  border-radius: 12px; background: var(--white); border: 1px solid var(--line); box-shadow: 0 10px 28px rgba(22, 24, 29, 0.12);
+  display: flex; flex-direction: column; }
+.card-menu-panel a { padding: 9px 12px; border-radius: 8px; font-size: 14px; }
+.card-menu-panel a:hover { background: var(--base); color: var(--ink); }
+.card-menu-panel .card-menu-danger { color: var(--danger); border-top: 1px solid var(--line); border-radius: 0 0 8px 8px; margin-top: 4px; }
+.card-menu-panel .card-menu-danger:hover { background: var(--danger-tint); color: var(--danger); }
+.btn-danger { background: var(--danger); color: var(--white); }
+.btn-danger:hover { background: #7E2232; color: var(--white); }
+.head-icon-danger { background: var(--danger-tint); color: var(--danger); border-color: #F2CDD4; }
+.delete-card { max-width: 640px; }
+.delete-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 10px; font-size: 15px; }
+.delete-list li { padding: 12px 14px 12px 40px; border-radius: 12px; position: relative; }
+.delete-list li::before { position: absolute; left: 14px; top: 12px; font-weight: 700; }
+.delete-gone { background: var(--danger-tint); color: #5C1A26; }
+.delete-gone::before { content: "✕"; color: var(--danger); }
+.delete-kept { background: var(--teal-tint); color: var(--teal-dark); }
+.delete-kept::before { content: "✓"; color: var(--teal); }
+.delete-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }

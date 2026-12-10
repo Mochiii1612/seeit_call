@@ -956,7 +956,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         counts = {"all": len(everyone), **{s: sum(e["state"] == s for e in everyone) for s in ("live", "paused", "draft")}}
         return render(request, "employees.html", {
             **await shell(request, session, "/employees"), "when": leads.when, "show": show, "counts": counts,
-            "employees": [e for e in everyone if not show or e["state"] == show]})
+            "employees": [e for e in everyone if not show or e["state"] == show],
+            "deleted": request.query_params.get("deleted", "")[:80]})
 
     @app.get("/employees/{employee_id}")
     async def employee_page(request: Request, employee_id: str) -> Response:
@@ -1047,10 +1048,27 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if isinstance(session, Response):
             return session
         try:
-            await employees.delete_draft(db, session, employee_id, client_ip(request))
+            name = await employees.delete(db, session, employee_id, client_ip(request))
         except employees.Refused as exc:
+            if fields.get("from") == "confirm":
+                return with_error(f"/employees/{employee_id}/delete", str(exc))
             return with_error(back_to(employee_id, "", "settings"), str(exc))
-        return RedirectResponse("/employees", status_code=303)
+        return RedirectResponse("/employees" + ("?" + urlencode({"deleted": name}) if name else ""), status_code=303)
+
+    @app.get("/employees/{employee_id}/delete")
+    async def employee_delete_page(request: Request, employee_id: str) -> Response:
+        session = await editor(request)
+        if isinstance(session, Response):
+            return session
+        try:
+            found = await employees.deletion(db, session, employee_id)
+        except employees.Refused:
+            found = None
+        if found is None:
+            return refused("No such employee in this workspace.", 404)
+        return render(request, "employee_delete.html", {
+            **await shell(request, session, "/employees"), **found,
+            "error": request.query_params.get("error", "")[:300]})
 
     for path, (title, phase) in LATER.items():
         app.get(path)(later(path, title, phase))

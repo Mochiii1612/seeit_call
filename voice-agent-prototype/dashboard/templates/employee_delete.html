@@ -1,0 +1,43 @@
+{% extends "app.html" %}
+{% block title %}Callvilo · Delete {{ employee.name }}{% endblock %}
+{% block main %}
+<a class="back" href="/employees">‹ All employees</a>
+<div class="page-head">
+  <div class="head-main">
+    <span class="head-icon head-icon-danger">{{ icon("employees", 22) }}</span>
+    <div>
+      <span class="eyebrow">Delete an employee</span>
+      <h1>Delete {{ employee.name }}?</h1>
+      <p class="page-sub">This can't be undone.</p>
+    </div>
+  </div>
+</div>
+{% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+<section class="card delete-card">
+  {% if live %}
+  <h2>{{ employee.name }} is answering calls</h2>
+  <p class="card-sub">Pause {{ employee.name }} first, so no caller reaches an employee that is being deleted. Then come back here.</p>
+  <div class="delete-actions">
+    <form method="post" action="/employees/{{ employee.id }}/status">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="status" value="paused">
+      <button class="btn btn-dark btn-small" type="submit">Pause {{ employee.name }}</button>
+    </form>
+    <a class="btn btn-quiet btn-small" href="/employees">Keep {{ employee.name }}</a>
+  </div>
+  {% else %}
+  <h2>What happens</h2>
+  <ul class="delete-list">
+    <li class="delete-gone">{{ employee.name }}{% if not draft %}, every published version{% endif %}{% if facts %}, and the {{ facts }} fact{{ "" if facts == 1 else "s" }} it knows{% endif %} will be deleted.</li>
+    {% if number %}<li class="delete-gone">{{ number | pretty_phone }} will have no employee. Calls to it go to the line's default assistant until you give the number to another employee.</li>{% endif %}
+    {% if calls or leads %}<li class="delete-kept">Its {{ calls }} call{{ "" if calls == 1 else "s" }} and {{ leads }} lead{{ "" if leads == 1 else "s" }} stay, on Leads and Conversations, without its name.</li>{% endif %}
+  </ul>
+  <form class="delete-actions" method="post" action="/employees/{{ employee.id }}/delete">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="from" value="confirm">
+    <button class="btn btn-danger btn-small" type="submit">Delete {{ employee.name }}</button>
+    <a class="btn btn-quiet btn-small" href="/employees">Cancel</a>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}
