@@ -25,6 +25,7 @@ __pycache__/
 !voice_agent/assets/*.wav
 !voice_agent/assets/sarvam/*.wav
 !voice_agent/assets/sarvam/*/*.wav
+!voice_agent/assets/cartesia/*/*.wav
 !dashboard/static/voices/*.wav
 
 # Telephony test recordings (real caller audio)
