@@ -1597,8 +1597,8 @@ class LoopbackCall:
                                           silence_duration_ms=self.silence_ms, keyterms=areas)
         self.say(f"STT: Sarvam {stt.model}, {self.rate} Hz, silence_duration_ms={self.silence_ms}"
                  + ("" if self.silence_ms == SILENCE_DURATION_MS else " (STT_SILENCE_MS)") + "; keyterms: "
-                 + (f"{len(stt.keyterms)} area(s)" if stt.keyterms else
-                    "off (STT_KEYTERMS)" if self.employee.stt_keyterms else "none (no areas)"))
+                 + (f"{len(stt.keyterms)} (business name and areas)" if stt.keyterms else
+                    "off (STT_KEYTERMS)" if self.employee.stt_keyterms else "none (no business name or areas)"))
 
         async def audio():
             while True:

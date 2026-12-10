@@ -39,7 +39,7 @@ from voice_agent.details import Detail
 from voice_agent.employee import NUDGE_TEXT, EmployeeConfig, EmployeeNotFound, _read, employees_dir, greeting_file
 from voice_agent.facts import Fact, FactStore
 from voice_agent.goodbye import clip_set_for
-from voice_agent.stt import keyterm_list
+from voice_agent.stt import keyterm_list, keyterms_for
 from voice_agent.tts_backend import VoiceConfig, cartesia_voice, voice_from
 
 log = logging.getLogger(__name__)
@@ -131,7 +131,7 @@ def from_version(settings: Settings, version: dict, facts: list[Fact], *, label:
         details=details,
         greeting_path=((clips or employees_dir()) / clip) if clip else None,
         clip_set=clip_set,
-        stt_keyterms=tuple(keyterm_list(s.get("areas") or ())),
+        stt_keyterms=tuple(keyterms_for(business, s.get("areas") or ())),
     )
 
 

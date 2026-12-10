@@ -31,7 +31,7 @@ from dotenv import load_dotenv
 from voice_agent import templates
 from voice_agent.config import Settings
 from voice_agent.details import Detail
-from voice_agent.stt import keyterm_list
+from voice_agent.stt import keyterms_for
 from voice_agent.facts import FactStore, default_store
 from voice_agent.goodbye import voice_dir
 from voice_agent.language import SUPPORTED
@@ -141,8 +141,9 @@ class EmployeeConfig:
     # The clip set its nudges and goodbyes come from (voice_agent/goodbye.py, clip_set_for):
     # "sarvam/rahul" for a dashboard employee with that voice's own set; "": its backend's.
     clip_set: str = ""
-    # The areas it serves (the dashboard's "Areas you serve", or "areas" in employee.json): sent
-    # to Sarvam as keyterms when STT_KEYTERMS is on, so the caller's area is heard as written.
+    # Its business's name (and short form) and the areas it serves (the dashboard's "Areas you serve",
+    # or "areas" in employee.json): sent to Sarvam as keyterms when STT_KEYTERMS is on, so the
+    # caller's words for them are heard as written (stt.keyterms_for).
     stt_keyterms: tuple[str, ...] = ()
 
     @property
@@ -285,7 +286,7 @@ def load_employee(settings: Settings, employee_id: str | None = None) -> Employe
         conversations=templates.conversations(template, business, city),
         exact_lines=exact_lines,
         details=tuple(Detail(d["key"], d["label"], d["ask"]) for d in template.get("details", ())),
-        stt_keyterms=tuple(keyterm_list(config.get("areas") or ())),
+        stt_keyterms=tuple(keyterms_for(business, config.get("areas") or ())),
         # Its greeting names the business, so its clip lives with its other private files.
         greeting_path=folder / greeting_file(greeting, voice.backend),
     )

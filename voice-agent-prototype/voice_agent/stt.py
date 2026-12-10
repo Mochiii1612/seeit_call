@@ -46,6 +46,28 @@ def keyterm_list(terms) -> list[str]:
     return out[:MAX_KEYTERMS]
 
 
+# Words a business name often ends with that a caller leaves off: "Power Astra Solar" is
+# "Power Astra" on the phone, and that short form is the one Sarvam needs to know.
+GENERIC_NAME_WORDS = {"solar", "solars", "pvt", "ltd", "private", "limited",
+                      "company", "co", "enterprises", "enterprise", "services", "solutions", "systems",
+                      "technologies", "tech", "india", "and", "&"}
+
+
+def keyterms_for(business: str, areas) -> list[str]:
+    """What Sarvam listens for on an employee's calls (STT_KEYTERMS): the business's name, and
+    its short form without the trade words at its end, then the areas it serves. On 10 Dec
+    20:54 a caller's "Power Astra" in Telugu came back as "forest", and the agent said it was
+    no forest business."""
+    name = " ".join(str(business or "").split())
+    names = [name] if name else []
+    short = name.split()
+    while len(short) > 1 and short[-1].lower().strip(".,") in GENERIC_NAME_WORDS:
+        short.pop()
+    if name and len(short) < len(name.split()) and len(" ".join(short)) >= 4:
+        names.append(" ".join(short))
+    return keyterm_list(names + list(areas or ()))
+
+
 class SarvamSTTError(RuntimeError):
     """Fatal error reported by the Sarvam STT service."""
 

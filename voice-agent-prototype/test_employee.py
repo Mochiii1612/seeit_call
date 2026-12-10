@@ -127,6 +127,17 @@ def main() -> None:
     check("keyterms on saaras:v3-realtime are refused here, as Sarvam would",
           _raises(lambda: SarvamSTT("key", model="saaras:v3-realtime", keyterms=("Old Town",))))
 
+    print("\nthe business's name is a keyterm too (10 Dec: 'Power Astra' in Telugu was heard as 'forest')")
+    from voice_agent.stt import keyterms_for
+    check("'Power Astra Solar': the name, then its short form, then the areas",
+          keyterms_for("Power Astra Solar", ["Nellore", "nellore"]) == ["Power Astra Solar", "Power Astra", "Nellore"],
+          keyterms_for("Power Astra Solar", ["Nellore"]))
+    check("'Tata Power Solar Pvt Ltd': the trade words at its end come off ('Power' is kept)",
+          keyterms_for("Tata Power Solar Pvt Ltd", ()) == ["Tata Power Solar Pvt Ltd", "Tata Power"])
+    check("'Sun Solar': no short form ('Sun' alone is too short to be a name)",
+          keyterms_for("Sun Solar", ()) == ["Sun Solar"])
+    check("no business name: the areas only, as before", keyterms_for("", ["Old Town"]) == ["Old Town"])
+
     print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")
     sys.exit(1 if failures else 0)
 

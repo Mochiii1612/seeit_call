@@ -427,10 +427,10 @@ async def keyterms_on_the_line(employee) -> None:
     finally:
         stt_module.SarvamSTT = real
         os.environ.pop("STT_KEYTERMS", None)
-    check("the employee's areas, from employee.json", employee.stt_keyterms == ("Old Town", "Lake View Colony"),
+    check("its business name, its short form and its areas, from employee.json", employee.stt_keyterms == ("Example Solar", "Example", "Old Town", "Lake View Colony"),
           employee.stt_keyterms)
     check("STT_KEYTERMS unset: none sent, the session as before", made[0].get("keyterms") == (), made[0])
-    check("STT_KEYTERMS=1: the areas sent", tuple(made[1].get("keyterms")) == ("Old Town", "Lake View Colony"), made[1])
+    check("STT_KEYTERMS=1: they are sent", tuple(made[1].get("keyterms")) == ("Example Solar", "Example", "Old Town", "Lake View Colony"), made[1])
     seen = {}
     for value in (None, "", "0", "off", "1", "on", "ON "):
         os.environ.pop("STT_KEYTERMS", None) if value is None else os.environ.__setitem__("STT_KEYTERMS", value)
