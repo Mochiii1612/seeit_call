@@ -553,6 +553,11 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if found is None:
             return Response("No such conversation in this workspace.\n", status_code=404, media_type="text/plain")
         playable = recording.files(settings.recordings_dir, found["call"]["recording_path"])
+        # Where each turn begins in the recording: the player lights the one being heard.
+        starts = leads.play_starts(found["turns"], *recording.agent_spans(settings.recordings_dir,
+                                                                          found["call"]["recording_path"]))
+        for turn, start in zip(found["turns"], starts):
+            turn["start_s"] = start
         return render(request, "conversation.html", {
             **await shell(request, session, "/conversations"), **found, "when": leads.when,
             "playable": bool(playable and all(p.exists() for p in playable)),
@@ -579,7 +584,14 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         wav = recording.mixed(settings.recordings_dir, found["call"]["recording_path"]) if found else None
         if wav is None:
             return Response("No recording for this call.\n", status_code=404, media_type="text/plain")
-        return ranged(request, wav, "audio/wav")
+        response = ranged(request, wav, "audio/wav")
+        if request.query_params.get("download") == "1":  # the page's Download button: saved, not played
+            async with db.workspace(session.workspace_id, session.user_id) as q:
+                workspace = await q.one("SELECT timezone FROM workspaces WHERE id = %(ws)s")
+            started = found["call"]["started_at"].astimezone(ZoneInfo(workspace["timezone"]))
+            response.headers["Content-Disposition"] = (
+                f'attachment; filename="call-{started:%Y-%m-%d-%H%M}-{str(found["call"]["id"])[:8]}.wav"')
+        return response
 
     @app.get("/activity")
     async def activity_page(request: Request) -> Response:

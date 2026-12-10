@@ -130,3 +130,62 @@ if (perf) {
   period.addEventListener("change", () => { sync(); if (period.value !== "custom") perf.requestSubmit(); });
   perf.elements.employee.addEventListener("change", () => perf.requestSubmit());
 }
+
+// A call's recording on the Conversation page: the turn being heard is lit (and kept in view),
+// a click on a turn plays the call from there, and the speed buttons set how fast it plays.
+const player = document.getElementById("call-player");
+const transcript = player && document.querySelector('.transcript[data-follows="call-player"]');
+if (player && transcript) {
+  const turns = Array.from(transcript.querySelectorAll(".turn[data-start]"))
+    .map((li) => ({ li, start: parseFloat(li.dataset.start) }))
+    .filter((t) => !Number.isNaN(t.start));
+  let lit = null;
+  const light = () => {
+    const now = player.currentTime;
+    let found = null;
+    for (const t of turns) {
+      if (t.start <= now + 0.05) found = t.li;
+      else break;
+    }
+    if (player.paused && now === 0) found = null;  // nothing played yet
+    if (found === lit) return;
+    if (lit) lit.classList.remove("turn-playing");
+    lit = found;
+    if (!lit) return;
+    lit.classList.add("turn-playing");
+    if (!player.paused) {
+      const box = lit.getBoundingClientRect();
+      const top = document.querySelector(".player-box")?.getBoundingClientRect().bottom ?? 0;
+      if (box.top < top || box.bottom > window.innerHeight) lit.scrollIntoView({ block: "center", behavior: "smooth" });
+    }
+  };
+  for (const event of ["timeupdate", "seeked", "play"]) player.addEventListener(event, light);
+  for (const t of turns) {
+    t.li.querySelector(".turn-text")?.addEventListener("click", () => {
+      player.currentTime = t.start;
+      player.play();
+    });
+  }
+  const speeds = document.querySelector(".speeds");
+  if (speeds) {
+    speeds.hidden = false;
+    const buttons = Array.from(speeds.querySelectorAll("button[data-rate]"));
+    for (const button of buttons) {
+      button.addEventListener("click", () => {
+        player.playbackRate = parseFloat(button.dataset.rate);
+        for (const b of buttons) {
+          b.classList.toggle("speed-on", b === button);
+          b.setAttribute("aria-pressed", b === button ? "true" : "false");
+        }
+      });
+    }
+    // The browser's own menu can change the speed too: keep the buttons in step.
+    player.addEventListener("ratechange", () => {
+      for (const b of buttons) {
+        const on = parseFloat(b.dataset.rate) === player.playbackRate;
+        b.classList.toggle("speed-on", on);
+        b.setAttribute("aria-pressed", on ? "true" : "false");
+      }
+    });
+  }
+}

@@ -34,15 +34,26 @@
 <div class="conversation-grid">
   <section class="transcript-card" aria-label="The call">
     {% if playable %}
-    <audio class="player" controls preload="metadata" src="/conversations/{{ call.id }}/recording.wav">
-      <a href="/conversations/{{ call.id }}/recording.wav">Download the recording</a>
+    <div class="player-box">
+    <audio class="player" id="call-player" controls preload="metadata" src="/conversations/{{ call.id }}/recording.wav">
+      <a href="/conversations/{{ call.id }}/recording.wav?download=1">Download the recording</a>
     </audio>
+    <div class="player-bar">
+      <div class="speeds" role="group" aria-label="Playback speed" hidden>
+        {% for rate in ("0.75", "1", "1.25", "1.5", "2") %}
+        <button type="button" class="speed{% if rate == '1' %} speed-on{% endif %}" data-rate="{{ rate }}"
+                aria-pressed="{{ 'true' if rate == '1' else 'false' }}">{{ rate }}×</button>
+        {% endfor %}
+      </div>
+      <a class="btn btn-quiet btn-small" href="/conversations/{{ call.id }}/recording.wav?download=1">Download recording</a>
+    </div>
+    </div>
     {% else %}
     <p class="player-missing">No recording for this call.</p>
     {% endif %}
-    <ol class="transcript">
+    <ol class="transcript"{% if playable %} data-follows="call-player"{% endif %}>
       {% for t in turns %}
-      <li class="turn turn-{{ t.speaker }}{% if t.interrupted %} turn-cut{% endif %}">
+      <li class="turn turn-{{ t.speaker }}{% if t.interrupted %} turn-cut{% endif %}"{% if t.start_s is defined %} data-start="{{ t.start_s }}"{% endif %}>
         <span class="turn-who">{{ call.employee_name or "AI employee" if t.speaker == "agent" else "Caller" }} · {{ t.clock }}</span>
         {% if t.text %}<div class="turn-text">{{ t.text }}</div>{% endif %}
         {% if t.note %}<span class="turn-note">{{ t.note }}</span>{% endif %}

@@ -25,7 +25,7 @@ import psycopg
 warnings.filterwarnings("ignore", message="Using `httpx` with `starlette.testclient`")
 from fastapi.testclient import TestClient  # noqa: E402
 
-from dashboard import import_employee, recording  # noqa: E402
+from dashboard import import_employee, leads, recording  # noqa: E402
 from dashboard.leads import mask, when  # noqa: E402
 from dashboard.otp import FakeSender  # noqa: E402
 from dashboard.testdb import throwaway_database  # noqa: E402
@@ -115,6 +115,21 @@ def mixing(root: Path) -> None:
     for stem in ("../etc/passwd", "vobiz/../../x", "other/r1", "vobiz/a/b", "", "vobiz/r1\x00"):
         check(f"a stem like {stem!r} is refused", recording.files(root, stem) is None)
     check("a call with no timeline has no recording", recording.mixed(root, "vobiz/missing") is None)
+
+    print("\nwhere each turn begins in the recording (the player lights the one being heard)")
+    starts, spans = recording.agent_spans(root, "vobiz/r1")
+    check("the agent's audio: 1.5-3.0 s (cut where the next began), then 3.0-4.0 s",
+          starts == 0.5 and spans == [(1.5, 3.0), (3.0, 4.0)], (starts, spans))
+    check("no timeline: none", recording.agent_spans(root, "vobiz/missing") == (0.0, []))
+    turns = [{"speaker": "agent", "at_ms": 1400}, {"speaker": "caller", "at_ms": 5200},
+             {"speaker": "agent", "at_ms": 3100}, {"speaker": "caller", "at_ms": 14000}]
+    got = leads.play_starts(turns, starts, spans)
+    check("an agent turn at its audio, in seconds of the recording (1.5 - 0.5)", got[0] == 1.0, got)
+    check("a caller turn where the agent's audio before it ended (3.0 - 0.5), not at its final", got[1] == 2.5, got)
+    check("never earlier than the turn before", got[2] >= got[1], got)
+    check("at most CALLER_MAX_S before its final", got[3] == 14.0 - leads.CALLER_MAX_S - 0.5, got)
+    got = leads.play_starts([{"speaker": "agent", "at_ms": 0}, {"speaker": "caller", "at_ms": 6000}])
+    check("no timeline: a caller turn CALLER_GUESS_S before its final", got == [0.0, 6.0 - leads.CALLER_GUESS_S], got)
 
 
 def pages(urls, root: Path, ids: dict) -> None:
@@ -236,6 +251,14 @@ def pages(urls, root: Path, ids: dict) -> None:
         wav = client.get(f"/conversations/{anil}/recording.wav")
         check("the recording: one WAV of both sides", wav.status_code == 200 and wav.headers["content-type"] == "audio/wav"
               and wav.content == recording.mixed(root, "vobiz/r1"))
+        check("the page: speed buttons, a download button, each turn's start for the highlight",
+              'data-rate="1.5"' in text and f'href="/conversations/{anil}/recording.wav?download=1"' in text
+              and 'data-follows="call-player"' in text and 'data-start="' in text)
+        saved = client.get(f"/conversations/{anil}/recording.wav?download=1")
+        check("download: the same WAV, saved as a file named by the call's local time",
+              saved.status_code == 200 and saved.content == wav.content
+              and saved.headers.get("content-disposition", "").startswith('attachment; filename="call-')
+              and saved.headers["content-disposition"].endswith('.wav"'), saved.headers.get("content-disposition"))
         part = client.get(f"/conversations/{anil}/recording.wav", headers={"Range": "bytes=100-199"})
         check("a byte range, for seeking", part.status_code == 206 and len(part.content) == 100
               and part.content == wav.content[100:200], part.status_code)

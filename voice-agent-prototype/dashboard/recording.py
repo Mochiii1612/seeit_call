@@ -76,6 +76,30 @@ def mix(caller: np.ndarray, agent: np.ndarray, rate: int, timeline: dict) -> np.
     return np.clip(out, -32768, 32767).astype("<i2")
 
 
+def agent_spans(root: Path, stem: str) -> tuple[float, list[tuple[float, float]]]:
+    """(in_starts_at, when the agent's audio played): each stretch as (start, end) in seconds of
+    the call, cut short where the next began, as mix() places them. The mixed recording's second
+    0 is the call's second in_starts_at. (0.0, []) if the call has no timeline."""
+    paths = files(root, stem)
+    if paths is None:
+        return 0.0, []
+    try:
+        timeline = json.loads(paths[2].read_text())
+        with wave.open(str(paths[1]), "rb") as w:
+            rate, frames = w.getframerate(), w.getnframes()
+    except (OSError, ValueError, EOFError, wave.Error):
+        return 0.0, []
+    segments = sorted((int(offset) // 2, float(at)) for offset, at in timeline.get("out") or [])
+    spans = []
+    for i, (first, at) in enumerate(segments):
+        last = segments[i + 1][0] if i + 1 < len(segments) else frames
+        end = at + max(0, last - first) / rate
+        if i + 1 < len(segments):
+            end = min(end, max(at, segments[i + 1][1]))
+        spans.append((at, end))
+    return float(timeline.get("in_starts_at") or 0.0), spans
+
+
 def mixed(root: Path, stem: str) -> bytes | None:
     """The mixed recording as a WAV file, or None if it is not there (or not readable)."""
     paths = files(root, stem)

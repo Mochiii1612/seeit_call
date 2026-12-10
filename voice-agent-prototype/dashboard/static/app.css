@@ -262,6 +262,22 @@ h1, h2, h3 { font-family: var(--display); font-weight: 600; margin: 0; }
 .transcript-card { padding: 20px; border-radius: 16px; background: var(--white); border: 1px solid var(--line);
   display: flex; flex-direction: column; gap: 18px; }
 .player { width: 100%; }
+/* The player stays in reach while the transcript scrolls; the turn being heard is lit. */
+.player-box { position: sticky; top: 0; z-index: 2; display: flex; flex-direction: column; gap: 10px;
+  margin: -20px -20px 0; padding: 20px 20px 12px; background: var(--white); border-radius: 16px 16px 0 0;
+  border-bottom: 1px solid var(--line); }
+.player-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.speeds { display: flex; gap: 4px; padding: 3px; border-radius: 10px; background: var(--base); border: 1px solid var(--line); }
+.speeds[hidden] { display: none; }
+.speed { padding: 6px 10px; border: none; border-radius: 8px; background: none; color: var(--ink);
+  font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
+.speed:hover { background: var(--white); }
+.speed-on { background: var(--teal); color: var(--white); }
+.speed-on:hover { background: var(--teal-dark); }
+.btn-small { padding: 8px 12px; font-size: 13px; }
+.transcript[data-follows] .turn[data-start] .turn-text { cursor: pointer; transition: box-shadow 0.15s; }
+.turn-playing .turn-text { box-shadow: 0 0 0 2px var(--teal); }
+.turn-playing .turn-who { color: var(--teal-dark); font-weight: 600; }
 .player-missing { margin: 0; padding: 12px 14px; border-radius: 11px; background: var(--panel); color: var(--muted); font-size: 14px; }
 .transcript { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 14px; }
 .turn { display: flex; flex-direction: column; gap: 4px; max-width: 78%; }

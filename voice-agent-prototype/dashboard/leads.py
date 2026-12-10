@@ -80,6 +80,37 @@ def length(seconds: int | None) -> str:
     return f"{minutes} min {s} s" if minutes else f"{s} s"
 
 
+SPAN_MATCH_S = (1.0, 1.5)  # an agent stretch starting this long before or after a reply's at_ms is its audio
+CALLER_LEAD_S = 0.5  # a caller's turn lights at least this long before Sarvam finalised it ...
+CALLER_MAX_S = 8.0  # ... and at most this long before
+CALLER_GUESS_S = 2.0  # with no timeline: how long before its final a caller's turn lights
+
+
+def play_starts(turns: list[dict], in_starts_at: float = 0.0,
+                spans: list[tuple[float, float]] = ()) -> list[float]:
+    """For the Conversation page's player: the second of the recording at which each turn begins.
+
+    An agent turn's at_ms is about when its audio began; the timeline's stretch (spans) says
+    exactly. A caller turn's at_ms is when Sarvam finalised their words, after they stopped
+    talking, so it begins where the agent's audio before it ended (between CALLER_LEAD_S and
+    CALLER_MAX_S before at_ms), or CALLER_GUESS_S before at_ms with no timeline. The recording's
+    second 0 is the call's second in_starts_at. Never earlier than the turn before."""
+    out: list[float] = []
+    agent_end: float | None = None
+    for turn in turns:
+        at = max(0, int(turn.get("at_ms") or 0)) / 1000
+        if turn.get("speaker") == "agent":
+            span = next((s for s in spans if at - SPAN_MATCH_S[0] <= s[0] <= at + SPAN_MATCH_S[1]), None)
+            start, agent_end = (span[0], span[1]) if span else (at, None)
+        else:
+            guess = agent_end if agent_end is not None else at - CALLER_GUESS_S
+            start = min(max(guess, at - CALLER_MAX_S), at - CALLER_LEAD_S)
+            agent_end = None
+        start = max(0.0, start - in_starts_at)
+        out.append(round(max(start, out[-1] if out else 0.0), 2))
+    return out
+
+
 def clock(ms: int) -> str:
     s = max(0, int(ms)) // 1000
     return f"{s // 60}:{s % 60:02d}"
