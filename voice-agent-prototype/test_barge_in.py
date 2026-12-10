@@ -662,6 +662,73 @@ def long_speech_rule() -> None:
     check("no voice on our side of the line: still not the caller's", not said.stop, said)
 
 
+def noisy_line_rules() -> None:
+    print("\nNOISY_LINE (10 Dec 14:18: background under the caller, and 'Hello.' threw away a reply not yet heard)")
+    en = ("en",)
+    said = barge_in.verdict("Hello.", languages=en, paused=False, heard_ms=1100, ours=REPLY, spoke_ms=1120,
+                            nothing_heard=True)
+    check("'Hello.' (1.1 s) over a reply the caller has heard none of: the reply plays", not said.stop, said)
+    said = barge_in.verdict("Hello.", languages=en, paused=False, heard_ms=1100, ours=REPLY, spoke_ms=1120)
+    check("  NOISY_LINE off (or some of it heard): stopped, as before", said.stop, said)
+    said = barge_in.verdict("Hello? Can you hear me?", languages=en, paused=False, heard_ms=2000, ours=REPLY,
+                            spoke_ms=2100, nothing_heard=True)
+    check("'Hello? Can you hear me?' (2.1 s): the reply plays", not said.stop, said)
+    said = barge_in.verdict("హలో", languages=("en", "te"), paused=False, heard_ms=800, ours=REPLY, spoke_ms=1200,
+                            nothing_heard=True)
+    check("'హలో': the reply plays", not said.stop, said)
+    said = barge_in.verdict("Hello.", languages=en, paused=False, heard_ms=4400, ours=REPLY, spoke_ms=4410,
+                            nothing_heard=True)
+    check("9 Dec's 4.4 s that came back as 'Hello.': still stops it", said.stop, said)
+    said = barge_in.verdict("Hello, I want solar for my shop.", languages=en, paused=False, heard_ms=2000,
+                            ours=REPLY, spoke_ms=2000, nothing_heard=True)
+    check("'Hello, I want solar for my shop.': a real addition, stops it", said.stop, said)
+    said = barge_in.verdict("Hello, wait.", languages=en, paused=False, heard_ms=900, ours=REPLY, spoke_ms=900,
+                            nothing_heard=True)
+    check("'Hello, wait.': the stop word wins", said.stop and "stop word" in said.why, said)
+
+    rate, frame = 8000, 160  # 20 ms at 8 kHz
+    rng = np.random.default_rng(3)
+
+    def noise(level: float, seconds: float) -> bytes:
+        return np.clip(rng.normal(0, level, int(rate * seconds)), -32768, 32767).astype("<i2").tobytes()
+
+    def pauses(talk: TalkOver, pcm: bytes) -> list[str]:
+        return [e for i in range(0, len(pcm), frame * 2) for e in talk.feed(pcm[i:i + frame * 2], our_audio_playing=False)
+                if e == "pause"]
+
+    for on in (True, False):
+        talk = TalkOver(rate, noise_floor=on)
+        talk.listen(noise(800, 2.0))  # 2 s of background while listening
+        background = pauses(talk, noise(800, 1.0) + noise(1500, 0.6))  # a reply being made; a little louder
+        caller = pauses(talk, noise(6000, 0.6))
+        if on:
+            check("background (RMS ~800) learned while listening", 600 < talk.background < 900, talk.background)
+            check("  a sound only twice the background does not pause the reply", not background, background)
+            check("  the caller's voice (RMS ~6,000) still does", caller == ["pause"], caller)
+        else:
+            check("NOISY_LINE off: the background is not learned, and that sound pauses it, as before",
+                  talk.background == 0 and background == ["pause"], (talk.background, background))
+
+
+async def hello_over_a_reply_being_made() -> None:
+    print("\n'Hello.' (1.1 s) while a reply is still being made (10 Dec 14:18 reply-2)")
+    for on in (True, False):
+        llm = FakeLLM("Yes, I can hear you. Is this for your home or a business?", "unused", word_delay=0.3)
+        call, wire, caller, _ = await greeted()
+        call.llm, call.noisy_line = llm, on
+        ask(call, "Can you speak in Telugu?")
+        await asyncio.sleep(0.2)
+        await talks_with_vad(call, caller, 1.1, "Hello.")
+        if on:
+            await until(lambda: call.state == "listening", timeout=10)
+            check("the reply carries on and plays: one request", len(llm.requests) == 1
+                  and call._sent_s.get("reply-1", 0) > 1, (len(llm.requests), call._sent_s))
+        else:
+            await until(lambda: len(llm.requests) == 2, timeout=10)
+            check("  NOISY_LINE off: thrown away and asked again, as before", len(llm.requests) == 2, len(llm.requests))
+        await hang_up(call, caller)
+
+
 async def talks_with_vad(call, caller, seconds: float, text: str, language: str = "en-IN") -> None:
     """The caller talks for `seconds`, with Sarvam's VAD events around it, then Sarvam's final."""
     call.on_stt_event(SimpleNamespace(kind="speech_start"))
@@ -798,9 +865,11 @@ async def hang_up_mid_reply() -> None:
 async def main() -> None:
     rules()
     long_speech_rule()
+    noisy_line_rules()
     for scenario in (talk_over, talk_over_after_a_sentence, blip, echo_noise, acknowledgements, stop_words, over_the_greeting,
                      echo_and_language, loud_own_words, heard_nothing, goodbye, exotel,
-                     long_speech_over_a_reply_being_made, fuller_final, cut_off_question, hang_up_mid_reply):
+                     long_speech_over_a_reply_being_made, hello_over_a_reply_being_made, fuller_final,
+                     cut_off_question, hang_up_mid_reply):
         await scenario()
     print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")
     sys.exit(1 if failures else 0)

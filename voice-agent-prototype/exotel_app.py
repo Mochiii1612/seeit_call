@@ -588,6 +588,7 @@ class LoopbackCall:
         # Barge-in (voice_agent/barge_in.py): Sarvam hears the line while the agent talks too,
         # and the caller can interrupt a reply.
         self.barge_in = mode == "agent" and telephony.name in barge_in_providers()
+        self.noisy_line = barge_in.noisy_line_on()  # NOISY_LINE: learn the line's background
         self.talk = TalkOver(exotel.DEFAULT_SAMPLE_RATE)  # remade at the call's rate in on_start
         self._pause: Pause | None = None
         self._resuming = False
@@ -783,7 +784,7 @@ class LoopbackCall:
         bus.call_started(self.call_id, source=f"{self.telephony.source} ({self.mode})",
                          caller=i.from_number, callee=i.to_number)
         self.detector = UtteranceDetector(i.sample_rate)
-        self.talk = TalkOver(i.sample_rate)
+        self.talk = TalkOver(i.sample_rate, noise_floor=self.noisy_line)
         self.chunk_bytes = self.telephony.chunker(i.sample_rate).chunk_bytes
         self.spawn(self._send_loop(), "sender")
         if self.no_credit and self.mode == "agent":
@@ -813,6 +814,7 @@ class LoopbackCall:
                         if self.search.configured else "web search: off (no TAVILY_API_KEY)"
                         if self.employee.web_search else "web search: off for this employee")
                      + f"; barge-in: {'on' if self.barge_in else 'off'} for {self.telephony.label} (BARGE_IN)"
+                     + (f", noisy-line handling {'on' if self.noisy_line else 'off'} (NOISY_LINE)" if self.barge_in else "")
                      + (f"; read-back: {', '.join(d.key for d in caller_details.read_back(self.employee.details))}"
                         f" ({'on' if read_back_on() else 'off'}, READ_BACK)"
                         if caller_details.read_back(self.employee.details) else ""))
@@ -886,6 +888,8 @@ class LoopbackCall:
             self._stt_queue.put_nowait(pcm)
             if self.state == "playing":
                 self.over_playback(pcm)
+            else:
+                self.talk.listen(pcm)  # the line's background (NOISY_LINE)
             return
         if self.mode in ("transcribe", "agent"):
             # While our own prompt is playing, feed Sarvam silence instead of the line. The
@@ -1304,10 +1308,11 @@ class LoopbackCall:
         # and each restart was another request against Groq's per-minute token limit.
         pause = self._pause
         talked_over = pause is not None and self._sent_s.get(name, 0.0) > pause.cleared_s
+        heard_s = self._sent_s.get(name, 0.0) - (pause.cleared_s if pause is not None else 0.0)
         result = barge_in.verdict(transcript, languages=barge_in.lists_for(self.languages.current),
                                   paused=talked_over, heard_ms=self.talk.heard_ms, ours=ours,
                                   ends_call=detect_exit_intent(transcript) is not None, loud=self.talk.loud,
-                                  spoke_ms=self.spoke_ms(at))
+                                  spoke_ms=self.spoke_ms(at), nothing_heard=self.noisy_line and heard_s <= 0)
         if result.stop:
             self.interrupt(transcript, language, at, result.why)
         elif self._pause is not None:

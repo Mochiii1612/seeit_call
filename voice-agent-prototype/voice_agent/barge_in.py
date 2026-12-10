@@ -42,6 +42,7 @@ is off for Exotel (BARGE_IN).
 
 from __future__ import annotations
 
+import os
 import statistics
 import unicodedata
 from collections import deque
@@ -69,6 +70,29 @@ LONG_SPEECH_MS = 1000
 # and not our echo, even when Sarvam's words for it are the agent's own: on 5 Dec a caller's
 # "check చేస్తాను." (peak 7,416, threshold 250) was dropped as echo of a reply that said it.
 LOUD_VOICE = 2.0
+
+# NOISY_LINE (on unless NOISY_LINE=off; ./deploy.sh noisy-line on|off). On 10 Dec 14:18 a test
+# call had steady background sound under the caller from 5 s to 18 s (the quietest frames of
+# each second 300-1,000, against ~65 before it): the threshold stayed at MIN_LEVEL, because the
+# line's level is only measured while our audio plays, so the background paused every reply
+# before a word of it went out. And the caller's "Hello." (1.1 s, LONG_SPEECH_MS) over a reply
+# they had heard none of threw it away, so they heard nothing at all. With NOISY_LINE:
+#   * the line's own level is learned whenever our audio is not playing (NOISE_FRAMES), and a
+#     sound counts as the caller only above NOISE_MULTIPLIER times its quiet frames
+#     (NOISE_PERCENTILE), as well as above MIN_LEVEL and the echo threshold;
+#   * a short "hello? / can you hear me?" (PRESENCE_CHECKS, under PRESENCE_MAX_MS) over a reply
+#     the caller has heard none of lets that reply play: it is the answer to it.
+NOISE_FRAMES = 3000 // FRAME_MS  # the line's level over the last 3 s it carried no audio of ours
+NOISE_MIN_FRAMES = 50  # 1 s of it before it counts
+NOISE_PERCENTILE = 10  # the quiet frames: between words, the background is all there is
+NOISE_MULTIPLIER = 3.0  # as the listening detector's (exotel_app.NOISE_MULTIPLIER)
+PRESENCE_MAX_MS = 2500  # 9 Dec's 4.4 s that came back as "Hello." still stops the reply
+
+
+def noisy_line_on() -> bool:
+    """NOISY_LINE: learn the line's background, and let a "hello?" before the reply is heard
+    leave it alone. On unless NOISY_LINE=off; off, barge-in is as before 10 Dec 2026 15:00."""
+    return (os.getenv("NOISY_LINE") or "on").strip().lower() not in ("off", "0", "no", "false")
 
 # Every list below needs a native speaker's review, the English ones included: they were
 # written from the product decision, not from real calls. Sarvam writes Indian-language words
@@ -170,9 +194,14 @@ class TalkOver:
     across playbacks, because it belongs to the line and the handset.
     """
 
-    def __init__(self, sample_rate: int) -> None:
+    def __init__(self, sample_rate: int, *, noise_floor: bool = False) -> None:
         self.frame_bytes = sample_rate * 2 * FRAME_MS // 1000
         self._levels: deque[float] = deque(maxlen=ECHO_FRAMES)
+        self.noise_floor = noise_floor  # NOISY_LINE: learn the line's background
+        self._line: deque[float] = deque(maxlen=NOISE_FRAMES)  # levels while none of our audio played
+        self._noise = 0.0  # NOISE_MULTIPLIER times their quiet frames, every 10 frames
+        self._line_frames = 0
+        self._listen_carry = bytearray()
         self._carry = bytearray()
         self.frame = 0  # frames seen this call
         self.reset()
@@ -188,9 +217,32 @@ class TalkOver:
 
     @property
     def threshold(self) -> float:
-        if len(self._levels) < ECHO_MIN_FRAMES:
-            return MIN_LEVEL
-        return max(MIN_LEVEL, ECHO_MULTIPLIER * statistics.median(self._levels))
+        echo = MIN_LEVEL if len(self._levels) < ECHO_MIN_FRAMES else ECHO_MULTIPLIER * statistics.median(self._levels)
+        return max(MIN_LEVEL, echo, self._noise)
+
+    @property
+    def background(self) -> float:
+        """The line's background level (its quiet frames while none of our audio played), or 0
+        until there is NOISE_MIN_FRAMES of it or with NOISY_LINE off."""
+        return self._noise / NOISE_MULTIPLIER
+
+    def _line_level(self, value: float) -> None:
+        """One frame of the line with none of our audio on it (NOISY_LINE)."""
+        self._line.append(value)
+        self._line_frames += 1
+        if len(self._line) >= NOISE_MIN_FRAMES and self._line_frames % 10 == 0:
+            self._noise = NOISE_MULTIPLIER * float(np.percentile(self._line, NOISE_PERCENTILE))
+
+    def listen(self, pcm: bytes) -> None:
+        """The line's audio while the agent is listening, not playing: only its level is kept,
+        for the background (NOISY_LINE). Nothing pauses."""
+        if not self.noise_floor:
+            return
+        self._listen_carry.extend(pcm)
+        while len(self._listen_carry) >= self.frame_bytes:
+            frame = bytes(self._listen_carry[:self.frame_bytes])
+            del self._listen_carry[:self.frame_bytes]
+            self._line_level(level(frame))
 
     @property
     def quiet_ms(self) -> int:
@@ -215,6 +267,8 @@ class TalkOver:
             loud = value > self.threshold
             if our_audio_playing:
                 self._levels.append(value)
+            elif self.noise_floor:
+                self._line_level(value)
             if not loud:
                 continue
             self.heard_ms += FRAME_MS
@@ -316,6 +370,33 @@ def unfinished(text: str) -> bool:
     return True
 
 
+# A caller who hears nothing checks the line. Any number of these, with acknowledgements, and
+# nothing else, is "are you there?" (NOISY_LINE). NATIVE REVIEW NEEDED for the Indian-language ones.
+PRESENCE_CHECKS: tuple[str, ...] = (
+    "hello", "helo", "hallo", "hi", "can you hear me", "are you there", "you there", "is anyone there",
+    "anyone there", "can you hear", "do you hear me",
+    "हेलो", "हैलो", "हलो", "suniye", "सुनिए", "awaaz aa rahi hai", "आवाज़ आ रही है", "आवाज आ रही है",
+    "హలో", "హల్లో", "vinipistunda", "వినిపిస్తుందా", "వినిపిస్తోందా", "unnara", "ఉన్నారా",
+    "ஹலோ", "kekkudha", "கேக்குதா", "கேட்குதா",
+    "ಹಲೋ", "kelistha", "ಕೇಳಿಸ್ತಿದೆಯಾ", "ಕೇಳಿಸುತ್ತಾ",
+    "ഹലോ", "കേൾക്കാമോ", "കേൾക്കുന്നുണ്ടോ",
+)
+
+
+def only_presence_check(text: str) -> bool:
+    """`text` is only checking the line is alive ("Hello.", "Hello? Can you hear me?", "హలో"),
+    perhaps with acknowledgements, and not empty."""
+    said, checks = words(text), {tuple(words(p)) for p in PRESENCE_CHECKS}
+    phrases = sorted(checks | {tuple(words(p)) for p in CORE_ACKNOWLEDGEMENTS}, key=len, reverse=True)
+    i, found = 0, False
+    while i < len(said):
+        match = next((p for p in phrases if tuple(said[i:i + len(p)]) == p), None)
+        if match is None:
+            return False
+        found, i = found or match in checks, i + len(match)
+    return found
+
+
 def sounds_like_echo(text: str, ours: str) -> bool:
     """Most of `text`'s words are words of what the agent itself is saying. One word is never
     judged this way: "no" or "wait" may well be in our reply and still be the caller's."""
@@ -330,7 +411,8 @@ class Verdict:
 
 
 def verdict(text: str, *, languages: tuple[str, ...], paused: bool, heard_ms: int, ours: str,
-            ends_call: bool = False, loud: bool = False, spoke_ms: int = 0) -> Verdict:
+            ends_call: bool = False, loud: bool = False, spoke_ms: int = 0,
+            nothing_heard: bool = False) -> Verdict:
     """What the caller's words, transcribed while a reply played, mean for that reply.
 
     `paused`: the sound was long enough to pause the agent. `heard_ms`: how much of the
@@ -338,6 +420,8 @@ def verdict(text: str, *, languages: tuple[str, ...], paused: bool, heard_ms: in
     `ends_call`: the words are an end-call phrase (voice_agent/exit_intent.py). `loud`: the
     detector heard a loud voice (TalkOver.loud), so the words are the caller's even if ours.
     `spoke_ms`: how long the caller spoke for these words (Sarvam's VAD span for them).
+    `nothing_heard`: none of the reply has reached the caller yet, and NOISY_LINE is on: a
+    short "hello?" (PRESENCE_CHECKS, under PRESENCE_MAX_MS) then leaves it alone.
     """
     if heard_ms < HEARD_MIN_MS:
         return Verdict(False, "no voice on the line, so not the caller's words")
@@ -349,6 +433,8 @@ def verdict(text: str, *, languages: tuple[str, ...], paused: bool, heard_ms: in
         return Verdict(True, "an end-call phrase")
     if only_acknowledgement(text, languages):
         return Verdict(False, "an acknowledgement")
+    if nothing_heard and spoke_ms < PRESENCE_MAX_MS and only_presence_check(text):
+        return Verdict(False, "a \"hello?\" before any of the reply was heard (the reply answers it)")
     if paused:
         return Verdict(True, "the caller talked over the reply")
     if spoke_ms >= LONG_SPEECH_MS:

@@ -52,6 +52,8 @@
 #                        restarts the agent when quiet
 #   ./deploy.sh keyterms on|off  send each employee's "Areas you serve" to Sarvam as keyterms, so
 #                        callers' areas are heard as spelled (STT_KEYTERMS); restarts the agent when quiet
+#   ./deploy.sh noisy-line on|off  barge-in learns the line's background, and a "hello?" over a
+#                        reply not yet heard lets it play (NOISY_LINE; on unless off); restarts the agent when quiet
 #   ./deploy.sh silence <ms>|default  how long a caller must be quiet before their turn ends
 #                        (STT_SILENCE_MS, 300-1500; default 700); restarts the agent when quiet
 #   ./deploy.sh latency [since]  how long callers waited for replies, stage by stage, from the
@@ -123,7 +125,7 @@ FORCE=0
 case "${1:-}" in
   owners|fingerprints) ;;  # take paths, for the tests
   # Take an argument of their own (on|off, a number, an employee id); each checks it itself.
-  calls-to-pg|routing|keyterms|silence|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits)
+  calls-to-pg|routing|keyterms|noisy-line|silence|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits)
      [ -z "${3:-}" ] || { echo "unexpected ${3}: ./deploy.sh $1 takes one argument" >&2; exit 1; } ;;
   *) if [ "${2:-}" = "--force" ]; then
        FORCE=1
@@ -622,7 +624,7 @@ case "${1:-status}" in
     fi
     ssh "$HOST" "systemctl restart trana-agent && sleep 3 && journalctl -u trana-agent --since '-10s' -o cat | grep -E 'credits:|postgres:' | tail -2"
     ;;
-  calls-to-pg|routing|keyterms|silence)
+  calls-to-pg|routing|keyterms|noisy-line|silence)
     if [ "$1" = silence ]; then
       if [ "${2:-}" != default ] && ! { [[ "${2:-}" =~ ^[0-9]+$ ]] && [ "$2" -ge 300 ] && [ "$2" -le 1500 ]; }; then
         echo "  usage: ./deploy.sh silence <300-1500 ms>|default" >&2; exit 1
@@ -633,10 +635,11 @@ case "${1:-status}" in
     if [ "$1" = silence ]; then key=STT_SILENCE_MS; line="$([ "$2" = default ] || echo "STT_SILENCE_MS=$2")"
     elif [ "$1" = calls-to-pg ]; then line="CALLS_TO_PG=$([ "$2" = on ] && echo 1 || echo 0)"; key=CALLS_TO_PG
     elif [ "$1" = keyterms ]; then line="STT_KEYTERMS=$([ "$2" = on ] && echo 1 || echo 0)"; key=STT_KEYTERMS
+    elif [ "$1" = noisy-line ]; then line="NOISY_LINE=$([ "$2" = on ] && echo on || echo off)"; key=NOISY_LINE
     else line="ROUTING=$([ "$2" = on ] && echo db || echo off)"; key=ROUTING; fi
-    # STT_KEYTERMS and STT_SILENCE_MS came later than setup-calls, so their lines may not be
+    # STT_KEYTERMS, STT_SILENCE_MS and NOISY_LINE came later than setup-calls, so their lines may not be
     # there yet: they are added. "silence default" removes the line, and the agent uses 700 ms.
-    ssh "$HOST" "[ -f /opt/trana/data/agent-db.env ] && { [ $key = STT_KEYTERMS ] || [ $key = STT_SILENCE_MS ] || grep -q '^$key=' /opt/trana/data/agent-db.env; }" \
+    ssh "$HOST" "[ -f /opt/trana/data/agent-db.env ] && { [ $key = STT_KEYTERMS ] || [ $key = STT_SILENCE_MS ] || [ $key = NOISY_LINE ] || grep -q '^$key=' /opt/trana/data/agent-db.env; }" \
       || { echo "  run ./deploy.sh setup-calls first" >&2; exit 1; }
     ssh "$HOST" "set -e; f=/opt/trana/data/agent-db.env; umask 077; \
       { grep -v '^$key=' \$f || true; [ -z '$line' ] || echo '$line'; } > \$f.new; chown root:trana \$f.new; chmod 640 \$f.new; mv \$f.new \$f"
