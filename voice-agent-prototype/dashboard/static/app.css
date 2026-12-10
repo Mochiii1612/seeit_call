@@ -753,3 +753,61 @@ button.voice-play.playing { background: #E89B3C; }
 }
 .segments a[aria-current="page"] .seg-count { color: inherit; opacity: 0.7; }
 .main-inner > .segments { align-self: flex-start; }
+/* Calendar: a row per AI employee, a column per day, each agreed callback a block. */
+.cal-nav { display: flex; align-items: center; gap: 8px; }
+.cal-step { display: flex; align-items: center; justify-content: center; width: 38px; height: 38px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--white); color: var(--ink); font-size: 20px; text-decoration: none; }
+.cal-step:hover { background: var(--base); color: var(--ink); }
+.cal-range { min-width: 150px; text-align: center; font-weight: 600; }
+.cal-today { padding: 9px 14px; }
+.cal-card { padding: 16px; border-radius: 16px; background: var(--white); border: 1px solid var(--line);
+  display: flex; flex-direction: column; gap: 12px; }
+.cal-scroll { overflow-x: auto; }
+.cal { width: 100%; min-width: 820px; border-collapse: separate; border-spacing: 4px; table-layout: fixed; }
+.cal th, .cal td { padding: 0; }
+.cal .cal-who { width: 190px; text-align: left; font-weight: 400; }
+.cal thead .cal-who { font-size: 13px; color: var(--muted); vertical-align: bottom; padding: 0 4px 6px; }
+.cal-who-box { height: 100%; box-sizing: border-box; display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 12px; background: var(--panel);
+  border: 1px solid var(--line); }
+.cal-who-box .avatar { position: relative; width: 36px; height: 36px; border-radius: 10px; font-size: 15px; }
+.cal-who-text { display: flex; flex-direction: column; min-width: 0; }
+.cal-who-name { font-weight: 600; font-size: 14px; }
+.cal-who-job { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cal-day { padding: 6px 0 !important; border-radius: 10px; text-align: center; font-weight: 400; color: var(--muted);
+  border: 1px solid var(--line); }
+.cal-day span { display: block; font-size: 11px; }
+.cal-day strong { display: block; font-size: 14px; color: var(--ink); }
+.cal-day.is-weekend { background: var(--base); }
+.cal-day.is-today { background: var(--teal); border-color: var(--teal); color: var(--white); }
+.cal-day.is-today strong { color: var(--white); }
+.cal-cell { height: 72px; vertical-align: top; border-radius: 10px; border: 1px solid var(--line); background: var(--white); }
+.cal-cell.is-weekend { background: repeating-linear-gradient(135deg, var(--base) 0 6px, #EFEDE8 6px 12px); }
+.cal-cell.is-today { border: 1.5px dashed var(--teal); }
+.cal-block { display: flex; flex-direction: column; gap: 1px; margin: 3px; padding: 5px 7px; border-radius: 8px;
+  font-size: 12px; line-height: 1.3; text-decoration: none; overflow: hidden; }
+.cal-time { font-weight: 700; white-space: nowrap; }
+.cal-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cal-call_back, .cal-just_asking, .cal-not_interested, .cal-wrong_number { background: var(--saffron-tint); color: var(--saffron-ink); }
+.cal-booked { background: var(--teal-tint); color: var(--teal-dark); }
+.cal-block:hover { filter: brightness(0.96); }
+.cal-block.cal-call_back, .cal-block.cal-booked { box-shadow: inset 3px 0 0 currentColor; }
+.cal-block.is-overdue, .cal-key.is-overdue { background: #FBE7E4; color: #A3281A; }
+.cal-block.is-done, .cal-key.is-done { background: #EFEDE8; color: #6B6F77; }
+.cal-block.is-done .cal-name { text-decoration: line-through; }
+.cal-empty, .cal-none { padding: 14px; color: var(--muted); font-size: 14px; margin: 0; }
+.cal-legend { display: flex; flex-wrap: wrap; gap: 16px; font-size: 12px; color: var(--muted); padding: 0 4px; }
+.cal-legend span { display: flex; align-items: center; gap: 6px; }
+.cal-key { width: 14px; height: 14px; border-radius: 4px; display: inline-block; box-shadow: inset 3px 0 0 currentColor; }
+.cal-upcoming { display: flex; flex-direction: column; gap: 12px; }
+.upcoming-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+.upcoming a { display: flex; flex-direction: column; gap: 6px; padding: 14px 16px; border-radius: 14px; background: var(--white);
+  border: 1px solid var(--line); color: var(--ink); text-decoration: none; height: 100%; }
+.upcoming a:hover { border-color: var(--teal); color: var(--ink); }
+.upcoming:first-child:not(.is-overdue) a { background: var(--saffron-tint); border-color: #F2C893; }
+.upcoming.is-overdue a { border-color: #F0B8AF; }
+.upcoming-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.upcoming-sub { font-size: 13px; color: var(--muted); }
+.upcoming-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.upcoming-said { font-size: 12px; color: var(--muted); }
+.chip-overdue { background: #FBE7E4; color: #A3281A; }

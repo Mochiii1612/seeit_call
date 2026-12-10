@@ -39,8 +39,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 
 log = logging.getLogger(__name__)
 
@@ -65,7 +67,7 @@ OUTCOMES = {
     "not_interested": "the caller said they are not interested",
     "wrong_number": "the caller meant to call someone else",
 }
-RESERVED = ("summary", "outcome", "read_back")
+RESERVED = ("summary", "outcome", "read_back", "callback_at")
 # The details the agent reads back to the caller during the call, and whose read-back the
 # post-call request reports: the ones the STT gets wrong (see above), by key, so a dashboard
 # employee's own fields named so are read back too.
@@ -124,6 +126,38 @@ corrected one.
   clearly say yes, or the corrected value was not read back."""
 
 
+# The callback on the dashboard's Calendar (10 Dec 2026): with the notes, the request also turns
+# the time the caller agreed ("రేపు సాయంత్రం", "around six PM") into a date and time, from the
+# call's own date and time. CALLBACK_TIMES=off: not asked, as before.
+CALLBACK = """
+- "callback_at": when the team should call the caller back or visit, as agreed on the call, as
+  "YYYY-MM-DDTHH:MM" in India time. The call was on {when}. Morning is 10:00, afternoon 14:00,
+  evening 18:00, night 20:00. A day with no time: 11:00. A time with no day: the same day if that
+  time is still ahead of the call, else the next day. null if no time was agreed, or only "any
+  time"."""
+CALLBACK_MAX_DAYS = 60  # a date further ahead than this is a misreading, not a callback
+
+
+def callback_times_on() -> bool:
+    """CALLBACK_TIMES: the post-call notes also give the callback's date and time, for the
+    dashboard's Calendar. On unless CALLBACK_TIMES=off."""
+    return (os.getenv("CALLBACK_TIMES") or "on").strip().lower() not in ("off", "0", "no", "false")
+
+
+def parse_callback(value: object, called: datetime) -> datetime | None:
+    """The model's "callback_at" as a time in `called`'s time zone, if it is one and falls between
+    the call and CALLBACK_MAX_DAYS after it (an hour's slack before: "now" is a callback too)."""
+    if not isinstance(value, str):
+        return None
+    try:
+        at = datetime.strptime(value.strip()[:16], "%Y-%m-%dT%H:%M").replace(tzinfo=called.tzinfo)
+    except ValueError:
+        return None
+    if not called - timedelta(hours=1) <= at <= called + timedelta(days=CALLBACK_MAX_DAYS):
+        return None
+    return at
+
+
 def read_back(details) -> tuple:
     """The details that are read back to the caller (READ_BACK_KEYS), in order."""
     return tuple(d for d in details if d.key in READ_BACK_KEYS)
@@ -143,13 +177,18 @@ def read_back_note(details) -> str:
             "this for each one as you get it, even if you read the details back together at the end.")
 
 
-def messages(details, business: str, transcript: str, notes: bool = False) -> list[dict]:
+def messages(details, business: str, transcript: str, notes: bool = False,
+             called: datetime | None = None) -> list[dict]:
+    """`called`: when the call was, in India time; with notes, the callback's date and time are
+    asked for too (CALLBACK)."""
     fields = "\n".join(f'- "{d.key}": {d.ask}' for d in details)
     checked = read_back(details)
     if checked:
         fields += READ_BACK.format(keys=", ".join(f'"{d.key}"' for d in checked))
     if notes:
         fields += NOTES.format(outcomes="; ".join(f'"{k}" ({v})' for k, v in OUTCOMES.items()))
+        if called is not None:
+            fields += CALLBACK.format(when=f"{called:%A %d %B %Y}, at {called:%H:%M}")
     return [{"role": "system", "content": PROMPT.format(business=business, fields=fields)},
             {"role": "user", "content": transcript}]
 
@@ -185,6 +224,7 @@ class CallNotes:
     outcome: str = ""  # one of OUTCOMES, or "" if the model gave none of them
     # Each read-back detail that has a value: one of CHECKS. Others have no entry.
     checks: dict[str, str] = field(default_factory=dict)
+    callback_at: datetime | None = None  # when the team is to call back (CALLBACK), if agreed
 
 
 def parse_checks(text: str, details, found: dict) -> dict[str, str]:
@@ -235,9 +275,9 @@ def verified(call: dict, found: dict, checks: dict[str, str]) -> dict[str, str]:
     return out
 
 
-def parse_notes(text: str, details) -> CallNotes | None:
-    """The details as parse() finds them, the read-back checks, and the summary and outcome;
-    None if no JSON."""
+def parse_notes(text: str, details, called: datetime | None = None) -> CallNotes | None:
+    """The details as parse() finds them, the read-back checks, the summary and outcome, and the
+    callback's time when `called` is given; None if no JSON."""
     found = parse(text, details)
     if found is None:
         return None
@@ -246,7 +286,9 @@ def parse_notes(text: str, details) -> CallNotes | None:
     if summary.lower().strip(".") in NOT_GIVEN:
         summary = ""
     outcome = str(data.get("outcome") or "").strip().lower().replace(" ", "_").replace("-", "_")
-    return CallNotes(found, summary, outcome if outcome in OUTCOMES else "", parse_checks(text, details, found))
+    callback = parse_callback(data.get("callback_at"), called) if called is not None else None
+    return CallNotes(found, summary, outcome if outcome in OUTCOMES else "", parse_checks(text, details, found),
+                     callback)
 
 
 def caller_spoke(call: dict) -> bool:
@@ -277,18 +319,23 @@ async def extract_checked(llm, details, business: str, call: dict, greeting: str
 async def _request(llm, details, business: str, call: dict, greeting: str, notes: bool) -> CallNotes | None:
     if not details or not caller_spoke(call):
         return None
+    called = None
+    if notes and callback_times_on():
+        from voice_agent.clock import IST
+        called = datetime.fromtimestamp(float(call.get("started") or datetime.now().timestamp()), IST)
     try:
         text = await asyncio.wait_for(
-            llm.complete(messages(details, business, transcript_of(call, greeting), notes),
+            llm.complete(messages(details, business, transcript_of(call, greeting), notes, called),
                          max_tokens=NOTES_MAX_TOKENS if notes else MAX_TOKENS, temperature=0.0),
             TIMEOUT_S)
     except Exception as exc:  # noqa: BLE001 - after the call; report and carry on
         log.warning("details: the request failed (%s: %s)", type(exc).__name__, str(exc)[:200])
         return None
-    found = parse_notes(text, details)
+    found = parse_notes(text, details, called)
     if found is None:
         log.warning("details: the reply had no JSON object in it (%d characters)", len(text or ""))
         return None
     if not notes:
         found = CallNotes(found.details, checks=found.checks)
-    return CallNotes(found.details, found.summary, found.outcome, verified(call, found.details, found.checks))
+    return CallNotes(found.details, found.summary, found.outcome, verified(call, found.details, found.checks),
+                     found.callback_at)

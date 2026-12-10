@@ -268,8 +268,45 @@ async def reading_back() -> None:
     check("a detail named read_back would clash: details only", "read_back" in details.RESERVED)
 
 
+async def callback_times() -> None:
+    import os
+    from datetime import datetime
+    from voice_agent.clock import IST
+    print("\nthe callback on the Calendar (10 Dec 2026)")
+    called = datetime(2026, 12, 10, 9, 21, tzinfo=IST)  # a Thursday morning
+    asked = details.messages(FIELDS, "Example Solar", "T", True, called)[0]["content"]
+    check("with notes and the call's time, it asks for callback_at, telling the call's date and time",
+          '"callback_at"' in asked and "Thursday 10 December 2026, at 09:21" in asked and "evening 18:00" in asked)
+    check("not without the call's time, nor without notes",
+          '"callback_at"' not in details.messages(FIELDS, "x", "T", True)[0]["content"]
+          and '"callback_at"' not in details.messages(FIELDS, "x", "T", False, called)[0]["content"])
+    got = details.parse_notes(json.dumps({"name": "Ravi", "callback_at": "2026-12-11T18:00"}), FIELDS, called)
+    check("'2026-12-11T18:00' -> Friday 18:00 India time", got.callback_at == datetime(2026, 12, 11, 18, 0, tzinfo=IST),
+          got.callback_at)
+    for raw, why in ((None, "none agreed"), ("any time", "not a time"), ("2026-13-40T99:00", "not a date"),
+                     ("2027-06-01T10:00", "too far ahead"), ("2026-12-01T10:00", "before the call")):
+        check(f"{raw!r} ({why}) -> none", details.parse_notes(json.dumps({"callback_at": raw}), FIELDS, called)
+              .callback_at is None)
+    check("a callback earlier the same hour still counts (\"call me now\")",
+          details.parse_callback("2026-12-10T09:00", called) is not None)
+    model = Model('{"name": "Ravi", "summary": "Wants solar.", "outcome": "call_back", "callback_at": "2026-12-11T18:00"}')
+    notes = await details.extract_notes(model, FIELDS, "Example Solar", {**CALL, "started": called.timestamp()})
+    check("one request, and the callback comes back with the notes",
+          len(model.asked) == 1 and notes.callback_at == datetime(2026, 12, 11, 18, 0, tzinfo=IST), notes)
+    check("callback_at is not a detail", "callback_at" not in notes.details)
+    os.environ["CALLBACK_TIMES"] = "off"
+    try:
+        model = Model('{"name": "Ravi", "callback_at": "2026-12-11T18:00"}')
+        notes = await details.extract_notes(model, FIELDS, "Example Solar", {**CALL, "started": called.timestamp()})
+        check("CALLBACK_TIMES=off: not asked, none kept", notes.callback_at is None
+              and '"callback_at"' not in model.asked[0][0][0]["content"])
+    finally:
+        del os.environ["CALLBACK_TIMES"]
+
+
 def main() -> None:
     parsing()
+    asyncio.run(callback_times())
     transcript()
     asyncio.run(extracting())
     asyncio.run(summary_and_outcome())

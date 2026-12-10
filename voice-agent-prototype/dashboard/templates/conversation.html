@@ -113,6 +113,9 @@
         <div><dt>{{ f.label }}</dt><dd>{% if lead and lead.fields.get(f.key) %}{{ lead.fields.get(f.key) }}{% else %}<span class="not-given">Not given</span>{% endif %}{% if note %} <span class="check-flag">Check this</span><span class="check-note">{{ note }}</span>{% endif %}</dd></div>
         {% endfor %}
         <div><dt>Phone</dt><dd>{{ (call.from_number | pretty) or "Not known" }}</dd></div>
+        {% if lead and lead.callback_at %}{% set cb = lead.callback_at.astimezone(tz) %}
+        <div><dt>On the calendar</dt><dd><a href="/calendar?from={{ cb.date().isoformat() }}">{{ cb.strftime("%a %d %b") }}, {{ cb.strftime("%I:%M").lstrip("0") }} {{ cb.strftime("%p").lower() }}</a></dd></div>
+        {% endif %}
       </dl>
     </section>
     {% if session.can("owner", "manager") %}

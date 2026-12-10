@@ -40,7 +40,7 @@ from psycopg_pool import PoolTimeout
 from email.parser import BytesParser
 from email.policy import HTTP
 
-from dashboard import activity, auth, catalogue, employees, google, knowledge, leads, onboarding, performance, recording
+from dashboard import activity, auth, catalogue, employees, google, knowledge, leads, onboarding, performance, recording, schedule
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -60,7 +60,8 @@ LOGIN_COOKIE_S = 900  # the number being signed in, between sending the code and
 NAV = (
     (None, (("/", "Home"),)),
     ("AI employees", (("/employees", "All employees"), ("/hire", "Hire an employee"))),
-    ("Results", (("/leads", "Leads"), ("/conversations", "Conversations"), ("/performance", "Performance"))),
+    ("Results", (("/leads", "Leads"), ("/calendar", "Calendar"), ("/conversations", "Conversations"),
+                 ("/performance", "Performance"))),
     ("Workspace", (("/billing", "Numbers & credits"), ("/activity", "Activity"), ("/settings", "Settings"))),
 )
 OWNER_ONLY = {"/activity"}
@@ -540,6 +541,17 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         day = datetime.now(context["tz"])
         return Response(leads.csv_text(listing, context["tz"]), media_type="text/csv; charset=utf-8",
                         headers={"Content-Disposition": f'attachment; filename="leads-{day:%Y-%m-%d}.csv"'})
+
+    @app.get("/calendar")
+    async def calendar_page(request: Request) -> Response:
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        context = await shell(request, session, "/calendar")
+        today = datetime.now(context["tz"]).date()
+        start = schedule.parse_start(request.query_params.get("from", ""), today)
+        return render(request, "calendar.html", {
+            **context, **await schedule.calendar(db, session, context["tz"], start)})
 
     @app.get("/conversations")
     async def conversations_page(request: Request) -> Response:

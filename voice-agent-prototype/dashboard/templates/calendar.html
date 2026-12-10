@@ -1,0 +1,94 @@
+{% extends "app.html" %}
+{% block title %}Callvilo · Calendar{% endblock %}
+{% block inner_class %} main-wide{% endblock %}
+{% block main %}
+<div class="page-head page-head-row">
+  <div>
+    <h1>Calendar</h1>
+    <p class="page-sub">When your team is to call each lead back, as the caller agreed on the call.</p>
+  </div>
+  <nav class="cal-nav" aria-label="Weeks">
+    <a class="cal-step" href="/calendar?from={{ prev.isoformat() }}" aria-label="A week earlier">‹</a>
+    <span class="cal-range">{{ range }}</span>
+    <a class="cal-step" href="/calendar?from={{ next.isoformat() }}" aria-label="A week later">›</a>
+    {% if start != this_week %}<a class="btn btn-quiet cal-today" href="/calendar">This week</a>{% endif %}
+  </nav>
+</div>
+
+<section class="cal-card" aria-label="Callbacks, {{ range }}">
+  <div class="cal-scroll">
+  <table class="cal">
+    <thead>
+      <tr>
+        <th scope="col" class="cal-who">Employees</th>
+        {% for d in days %}
+        <th scope="col" class="cal-day{% if d.weekend %} is-weekend{% endif %}{% if d.today %} is-today{% endif %}">
+          <span>{{ d.dow }}</span><strong>{{ d.num }}</strong>
+        </th>
+        {% endfor %}
+      </tr>
+    </thead>
+    <tbody>
+      {% for line in lines %}
+      <tr>
+        <th scope="row" class="cal-who"><div class="cal-who-box">
+          <span class="avatar avatar-{{ line.state }}" aria-hidden="true">{{ line.name[:1] | upper }}<span class="status-dot"></span></span>
+          <span class="cal-who-text"><span class="cal-who-name">{{ line.name }}</span><span class="cal-who-job">{{ line.job }}</span></span>
+        </div></th>
+        {% for cell in line.cells %}
+        {% set d = days[loop.index0] %}
+        <td class="cal-cell{% if d.weekend %} is-weekend{% endif %}{% if d.today %} is-today{% endif %}">
+          {% for b in cell %}
+          <a class="cal-block cal-{{ b.outcome }}{% if b.done %} is-done{% elif b.overdue %} is-overdue{% endif %}"
+             href="/conversations/{{ b.call_id }}?from=leads"
+             title="{{ b.name }}, {{ b.day }} {{ b.time }}{% if b.said %} (said: {{ b.said }}){% endif %}{% if b.done %}, done{% elif b.overdue %}, overdue{% endif %}">
+            <span class="cal-time">{{ b.time }}</span>
+            <span class="cal-name">{{ b.name }}</span>
+          </a>
+          {% endfor %}
+        </td>
+        {% endfor %}
+      </tr>
+      {% else %}
+      <tr><td class="cal-empty" colspan="{{ days | count + 1 }}">No AI employees yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% if not total %}
+  <p class="cal-none">No callbacks this week. When a caller agrees a time on the call, it shows up here by itself.</p>
+  {% endif %}
+  <div class="cal-legend" aria-hidden="true">
+    <span><i class="cal-key cal-call_back"></i>Call back</span>
+    <span><i class="cal-key cal-booked"></i>Booked</span>
+    <span><i class="cal-key is-overdue"></i>Overdue</span>
+    <span><i class="cal-key is-done"></i>Done</span>
+  </div>
+</section>
+
+<section class="cal-upcoming" aria-labelledby="upcoming-heading">
+  <div class="section-head"><h2 id="upcoming-heading" class="section-title">Coming up</h2>
+    <a class="btn-link" href="/leads?outcome=call_back">All call backs</a></div>
+  {% if upcoming %}
+  <ul class="upcoming-list">
+    {% for b in upcoming %}
+    <li class="upcoming{% if b.overdue %} is-overdue{% endif %}">
+      <a href="/conversations/{{ b.call_id }}?from=leads">
+        <span class="upcoming-top">
+          <strong>{{ b.name }}</strong>
+          {% if b.overdue %}<span class="chip chip-overdue">Overdue</span>{% elif b.outcome %}<span class="chip chip-{{ b.outcome }}">{{ b.outcome | outcome }}</span>{% endif %}
+        </span>
+        {% if b.area %}<span class="upcoming-sub">{{ b.area }}</span>{% endif %}
+        <span class="upcoming-chips">
+          <span class="tag">{{ b.time }}</span><span class="tag">{{ b.day }}</span>
+          {% if b.said %}<span class="upcoming-said">said “{{ b.said }}”</span>{% endif %}
+        </span>
+      </a>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="cal-none">Nothing coming up.</p>
+  {% endif %}
+</section>
+{% endblock %}

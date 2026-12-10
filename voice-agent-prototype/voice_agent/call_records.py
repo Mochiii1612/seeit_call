@@ -111,12 +111,13 @@ class CallRecord:
     version_used: bool = False  # True: the route's version answered (ROUTING=db), not EMPLOYEE
     usage: tuple = ()  # call_cost.Use: what the call used, written to usage_log with the call's id
     failure: str = ""  # e.g. "Sarvam credit exhausted": a paid service stopped serving it (voice_agent/failures.py)
+    callback_at: float | None = None  # epoch seconds: when the team is to call back (the Calendar), if agreed
 
 
 def record_from(call: dict, *, provider: str, greeting: str, language: str, end_reason: str,
                 recording_path: str = "", summary: str = "", outcome: str = "", route: Route | None = None,
                 version_used: bool = False, direction: str = "inbound", usage: tuple = (),
-                failure: str = "") -> CallRecord:
+                failure: str = "", callback_at: float | None = None) -> CallRecord:
     """The record of a finished call, from its ops dict (OpsBus.calls[call_id])."""
     started = float(call.get("started") or time.time())
     turns: list[Turn] = [Turn("agent", greeting, at_ms=0)] if greeting else []
@@ -155,7 +156,7 @@ def record_from(call: dict, *, provider: str, greeting: str, language: str, end_
         summary=summary, outcome=outcome if outcome in OUTCOMES else "", turns=tuple(turns), details=details,
         checks=checks,
         caller_spoke=any(t.speaker == "caller" for t in turns), questions=tuple(questions), route=route,
-        version_used=version_used, usage=tuple(usage), failure=failure[:80])
+        version_used=version_used, usage=tuple(usage), failure=failure[:80], callback_at=callback_at)
 
 
 def _ts(epoch: float | None) -> datetime | None:
@@ -205,10 +206,10 @@ async def write(url: str, record: CallRecord) -> str:
                 if lead:
                     await cur.execute(
                         "INSERT INTO leads (workspace_id, call_id, employee_id, caller_number, fields, outcome,"
-                        " field_checks) VALUES (%s,%s,%s,%s,%s,%s,%s)",
+                        " field_checks, callback_at) VALUES (%s,%s,%s,%s,%s,%s,%s,to_timestamp(%s))",
                         (route.workspace_id, call_id, route.employee_id, record.from_number,
                          json.dumps(record.details, ensure_ascii=False), record.outcome,
-                         json.dumps(record.checks)))
+                         json.dumps(record.checks), record.callback_at))
                 await cur.executemany(
                     "INSERT INTO unanswered_questions (workspace_id, employee_id, call_id, turn_n, question, language)"
                     " VALUES (%s,%s,%s,%s,%s,%s)",

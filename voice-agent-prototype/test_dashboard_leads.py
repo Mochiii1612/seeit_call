@@ -342,6 +342,42 @@ def pages(urls, root: Path, ids: dict) -> None:
     with TestClient(app(), follow_redirects=False) as nobody:
         check("signed out: the recording is refused", nobody.get(f"/conversations/{anil}/recording.wav").status_code == 401)
     failing_calls(urls, app, {"owner": owner, **signed_in})
+    calendar_page(app, {"owner": owner, **signed_in})
+
+
+def calendar_page(app, cookies: dict) -> None:
+    print("\nthe Calendar: the callbacks the callers agreed")
+
+    def signed_in(who: str) -> TestClient:
+        client = TestClient(app(), follow_redirects=False)
+        client.cookies.update(cookies[who])
+        return client
+
+    with signed_in("outsider") as outsider:
+        check("another workspace's calendar is empty",
+              "No callbacks this week" in outsider.get("/calendar").text)
+    with signed_in("owner") as client:
+        text = client.get("/calendar").text
+        grid = text[text.index('<table class="cal"'):text.index("</table>")]
+        check("in the menu, and the page opens", 'href="/calendar"' in text and "<h1>Calendar</h1>" in text)
+        check("Meena's callback tomorrow-ish is a block in the grid, opening her call",
+              "Meena" in grid and 'class="cal-block cal-call_back"' in grid
+              and "/conversations/" in grid and "?from=leads" in grid, grid[:0])
+        check("today's column is marked", 'class="cal-day is-today"' in grid or 'is-weekend is-today' in grid)
+        check("the employee's row", "Example" in grid or 'class="cal-who-name"' in grid)
+        upcoming = text[text.index('class="cal-upcoming"'):]
+        check("Coming up: Anil's missed one first, as overdue, then Meena's",
+              upcoming.index("Anil Rao") < upcoming.index("Meena") and "Overdue" in upcoming, upcoming[:0])
+        later = client.get("/calendar", params={"from": "2030-01-07"}).text
+        check("another week: nothing in it, and a way back to this week",
+              "No callbacks this week" in later and 'href="/calendar">This week' in later
+              and "7 Jan – 13 Jan 2030" in later)
+        check("a bad date shows this week", client.get("/calendar", params={"from": "x"}).status_code == 200)
+        meena = [line for line in grid.split("<a ") if "Meena" in line][0]
+        cid = meena.split('href="/conversations/')[1].split("?")[0]
+        page = client.get(f"/conversations/{cid}").text
+        check("her call's page shows it under Details, linking to its week", "On the calendar" in page
+              and 'href="/calendar?from=' in page)
 
 
 def failing_calls(urls, app, cookies: dict) -> None:
@@ -404,10 +440,12 @@ def main() -> None:
         os.environ["EMPLOYEES_DIR"] = str(Path(tmp) / "employees")
         ids = import_employee.load(urls.admin, import_employee.export("examplesolar"), owner_email="owner@example.com",
                                    number=NUMBER)
+        # The callbacks the agent worked out after the calls (voice_agent/details.py, CALLBACK).
+        callbacks = {"CALL-MEENA": time.time() + 26 * 3600, "CALL-ANIL": time.time() - 3 * 3600}
         for c, summary, outcome, stem in CALLS:
             asyncio.run(call_records.write(urls.agent, record_from(
                 c, provider="vobiz", greeting="Hello, this is Example Solar.", language="en", end_reason="hung up",
-                recording_path=stem, summary=summary, outcome=outcome)))
+                recording_path=stem, summary=summary, outcome=outcome, callback_at=callbacks.get(c["id"]))))
         pages(urls, root, ids)
     print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")
     sys.exit(1 if failures else 0)
