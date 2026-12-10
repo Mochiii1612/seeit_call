@@ -8,6 +8,12 @@ Both features are off unless switched on, and the agent answers exactly as befor
                         outcome, and deletes call data and recordings after 90 days.
     ROUTING=db          pick who answers by the dialled number (voice_agent/routing.py), falling
                         back to EMPLOYEE when Postgres is slow, down, or has no live employee for it.
+    CREDITS=1           charge calls to the workspace's credits (voice_agent/pricing.py): a call its
+                        own employee answered gets a call_charge row with its record; a workspace
+                        with no credit left has its callers hear the busy line, and their numbers
+                        go to Leads as "Missed – no credit"; number rent is taken once a day.
+                        Needs CALLS_TO_PG=1 and ROUTING=db. Off: calls are not charged and every
+                        call is answered, as before.
     AGENT_DATABASE_URL  the callvilo_agent role's connection. On the server it is in
                         /opt/trana/data/agent-db.env (root:trana 640), written by
                         deploy/dashboard_setup.sh, never by ./deploy.sh env.
@@ -35,6 +41,7 @@ class AgentDbSettings:
     url: str = field(default="", repr=False)  # holds a password
     calls_to_pg: bool = False
     routing: bool = False
+    credits: bool = False
 
 
 def load_agent_db_settings(environ: dict[str, str] | None = None) -> AgentDbSettings:
@@ -42,10 +49,14 @@ def load_agent_db_settings(environ: dict[str, str] | None = None) -> AgentDbSett
     url = (e.get("AGENT_DATABASE_URL") or "").strip()
     calls = (e.get("CALLS_TO_PG") or "").strip() == "1"
     routing = (e.get("ROUTING") or "").strip().lower() == "db"
-    if (calls or routing) and not url:
-        log.error("CALLS_TO_PG/ROUTING are set but AGENT_DATABASE_URL is not: both stay off")
+    credits = (e.get("CREDITS") or "").strip() == "1"
+    if (calls or routing or credits) and not url:
+        log.error("CALLS_TO_PG/ROUTING/CREDITS are set but AGENT_DATABASE_URL is not: all stay off")
         return AgentDbSettings()
-    return AgentDbSettings(url=url, calls_to_pg=calls, routing=routing)
+    if credits and not (calls and routing):
+        log.error("CREDITS=1 needs CALLS_TO_PG=1 and ROUTING=db: calls are not charged")
+        credits = False
+    return AgentDbSettings(url=url, calls_to_pg=calls, routing=routing, credits=credits)
 
 
 async def connect(url: str, timeout_s: float = CONNECT_TIMEOUT_S) -> psycopg.AsyncConnection:

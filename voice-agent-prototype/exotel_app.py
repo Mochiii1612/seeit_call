@@ -55,18 +55,19 @@ from voice_agent.conversation import CUT_OFF_MARKER, Conversation
 from voice_agent import details as caller_details
 from voice_agent.agent_db import load_agent_db_settings
 from voice_agent.call_records import CallWriter, prune_forever, record_from
+from voice_agent.credits import rent_forever
 from voice_agent.routing import Router
 from voice_agent.employee import (GREETING_CLIP, GREETING_TEXT, NUDGE_CLIP, NUDGE_TEXT, EmployeeConfig,
                                   active_store, load_employee)
 from voice_agent.exit_intent import detect_exit_intent
 from voice_agent.facts import claim_kind, honesty
 from voice_agent import failures
-from voice_agent.goodbye import FALLBACK_LANGUAGE, GOODBYES, clips_voice, load_call_back, load_goodbye, pick_language
+from voice_agent.goodbye import FALLBACK_LANGUAGE, GOODBYES, clips_voice, load_busy, load_call_back, load_goodbye, pick_language
 from voice_agent.location import CITY_ANSWER, CallerLocation
 from voice_agent.ops import bus, mount_ops
 from voice_agent.language import SCRIPTS, LanguageTracker, base_language, script_of, voice_language
 from voice_agent.search import TOOL_NAME, CallSearch, SearchOutcome, search_provider, tool_messages
-from voice_agent.style import (CALL_BACK, LANGUAGE_NAMES, MOVE_ON, NUDGE_TEXTS, SAY_AGAIN, SEARCH_FAILED, SEARCH_FILLER,
+from voice_agent.style import (BUSY, CALL_BACK, LANGUAGE_NAMES, MOVE_ON, NUDGE_TEXTS, SAY_AGAIN, SEARCH_FAILED, SEARCH_FILLER,
                                english_fallbacks, language_note)
 from voice_agent.llm import DEFAULT_MODELS, DEFAULT_TEMPERATURES, MIN_REASONING_EFFORT, GroqLLM, ToolCall, describe_finish, make_llm
 from voice_agent.resample import at_rate, resample_pcm, warm_at_rate
@@ -288,6 +289,7 @@ RESCUES_BEFORE_HANG_UP = 2  # stuck this often in one call: ask the caller to ca
 LINE_AUDIO_WAIT_S = 4.0  # the watchdog's lines use the live TTS, which may be what is stuck
 CALL_BACK_DEADLINE_S = 15.0  # the call ends this long after the call-back line was queued, at most
 FAILED_CALL_MAX_S = 60.0  # a call a paid service stopped serving ends this long after, whatever is still queued
+NO_CREDIT_MAX_S = 20.0  # a call with no credit ends this long after it started, whatever is still playing
 
 LISTEN_FALLBACK_S = 8.0  # if nothing counts as speech for this long, echo anyway (once)
 FALLBACK_ECHO_MS = 3000
@@ -477,15 +479,27 @@ def call_back_at(language: str, sample_rate: int, voice: str) -> bytes | None:
     return resample_pcm(pcm, 24000, sample_rate) if pcm else None
 
 
+@lru_cache(maxsize=32)
+def busy_at(language: str, sample_rate: int, voice: str) -> bytes | None:
+    """The cached busy line (style.BUSY) in `voice`'s clips, converted once per (language, rate,
+    voice) and kept; None until generate_goodbyes.py --missing has recorded it. Played instead of
+    the greeting when the business has no credit left (CREDITS=1)."""
+    pcm = load_busy(language, 24000, voice)
+    return resample_pcm(pcm, 24000, sample_rate) if pcm else None
+
+
 def load_goodbyes(employee: EmployeeConfig) -> None:
-    """Every goodbye and call-back line in the employee's clip set, loaded and converted
-    (goodbye_at and call_back_at keep them). Blocking: at start-up, or in the router's thread."""
+    """Every goodbye, call-back and busy line in the employee's clip set, loaded and converted
+    (goodbye_at, call_back_at and busy_at keep them). Blocking: at start-up, or in the router's thread."""
     for language in GOODBYES:
         for rate in LINE_RATES:
             goodbye_at(language, rate, employee.clips)
     for language in CALL_BACK:
         for rate in LINE_RATES:
             call_back_at(language, rate, employee.clips)
+    for language in BUSY:
+        for rate in LINE_RATES:
+            busy_at(language, rate, employee.clips)
 
 
 def warm_clips(employee: EmployeeConfig, clips: list[bytes]) -> None:
@@ -512,6 +526,10 @@ class LoopbackCall:
         self.records = records
         self.router = router
         self.route = None  # the dialled number's workspace, when the router found it
+        # CREDITS=1 (voice_agent/agent_db.py): the call is charged when it ends; with no credit
+        # left (no_credit), the busy line plays instead of the greeting and the call ends.
+        self.credits_on = bool(router is not None and router.credits)
+        self.no_credit = False
         self.routed = False  # True: an employee version from Postgres answered, not EMPLOYEE
         self.call_summary = ""  # from the post-call request, with CALLS_TO_PG=1
         self.outcome = ""
@@ -762,6 +780,9 @@ class LoopbackCall:
         self.talk = TalkOver(i.sample_rate)
         self.chunk_bytes = self.telephony.chunker(i.sample_rate).chunk_bytes
         self.spawn(self._send_loop(), "sender")
+        if self.no_credit and self.mode == "agent":
+            self.answer_busy()
+            return
         if self.mode in ("transcribe", "agent"):
             self.spawn(self._transcribe_loop(), "stt")
         if self.mode == "agent":
@@ -808,6 +829,7 @@ class LoopbackCall:
         self.route = picked.route
         if picked.from_database:
             self.routed = True
+            self.no_credit = picked.no_credit
             self.employee = picked.employee
             self._prompt_24k = picked.prompt
             if picked.nudge:  # its own voice's nudges; without them it keeps EMPLOYEE's
@@ -1373,6 +1395,42 @@ class LoopbackCall:
 
         self.play_stream("call-back", call_back())
         self.spawn(self._end_by(FAILED_CALL_MAX_S), "failed-call deadline")
+
+    def answer_busy(self) -> None:
+        """CREDITS=1 and the business has no credit left: the busy line, in the employee's own
+        voice ("Sorry, we're busy right now. We'll call you back shortly."), then the call ends.
+        Nothing paid is used: no speech recognition, no LLM, no TTS, no barge-in; the caller's
+        number goes to Leads as "Missed – no credit" with the call's record. Without a recorded
+        busy line, the call-back line or the goodbye plays instead; without any clip, the call
+        ends at once rather than leave the caller in silence."""
+        self.barge_in = False
+        clip, which = self.busy_clip()
+        log.warning("[%6.2f s] NO CREDIT: %s's workspace has no credit left; %s, then the call ends "
+                    "(the caller goes to Leads as \"Missed - no credit\")", self.now(), self.employee.id,
+                    f"playing the cached {which}" if clip else "no clip to play")
+        bus.turn_update(self.call_id, 1, guards=["NO CREDIT: busy line, call ended"])
+        if clip is None:
+            self.spawn(self.close_stream(), "close")
+            return
+        self._hang_up_after = "busy"
+        self.play("busy", clip)
+        self.spawn(self._end_by(NO_CREDIT_MAX_S), "no-credit deadline")
+
+    def busy_clip(self) -> tuple[bytes | None, str]:
+        """(the clip a no-credit call plays, what it is, for the log): the busy line in the
+        employee's first language, else English; else the call-back line; else the goodbye."""
+        voice = self.employee.clips
+        languages = tuple(dict.fromkeys((*(self.employee.languages or ())[:1], FALLBACK_LANGUAGE)))
+        for code in languages:
+            if (clip := busy_at(code, self.rate, voice)) is not None:
+                return clip, f"busy line ({code})"
+        for code in languages:
+            if (clip := call_back_at(code, self.rate, voice)) is not None:
+                return clip, f"call-back line ({code}; this voice has no busy clip yet: generate_goodbyes.py --missing)"
+        for code in languages:
+            if (clip := goodbye_at(code, self.rate, voice)) is not None:
+                return clip, f"goodbye ({code}; this voice has no busy clip yet: generate_goodbyes.py --missing)"
+        return None, ""
 
     def call_back_clip(self) -> tuple[bytes | None, str]:
         """(the clip to end a failing call with, what it is, for the log): the call-back line in
@@ -2243,7 +2301,8 @@ class LoopbackCall:
                 language=self.languages.language or "", end_reason=self.stop_reason,
                 recording_path=self.recording_stem, summary=self.call_summary, outcome=self.outcome,
                 route=self.route, version_used=self.routed, usage=tuple(self.usage),
-                failure=self.failure.headline if self.failure else "", callback_at=self.callback_at))
+                failure=self.failure.headline if self.failure else "", callback_at=self.callback_at,
+                voice_backend=self.employee.voice.backend, charge=self.credits_on, no_credit=self.no_credit))
         except Exception as exc:  # noqa: BLE001
             self.say(f"call record: could not be made ({type(exc).__name__}: {exc}); not written to Postgres")
 
@@ -2549,10 +2608,14 @@ def build_app(mode: str = "loopback") -> FastAPI:
             background.append(asyncio.create_task(prune_forever(pg.url, RECORDINGS_ROOT), name="retention"))
         if mode == "agent" and pg.routing:
             state["router"] = Router(pg.url, fallback=employee, fallback_prompt=state["prompt"], settings=settings,
-                                     clip=recorded_clip, rates=LINE_RATES, warm=load_goodbyes)
+                                     clip=recorded_clip, rates=LINE_RATES, warm=load_goodbyes, credits=pg.credits)
+            if pg.credits:
+                background.append(asyncio.create_task(rent_forever(pg.url), name="rent"))
         log.info("postgres: calls written %s; routing %s", "on (CALLS_TO_PG=1)" if state["records"] else "off",
                  f"by the dialled number, {employee.id} as the fallback (ROUTING=db)" if state["router"]
                  else f"off: {employee.id} answers every call")
+        log.info("credits: %s", "on (CREDITS=1): calls charged, no credit -> the busy line, rent taken daily"
+                 if pg.credits else "off: calls are not charged, and every call is answered")
         log.info("auth: %d credential(s) accepted, via Basic auth or ?token=", len(accepted))
         log.info("vobiz: %s", f"answer URL {VOBIZ_ANSWER_PATH}/<secret> enabled" if state["vobiz_secret"]
                  else "off (no VOBIZ_STREAM_SECRET); its endpoints refuse everything")

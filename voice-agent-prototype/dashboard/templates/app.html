@@ -28,12 +28,15 @@
         {% endfor %}
       {% endfor %}
     </div>
-    <div class="credits{% if balance_paise <= 0 %} is-empty{% endif %}">
-      <span class="credits-label">Credits{% if balance_paise <= 0 %} · used up{% endif %}</span>
+    {% if money %}
+    <div class="credits{% if balance_paise <= 0 %} is-empty{% elif credit_warning %} is-low{% endif %}">
+      <span class="credits-label">Credits{% if balance_paise <= 0 %} · used up{% elif credit_warning %} · running low{% endif %}</span>
       <span class="credits-amount">{{ balance_paise | rupees }}</span>
-      <a class="btn btn-small" href="/billing">Add credits</a>
+      <a class="btn btn-small" href="/billing#add-credits">Add credits</a>
+      {% if credit_warning %}<span class="credits-note">{{ "Callers hear a busy message" if balance_paise <= 0 else "Calls stop when it runs out" }}</span>{% endif %}
     </div>
-    <a class="credits-mini" href="/billing" title="Credits: {{ balance_paise | rupees }}">{{ icon("rupee", 18) }}<span class="sr-only">Credits: {{ balance_paise | rupees }}</span></a>
+    <a class="credits-mini{% if credit_warning %} is-{{ credit_warning.tone }}{% endif %}" href="/billing" title="Credits: {{ balance_paise | rupees }}">{{ icon("rupee", 18) }}<span class="sr-only">Credits: {{ balance_paise | rupees }}</span></a>
+    {% endif %}
     <form class="signout" method="post" action="/logout">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <span class="signout-who">{{ session.who }}</span>

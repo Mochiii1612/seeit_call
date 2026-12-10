@@ -226,8 +226,8 @@ def flow(urls) -> None:
             check(f"the sidebar has {label!r}", label in r.text)
         check("Home is marked as the current page", 'href="/" aria-current="page"' in r.text)
         r = client.get("/billing")
-        check("an unbuilt section says which phase builds it",
-              r.status_code == 200 and "Phase 5" in r.text and 'href="/billing" aria-current="page"' in r.text)
+        check("Numbers & credits (Phase 5a): the owner sees the balance",
+              r.status_code == 200 and 'id="balance"' in r.text and 'href="/billing" aria-current="page"' in r.text)
         admin.execute("INSERT INTO credit_ledger (workspace_id, kind, amount_paise) VALUES (%s, 'topup', 50000)",
                       (EXAMPLE_WORKSPACE_ID,))
         check("the credits card shows the ledger's balance", "₹500" in client.get("/").text)

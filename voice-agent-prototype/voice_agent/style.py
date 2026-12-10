@@ -120,6 +120,18 @@ CALL_BACK = {
     "kn": "Sorry, ನಮಗೆ ಸ್ವಲ್ಪ problem ಆಗ್ತಿದೆ. ಒಂದು minute ಆದ್ಮೇಲೆ ಮತ್ತೆ call ಮಾಡಿ.",
     "ml": "Sorry, ഞങ്ങൾക്ക് ചെറിയൊരു problem ഉണ്ട്. ഒരു minute കഴിഞ്ഞ് വീണ്ടും call ചെയ്യൂ.",
 }
+# The busy line (CREDITS=1, voice_agent/routing.py): what a caller hears when the business has no
+# credit left, before the call ends; their number goes to Leads as "Missed – no credit", for the
+# owner to call back. A recorded clip in the employee's own voice (generate_goodbyes.py --busy),
+# never the live TTS: nothing is paid for on such a call. Needs native-speaker review (all but English).
+BUSY = {
+    "en": "Sorry, we're busy right now. We'll call you back shortly.",
+    "hi": "Sorry, अभी हम busy हैं। हम आपको जल्दी call back करेंगे।",
+    "te": "Sorry అండి, ఇప్పుడు మేము busy గా ఉన్నాము. మేమే మీకు త్వరలో call back చేస్తాము.",
+    "ta": "Sorry, இப்போ நாங்க busy-ஆ இருக்கோம். உங்களுக்கு சீக்கிரம் call back பண்றோம்.",
+    "kn": "Sorry, ಈಗ ನಾವು busy ಆಗಿದ್ದೀವಿ. ನಿಮಗೆ ಬೇಗ call back ಮಾಡ್ತೀವಿ.",
+    "ml": "Sorry, ഇപ്പോൾ ഞങ്ങൾ busy ആണ്. ഉടനെ ഞങ്ങൾ നിങ്ങളെ call back ചെയ്യാം.",
+}
 # Web search (voice_agent/search.py). Spoken through the live TTS, not from clips: the filler
 # while a search runs, and the line for a search that failed or took too long. Needs
 # native-speaker review (all but English).

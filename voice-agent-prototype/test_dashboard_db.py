@@ -137,7 +137,9 @@ def main() -> None:
 
         print("\nthe dashboard role, in workspace A")
         conn = as_dashboard(urls.dashboard, a["ws"], a["user"])
-        for table in with_ws:
+        # credit_alerts (0012) is the low-credit emails' own record: only claim_credit_alerts() touches it.
+        check("credit_alerts: the dashboard cannot read it at all", refused(conn, "SELECT * FROM credit_alerts"))
+        for table in [t for t in with_ws if t != "credit_alerts"]:
             rows = conn.execute(f"SELECT workspace_id FROM {table}").fetchall()
             seen = {r["workspace_id"] for r in rows}
             check(f"{table}: a query with no WHERE sees A's rows only ({len(rows)})", seen == {a["ws"]}, seen)
@@ -172,7 +174,7 @@ def main() -> None:
 
         print("\nthe dashboard role with no workspace set")
         conn = as_dashboard(urls.dashboard)
-        empty = [t for t in with_ws + ["workspaces"] if conn.execute(f"SELECT count(*) AS n FROM {t}").fetchone()["n"]]
+        empty = [t for t in with_ws + ["workspaces"] if t != "credit_alerts" and conn.execute(f"SELECT count(*) AS n FROM {t}").fetchone()["n"]]
         check("every workspace table looks empty", not empty, empty)
         conn.close()
         conn = as_dashboard(urls.dashboard, None, b["user"])
@@ -197,13 +199,25 @@ def main() -> None:
                                                    " direction, started_at) VALUES (%s, 'x', 'y', 'inbound', now())",
                                                    (b["ws"],)))
         for sql in ("SELECT * FROM users", "SELECT * FROM sessions", "SELECT * FROM activity_log", "SELECT * FROM usage_log",
-                    "UPDATE calls SET summary = 'x'", "DELETE FROM leads", "SELECT * FROM credit_ledger"):
+                    "UPDATE calls SET summary = 'x'", "DELETE FROM leads", "UPDATE credit_ledger SET amount_paise = 1",
+                    "DELETE FROM credit_ledger"):
             check(f"it may not: {sql}", refused(conn, sql))
+        ledger = {r[0] for r in conn.execute("SELECT workspace_id FROM credit_ledger").fetchall()}
+        check("it reads A's credit ledger only (the balance, at a call's start)", ledger == {a["ws"]}, ledger)
+        check("it may not add a top-up (0012: only call charges)", refused(
+            conn, "INSERT INTO credit_ledger (workspace_id, kind, amount_paise, actor) VALUES (%s, 'topup', 100000, 'agent')",
+            (a["ws"],)))
+        check("nor charge workspace B", refused(
+            conn, "INSERT INTO credit_ledger (workspace_id, kind, amount_paise, call_id, actor)"
+                  " VALUES (%s, 'call_charge', -500, NULL, 'agent')", (b["ws"],)))
         conn.close()
         conn = psycopg.connect(urls.dashboard, autocommit=True)
         conn.execute("SELECT set_config('app.workspace_id', %s, false)", (str(a["ws"]),))
         check("the dashboard cannot call number_route()", refused(conn, "SELECT * FROM number_route('+1')"))
         check("nor prune call data", refused(conn, "SELECT * FROM prune_call_data(90)"))
+        check("nor add credit itself (0012: top-ups come from ./deploy.sh add-credits)", refused(
+            conn, "INSERT INTO credit_ledger (workspace_id, kind, amount_paise) VALUES (%s, 'topup', 100000)", (a["ws"],)))
+        check("nor charge rent", refused(conn, "SELECT * FROM charge_number_rent(current_date, 64900)"))
         check("the activity log cannot be changed", refused(conn, "UPDATE activity_log SET action = 'x'")
               and refused(conn, "DELETE FROM activity_log"))
         check("nor the usage log", refused(conn, "UPDATE usage_log SET ok = false") and refused(conn, "DELETE FROM usage_log"))

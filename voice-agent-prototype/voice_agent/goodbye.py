@@ -102,6 +102,20 @@ def call_back_path(language: str, voice: str | None = None) -> Path:
     return voice_dir(voice or configured_tts_backend()) / f"call_back_{language}.wav"
 
 
+def busy_path(language: str, voice: str | None = None) -> Path:
+    """The busy line (style.BUSY) in `voice`'s clips: what a caller hears when the business has
+    no credit left (CREDITS=1), before the call ends."""
+    return voice_dir(voice or configured_tts_backend()) / f"busy_{language}.wav"
+
+
+@lru_cache(maxsize=None)
+def load_busy(language: str, sample_rate: int, voice: str | None = None) -> bytes | None:
+    """16-bit mono PCM for the busy line in `language` and `voice`, or None until
+    generate_goodbyes.py --busy has recorded it. Never raises."""
+    path = busy_path(language, voice)
+    return _load_clip(path, sample_rate, "Busy clip") if path.exists() else None
+
+
 def pick_language(stt_language: str | None, phrase_language: str | None) -> str:
     """Choose which goodbye to play.
 

@@ -11,13 +11,17 @@ db.new_workspace). Members of an existing business join by being added by its ow
 
 from __future__ import annotations
 
+import logging
 import re
 import unicodedata
 import uuid
 
-from dashboard import activity
+from dashboard import activity, credits
 from dashboard.auth import Session
 from dashboard.db import Database
+from voice_agent.pricing import PricingError, load_pricing
+
+log = logging.getLogger(__name__)
 
 NAME_CHARS = (2, 80)
 FIRST_NAME_CHARS = 40  # so "<first name>'s workspace" always fits NAME_CHARS
@@ -63,6 +67,13 @@ async def ensure_workspace(db: Database, user_id: uuid.UUID, name: str) -> uuid.
         await q.execute("INSERT INTO workspaces (id, name) VALUES (%(ws)s, %(name)s)", name=name)
         await q.execute("INSERT INTO memberships (workspace_id, user_id, role) VALUES (%(ws)s, %(user)s, 'owner')",
                         user=user_id)
+        # Its free credit, if pricing.json gives one (trial_credit_paise; 0 by default).
+        try:
+            prices = load_pricing()
+        except (PricingError, OSError, ValueError) as exc:
+            log.error("new workspace: no trial credit, pricing.json is unusable: %s", exc)
+            prices = None
+        await credits.start_trial(q, prices)
         return q.workspace_id
 
 

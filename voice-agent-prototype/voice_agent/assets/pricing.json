@@ -1,0 +1,8 @@
+{
+  "_about": "What Callvilo charges a workspace, from its credits (voice_agent/pricing.py). Amounts in paise: 100 paise = 1 rupee. Edit and deploy; the agent and the dashboard read it again when it changes.",
+  "call_per_minute_paise": {"standard": 500, "premium": 700},
+  "premium_voice_backends": ["cartesia"],
+  "number_rent_per_month_paise": 64900,
+  "trial_credit_paise": 0,
+  "low_credit_paise": [10000, 2500]
+}

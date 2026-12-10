@@ -42,6 +42,9 @@ dev/run_dashboard.sh sets them.
     CARTESIA_API_KEY optional: records the greeting of an employee with a Cartesia voice, when
                      GREETING_CLIPS=sarvam (./deploy.sh cartesia-key puts it here and in the agent's
                      .env); without it such a greeting is refused, saying why
+    EMAIL_SENDER     who sends the low-credit emails (dashboard/mailer.py): print (the default on a
+                     laptop: written to the log, not sent; refused in production), disabled (the
+                     default in production until an email provider is picked)
     GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
                      "Continue with Google": both or neither (then the button is not shown).
                      The secret lives in /opt/callvilo/dashboard.env (./deploy.sh google-signin
@@ -57,6 +60,7 @@ import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from dashboard.mailer import SENDERS as EMAIL_SENDERS
 from dashboard.phones import normalize_phone
 
 log = logging.getLogger(__name__)
@@ -101,6 +105,7 @@ class DashboardSettings:
     clips_dir: Path = DEFAULT_CLIPS["development"]
     sarvam_api_key: str = field(default="", repr=False)
     cartesia_api_key: str = field(default="", repr=False)
+    email_sender: str = "print"
 
     @property
     def production(self) -> bool:
@@ -177,6 +182,12 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
         raise ConfigError("GREETING_CLIPS=fake records a tone instead of speech, so it is refused in production")
     if clips == "sarvam" and not sarvam_key:
         raise ConfigError("GREETING_CLIPS=sarvam needs SARVAM_API_KEY")
+    email = (e.get("EMAIL_SENDER") or ("disabled" if production else "print")).strip()
+    if email not in EMAIL_SENDERS:
+        raise ConfigError(f"EMAIL_SENDER must be one of {EMAIL_SENDERS}")
+    if email == "print" and production:
+        raise ConfigError("EMAIL_SENDER=print writes owners' emails to the log instead of sending them, "
+                          "so it is refused in production")
     limits = {}
     for name, default in (("ASSISTANT_DAILY_LIMIT", DEFAULT_DAILY_LIMIT),
                           ("ASSISTANT_DAILY_LIMIT_UNPAID", DEFAULT_UNPAID_LIMIT)):
@@ -194,4 +205,4 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
                              daily_limit_unpaid=limits["ASSISTANT_DAILY_LIMIT_UNPAID"], greeting_clips=clips,
                              clips_dir=Path((e.get("CLIPS_DIR") or "").strip() or DEFAULT_CLIPS[env]),
                              sarvam_api_key=sarvam_key,
-                             cartesia_api_key=(e.get("CARTESIA_API_KEY") or "").strip())
+                             cartesia_api_key=(e.get("CARTESIA_API_KEY") or "").strip(), email_sender=email)

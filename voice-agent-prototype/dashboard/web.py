@@ -40,14 +40,15 @@ from psycopg_pool import PoolTimeout
 from email.parser import BytesParser
 from email.policy import HTTP
 
-from dashboard import activity, auth, catalogue, employees, google, knowledge, leads, onboarding, performance, recording, schedule
+from dashboard import activity, auth, catalogue, credits, employees, google, knowledge, leads, onboarding, performance, recording, schedule
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
 from dashboard.db import Database
+from dashboard.mailer import make_mailer
 from dashboard.otp import OtpSender, make_sender
 from dashboard.usage import LimitReached, Meter
-from voice_agent import call_cost
+from voice_agent import call_cost, pricing
 
 log = logging.getLogger(__name__)
 HERE = Path(__file__).resolve().parent
@@ -70,9 +71,8 @@ NAV = (
 RAIL_COOKIE = "cv_rail"
 OWNER_ONLY = {"/activity"}
 # The sections not built yet, and the phase of the plan that builds each.
-LATER = {
-    "/billing": ("Numbers & credits", "Phase 5"),
-}
+LATER: dict[str, tuple[str, str]] = {}
+ALERT_EVERY_S = 600  # how often the low-credit emails are looked for (dashboard/credits.py)
 SECURITY_HEADERS = {
     "Content-Security-Policy": ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
                                 "font-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"),
@@ -83,19 +83,7 @@ SECURITY_HEADERS = {
 }
 
 
-def rupees(paise: int) -> str:
-    """₹ with Indian digit grouping: 12345600 paise -> ₹1,23,456."""
-    sign = "-" if paise < 0 else ""
-    whole, part = divmod(abs(int(paise)), 100)
-    digits = str(whole)
-    if len(digits) > 3:
-        head, tail = digits[:-3], digits[-3:]
-        groups = []
-        while len(head) > 2:
-            groups.insert(0, head[-2:])
-            head = head[:-2]
-        digits = ",".join(([head] if head else []) + groups) + "," + tail
-    return f"{sign}₹{digits}" + (f".{part:02d}" if part else "")
+rupees = pricing.rupees  # ₹ with Indian digit grouping (voice_agent/pricing.py)
 
 
 def initials(name: str) -> str:
@@ -113,7 +101,7 @@ def due_text(at: datetime | None, tz: ZoneInfo, now: datetime | None = None) -> 
 
 def create_app(settings: DashboardSettings, *, db: Database | None = None, sender: OtpSender | None = None,
                google_exchange: google.TokenExchange | None = None, assistant=None, fetch=None,
-               recorder: Recorder | None = None) -> FastAPI:
+               recorder: Recorder | None = None, mailer=None) -> FastAPI:
     db = db or Database(settings.database_url)
     assistant = assistant or make_assistant(settings.assistant, api_key=settings.sarvam_api_key,
                                             model=settings.assistant_model)
@@ -132,6 +120,29 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return None
         return await meter(session).left()
     fetch = fetch or knowledge.fetch
+    mailer = mailer or make_mailer(settings.email_sender)
+
+    def prices() -> pricing.Pricing | None:
+        """pricing.json, or None (logged) when it can't be used: pages still show, without rates."""
+        try:
+            return pricing.load_pricing()
+        except (pricing.PricingError, OSError, ValueError) as exc:
+            log.error("pricing.json is unusable: %s", exc)
+            return None
+
+    async def alert_forever() -> None:
+        """The low-credit emails (dashboard/credits.py), every ALERT_EVERY_S while email is on."""
+        while True:
+            try:
+                if (current := prices()) is not None:
+                    sent = await credits.send_alerts(db, mailer, current, settings.dashboard_url)
+                    if sent:
+                        log.info("low-credit emails: %d sent", sent)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - try again next time
+                log.warning("low-credit emails: not checked this time: %s: %s", type(exc).__name__, str(exc)[:200])
+            await asyncio.sleep(ALERT_EVERY_S)
     reading: set[asyncio.Task] = set()  # websites being read, kept so they are not collected
     sender = sender or make_sender(settings)
     if settings.google_enabled and google_exchange is None:
@@ -152,7 +163,12 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                  settings.env, sender.name, "on" if settings.google_enabled else "off", assistant.mode, recorder.mode,
                  "on" if recorder.mode != "off" and recorder.cartesia is not None else "off",
                  settings.daily_limit_unpaid, settings.daily_limit)
+        log.info("low-credit emails: %s", f"on, sent by {mailer.name}" if mailer.enabled
+                 else f"off (EMAIL_SENDER={mailer.name})")
+        alerts = asyncio.create_task(alert_forever(), name="low-credit emails") if mailer.enabled else None
         yield
+        if alerts is not None:
+            alerts.cancel()
         for task in list(reading):
             task.cancel()
         await db.close()
@@ -315,9 +331,11 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         nav = tuple((group, tuple((*link, *badges.get(link[0], (0, ""))) for link in links
                                   if link[0] not in OWNER_ONLY or session.can("owner")))
                     for group, links in NAV)
+        money = credits.can_see_money(session)
         return {"session": session, "workspace": workspace, "initials": initials(workspace["name"]),
                 "first_name": (session.name.split() or [""])[0], "tz": ZoneInfo(workspace["timezone"]),
-                "balance_paise": balance["paise"], "nav": nav, "path": path,
+                "balance_paise": balance["paise"], "nav": nav, "path": path, "money": money,
+                "credit_warning": credits.warning(int(balance["paise"]), prices()) if money else None,
                 "rail": request.cookies.get(RAIL_COOKIE) == "1",
                 "today": f"{now:%A}, {now.day} {now:%B}"}
 
@@ -532,6 +550,41 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                               {"error": error, "name_input": fields.get("name", "")[:100]}, 400)
         return RedirectResponse("/settings?saved=1", status_code=303)
 
+    # ------------------------------------------------------------------ numbers and credits
+
+    @app.get("/billing")
+    async def billing_page(request: Request) -> Response:
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        context = await shell(request, session, "/billing")
+        if not credits.can_see_money(session):
+            return render(request, "billing.html", {**context, "hidden": True}, 403)
+        filters = credits.filters_of(request.query_params)
+        current = prices()
+        overview = await credits.overview(db, session, filters, context["tz"])
+        today = datetime.now(context["tz"]).date()
+        numbers = [{**n, **credits.number_state(n, current, today)} for n in overview["numbers"]]
+        return render(request, "billing.html", {
+            **context, **overview, "numbers": numbers, "filters": filters, "prices": current,
+            "KIND_FILTERS": credits.KIND_FILTERS, "query": credits.query_of(filters),
+            "is_filtered": any(filters.values()), "today_iso": today.isoformat()})
+
+    @app.get("/billing.csv")
+    async def billing_csv(request: Request) -> Response:
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        if not credits.can_see_money(session):
+            return Response("Only the workspace's owner and managers can see its credits.\n", status_code=403,
+                            media_type="text/plain")
+        context = await shell(request, session, "/billing")
+        overview = await credits.overview(db, session, credits.filters_of(request.query_params), context["tz"],
+                                          limit=10_000)
+        day = datetime.now(context["tz"])
+        return Response(credits.csv_text(overview["rows"], context["tz"]), media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="credits-{day:%Y-%m-%d}.csv"'})
+
     # ------------------------------------------------------------------ leads and conversations
 
     templates.env.filters["mask"] = leads.mask
@@ -541,6 +594,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     templates.env.filters["language"] = leads.language
     templates.env.filters["outcome"] = leads.outcome_label
     templates.env.globals["OUTCOMES"] = leads.OUTCOMES
+    templates.env.globals["when"] = leads.when
     templates.env.globals["check_note"] = leads.check_note
 
     def list_context(filters: dict, view: str) -> dict:

@@ -323,7 +323,9 @@ async def report(db: Database, session: Session, tz: ZoneInfo, period: Period, e
         bar["label_short"] = bar["label"]
     busiest = max(range(24), key=lambda h: (per_hour[h], -h)) if total else None
 
-    shown = [(code, label) for code, label in OUTCOMES.items()] + ([("", "Not noted")] if outcomes.get("") else [])
+    # "Missed – no credit" (the busy line, CREDITS=1) only when it happened: not a 0 row for everyone.
+    shown = ([(code, label) for code, label in OUTCOMES.items() if code != "no_credit" or outcomes.get(code)]
+             + ([("", "Not noted")] if outcomes.get("") else []))
     outcome_rows = [{"code": code, "label": label, "n": outcomes.get(code, 0),
                      "pct": round(100 * outcomes.get(code, 0) / total) if total else 0} for code, label in shown]
 

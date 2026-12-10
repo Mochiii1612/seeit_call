@@ -40,6 +40,12 @@
 #                        here for the owner's address, lists their employees, asks which one and
 #                        the number; refuses if the number is attached elsewhere. Calls reach it
 #                        once routing is on. Changes the database only; restarts nothing
+#   ./deploy.sh add-credits  a manual top-up: asks for the owner's address, lists their workspaces and
+#                        balances, asks which, the amount in rupees and a note; writes a 'topup' row and
+#                        an Activity line, then takes any number rent that was due. Restarts nothing
+#   ./deploy.sh credits on|off  charge calls to credits, play the busy line when a workspace has none,
+#                        take number rent daily (CREDITS=1; needs calls-to-pg and routing on);
+#                        restarts the agent when quiet
 #   ./deploy.sh calls-to-pg on|off  write each call to Postgres for the dashboard (and the summary,
 #                        outcome and 90-day retention that go with it); restarts the agent when quiet
 #   ./deploy.sh routing on|off  pick who answers by the dialled number, EMPLOYEE as the fallback;
@@ -93,12 +99,12 @@ OFFLINE_TESTS=(test_exit_intent test_language test_resample test_sanitize test_c
                test_no_trana_homes test_playback test_groq_429 test_barge_in test_barge_in_stuck
                test_prompt_cache test_templates test_retrieval test_ingest test_details
                test_reply_end test_llm_provider test_call_cost test_latency test_questions test_failures
-               test_cartesia_voice)
+               test_cartesia_voice test_no_credit_call)
 # Run here only, before copying: they need this git checkout, which the server does not have.
 # The dashboard's need the laptop's Postgres (docker compose -f dev/compose.yaml up -d --wait).
 LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashboard_google test_dashboard_leads test_dashboard_hire
              test_dashboard_performance
-             test_employee_import test_call_records test_routing test_two_calls test_assign_number)
+             test_employee_import test_call_records test_routing test_two_calls test_assign_number test_credits)
 DRAIN_MAX_S=900   # how long push and env wait for live calls to end
 
 # What push copies: the files git tracks in this directory, as they are on disk (the files
@@ -117,7 +123,7 @@ FORCE=0
 case "${1:-}" in
   owners|fingerprints) ;;  # take paths, for the tests
   # Take an argument of their own (on|off, a number, an employee id); each checks it itself.
-  calls-to-pg|routing|keyterms|silence|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs)
+  calls-to-pg|routing|keyterms|silence|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits)
      [ -z "${3:-}" ] || { echo "unexpected ${3}: ./deploy.sh $1 takes one argument" >&2; exit 1; } ;;
   *) if [ "${2:-}" = "--force" ]; then
        FORCE=1
@@ -582,6 +588,39 @@ case "${1:-status}" in
     [[ "$number" =~ ^[+0-9\ -]{8,20}$ ]] || { echo "  not a phone number; nothing changed" >&2; exit 1; }
     printf '%s\n%s\n%s\n' "$owner_email" "$employee" "$number" | ssh "$HOST" "cd $APP && sudo -u postgres env \
       PYTHONDONTWRITEBYTECODE=1 venv/bin/python -m dashboard.assign_number assign"
+    ;;
+  add-credits)
+    # A manual top-up, until there is a payment gateway (dashboard/add_credits.py). Typed here,
+    # sent over SSH on stdin: never on a command line (ps), in shell history or a file.
+    dashboard_ready || { echo "  set the dashboard up first (./deploy.sh setup-dashboard)" >&2; exit 1; }
+    read -r -p "  Workspace owner's email: " owner_email
+    [[ "$owner_email" =~ ^[^@[:space:]]+@[^@[:space:]]+$ ]] || { echo "  not an email address; nothing changed" >&2; exit 1; }
+    echo "  Their workspaces:"
+    printf '%s\n' "$owner_email" | ssh "$HOST" "cd $APP && sudo -u postgres env PYTHONDONTWRITEBYTECODE=1 \
+      venv/bin/python -m dashboard.add_credits list" || exit 1
+    read -r -p "  Which workspace (its name; Enter if there is only one): " workspace
+    read -r -p "  Amount in rupees (e.g. 500 or 499.50): " amount
+    read -r -p "  Note (what the money was, e.g. a UPI reference): " note
+    [[ "$amount" =~ ^₹?[0-9][0-9,]*(\.[0-9]{1,2})?$ ]] || { echo "  not an amount; nothing changed" >&2; exit 1; }
+    [ -n "$note" ] || { echo "  a note is needed; nothing changed" >&2; exit 1; }
+    read -r -p "  Add ₹$amount to ${workspace:-their workspace}? [y/N] " sure
+    [[ "$sure" =~ ^[Yy]$ ]] || { echo "  nothing changed"; exit 0; }
+    printf '%s\n%s\n%s\n%s\n' "$owner_email" "${workspace:--}" "$amount" "$note" | ssh "$HOST" "cd $APP && sudo -u postgres env \
+      PYTHONDONTWRITEBYTECODE=1 venv/bin/python -m dashboard.add_credits add"
+    ;;
+  credits)
+    # CREDITS=1 in the agent's agent-db.env: calls are charged, a workspace with no credit gets
+    # the busy line, and number rent is taken daily (voice_agent/agent_db.py). Off: as before.
+    case "${2:-}" in on|off) ;; *) echo "  usage: ./deploy.sh credits on|off" >&2; exit 1 ;; esac
+    line="CREDITS=$([ "$2" = on ] && echo 1 || echo 0)"
+    ssh "$HOST" "[ -f /opt/trana/data/agent-db.env ]" || { echo "  run ./deploy.sh setup-calls first" >&2; exit 1; }
+    ssh "$HOST" "set -e; f=/opt/trana/data/agent-db.env; umask 077; \
+      { grep -v '^CREDITS=' \$f || true; echo '$line'; } > \$f.new; chown root:trana \$f.new; chmod 640 \$f.new; mv \$f.new \$f"
+    echo "  $line saved; the agent picks it up when it restarts"
+    if ! wait_for_quiet; then
+      echo "  Not restarted yet: run the same command again when the line is quiet."; exit 1
+    fi
+    ssh "$HOST" "systemctl restart trana-agent && sleep 3 && journalctl -u trana-agent --since '-10s' -o cat | grep -E 'credits:|postgres:' | tail -2"
     ;;
   calls-to-pg|routing|keyterms|silence)
     if [ "$1" = silence ]; then

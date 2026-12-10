@@ -29,6 +29,15 @@ The workspace is the one whose number was dialled (number_route() in migrations/
 route the call was answered by when ROUTING=db picked it. A call to a number Postgres does not
 know is not written.
 
+Credits (CREDITS=1, voice_agent/pricing.py): a call its workspace's own employee answered is
+charged in the same transaction as its record: one call_charge row in credit_ledger, its billed
+seconds at the voice's per-minute price (standard or premium), never twice for one call (the
+call is written once, and credit_ledger_one_charge refuses a second row). A call the
+workspace had no credit for (record.no_credit) is not charged: its caller heard the busy line,
+and their number goes to Leads as "Missed – no credit" (outcome no_credit), whether or not they
+spoke. A price file that cannot be read leaves the call uncharged and says so in the log; the
+call is still written.
+
 Retention (prune): every day, call data older than KEEP_DAYS goes from Postgres
 (prune_call_data()) and recordings older than that from disk, as the ops history does.
 """
@@ -38,6 +47,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -46,6 +56,7 @@ from pathlib import Path
 from voice_agent import agent_db
 from voice_agent.details import CHECKS, READ_BACK_KEYS
 from voice_agent.goodbye import GOODBYES
+from voice_agent.pricing import PricingError, call_charge, load_pricing, rupees
 
 log = logging.getLogger(__name__)
 KEEP_DAYS = 90
@@ -54,6 +65,7 @@ WRITE_TIMEOUT_S = 15.0
 PRUNE_EVERY_S = 24 * 3600
 NO_FACT_GUARD = "said it doesn't have that fact"  # exotel_app.LoopbackCall.guards
 OUTCOMES = ("booked", "call_back", "just_asking", "not_interested", "wrong_number")
+NO_CREDIT = "no_credit"  # the workspace had no credit: the caller heard the busy line (migrations/0012)
 CONFIRMED = ("confirmed", "corrected")  # the caller said yes to it
 NO_LEAD_UNCONFIRMED = ("just_asking", "not_interested")  # outcomes that need a confirmed name or area
 
@@ -61,6 +73,8 @@ NO_LEAD_UNCONFIRMED = ("just_asking", "not_interested")  # outcomes that need a 
 def is_lead(record: "CallRecord") -> bool:
     """Whether the call goes on the Leads page: the caller spoke, and, if they were only asking
     or not interested, confirmed their name or their area."""
+    if record.no_credit:
+        return True  # who called while there was no credit: the owner calls them back
     if not record.caller_spoke:
         return False
     return (record.outcome not in NO_LEAD_UNCONFIRMED
@@ -112,12 +126,16 @@ class CallRecord:
     usage: tuple = ()  # call_cost.Use: what the call used, written to usage_log with the call's id
     failure: str = ""  # e.g. "Sarvam credit exhausted": a paid service stopped serving it (voice_agent/failures.py)
     callback_at: float | None = None  # epoch seconds: when the team is to call back (the Calendar), if agreed
+    voice_backend: str = ""  # who spoke for the employee ("sarvam", "cartesia"): its price tier
+    charge: bool = False  # CREDITS=1: charge the call to the workspace's credits
+    no_credit: bool = False  # the workspace had no credit: the busy line played, the call ended
 
 
 def record_from(call: dict, *, provider: str, greeting: str, language: str, end_reason: str,
                 recording_path: str = "", summary: str = "", outcome: str = "", route: Route | None = None,
                 version_used: bool = False, direction: str = "inbound", usage: tuple = (),
-                failure: str = "", callback_at: float | None = None) -> CallRecord:
+                failure: str = "", callback_at: float | None = None, voice_backend: str = "",
+                charge: bool = False, no_credit: bool = False) -> CallRecord:
     """The record of a finished call, from its ops dict (OpsBus.calls[call_id])."""
     started = float(call.get("started") or time.time())
     turns: list[Turn] = [Turn("agent", greeting, at_ms=0)] if greeting else []
@@ -153,10 +171,27 @@ def record_from(call: dict, *, provider: str, greeting: str, language: str, end_
         to_number=agent_db.e164(call.get("callee", "")) or (call.get("callee") or "")[:20],
         started_at=started, ended_at=call.get("ended"), language=language.split("-")[0],
         languages=tuple(languages), end_reason=end_reason[:200], recording_path=recording_path,
-        summary=summary, outcome=outcome if outcome in OUTCOMES else "", turns=tuple(turns), details=details,
+        summary=summary, outcome=NO_CREDIT if no_credit else outcome if outcome in OUTCOMES else "",
+        turns=tuple(turns), details=details,
         checks=checks,
         caller_spoke=any(t.speaker == "caller" for t in turns), questions=tuple(questions), route=route,
-        version_used=version_used, usage=tuple(usage), failure=failure[:80], callback_at=callback_at)
+        version_used=version_used, usage=tuple(usage), failure=failure[:80], callback_at=callback_at,
+        voice_backend=voice_backend, charge=charge, no_credit=no_credit)
+
+
+def charge_of(record: CallRecord) -> tuple[int, str]:
+    """(paise to charge, what for: for the ledger's note and the log). 0 when the call is not
+    charged: CREDITS off, the busy line (no credit), EMPLOYEE answered rather than the
+    workspace's own employee, or it never connected. Raises PricingError/OSError when
+    pricing.json cannot be used."""
+    if not record.charge or record.no_credit or not record.version_used or not record.ended_at:
+        return 0, ""
+    seconds = max(0.0, record.ended_at - record.started_at)
+    pricing = load_pricing()
+    paise = call_charge(pricing, seconds, record.voice_backend)
+    tier = pricing.tier_of(record.voice_backend)
+    billed = math.ceil(seconds - 1e-9) if seconds > 0 else 0
+    return paise, f"{billed // 60} min {billed % 60} s, {tier} voice at {rupees(pricing.per_minute[tier])} a minute"
 
 
 def _ts(epoch: float | None) -> datetime | None:
@@ -179,6 +214,12 @@ async def write(url: str, record: CallRecord) -> str:
         route = record.route or await route_of(conn, record.to_number)
         if route is None:
             return f"not written: no workspace has the dialled number {record.to_number or '(none)'}"
+        outcome = NO_CREDIT if record.no_credit else record.outcome
+        try:
+            charge, charged_for = charge_of(record)
+        except (PricingError, OSError, ValueError) as exc:  # the call is still written, uncharged
+            charge, charged_for = 0, ""
+            log.error("call record %s: NOT CHARGED, pricing.json is unusable: %s", record.provider_call_id, exc)
         async with conn.transaction():
             await agent_db.enter_workspace(conn, route.workspace_id)
             duration = (max(0, round(record.ended_at - record.started_at)) if record.ended_at else None)
@@ -192,7 +233,7 @@ async def write(url: str, record: CallRecord) -> str:
                  route.phone_number_id, record.provider, record.provider_call_id, record.direction,
                  record.from_number, record.to_number, _ts(record.started_at), _ts(record.ended_at), duration,
                  record.language, list(record.languages), record.end_reason, record.recording_path,
-                 record.summary, record.outcome, record.failure))).fetchone()
+                 record.summary, outcome, record.failure))).fetchone()
             if row is None:
                 return "already written"
             call_id = row["id"]
@@ -208,7 +249,7 @@ async def write(url: str, record: CallRecord) -> str:
                         "INSERT INTO leads (workspace_id, call_id, employee_id, caller_number, fields, outcome,"
                         " field_checks, callback_at) VALUES (%s,%s,%s,%s,%s,%s,%s,to_timestamp(%s))",
                         (route.workspace_id, call_id, route.employee_id, record.from_number,
-                         json.dumps(record.details, ensure_ascii=False), record.outcome,
+                         json.dumps(record.details, ensure_ascii=False), outcome,
                          json.dumps(record.checks), record.callback_at))
                 await cur.executemany(
                     "INSERT INTO unanswered_questions (workspace_id, employee_id, call_id, turn_n, question, language)"
@@ -222,10 +263,18 @@ async def write(url: str, record: CallRecord) -> str:
                     [(route.workspace_id, call_id, f"call_{u.part}", u.model[:60], u.input_tokens, u.cached_tokens,
                       u.output_tokens, u.characters, u.audio_seconds, u.billed_minutes, u.estimated)
                      for u in record.usage])
+                if charge > 0:
+                    await cur.execute(
+                        "INSERT INTO credit_ledger (workspace_id, kind, amount_paise, call_id, note, actor)"
+                        " VALUES (%s, 'call_charge', %s, %s, %s, 'agent')"
+                        " ON CONFLICT (call_id) WHERE kind = 'call_charge' DO NOTHING",
+                        (route.workspace_id, -charge, call_id, f"Call, {charged_for}"[:200]))
         why = ("" if lead or not record.caller_spoke
                else f" ({record.outcome.replace('_', ' ')}, no name or area confirmed)")
-        return (f"written: {len(record.turns)} turn(s), {'a lead' if lead else 'no lead' + why}, "
-                f"{len(record.questions)} unanswered question(s), {len(record.usage)} usage row(s)")
+        return (f"written: {len(record.turns)} turn(s), "
+                f"{'a lead (missed: no credit)' if record.no_credit else 'a lead' if lead else 'no lead' + why}, "
+                f"{len(record.questions)} unanswered question(s), {len(record.usage)} usage row(s)"
+                + (f", charged {rupees(charge)} ({charged_for})" if charge > 0 else ""))
     finally:
         await conn.close()
 

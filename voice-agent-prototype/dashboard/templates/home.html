@@ -16,6 +16,12 @@
   </ul>
   {% endif %}
 </div>
+{% if credit_warning %}
+<div class="credit-banner is-{{ credit_warning.tone }}" role="status">
+  <strong>{{ credit_warning.title }}</strong>
+  <span>{{ credit_warning.text }} <a href="/billing#add-credits">Add credits</a></span>
+</div>
+{% endif %}
 {% if failing %}
 <div class="alert alert-error alert-failing" role="alert">
   <strong>Calls are failing: {{ failing.headline }}</strong>

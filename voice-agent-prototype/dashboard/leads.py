@@ -27,7 +27,8 @@ from voice_agent import call_cost
 from voice_agent.style import LANGUAGE_NAMES
 
 OUTCOMES = {"booked": "Booked", "call_back": "Call back", "just_asking": "Just asking",
-            "not_interested": "Not interested", "wrong_number": "Wrong number"}
+            "not_interested": "Not interested", "wrong_number": "Wrong number",
+            "no_credit": "Missed – no credit"}  # no_credit: the busy line played (CREDITS=1, migrations/0012)
 LIST_LIMIT = 200
 LIST_FIELDS = 3  # the fields after the name shown as columns in the list
 SEARCH_CHARS = 60

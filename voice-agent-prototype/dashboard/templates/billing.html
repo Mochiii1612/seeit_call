@@ -1,0 +1,141 @@
+{% extends "app.html" %}
+{% block title %}Callvilo · Numbers & credits{% endblock %}
+{% block main %}
+<div class="page-head page-head-row">
+  <div class="head-main">
+    <span class="head-icon">{{ icon("billing", 22) }}</span>
+    <div>
+      <span class="eyebrow">Workspace</span>
+      <h1>Numbers &amp; credits</h1>
+      <p class="page-sub">{% if hidden %}Your workspace's phone numbers and credits.{% else %}Your balance, what it went on, and your phone numbers.{% endif %}</p>
+    </div>
+  </div>
+  {% if not hidden %}
+  <div class="head-actions">
+    <a class="btn btn-quiet btn-small btn-icon" href="/billing{{ query }}" title="Refresh">{{ icon("refresh", 17) }}<span class="sr-only">Refresh</span></a>
+    <a class="btn btn-quiet btn-small" href="/billing.csv{{ query }}" download>{{ icon("download", 17) }}Download CSV</a>
+  </div>
+  {% endif %}
+</div>
+
+{% if hidden %}
+<div class="empty empty-center">
+  <span class="empty-icon">{{ icon("rupee", 22) }}</span>
+  <h2>Only owners and managers see credits</h2>
+  <p>Ask your workspace's owner if you need to know the balance or what calls cost.</p>
+</div>
+{% else %}
+
+{% if credit_warning %}
+<div class="credit-banner is-{{ credit_warning.tone }}" role="status">
+  <strong>{{ credit_warning.title }}</strong>
+  <span>{{ credit_warning.text }} <a href="#add-credits">How to add credits</a></span>
+</div>
+{% endif %}
+
+<section class="stats stat-cards billing-stats" aria-label="Your credits">
+  <div class="stat stat-balance{% if balance <= 0 %} is-empty{% elif credit_warning %} is-low{% endif %}">
+    <span class="stat-top"><span class="stat-label">Balance</span><span class="stat-icon">{{ icon("rupee", 17) }}</span></span>
+    <span class="stat-value" id="balance">{{ balance | rupees }}</span>
+    <span class="stat-sub">{% if last_topup_at %}Last top-up {{ when(last_topup_at, tz) }}{% else %}No top-up yet{% endif %}</span>
+  </div>
+  <a class="stat stat-link" href="/billing?kind=call_charge">
+    <span class="stat-top"><span class="stat-label">Calls in {{ month_name }}</span><span class="stat-icon">{{ icon("phone", 17) }}</span></span>
+    <span class="stat-value">{{ calls_month | rupees }}</span>
+    <span class="stat-sub">{{ calls_month_n }} call{{ "" if calls_month_n == 1 else "s" }} charged</span>
+  </a>
+  <a class="stat stat-link" href="/billing?kind=number_rent">
+    <span class="stat-top"><span class="stat-label">Number rent in {{ month_name }}</span><span class="stat-icon">{{ icon("calendar", 17) }}</span></span>
+    <span class="stat-value">{{ rent_month | rupees }}</span>
+    <span class="stat-sub">{{ numbers | count }} number{{ "" if numbers | count == 1 else "s" }}</span>
+  </a>
+</section>
+
+<div class="billing-grid">
+  <section class="panel" aria-labelledby="numbers-title">
+    <div class="panel-head"><h2 class="panel-title" id="numbers-title">Your numbers</h2></div>
+    {% if numbers %}
+    <ul class="number-list">
+      {% for n in numbers %}
+      <li class="number-row">
+        <div class="number-main">
+          <span class="number-e164">{{ n.e164 | pretty_phone }}</span>
+          <span class="number-who">{% if n.employee_name %}Answered by <a href="/employees/{{ n.employee_id }}">{{ n.employee_name }}</a>{% else %}No employee on it: calls get the line's default assistant{% endif %}</span>
+        </div>
+        <div class="number-side">
+          <span class="chip chip-rent-{{ n.tone }}">{{ n.label }}</span>
+          <span class="number-rent">{{ n.rent | rupees }} a month · {% if n.next %}next rent {{ n.next.day }} {{ n.next.strftime("%b %Y") }}{% else %}rent date not set{% endif %}</span>
+        </div>
+      </li>
+      {% endfor %}
+    </ul>
+    {% if numbers | selectattr("tone", "equalto", "due") | list %}
+    <p class="panel-note">A number with rent due keeps answering. The rent is taken as soon as your balance covers it.</p>
+    {% endif %}
+    {% else %}
+    <p class="panel-note">No phone number yet. The Callvilo team sets one up when your first employee goes live.</p>
+    {% endif %}
+  </section>
+
+  <section class="panel" aria-labelledby="rates-title" id="add-credits">
+    <div class="panel-head"><h2 class="panel-title" id="rates-title">Rates</h2></div>
+    {% if prices %}
+    <dl class="rates">
+      <div><dt>Calls, standard voice</dt><dd>{{ prices.per_minute.standard | rupees }} a minute</dd></div>
+      <div><dt>Calls, premium voice</dt><dd>{{ prices.per_minute.premium | rupees }} a minute</dd></div>
+      <div><dt>Phone number</dt><dd>{{ prices.number_rent | rupees }} a month</dd></div>
+    </dl>
+    <p class="panel-note">Calls are billed by the second, from when your employee answers to when the call ends.
+      {% if prices.low_credit %}We warn you when your balance falls under {% for t in prices.low_credit %}{{ t | rupees }}{{ " and " if not loop.last else "" }}{% endfor %}.{% endif %}</p>
+    {% else %}
+    <p class="panel-note">Rates can't be shown right now.</p>
+    {% endif %}
+    <div class="add-credits">
+      <strong>Adding credits</strong>
+      <span>Online payment is coming soon. Until then the Callvilo team adds your credits: contact us, and it shows here as a top-up.</span>
+    </div>
+  </section>
+</div>
+
+<section class="ledger" aria-labelledby="ledger-title">
+  <div class="panel-head"><h2 class="panel-title" id="ledger-title">Credit history</h2></div>
+  <form class="list-tools ledger-tools" method="get" action="/billing">
+    <div class="tools-row">
+      <label class="perf-date">From <input class="field" type="date" name="from" value="{{ filters['from'] }}" max="{{ today_iso }}"></label>
+      <label class="perf-date">To <input class="field" type="date" name="to" value="{{ filters['to'] }}" max="{{ today_iso }}"></label>
+      <label class="tool-select{% if filters.kind %} is-set{% endif %}"><span class="sr-only">Type</span>
+        <select name="kind">{% for k, label in KIND_FILTERS.items() %}<option value="{{ k }}"{% if filters.kind == k %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+      </label>
+      <button class="btn btn-quiet btn-small" type="submit">Show</button>
+      {% if is_filtered %}<a class="btn-link tools-clear" href="/billing">Clear</a>{% endif %}
+    </div>
+  </form>
+  {% if rows %}
+  <div class="table-wrap">
+    <table class="table ledger-table">
+      <thead><tr><th scope="col">When</th><th scope="col">Type</th><th scope="col">Details</th>
+        <th scope="col" class="num">Amount</th><th scope="col" class="num">Balance after</th></tr></thead>
+      <tbody>
+        {% for r in rows %}
+        <tr>
+          <td class="cell-muted">{{ when(r.created_at, tz) }}</td>
+          <td><span class="chip chip-ledger-{{ r.kind }}">{{ r.what }}</span></td>
+          <td class="ledger-detail">{% if r.call_id %}<a href="/conversations/{{ r.call_id }}">{{ r.detail }}</a>{% else %}{{ r.detail or "—" }}{% endif %}</td>
+          <td class="num amount {{ 'is-credit' if r.amount_paise > 0 else 'is-debit' }}">{{ "+" if r.amount_paise > 0 else "" }}{{ r.amount_paise | rupees }}</td>
+          <td class="num">{{ r.balance_after | rupees }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if limited %}<p class="showing">Showing the latest {{ rows | count }}. Download the CSV for all of them.</p>{% endif %}
+  {% else %}
+  <div class="empty empty-center">
+    <span class="empty-icon">{{ icon("rupee", 22) }}</span>
+    <h2>{% if is_filtered %}Nothing in these dates{% else %}No credit history yet{% endif %}</h2>
+    <p>{% if is_filtered %}Try other dates, or clear the filter.{% else %}Top-ups, call charges and number rent will be listed here.{% endif %}</p>
+  </div>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

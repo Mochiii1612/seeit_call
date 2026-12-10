@@ -17,6 +17,13 @@ Whatever goes wrong, EMPLOYEE answers, exactly as with routing off:
   * the number is not in Postgres, or has no employee, or its employee is not live;
   * the version cannot be built, or its greeting has not been recorded (a call never waits
     for, or pays for, speech synthesis).
+With credits on (CREDITS=1, `credits=True`), the same look-up sums the workspace's credit_ledger
+(its balance is never stored): at or under zero, the employee still answers, in its own voice,
+but only with the busy line (picked.no_credit; exotel_app.py), and the call ends. That answer
+is cached for FAILED_CACHE_S only, so a top-up is heard within seconds; a workspace with credit
+is cached for CACHE_S like any other, so a call that starts in that minute may take the balance
+a little under zero. Postgres down: EMPLOYEE answers, as above, and nothing is charged.
+
 Each answer is cached for CACHE_S, so a busy line asks Postgres about once a minute; a failure
 is cached for FAILED_CACHE_S, so while Postgres is down calls do not each wait TIMEOUT_S.
 """
@@ -27,7 +34,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from voice_agent import agent_db
@@ -51,6 +58,8 @@ class Picked:
     how: str  # for the log: "database" or why it fell back
     nudge: bytes = b""  # its English nudge at 24 kHz, in its voice's clip set; b"": the call keeps its own
     nudges: dict = field(default_factory=dict)  # language -> its nudge in that language, 24 kHz
+    no_credit: bool = False  # CREDITS=1 and the workspace's balance is at or under zero: the busy line only
+    balance_paise: int | None = None  # what the look-up found, for the log; None with credits off
 
     @property
     def from_database(self) -> bool:
@@ -61,7 +70,7 @@ class Router:
     def __init__(self, url: str, *, fallback: EmployeeConfig, fallback_prompt: bytes, settings,
                  clip: Callable[[Path], bytes | None], timeout_s: float = TIMEOUT_S, cache_s: float = CACHE_S,
                  failed_cache_s: float = FAILED_CACHE_S, rates: tuple[int, ...] = (),
-                 warm: Callable[[EmployeeConfig], None] | None = None) -> None:
+                 warm: Callable[[EmployeeConfig], None] | None = None, credits: bool = False) -> None:
         self.url = url
         self.fallback = fallback
         self.fallback_prompt = fallback_prompt
@@ -72,6 +81,7 @@ class Router:
         self.failed_cache_s = failed_cache_s
         self.rates = rates  # the line rates its clips are converted to in advance
         self.warm = warm  # loads (and converts) an employee's goodbyes, in the same thread
+        self.credits = credits  # CREDITS=1: look up the workspace's balance with its employee
         self._cache: dict[str, tuple[float, Picked]] = {}
         self.lookups = 0  # trips to Postgres, for the tests
 
@@ -86,12 +96,15 @@ class Router:
             return cached[1]
         try:
             picked = await asyncio.wait_for(self._look_up(number), self.timeout_s)
-            keep = self.cache_s
+            keep = self.failed_cache_s if picked.no_credit else self.cache_s
         except Exception as exc:  # noqa: BLE001 - timeout, Postgres down: EMPLOYEE answers
             why = "timed out" if isinstance(exc, TimeoutError) else f"{type(exc).__name__}"
             picked, keep = self._fall_back(f"Postgres {why}"), self.failed_cache_s
         if not picked.from_database:
             log.warning("routing: %s -> %s answers (%s)", number or "(no number)", self.fallback.id, picked.how)
+        elif picked.no_credit:
+            log.warning("routing: %s -> %s, NO CREDIT (balance %s paise): the busy line, then the call ends",
+                        number, picked.employee.id, picked.balance_paise)
         else:
             log.info("routing: %s -> %s", number, picked.employee.id)
         self._cache[number] = (now + keep, picked)
@@ -118,11 +131,19 @@ class Router:
                 facts = await (await conn.execute(
                     "SELECT f.* FROM unnest(%s::uuid[]) WITH ORDINALITY AS v(id, n) JOIN facts f ON f.id = v.id "
                     "WHERE f.enabled ORDER BY v.n", (version["fact_ids"] if version else [],))).fetchall()
+                balance = None
+                if self.credits:
+                    balance = (await (await conn.execute(
+                        "SELECT coalesce(sum(amount_paise), 0) AS paise FROM credit_ledger WHERE workspace_id = %s",
+                        (route.workspace_id,))).fetchone())["paise"]
         finally:
             await conn.close()
         if employee is None or employee["status"] != "live" or version is None:
             return self._fall_back("employee not live", route)
-        return await asyncio.to_thread(self._build, version, facts, route)
+        picked = await asyncio.to_thread(self._build, version, facts, route)
+        if balance is not None and picked.from_database:
+            picked = replace(picked, balance_paise=int(balance), no_credit=balance <= 0)
+        return picked
 
     def _build(self, version: dict, facts: list[dict], route: Route) -> Picked:
         """The version as the call's employee, with its clips loaded and converted: blocking
