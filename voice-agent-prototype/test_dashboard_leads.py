@@ -194,8 +194,11 @@ def pages(urls, root: Path, ids: dict) -> None:
         check("the outcome filter", "Meena" in booked and "Anil Rao" not in booked
               and '<option value="call_back" selected>' in booked and "Clear filters" in booked)
         rows_of = lambda page: page.count('class="cell-name"')
-        check("time range: today has all three; an unknown range shows all",
-              rows_of(client.get("/leads", params={"range": "today"}).text) == 3
+        # The leads were 30, 90 and 200 minutes ago: just after midnight, some were yesterday.
+        midnight = leads.since("today", leads.ZoneInfo("Asia/Kolkata")).timestamp()
+        today = sum(time.time() - m * 60 >= midnight for m in (30, 90, 200))
+        check("time range: today has the ones since midnight; an unknown range shows all",
+              rows_of(client.get("/leads", params={"range": "today"}).text) == today
               and rows_of(client.get("/leads", params={"range": "1y"}).text) == 3)
         oldest = client.get("/leads", params={"sort": "oldest"}).text
         check("oldest first", oldest.index("=HYPERLINK") < oldest.index("Meena") < oldest.index("Anil Rao"))
