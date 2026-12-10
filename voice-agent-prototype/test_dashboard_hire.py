@@ -132,8 +132,11 @@ def parts() -> None:
     settings_, prompt = compose.compose(employee, fields, workspace)
     original = compose.sections(templates.system_prompt(templates.load("solar_inbound"), "Example Solar", "Sampletown"))
     built = compose.sections(prompt)
-    check("four sections, in order", list(built) == ["Identity", "Style", "Task", "Guardrails"], list(built))
+    check("five sections, in order", list(built) == ["Identity", "Style", "Task", "Situations", "Guardrails"],
+          list(built))
     check("the template's Style kept word for word", built["Style"] == original["Style"])
+    check("its Situations kept word for word (10 Dec: put off, corrected, not made out)",
+          built["Situations"] == original["Situations"] and "Puts a question off" in built["Situations"])
     check("its Guardrails kept word for word, the owner's rules after them",
           built["Guardrails"].startswith(original["Guardrails"])
           and "never to do this: discounts on old panels." in built["Guardrails"])
@@ -144,7 +147,7 @@ def parts() -> None:
     check("the details: required first, the rest only if it fits",
           "their name; the area or locality" in built["Task"] and "Then, only if it fits naturally: roughly how much" in built["Task"])
     check("what the owner typed can't open a section or a list of its own",
-          prompt.count("# Identity") == 1 and prompt.count("\n# ") == 3 and "\n- x" not in prompt
+          prompt.count("# Identity") == 1 and prompt.count("\n# ") == 4 and "\n- x" not in prompt
           and "# Style override" not in prompt and "style override" in prompt)
     check("settings for the agent: greeting, languages, details, and the owner's choices",
           settings_["greeting"] == "Namaste, Example Solar here." and settings_["languages"] == ["te", "en"]

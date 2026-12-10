@@ -13,6 +13,8 @@ The business is the employee's own business name (employees.business_name, set a
 or the workspace's name for an employee that has none.
     # Style       the template's, as written
     # Task        how closely to follow the steps, the owner's steps, the details to collect
+    # Situations  the template's, as written, if it has one: what to do when the caller puts
+                  a question off, corrects a check, cannot be made out
     # Guardrails  the template's, as written, then each thing the owner said never to say
 
 Everything the owner typed is one line of plain text by the time it is here (clean_line):
@@ -164,6 +166,8 @@ def compose(employee: dict, fields: list[dict], workspace: dict, facts: int = 1)
         f"# Identity\n{identity}",
         f"# Style\n{parts['Style']}",
         f"# Task\n{task(employee.get('steps') or [], fields, employee.get('script_strictness', 'balanced'))}",
+        # What to do when the caller puts a question off, corrects a check, ... (10 Dec 2026)
+        *([f"# Situations\n{parts['Situations']}"] if parts.get("Situations") else []),
         f"# Guardrails\n{guardrails}",
     ])
     voice = catalogue.voice((employee.get("voice") or {}).get("speaker", ""))

@@ -134,7 +134,7 @@ def the_solar_employee() -> None:
           and "Nellore" not in HAND_WRITTEN and "Example Solar" not in HAND_WRITTEN)
     check("outside its city: the team confirms the area, then details",
           '- Areas outside Sampletown: say "Our team will confirm whether we serve <place>."' in p)
-    check("its four sections, in order", re.findall(r"^# (\w+)$", p, re.M) == ["Identity", "Style", "Task", "Guardrails"],
+    check("its five sections, in order", re.findall(r"^# (\w+)$", p, re.M) == ["Identity", "Style", "Task", "Situations", "Guardrails"],
           re.findall(r"^# (\w+)$", p, re.M))
     check("nothing of Trana's prompt, brief or search rules",
           PHONE_SYSTEM_PROMPT not in p and PHONE_STYLE not in p and SEARCH_RULES not in p and "Trana" not in p
