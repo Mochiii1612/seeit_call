@@ -145,9 +145,68 @@ def request_checks() -> None:
     got = tracker.observe("en-IN", "Okay.")
     check("a short English word does not undo the request", got == "te", got)
     got = tracker.observe("en-IN", "Sorry, can we continue the conversation like before")
-    check(f"{MIN_WORDS_TO_SWITCH}+ words in another language do", got == "en", got)
+    check("an English sentence does not undo the request either (HOLD_LANGUAGE)", got == "te", got)
+    got = tracker.observe("hi-IN", "हाँ भाई, वो flat अभी available है क्या?")
+    check(f"{MIN_WORDS_TO_SWITCH}+ words of another language in its own script do", got == "hi", got)
     got = tracker.observe("en-IN", "హిందీలో చెప్పండి")
     check("another request moves it again", got == "hi", got)
+
+    tracker = LanguageTracker(supported=("en", "te", "hi", "ta"), hold=False)
+    tracker.observe("en-IN", "Telugu lo cheppandi")
+    got = tracker.observe("en-IN", "Sorry, can we continue the conversation like before")
+    check(f"HOLD_LANGUAGE=off: {MIN_WORDS_TO_SWITCH}+ English words undo the request, as before", got == "en", got)
+
+    held_checks()
+
+
+def held_checks() -> None:
+    print("\nthe 10 Dec calls: Telugu asked for, then Telugu in Latin letters labelled en-IN")
+    # Exactly what Sarvam returned on the second call, in order (the caller's turns).
+    turns = [
+        ("te-IN", "Telugu-lo matladagalam."), ("te-IN", "Telugu-lo matladagalam. Telugu-lo matladagalama?"),
+        ("en-IN", "My little children want to learn"), ("en-IN", "They didn't want"),
+        ("te-IN", "Telugulo matladandi."), ("en-IN", "in the course, man."),
+        ("en-IN", "Solar kaavali inti kosam."), ("te-IN", "Telugulo matladanu."), ("te-IN", "Ravi."),
+        ("en-IN", "Guntur Gandhi Nagar."), ("en-IN", "Avunu anthe."), ("en-IN", "Around six P.M."),
+        ("en-IN", "Five thousand."), ("en-IN", "I own the property."),
+    ]
+    supported = ("en", "te", "hi", "ta")
+    held = LanguageTracker(supported=supported, hold=True)
+    used = [held.observe(code, text) for code, text in turns]
+    check("every turn after the request is answered in Telugu", used == ["te"] * len(turns), used)
+    before = LanguageTracker(supported=supported, hold=False)
+    used = [before.observe(code, text) for code, text in turns]
+    on_the_call = ["te", "te", "en", "en", "te", "en", "en", "te", "te", "en", "en", "en", "en", "en"]
+    check("(HOLD_LANGUAGE=off: back to English 3 times, exactly as on the call)", used == on_the_call, used)
+
+    # The first call: "How can you speak in Telugu?" then "Naaku konchem inti kosam kaavali."
+    held = LanguageTracker(supported=supported, hold=True)
+    held.observe("en-IN", "Hoon.")
+    held.observe("te-IN", "Hoon. How can you speak in Telugu?")
+    got = held.observe("en-IN", "Naaku konchem inti kosam kaavali.")
+    check("'Naaku konchem inti kosam kaavali.' (en-IN) stays Telugu", got == "te", got)
+
+    print("\nromanised Telugu holds a Telugu call that nobody asked for")
+    held = LanguageTracker(supported=supported, hold=True)
+    held.observe("te-IN", "మా ఇంటికి సోలార్ పెట్టాలి, సబ్సిడీ ఎంత వస్తుంది?")
+    got = held.observe("en-IN", "Solar kaavali inti kosam.")
+    check("'Solar kaavali inti kosam.' (en-IN) stays Telugu", got == "te", got)
+    got = held.observe("en-IN", "Actually I don't know about that. Can you explain?")
+    check("a plain English sentence still moves it, as before", got == "en", got)
+    check("romanised words do not move an English call to Telugu",
+          LanguageTracker(supported=supported, hold=True).observe("en-IN", "Avunu anthe.") == "en")
+    print("\nHOLD_LANGUAGE")
+    import os
+    from voice_agent.language import hold_language_on
+    old = os.environ.pop("HOLD_LANGUAGE", None)
+    try:
+        check("on by default", hold_language_on() and LanguageTracker().hold)
+        os.environ["HOLD_LANGUAGE"] = "off"
+        check("HOLD_LANGUAGE=off turns it off", not hold_language_on() and not LanguageTracker().hold)
+    finally:
+        os.environ.pop("HOLD_LANGUAGE", None)
+        if old is not None:
+            os.environ["HOLD_LANGUAGE"] = old
 
 
 def voice_checks() -> None:
