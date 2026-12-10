@@ -112,11 +112,11 @@ class FakeLLM:
         else:
             self.last_finish_reason = "stop"
 
-    async def complete(self, messages, *, max_tokens=None, temperature=None) -> str:
+    async def complete(self, messages, *, max_tokens=None, temperature=None, purpose="details") -> str:
         self.completions.append([dict(m) for m in messages])
         if isinstance(self.completion, BaseException):
             raise self.completion
-        self.spent.append(LlmRequest("details", f"fake:{self.model}", (), self.completion, *COMPLETION_TOKENS))
+        self.spent.append(LlmRequest(purpose, f"fake:{self.model}", (), self.completion, *COMPLETION_TOKENS))
         return self.completion
 
     async def aclose(self) -> None:

@@ -203,9 +203,11 @@ def the_solar_employee() -> None:
           e.greeting_clip == TMP / "example" / greeting_file(e.greeting_text, "sarvam")
           and e.greeting_clip.name.startswith("phone_greeting_sarvam_")
           and e.nudge_clip == ASSET_DIR / "sarvam" / "phone_nudge.wav" and e.nudge_clip.exists())
-    check("its facts: its own store, answer only from them, all given every turn, no glossary",
+    check("its facts: its own store, answer only from them, all given every turn, and the solar glossary "
+          "for when they outgrow that",
           e.facts is employee_store("example") is active_store() and e.facts.only_facts and e.facts.gives_all
-          and len(e.facts.facts) == 11 <= ALL_FACTS_BELOW and e.facts.glossary is None
+          and len(e.facts.facts) == 11 <= ALL_FACTS_BELOW and e.facts.glossary is not None
+          and "సబ్సిడీ" in " ".join(t for _, _, singles, _ in e.facts.glossary.concepts for t in singles)
           and e.facts.employee == BUSINESS and e.facts is not default_store())
 
     check("no refusal line in its style notes, in any of its languages; Trana's keep theirs",

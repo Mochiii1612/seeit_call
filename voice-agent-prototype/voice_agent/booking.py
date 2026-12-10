@@ -6,9 +6,17 @@
 
 The owner's busy times come from Google Calendar, read every few minutes by the dashboard into
 calendar_busy (dashboard/gcal.py); the agent never talks to Google. Times already agreed on
-earlier calls (leads.callback_at) count as taken too, so two callers are not offered the same
-slot once the first call is written. A slot is free when it is inside the hours, at least
-`notice` minutes ahead, and overlaps nothing busy or booked.
+earlier calls (leads.callback_at) count as taken too, once the call that agreed them is written.
+A slot is free when it is inside the hours, at least `notice` minutes ahead, overlaps nothing
+busy, and has fewer than `per_slot` bookings: a business with five survey teams takes five
+callers at 10:00. The busy times are the owner's main calendar only: the Callvilo calendar holds
+the bookings themselves, which are counted from leads instead (one busy block there would fill
+a slot that takes five).
+
+What the model is told (booking_note) is the free times as a few windows a day, the working
+hours, and how to talk about them: at most two choices, ranges by part of the day when the
+caller asks what is free, never a list of slots; a full slot is "already booked", a time outside
+the hours gets the hours.
 
 The time the caller agrees is worked out after the call, as before (voice_agent/details.py
 CALLBACK), and becomes a Google Calendar event from there (dashboard/gcal.py).
@@ -27,6 +35,7 @@ DAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 SLOT_MINUTES = (15, 30, 45, 60, 90, 120)
 MAX_AHEAD_DAYS = 14
 NOTICE_MINUTES = (0, 30, 60, 120, 240, 1440)
+PER_SLOT_MAX = 10  # callers one slot can take
 STALE_MINUTES = 30  # a calendar not read for this long is not trusted: no times offered
 NOTE_DAYS = 4  # the days with free times the note lists; more is a longer prompt for little use
 
@@ -56,6 +65,7 @@ class Hours:
     slot: int = 30  # minutes
     ahead: int = 7  # days, today included
     notice: int = 60  # minutes
+    per_slot: int = 1  # callers a slot takes: one per survey team
 
     @classmethod
     def from_json(cls, data: object) -> "Hours":
@@ -71,17 +81,20 @@ class Hours:
         slot = d.get("slot") if d.get("slot") in SLOT_MINUTES else base.slot
         ahead = d.get("ahead") if isinstance(d.get("ahead"), int) and 1 <= d["ahead"] <= MAX_AHEAD_DAYS else base.ahead
         notice = d.get("notice") if d.get("notice") in NOTICE_MINUTES else base.notice
+        per_slot = d.get("per_slot")
+        per_slot = per_slot if isinstance(per_slot, int) and 1 <= per_slot <= PER_SLOT_MAX else base.per_slot
         return cls(on=d.get("on", True) is not False, days=days, start=start, end=end, slot=slot,
-                   ahead=ahead, notice=notice)
+                   ahead=ahead, notice=notice, per_slot=per_slot)
 
     def to_json(self) -> dict:
         return {"on": self.on, "days": list(self.days), "start": f"{self.start:%H:%M}", "end": f"{self.end:%H:%M}",
-                "slot": self.slot, "ahead": self.ahead, "notice": self.notice}
+                "slot": self.slot, "ahead": self.ahead, "notice": self.notice, "per_slot": self.per_slot}
 
     def summary(self) -> str:
-        """"Mon–Sat, 10:00 am–6:00 pm, 30-minute slots, up to 7 days ahead"."""
+        """"Mon–Sat, 10:00 am–6:00 pm, 30-minute slots, 5 callers a slot, up to 7 days ahead"."""
         return (f"{day_ranges(self.days)}, {clock(self.start)}–{clock(self.end)}, {self.slot}-minute slots, "
-                f"up to {self.ahead} day{'' if self.ahead == 1 else 's'} ahead")
+                + (f"{self.per_slot} callers a slot, " if self.per_slot > 1 else "")
+                + f"up to {self.ahead} day{'' if self.ahead == 1 else 's'} ahead")
 
 
 def clock(t: time | datetime) -> str:
@@ -105,12 +118,13 @@ def day_ranges(days: tuple[int, ...]) -> str:
 
 def free_slots(hours: Hours, busy: list[tuple[datetime, datetime]], booked: list[datetime],
                now: datetime) -> list[datetime]:
-    """The start of every slot that is still free, in `now`'s time zone, earliest first."""
+    """The start of every slot that is still free, in `now`'s time zone, earliest first: not busy,
+    and with fewer than `hours.per_slot` of the `booked` times in it."""
     if not hours.on or not hours.days:
         return []
     length = timedelta(minutes=hours.slot)
     taken = [(a.astimezone(now.tzinfo), b.astimezone(now.tzinfo)) for a, b in busy]
-    taken += [(b.astimezone(now.tzinfo), b.astimezone(now.tzinfo) + length) for b in booked]
+    agreed = [(b.astimezone(now.tzinfo), b.astimezone(now.tzinfo) + length) for b in booked]
     earliest = now + timedelta(minutes=hours.notice)
     out = []
     for n in range(hours.ahead):
@@ -120,7 +134,8 @@ def free_slots(hours: Hours, busy: list[tuple[datetime, datetime]], booked: list
         at = datetime.combine(day, hours.start, now.tzinfo)
         close = datetime.combine(day, hours.end, now.tzinfo)
         while at + length <= close:
-            if at >= earliest and not any(a < at + length and at < b for a, b in taken):
+            if (at >= earliest and not any(a < at + length and at < b for a, b in taken)
+                    and sum(a < at + length and at < b for a, b in agreed) < hours.per_slot):
                 out.append(at)
             at += length
     return out
@@ -155,17 +170,24 @@ def booking_note(free: list[datetime], hours: Hours, now: datetime) -> str:
     for day in sorted(by_day)[:NOTE_DAYS]:
         windows = ", ".join(f"{clock(a)} to {clock(b)}" for a, b in _windows(by_day[day], length))
         lines.append(f"- {_day_label(day, now.date())}: {windows}")
+    works = f"The team works {day_ranges(hours.days)}, {clock(hours.start)} to {clock(hours.end)}."
     if not lines:
-        return ("BOOKING: the team's calendar has no free time in the next "
-                f"{hours.ahead} days. If the caller wants a visit or a call back, do not agree a time: say the "
-                "team will call them to fix one.")
+        return (f"BOOKING: the team's calendar has no free time in the next {hours.ahead} days. {works} If the "
+                "caller wants a visit or a call back, do not agree a time: say the team will call them to fix one.")
     return ("BOOKING: the team's free times for a visit or a call back (India time), from their calendar. Each "
-            f"takes {hours.slot} minutes and can start at any {hours.slot}-minute mark inside these:\n"
-            + "\n".join(lines) + "\n"
-            "When it is time to agree a time, offer the earliest one or two free times. If the caller asks for "
-            "another time, agree it only if it is inside these; if it is not, say that time is taken and offer the "
-            "nearest free ones. Never agree a time that is not listed here. Say the day and time back clearly, in "
-            "the caller's language, keeping the time words in English as people do on the phone.")
+            f"takes {hours.slot} minutes and can start at any {hours.slot}-minute mark inside these, the last one "
+            f"{hours.slot} minutes before a window ends:\n"
+            + "\n".join(lines) + f"\n{works}\n"
+            "How to talk about times:\n"
+            "- When it is time to agree a time, offer at most two: the earliest free ones, or the ones nearest "
+            "what the caller wants.\n"
+            "- If the caller asks when you are free, give one or two short ranges by part of the day (\"tomorrow "
+            "morning, 10 to 1, or Saturday after 4\"). Never read out a list of times.\n"
+            "- A time the caller asks for that is inside these: agree it. Inside the working hours but not in "
+            "these: that slot is already booked; say so and offer the two nearest free times. Outside the working "
+            "hours: say when the team works, and offer the nearest free time.\n"
+            "- Never agree a time that is not inside these. Say the agreed day and time back once, clearly, in the "
+            "caller's language, keeping the time words in English as people do on the phone.")
 
 
 @dataclass(frozen=True)

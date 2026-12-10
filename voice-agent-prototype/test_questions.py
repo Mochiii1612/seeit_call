@@ -369,12 +369,85 @@ async def no_repeats_off() -> None:
         del os.environ["NO_REPEATS"]
 
 
+# The 10 Dec 2026 23:45 Tamil call
+ROOF = "உங்க வீடு concrete roof-ஆ இருக்கு?"
+OWN = "உங்க வீடு own-ஆ இருக்கு, அல்லது rent-ல இருக்கு?"
+USES = "Solar install பண்ணி, subsidy கிடைக்கலாம், bill குறையலாம். Survey-ல exact details எங்க team சொல்றாங்க."
+BETTER = "3 kW system-க்கு 78,000 ரூபாய் வரை subsidy கிடைக்கும். மாசம் bill கிட்டத்தட்ட zero ஆகலாம்."
+
+
+def tamil_call_rules() -> None:
+    print("\n10 Dec 23:45: own-or-rent is not the put-off roof question")
+    check("'own or rent?' is not about the same thing as 'concrete roof?'", not questions.about_same(OWN, ROOF),
+          (questions.content_words(OWN), questions.content_words(ROOF)))
+    check("the verb 'இருக்கு' and the 'ஆ' of 'roof-ஆ' are not content words",
+          questions.content_words(ROOF) == {"வீடு", "concrete", "roof"}, questions.content_words(ROOF))
+    check("the roof asked again in other words still is",
+          questions.about_same("உங்க வீட்டு roof concrete-ஆ?", ROOF))
+
+    print("\nwhat the caller has heard is not said again (REPEAT_ANSWERS)")
+    told = questions.Told()
+    told.heard(USES)
+    check("both statements are kept", len(told.lines) == 2, told.lines)
+    check("the same answer again is a repeat, sentence by sentence", told.repeated(USES) == questions.sentences(USES))
+    check("a new fact is not", told.repeated(BETTER) == [])
+    check("short lines may come back ('சரி, பார்த்தி.')", not told.repeats("சரி, பார்த்தி."))
+    check("questions are AskedQuestions' business", not told.repeats("உங்க வீடு எந்த area-ல இருக்கு?"))
+    check("the model is reminded of what it said", USES.split(". ")[0] in told.note())
+    exact = questions.Told(exact_lines=("Our team will call you to fix a time for the free site survey.",))
+    exact.heard("Our team will call you to fix a time for the free site survey.")
+    check("an exact line of the template may be said again", not exact.lines)
+
+
+async def said_again() -> None:
+    print("\n10 Dec 23:45: the same answer to the same question, word for word")
+    llm = FakeLLM(USES, USES, BETTER)
+    tts = FakeTTS()
+    call = agent_call(llm, tts=tts)
+    await caller_says(call, "Power Astra Solar-இல் எனக்கு என்னென்ன use இருக்கும்?", "ta-IN")
+    await caller_says(call, "நான் சொல்லிட்டேன்ல, இந்த solar பத்தி கேட்குறேன்.", "ta-IN")
+    check("the request lists what the caller has already heard", "You have already told the caller" in notes_of(llm, 1)
+          and USES.split(". ")[0] in notes_of(llm, 1), notes_of(llm, 1)[-500:])
+    check("the repeat is stopped before a word of it is spoken, and asked for once more",
+          len(llm.requests) == 3 and "already heard from you" in notes_of(llm, 2), len(llm.requests))
+    check("  the caller hears the new answer", tts.texts()[-1] == BETTER, tts.texts())
+    check("  the log says so", "REPEAT GUARD" in LOG.text())
+    await end_call(call)
+
+    print("\n...and if it says it again anyway, it is left out")
+    llm = FakeLLM(USES, USES, USES)
+    tts = FakeTTS()
+    call = agent_call(llm, tts=tts)
+    await caller_says(call, "Power Astra Solar-இல் எனக்கு என்னென்ன use இருக்கும்?", "ta-IN")
+    await caller_says(call, "நான் சொல்லிட்டேன்ல, இந்த solar பத்தி கேட்குறேன்.", "ta-IN")
+    okay, question = MOVE_ON["ta"]
+    check("the caller hears the move-on question, not the same answer", USES not in tts.texts()[-1]
+          and question in tts.texts()[-1], tts.texts()[-1:])
+    await end_call(call)
+
+    print("\nREPEAT_ANSWERS=off: as before")
+    os.environ["REPEAT_ANSWERS"] = "off"
+    try:
+        llm = FakeLLM(USES, USES)
+        tts = FakeTTS()
+        call = agent_call(llm, tts=tts)
+        await caller_says(call, "Power Astra Solar-இல் எனக்கு என்னென்ன use இருக்கும்?", "ta-IN")
+        await caller_says(call, "நான் சொல்லிட்டேன்ல, இந்த solar பத்தி கேட்குறேன்.", "ta-IN")
+        check("said again, word for word, with no reminder", len(llm.requests) == 2
+              and "You have already told" not in notes_of(llm, 1) and tts.texts()[-1] == tts.texts()[-2],
+              tts.texts())
+        await end_call(call)
+    finally:
+        del os.environ["REPEAT_ANSWERS"]
+
+
 async def main() -> None:
     rules()
+    tamil_call_rules()
     telugu_style()
     no_repeat_rules()
     for scenario in (hmm_then_the_same_words, never_a_third_time, a_real_answer_is_not_guarded, telugu_yes,
-                     flag_off, put_off_bill, corrected_name, half_sentence, no_repeats_off):
+                     flag_off, put_off_bill, corrected_name, half_sentence, no_repeats_off, said_again):
         await scenario()
     print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")
     sys.exit(1 if failures else 0)

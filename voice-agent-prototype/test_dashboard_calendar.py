@@ -66,6 +66,7 @@ class FakeGoogle:
         self.made = 0
         self.events: dict[str, dict] = {}  # event id -> event
         self.busy: list[tuple[datetime, datetime]] = []
+        self.busy_asked: list[list[str]] = []  # the calendars of each free/busy request
         self.revokes: list[str] = []
         self.requests: list[str] = []
 
@@ -103,6 +104,7 @@ class FakeGoogle:
         if path == "/freeBusy":
             body = json.loads(request.content)
             ids = [i["id"] for i in body["items"]]
+            self.busy_asked.append(ids)
             return httpx.Response(200, json={"calendars": {i: {"busy": [
                 {"start": a.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
                  "end": b.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")} for a, b in self.busy]
@@ -250,6 +252,8 @@ def run() -> None:
             diary, why = asyncio.run(diary_for(ws))
             check("the agent reads the busy times and the booking hours", diary is not None
                   and list(diary.busy) == fake.busy and diary.hours.slot == 30, (diary, why))
+            check("busy times come from the main calendar only, not the Callvilo calendar of bookings",
+                  fake.busy_asked and all(ids == ["primary"] for ids in fake.busy_asked), fake.busy_asked)
             check("its free times leave out the busy hour",
                   diary is not None and tomorrow not in diary.free(datetime.now(timezone.utc)))
             diary, why = asyncio.run(diary_for(uuid.uuid4()))
@@ -308,7 +312,7 @@ def run() -> None:
             print("\nthe booking hours")
             check("on the employee's Settings tab", 'id="booking"' in owner.get(f"/employees/{employee_id}?tab=settings").text)
             form = {"on": "1", "day_0": "1", "day_2": "1", "day_4": "1", "start": "09:00", "end": "13:00", "slot": "60",
-                    "ahead": "3", "notice": "120"}
+                    "ahead": "3", "notice": "120", "per_slot": "4"}
             with psycopg.connect(urls.admin) as admin:
                 before = admin.execute("SELECT updated_at FROM employees WHERE id = %s", (employee_id,)).fetchone()[0]
             r = post(owner, f"/employees/{employee_id}/booking", form)
@@ -316,7 +320,8 @@ def run() -> None:
                 booking, after = admin.execute("SELECT booking, updated_at FROM employees WHERE id = %s",
                                                (employee_id,)).fetchone()
             check("saved", r.status_code == 303 and booking == {"on": True, "days": [0, 2, 4], "start": "09:00",
-                                                                 "end": "13:00", "slot": 60, "ahead": 3, "notice": 120},
+                                                                 "end": "13:00", "slot": 60, "ahead": 3, "notice": 120,
+                                                                 "per_slot": 4},
                   (r.status_code, booking))
             check("live at once: the employee is not marked as having unpublished changes", before == after)
             r = post(owner, f"/employees/{employee_id}/booking", {**form, "start": "14:00"})

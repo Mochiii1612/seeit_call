@@ -264,7 +264,7 @@
     {% elif google.status != "connected" %}
     <p class="card-sub">Google Calendar needs connecting again (in <a class="btn-link" href="/settings#calendar">Settings</a>). Until then {{ employee.name }} asks callers for a time, as before.</p>
     {% else %}
-    <p class="card-sub">{{ employee.name }} offers callers only the times free on {{ google.google_email }}'s calendar, inside these hours. Changes apply from the next call; no need to publish.</p>
+    <p class="card-sub">{{ employee.name }} offers callers only the times free on {{ google.google_email }}'s main calendar, inside these hours; a slot is full once it has as many callers as set below. To block time, add it to your main calendar. Changes apply from the next call; no need to publish.</p>
     {% endif %}
     <label class="language"><input type="checkbox" name="on" value="1" {% if hours.on %}checked{% endif %} {% if not editable %}disabled{% endif %}> Offer free times from the calendar</label>
     <fieldset class="languages" {% if not editable %}disabled{% endif %}>
@@ -281,6 +281,10 @@
       <label class="field-label field-narrow">Each visit or call
         <select name="slot" class="mode" {% if not editable %}disabled{% endif %}>
           {% for m in booking_form.slots %}<option value="{{ m }}"{% if m == hours.slot %} selected{% endif %}>{{ m }} minutes</option>{% endfor %}
+        </select></label>
+      <label class="field-label field-narrow">Callers per slot
+        <select name="per_slot" class="mode" {% if not editable %}disabled{% endif %}>
+          {% for n in booking_form.per_slot %}<option value="{{ n }}"{% if n == hours.per_slot %} selected{% endif %}>{{ n }}{{ " (one team)" if n == 1 else " at the same time" }}</option>{% endfor %}
         </select></label>
     </div>
     <div class="inline-form">

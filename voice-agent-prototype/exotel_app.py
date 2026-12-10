@@ -51,7 +51,7 @@ from voice_agent import barge_in, call_cost, exotel, telephony, vobiz
 from voice_agent.barge_in import TalkOver
 from voice_agent.config import load_exotel_settings, load_settings, load_vobiz_settings
 from voice_agent.booking import booking_on
-from voice_agent.clock import india_now, time_note
+from voice_agent.clock import IST, india_now, time_note
 from voice_agent.conversation import CUT_OFF_MARKER, Conversation
 from voice_agent import details as caller_details
 from voice_agent.agent_db import load_agent_db_settings
@@ -73,7 +73,9 @@ from voice_agent.style import (BUSY, CALL_BACK, LANGUAGE_NAMES, MOVE_ON, NUDGE_T
 from voice_agent.llm import DEFAULT_MODELS, DEFAULT_TEMPERATURES, MIN_REASONING_EFFORT, GroqLLM, ToolCall, describe_finish, make_llm
 from voice_agent.resample import at_rate, resample_pcm, warm_at_rate
 from voice_agent import questions
-from voice_agent.questions import AskedQuestions
+from voice_agent import caller_memory
+from voice_agent.goals import Checklist, checklist_on
+from voice_agent.questions import AskedQuestions, Told, repeat_answers_on
 from voice_agent.sanitize import ReplyFilter, whole_sentences
 from voice_agent.tts_backend import VoiceConfig
 
@@ -359,6 +361,35 @@ def stt_keyterms_on() -> bool:
     return (os.getenv("STT_KEYTERMS") or "").strip().lower() in ("1", "on", "yes", "true")
 
 
+def stt_finals_on() -> bool:
+    """STT_FINALS: a keyterm-only sentence the final has and its partial does not is left out,
+    and a partial replaces the final only when the final has under FULLER_SHARE of its words
+    (fuller_final). On unless STT_FINALS=off; off, finals are taken as before 11 Dec 2026."""
+    return (os.getenv("STT_FINALS") or "on").strip().lower() not in ("off", "0", "no", "false")
+
+
+# A partial replaces Sarvam's final only when the final has fewer than this share of its words
+# (STT_FINALS). 9 Dec: "Hello." for "I mean, exactly. I speak" (1 of 5). 10 Dec 23:45: the final
+# "Like around ஒரு 2000 இருக்கும்." (5 words) gave way to the partial "லைக் அரௌண்ட் ஒரு டூ
+# தௌசண்ட் இருக்கும்" (6), the English words spelled out in Tamil letters; and "Okay, உங்க like
+# உங்க பேர் தெரியுங்களா?" (6) to the same in Tamil letters plus "மேம்" (7).
+FULLER_SHARE = 0.75
+
+
+def keyterm_sentences(final: str, keyterms, partial: str) -> list[str]:
+    """The sentences of `final` that are only a keyterm ("Power Astra Solar.") which `partial`, the
+    last partial of the same utterance, does not have. On 10 Dec 2026 two Tamil finals ended
+    with "Power Astra Solar." that no partial had, and neither fitted what the caller was saying:
+    given the business name as a keyterm, Sarvam seems to add it."""
+    heard = f" {' '.join(barge_in.words(partial))} "
+    out = []
+    for sentence in questions.sentences(final):
+        said = barge_in.words(sentence)
+        if said and any(said == barge_in.words(k) for k in keyterms) and f" {' '.join(said)} " not in heard:
+            out.append(sentence)
+    return out
+
+
 def barge_in_providers() -> set[str]:
     """The providers whose callers can interrupt the agent: BARGE_IN, else BARGE_IN_DEFAULT."""
     raw = os.getenv("BARGE_IN")
@@ -539,6 +570,13 @@ class LoopbackCall:
         self.no_credit = False
         self.diary = None  # BOOKING=1: the owner's free times to offer (voice_agent/booking.py); None: ask as before
         self.routed = False  # True: an employee version from Postgres answered, not EMPLOYEE
+        # CALLER_MEMORY: what the workspace knows of a caller who has called before, read while the
+        # greeting plays (voice_agent/caller_memory.py); "" for a first call or with it off.
+        self.memory_on = caller_memory.caller_memory_on()
+        self.past: caller_memory.Past | None = None
+        self.past_note = ""
+        # GOAL_CHECKLIST: what is known and still needed of the employee's details (voice_agent/goals.py).
+        self.checklist: Checklist | None = None
         self.call_summary = ""  # from the post-call request, with CALLS_TO_PG=1
         self.outcome = ""
         self.callback_at: float | None = None  # the agreed callback, for the Calendar (details.CALLBACK)
@@ -581,6 +619,8 @@ class LoopbackCall:
         self._last_partial_log = 0.0
         self._partial: tuple[int, str] | None = None  # (utterance_idx, text): Sarvam's latest partial
         self.fuller_partials = 0  # finals replaced by a partial with more words (fuller_final)
+        self.stt_finals = stt_finals_on()  # STT_FINALS (fuller_final)
+        self._keyterms: tuple[str, ...] = ()  # what Sarvam was given as keyterms
         self.silence_ms = SILENCE_DURATION_MS  # the call's own, from silence_ms() when its STT starts
         self.stt_error: str | None = None
         # A paid service stopped serving the agent: out of credit, or its key refused
@@ -608,6 +648,7 @@ class LoopbackCall:
         self._carry = ""  # the caller's words of a turn interrupted before they heard any reply
         self._cut_note = ""  # what the caller heard of a reply they interrupted, for the next request
         self.asked = AskedQuestions(yes_answers_on(), no_repeats_on())  # the questions the caller heard, and one they cut off (voice_agent/questions.py)
+        self.told = Told(repeat_answers_on(), self.employee.exact_line_texts)  # what the caller has heard the agent say (REPEAT_ANSWERS)
         self._unfinished = ""  # a half-sentence waiting for the rest (WAIT_FOR_REST)
         self._speech_rate: list[tuple[int, float]] = []  # (characters, seconds) of replies played whole
         self.barge_ins: Counter[str] = Counter()
@@ -680,7 +721,9 @@ class LoopbackCall:
                        if cut else "")
         diary = self.diary.note(india_now()) if self.diary is not None else ""
         return "\n\n".join(note for note in (time_note(), self.location.prompt(), self.search.note(), diary,
-                                             interrupted, *self.asked.notes(acknowledged)) if note)
+                                             interrupted, self.checklist.note() if self.checklist else "",
+                                             self.told.note(), *self.asked.notes(acknowledged))
+                             if note)
 
     def spawn(self, coro, label: str) -> asyncio.Task:
         """Start a background task that reports its own failure.
@@ -781,6 +824,8 @@ class LoopbackCall:
             self.say(line)
         if self.router is not None and self.mode == "agent":
             await self.pick_employee(i.to_number)
+        if self.mode == "agent" and self.employee.details and checklist_on():
+            self.checklist = Checklist(self.employee.details)
 
         self.call_id = i.call_id or i.stream_id or f"call-{int(time.time())}"
         # callee is the dialled number: what routing to a business will key on.
@@ -793,6 +838,8 @@ class LoopbackCall:
         if self.no_credit and self.mode == "agent":
             self.answer_busy()
             return
+        if self.mode == "agent" and self.routed and self.route is not None and self.memory_on:
+            self.spawn(self.recall(i.from_number), "caller memory")
         if self.mode in ("transcribe", "agent"):
             self.spawn(self._transcribe_loop(), "stt")
         if self.mode == "agent":
@@ -829,6 +876,45 @@ class LoopbackCall:
         if self.mode == "agent" and self._nudge_24k:
             self.spawn(self.watch_silence(), "silence watchdog")
 
+    async def recall(self, caller: str) -> None:
+        """CALLER_MEMORY: this number's earlier calls with the workspace, while the greeting plays.
+        A failure costs the call its note, nothing else."""
+        try:
+            past = await self.router.past(self.route, caller)
+        except Exception as exc:  # noqa: BLE001 - Postgres down or slow: a call with no note
+            self.say(f"caller memory: not read ({type(exc).__name__}); the call starts with no history")
+            return
+        if past is None:
+            self.say("caller memory: no earlier calls from this number (CALLER_MEMORY)")
+            return
+        self.past = past
+        self.past_note = caller_memory.note(past, self.employee.details, self.employee.business, india_now())
+        if self.checklist is not None:
+            self.checklist.update(past.known)
+        self.say(f"caller memory: {past.calls} earlier call(s)"
+                 + (f", the last {past.last_at.astimezone(IST):%a %d %b %H:%M}" if past.last_at else "")
+                 + f"; known: {', '.join(past.known) or 'nothing'}"
+                 + (f"; call back due {past.callback_at.astimezone(IST):%a %d %b %H:%M}" if past.callback_at else "")
+                 + " (CALLER_MEMORY)")
+
+    async def refresh_checklist(self, call: dict) -> None:
+        """GOAL_CHECKLIST: what the caller has given so far, worked out from the call as it stands,
+        in the background (voice_agent/goals.py). A failure leaves the checklist as it was."""
+        checklist = self.checklist
+        checklist.running, checklist.last_at = True, self.now()
+        try:
+            found = await caller_details.extract(self.llm, self.employee.details, self.employee.business, call,
+                                                 greeting=self.employee.greeting_text, purpose="checklist")
+        finally:
+            checklist.running = False
+        if found is None:
+            self.say("checklist: not worked out this time; it stays as it was (GOAL_CHECKLIST)")
+            return
+        checklist.refreshes += 1
+        checklist.update(found)
+        self.say(f"checklist: known {', '.join(checklist.known) or 'nothing'}; still needed "
+                 f"{', '.join(d.key for d in checklist.needed()) or 'nothing'} (GOAL_CHECKLIST)")
+
     async def pick_employee(self, dialled: str) -> None:
         """ROUTING=db: the dialled number's employee, from Postgres; EMPLOYEE when it cannot be
         had in time (voice_agent/routing.py). Before anything of the employee's is used."""
@@ -848,6 +934,7 @@ class LoopbackCall:
                          if free else f"booking: no free times to offer ({picked.diary_why or 'calendar full'}); "
                          "the agent asks for a time, as before")
             self.employee = picked.employee
+            self.told = Told(self.told.on, self.employee.exact_line_texts)
             self._prompt_24k = picked.prompt
             if picked.nudge:  # its own voice's nudges; without them it keeps EMPLOYEE's
                 self._nudge_24k, self._nudges_24k = picked.nudge, picked.nudges
@@ -1601,6 +1688,7 @@ class LoopbackCall:
 
         settings = load_settings()
         areas = self.employee.stt_keyterms if stt_keyterms_on() else ()
+        self._keyterms = tuple(areas)
         self.silence_ms = silence_ms()
         stt = self.stt_client = SarvamSTT(settings.sarvam_api_key, sample_rate=self.rate,
                                           silence_duration_ms=self.silence_ms, keyterms=areas)
@@ -1673,7 +1761,8 @@ class LoopbackCall:
 
     def fuller_final(self, event) -> str:
         """Sarvam's final for an utterance, or its last partial when that has more words in the
-        same script. On 9 Dec 2026 a caller's full sentences (partials "I mean, exactly. I
+        same script (STT_FINALS: over a third more, and a keyterm the partial lacks is not
+        counted in the final). On 9 Dec 2026 a caller's full sentences (partials "I mean, exactly. I
         speak", "I want to learn") came back as the final "Hello.", twice. A partial in another
         script is not used: with language_code=auto the partials are often an English
         rendering of Telugu or Kannada speech that the final then gives in its own script."""
@@ -1682,7 +1771,14 @@ class LoopbackCall:
         if partial is None or partial[0] != getattr(event, "utterance_idx", None):
             return final
         text = partial[1].strip()
-        if len(barge_in.words(text)) <= len(barge_in.words(final)):
+        if self.stt_finals and (added := keyterm_sentences(final, self._keyterms, text)):
+            self.say(f"STT: the final for utterance {partial[0]} has {' '.join(added)!r}, a keyterm its partial "
+                     f"does not have; left out (STT_FINALS)")
+            final = " ".join(s for s in questions.sentences(final) if s not in added)
+        if self.stt_finals:
+            if len(barge_in.words(final)) >= FULLER_SHARE * len(barge_in.words(text)):
+                return final
+        elif len(barge_in.words(text)) <= len(barge_in.words(final)):
             return final
         if barge_in.words(final) and script_of(text) != script_of(final):
             return final
@@ -1821,6 +1917,8 @@ class LoopbackCall:
                      "no check in this reply (NO_REPEATS)")
         guard = self.asked.guard(acknowledged)
         notes = call_notes(self.facts, hits, language, self.employee.language_note)
+        if self.past_note:
+            notes.append(self.past_note)  # the same all call, so with the notes that stay (CALLER_MEMORY)
         if read_back_on():
             notes.append(caller_details.read_back_note(self.employee.details))
         messages = self.conversation.messages(transcript, notes) \
@@ -1841,7 +1939,7 @@ class LoopbackCall:
             """One LLM request's reply, cleaned, as it streams; held until it is whole when this
             turn has a question guard, and asked for once more if it asks what it must not."""
             if not guard:
-                async with aclosing(streamed(request)) as pieces:
+                async with aclosing(unrepeated(request)) as pieces:
                     async for piece in pieces:
                         yield piece
                 return
@@ -1860,8 +1958,62 @@ class LoopbackCall:
                         kept = self.move_on(kept, language)
                     spoken[before:] = [kept] if kept else []
                     text = kept
+            if again := self.told.repeated(text):
+                self.say(f"REPEAT GUARD: the reply said {again[0]!r}, which the caller has heard already; "
+                         f"not spoken, asking {self.llm_name} once more (REPEAT_ANSWERS)")
+                bus.turn_update(self.call_id, n, guards=["repeat guard: said before, asked again"])
+                del spoken[before:]
+                text = await whole_reply(request + [{"role": "system", "content": self.told.retry_note(again[0])}])
+                if broken := guard.broken(text):
+                    text = guard.strip(text)
+                if self.told.repeated(text):
+                    text = self.told.drop(text)
+                    self.say(f"REPEAT GUARD: said it again; those sentences cut out, keeping {text!r}")
+                if not text.strip():
+                    text = self.move_on("", language)
+                spoken[before:] = [text]
             if text.strip():
                 yield text
+
+        async def unrepeated(request: list[dict], retry: bool = True):
+            """One LLM request's reply as it streams, without what the caller has already heard
+            (REPEAT_ANSWERS). A reply that starts by saying it again is stopped before any of it
+            is spoken and asked for once more; a repeat later in a reply is left out."""
+            before = len(spoken)
+            started = False
+            again = ""
+            async with aclosing(streamed(request)) as pieces:
+                async for piece in pieces:
+                    repeated = self.told.repeated(piece)
+                    if not repeated:
+                        started = True
+                        yield piece
+                    elif not started and retry:
+                        again = repeated[0]
+                        del spoken[before:]
+                        break  # stops the LLM: none of this reply is spoken
+                    else:
+                        kept = self.told.drop(piece)
+                        self.say(f"REPEAT GUARD: {repeated[0]!r} said again; left out (REPEAT_ANSWERS)")
+                        if kept:
+                            spoken[-1] = kept
+                            started = True
+                            yield kept
+                        else:
+                            spoken.pop()
+            if again:
+                self.say(f"REPEAT GUARD: the reply started with {again!r}, which the caller has heard already; "
+                         f"not spoken, asking {self.llm_name} once more (REPEAT_ANSWERS)")
+                bus.turn_update(self.call_id, n, guards=["repeat guard: said before, asked again"])
+                async with aclosing(unrepeated(request + [{"role": "system", "content": self.told.retry_note(again)}],
+                                               retry=False)) as pieces:
+                    async for piece in pieces:
+                        started = True
+                        yield piece
+            if not started and not retry:
+                line = self.move_on("", language)
+                spoken.append(line)
+                yield line
 
         async def whole_reply(request: list[dict]) -> str:
             async with aclosing(streamed(request)) as pieces:
@@ -2146,6 +2298,12 @@ class LoopbackCall:
         # will say their words again.
         if not marks.get("no_memory"):
             self.asked.finished(said, heard)
+            self.told.heard(said if heard is None else whole_sentences(heard))
+            # The caller talks next: a good moment to work out what is known (GOAL_CHECKLIST).
+            caller_words = len(barge_in.words(marks.get("transcript_text") or ""))
+            if (self.checklist is not None and self.failure is None and self.llm is not None
+                    and self.checklist.due(self.now(), caller_words) and (call := bus.calls.get(self.call_id))):
+                self.spawn(self.refresh_checklist(call), "goal checklist")
         if heard is None:
             if said and self._sent_s.get(name):
                 self._speech_rate.append((len(said), self._sent_s[name]))

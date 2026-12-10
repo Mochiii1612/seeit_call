@@ -154,7 +154,7 @@ def main() -> None:
                            capture_output=True, text=True, env=env, timeout=60)
         check("missing input: refused", r.returncode == 1 and "expected 3" in r.stderr, r.stderr)
         deploy = (Path(__file__).parent / "deploy.sh").read_text()
-        block = deploy[deploy.index("\n  assign-number)"):deploy.index("\n  calls-to-pg|routing|keyterms|noisy-line|booking|silence)")]
+        block = deploy[deploy.index("\n  assign-number)"):deploy.index("\n  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence)")]
         check("deploy.sh sends the address, employee and number over SSH on stdin, never as arguments",
               "read -r -p" in block and "| ssh" in block and "--owner-email" not in block
               and '"$owner_email"' not in block.split("| ssh")[-1])

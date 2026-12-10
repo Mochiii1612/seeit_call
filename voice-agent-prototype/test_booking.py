@@ -6,6 +6,7 @@ Offline: no database, no network.
 """
 
 import os
+import re
 import sys
 from datetime import datetime, time, timedelta, timezone
 
@@ -85,9 +86,14 @@ def note() -> None:
     check("tomorrow split around the meeting",
           "- Tomorrow (Fri 11 Dec): 10:00 am to 1:00 pm, 2:30 pm to 6:00 pm" in text, text)
     check("then dates, with Sunday left out", "- Sat 12 Dec:" in text and "Sun 13 Dec" not in text, text)
-    check("at most four days listed", text.count("\n- ") == 4, text.count("\n- "))
-    check("and the rules: only free times, the nearest ones when asked for a taken one",
-          "Never agree a time that is not listed here" in text and "say that time is taken" in text, text)
+    days = [line for line in text.splitlines() if re.match(r"- (Today|Tomorrow|\w{3} \d+ \w{3})", line)]
+    check("at most four days listed", len(days) == 4, days)
+    check("the working hours, so a time outside them gets them", "The team works Mon–Sat, 10:00 am to 6:00 pm." in text)
+    check("the rules: two choices at most, ranges by part of the day, never a list",
+          "offer at most two" in text and "by part of the day" in text and "Never read out a list" in text, text)
+    check("a full slot is 'already booked', with the two nearest; outside the hours, the hours",
+          "already booked" in text and "two nearest free times" in text and "say when the team works" in text)
+    check("and never a time that is not free", "Never agree a time that is not inside these" in text)
     full = booking_note([], h, now)
     check("no free time: say the team will call to fix one", "do not agree a time" in full and "team will call" in full,
           full)
@@ -95,6 +101,25 @@ def note() -> None:
     diary = Diary(h, tuple(busy), (at(10, 16, 0),))
     check("a diary works the slots out at the moment asked", "4:30 pm to 6:00 pm" in diary.note(now)
           and "Today" not in diary.note(at(10, 17, 45)), diary.note(now))
+
+
+def per_slot() -> None:
+    print("\nseveral callers a slot (five survey teams take five callers at 10:00)")
+    h = Hours(start=time(10), end=time(13), slot=30, ahead=2, notice=0, per_slot=3)
+    now = at(10, 9, 0)
+    booked = [at(10, 10, 0)] * 3 + [at(10, 11, 0)] * 2
+    today = [f"{s:%H:%M}" for s in free_slots(h, [], booked, now) if s.day == 10]
+    check("a slot with 3 of 3 is full; one with 2 of 3 still takes a caller",
+          "10:00" not in today and "11:00" in today and "10:30" in today, today)
+    check("a busy time on the owner's calendar still blocks the slot whatever the number",
+          "12:00" not in [f"{s:%H:%M}" for s in free_slots(h, [(at(10, 12, 0), at(10, 12, 30))], [], now)
+                          if s.day == 10])
+    check("one a slot (the default): one booking fills it",
+          "11:00" not in [f"{s:%H:%M}" for s in free_slots(Hours(start=time(10), end=time(13), notice=0),
+                                                            [], [at(10, 11, 0)], now) if s.day == 10])
+    check("stored and read back", Hours.from_json(h.to_json()).per_slot == 3)
+    check("nonsense is one a slot", all(Hours.from_json({"per_slot": v}).per_slot == 1 for v in (0, 11, "5", None, -2)))
+    check("the summary says so", "3 callers a slot" in h.summary() and "callers" not in Hours().summary(), h.summary())
 
 
 def flag() -> None:
@@ -115,6 +140,7 @@ if __name__ == "__main__":
     hours()
     slots()
     note()
+    per_slot()
     flag()
     print(f"\n{'all passed' if not failures else f'{failures} FAILED'}")
     sys.exit(1 if failures else 0)

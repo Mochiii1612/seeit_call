@@ -226,6 +226,8 @@ def arguments() -> None:
                         (("keyterms", "maybe"), "usage: ./deploy.sh keyterms on|off"),
                         (("noisy-line", "maybe"), "usage: ./deploy.sh noisy-line on|off"),
                         (("booking", "maybe"), "usage: ./deploy.sh booking on|off"),
+                        (("caller-memory", "maybe"), "usage: ./deploy.sh caller-memory on|off"),
+                        (("checklist", "yes"), "usage: ./deploy.sh checklist on|off"),
                         (("import-employee", "a b"), "usage: ./deploy.sh import-employee"),
                         (("call-costs", "maybe"), "usage: ./deploy.sh call-costs [write]"),
                         (("assistant", "on", "now"), "takes one argument"),

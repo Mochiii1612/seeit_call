@@ -552,7 +552,7 @@ def parse_booking(form: dict[str, str]) -> Hours:
     start, end = form.get("start", ""), form.get("end", "")
     hours = Hours.from_json({"on": form.get("on") == "1", "days": list(days), "start": start, "end": end,
                              "slot": _int(form.get("slot")), "ahead": _int(form.get("ahead")),
-                             "notice": _int(form.get("notice"))})
+                             "notice": _int(form.get("notice")), "per_slot": _int(form.get("per_slot"))})
     if hours.on and not days:
         raise Refused("Choose at least one day it can book.")
     if (f"{hours.start:%H:%M}", f"{hours.end:%H:%M}") != (start, end):

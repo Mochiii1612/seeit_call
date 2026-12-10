@@ -47,10 +47,24 @@ Two more, from the 10 Dec 2026 09:21 Telugu call (NO_REPEATS, on):
     anything again.
 
 NO_REPEATS=off: neither, as before 10 Dec 2026.
+
+From the 10 Dec 2026 23:45 Tamil call:
+
+  * "உங்க வீடு own-ஆ இருக்கு, அல்லது rent-ல இருக்கு?" (own or rented?) was stopped as the put-off
+    "உங்க வீடு concrete roof-ஆ இருக்கு?" (concrete roof?): the two share only "வீடு" (house),
+    the verb "இருக்கு" (is) and the "ஆ" split off "roof-ஆ". Now one-letter pieces and the
+    everyday verbs "is / are / have" (COPULAS) are not content words, and two put-off questions
+    are about the same thing only when the shared words are also half of the shorter one's.
+  * The agent told the caller the same thing twice, word for word ("Solar install பண்ணி, subsidy
+    கிடைக்கலாம், bill குறையலாம்..."), when they asked again; they said "I already told you".
+    A statement the caller has heard (told) does not come back (repeats): the model is told
+    what it has already said (told_note), and a reply that starts by saying it again is asked
+    for once more (REPEAT_ANSWERS, on; off: as before 11 Dec 2026).
 """
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 
@@ -77,6 +91,15 @@ _FILLER = frozenset("""
     எத்தனை எவ்வளவு எந்த சார் மேடம்
     ನೀವು ನಿಮ್ಮ ನಿಮಗೆ ನಾನು ನನ್ನ ಏನು ಎಲ್ಲಿ ಯಾವಾಗ ಯಾರು ಹೇಗೆ ಯಾಕೆ ಎಷ್ಟು ಯಾವ ರೀ
     നിങ്ങൾ നിങ്ങളുടെ നിങ്ങൾക്ക് ഞാൻ എന്റെ എന്ത് എന്താ എവിടെ എപ്പോൾ ആര് എങ്ങനെ എത്ര ഏത് ആണ്
+""".split())
+
+# "Is", "are", "have", "there is" in each language: in nearly every question, so they say nothing
+# about what a question is about. NATIVE REVIEW NEEDED.
+COPULAS = frozenset("""
+    இருக்கு இருக்கா இருக்கீங்க இருக்கீங்களா இருக்குதா இருக்கிறது இருக்கும் இருக்குமா உண்டா பண்ணணும்
+    ఉంది ఉందా ఉన్నారు ఉన్నారా ఉంటుంది ఉంటుందా ఉన్నాయి ఉన్నాయా
+    है हैं था थी थे होगा hai hain tha thi
+    ಇದೆ ಇದೆಯಾ ಇದ್ದೀರಾ ഉണ്ട് ഉണ്ടോ
 """.split())
 
 # A question with one of these is not a yes/no question: question words, whole or as the start
@@ -118,7 +141,10 @@ def last_question(text: str) -> str:
 
 
 def content_words(text: str) -> set[str]:
-    return {w for w in words(text) if w not in _FILLER}
+    """The words of `text` that say what it is about: not FILLER, not a COPULA, not "or", and not
+    a one-letter piece ("ஆ" of "roof-ஆ")."""
+    return {w for w in words(text)
+            if len(w) > 1 and w not in _FILLER and w not in COPULAS and w not in _OR_WORDS}
 
 
 STEM_MIN = 4  # an Indian-language word's shared start must be at least this long ...
@@ -241,7 +267,8 @@ def is_check(question: str) -> bool:
     return yes_no(question) and any(w in low for w in CHECK_WORDS)
 
 
-ABOUT_SAME_MIN = 2  # content words shared, for a put-off question to count as asked again
+ABOUT_SAME_MIN = 2  # content words shared, for a put-off question to count as asked again ...
+ABOUT_SAME_SHARE = 0.5  # ... and at least this much of the shorter question's content words
 
 
 def about_same(a: str, b: str) -> bool:
@@ -251,7 +278,10 @@ def about_same(a: str, b: str) -> bool:
     if close_question(a, b):
         return True
     x, y = content_words(a), content_words(b)
-    return bool(x and y) and _shared(x, y) >= ABOUT_SAME_MIN
+    if not x or not y:
+        return False
+    shared = _shared(x, y)
+    return shared >= ABOUT_SAME_MIN and shared >= ABOUT_SAME_SHARE * min(len(x), len(y))
 
 
 def word_for_word(a: str, b: str) -> bool:
@@ -412,3 +442,81 @@ class AskedQuestions:
         return Guard(repeat=last if acknowledged and not yes else "", exhausted=self.exhausted(),
                      answered=self.answered + ([yes] if yes and yes not in self.answered else []),
                      put_off=list(self.put_off), no_check=bool(self.checked[0]))
+
+
+def repeat_answers_on() -> bool:
+    """REPEAT_ANSWERS: a statement the caller has heard is not said to them again word for word
+    (Told). On unless REPEAT_ANSWERS=off; off, replies are as before 11 Dec 2026."""
+    return (os.getenv("REPEAT_ANSWERS") or "on").strip().lower() not in ("off", "0", "no", "false")
+
+
+TOLD_MIN_WORDS = 4  # shorter sentences ("சரி, பார்த்தி.", "No problem.") may come back
+TOLD_MIN_CONTENT = 3  # content words each, for two statements to be compared loosely ...
+TOLD_SHARE = 0.8  # ... and this much of both together (Jaccard), shared: the same statement
+TOLD_NOTED = 5  # the most recent statements the model is reminded of
+
+
+def same_statement(a: str, b: str) -> bool:
+    """`a` says again what `b` said: the same words, or nearly all the same content words."""
+    if word_for_word(a, b):
+        return True
+    x, y = content_words(a), content_words(b)
+    if len(x) < TOLD_MIN_CONTENT or len(y) < TOLD_MIN_CONTENT:
+        return False
+    shared = _shared(x, y)
+    return shared / (len(x) + len(y) - shared) >= TOLD_SHARE
+
+
+class Told:
+    """The statements the caller has heard in this call (REPEAT_ANSWERS), so none is said again.
+
+    Questions are AskedQuestions' business; the exact lines of the employee's template (a fixed
+    line the business wants said as it is) may come back; so may short sentences."""
+
+    def __init__(self, on: bool = True, exact_lines: tuple[str, ...] = ()) -> None:
+        self.on = on
+        self.lines: list[str] = []
+        self._exact = [words(e) for e in exact_lines if words(e)]
+
+    def _counts(self, sentence: str) -> bool:
+        said = words(sentence)
+        if sentence.rstrip().endswith("?") or len(said) < TOLD_MIN_WORDS:
+            return False
+        # Part of an exact line: the business wants it said as it is, every time.
+        return not any(said == e[i:i + len(said)] for e in self._exact for i in range(len(e) - len(said) + 1))
+
+    def heard(self, text: str) -> None:
+        """The caller heard `text` (whole sentences)."""
+        if not self.on:
+            return
+        for s in sentences(text):
+            if self._counts(s) and not any(same_statement(s, old) for old in self.lines):
+                self.lines.append(s)
+
+    def repeats(self, sentence: str) -> str:
+        """The statement the caller has already heard that `sentence` says again, or ''."""
+        if not self.on or not self._counts(sentence):
+            return ""
+        return next((old for old in self.lines if same_statement(sentence, old)), "")
+
+    def repeated(self, text: str) -> list[str]:
+        """The sentences of `text` the caller has already heard."""
+        return [s for s in sentences(text) if self.repeats(s)]
+
+    def drop(self, text: str) -> str:
+        """`text` without the sentences the caller has already heard."""
+        return " ".join(s for s in sentences(text) if not self.repeats(s))
+
+    def note(self) -> str:
+        """What the model is told on each request: the statements it has made, the latest last."""
+        if not self.on or not self.lines:
+            return ""
+        listed = "\n".join(f'- "{s}"' for s in self.lines[-TOLD_NOTED:])
+        return ("You have already told the caller:\n" + listed + "\nDo not say any of that again in the same "
+                "words. If they ask about it again, they want more than that: give another fact that answers "
+                "it, explain it more simply or with an example, or ask which part they want to know.")
+
+    def retry_note(self, sentence: str) -> str:
+        return (f'Your reply starts with "{sentence}", which the caller has already heard from you, word for '
+                "word. Do not say it again. Answer what they just said with something new: another fact that "
+                "answers it, a simpler explanation or an example, or ask which part they want to know.")

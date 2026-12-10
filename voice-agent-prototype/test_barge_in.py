@@ -800,6 +800,35 @@ async def fuller_final() -> None:
     check("a partial is used once, for its own final only", got == "Yes.", got)
     check("three finals in all were replaced by their partial", call.fuller_partials == 3, call.fuller_partials)
 
+    print("\n10 Dec 23:45 (STT_FINALS): a keyterm Sarvam added, and a partial only a word longer")
+    call._keyterms = ("Power Astra Solar", "Power Astra", "Nellore")
+    final = "Like around ஒரு 2000 இருக்கும்."
+    got = utterance(20, ["லைக் அரௌண்ட் ஒரு டூ தௌசண்ட் இருக்கும்"], final, "ta-IN")
+    check("a partial with one more word (English spelled in Tamil letters): the final", got == final, got)
+    got = utterance(21, ["நான் வந்து உன்னை பற்றி கேட்டேன் உங்கள் டீம் பற்றி இல்லை"],
+                    "நான் வந்து உன்ன பத்தி கேட்டேன். Power Astra Solar.", "ta-IN")
+    check("'Power Astra Solar.' the partial does not have is left out; what is left is short: the partial",
+          got == "நான் வந்து உன்னை பற்றி கேட்டேன் உங்கள் டீம் பற்றி இல்லை", got)
+    check("  and the log says so", any("a keyterm its partial does not have" in line for line in LOG.lines[-4:]))
+    got = utterance(22, ["எனக்கு solar வேணும்"], "எனக்கு solar வேணும். Power Astra Solar.", "ta-IN")
+    check("the keyterm left out, the rest of the final kept", got == "எனக்கு solar வேணும்.", got)
+    got = utterance(23, ["Is Power Astra"], "Is Power Astra Solar in Nellore?")
+    check("a keyterm inside a sentence the caller said is theirs: the final", got == "Is Power Astra Solar in Nellore?", got)
+    got = utterance(24, ["Power Astra Solar"], "Power Astra Solar.")
+    check("a keyterm the partial has too is the caller's", got == "Power Astra Solar.", got)
+
+    os.environ["STT_FINALS"] = "off"
+    try:
+        old_rule = agent_call(FakeLLM())
+    finally:
+        del os.environ["STT_FINALS"]
+    old_rule.mode, old_rule._keyterms = "transcribe", call._keyterms
+    for text in ["லைக் அரௌண்ட் ஒரு டூ தௌசண்ட் இருக்கும்"]:
+        old_rule.on_stt_event(SimpleNamespace(kind="partial", text=text, utterance_idx=1, language=None))
+    old_rule.on_stt_event(SimpleNamespace(kind="final", text=final, utterance_idx=1, language="ta-IN"))
+    check("STT_FINALS=off: any partial with more words wins, as before",
+          old_rule.finals[-1][1] == "லைக் அரௌண்ட் ஒரு டூ தௌசண்ட் இருக்கும்", old_rule.finals[-1][1])
+
 
 async def cut_off_question() -> None:
     print("\nthe caller cuts off the agent's question: it is asked again in full next turn (9 Dec 'What is your name?')")

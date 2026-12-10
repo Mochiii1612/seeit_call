@@ -214,7 +214,7 @@ class LlmRequest:
     only after the call, in a worker thread: nothing here costs the event loop anything.
     """
 
-    purpose: str  # "reply" (during the call) or "details" (the post-call notes)
+    purpose: str  # "reply" or "checklist" (during the call), or "details" (the post-call notes)
     model: str  # "<provider>:<model>", e.g. "sarvam:qwen38-27b"
     sent: tuple[str, ...]  # every message's text, and the tools' definitions
     received: str  # reply text, reasoning text and tool-call arguments, as far as they arrived
@@ -355,9 +355,10 @@ class GroqLLM:
             self._note("reply", messages, tools, "".join(content) + "".join(reasoning) + arguments)
 
     async def complete(self, messages: Sequence[ChatCompletionMessageParam], *, max_tokens: int | None = None,
-                       temperature: float | None = None) -> str:
-        """The whole reply to `messages` as one string, not streamed: for work done after a
-        call, when nobody is waiting to hear it (voice_agent/details.py)."""
+                       temperature: float | None = None, purpose: str = "details") -> str:
+        """The whole reply to `messages` as one string, not streamed: for work nobody is waiting
+        to hear (voice_agent/details.py). `purpose`, for the call's cost: "details" after the
+        call, "checklist" during it (voice_agent/goals.py), which counts with the replies."""
         self.last_usage = None
         response = await self._create(
             model=self.model,
@@ -371,7 +372,7 @@ class GroqLLM:
         self.last_finish_reason = response.choices[0].finish_reason if response.choices else None
         self.last_reasoning = self._reasoning(response.choices[0].message) if response.choices else ""
         text = (response.choices[0].message.content or "") if response.choices else ""
-        self._note("details", messages, None, text + self.last_reasoning)
+        self._note(purpose, messages, None, text + self.last_reasoning)
         return text
 
     async def aclose(self) -> None:

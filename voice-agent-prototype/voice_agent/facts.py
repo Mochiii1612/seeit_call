@@ -52,6 +52,13 @@ TOP_K = 6  # facts per turn; a phone reply cites one or two, and a long prompt c
 # caller phrasings (36% of the Hindi ones), because Indic morphology and indirect wording
 # defeat exact words. The model reads the store itself instead. Above this, retrieval runs.
 ALL_FACTS_BELOW = 25
+# ... or while all of it is at most this many characters (topics and texts), about 4,000 tokens
+# (FACTS_WHOLE, on). On 10 Dec 2026 a Tamil caller asked Power Astra Solar's employee, with 59
+# facts (12,131 characters), what solar would do for them: their Tamil words matched none of
+# the English facts, so on 13 of 15 turns the model saw no facts at all and answered "our team
+# will tell you at the survey". Given whole, the facts answer every language alike, and they
+# stay the same all call, so the provider caches them. FACTS_WHOLE=off: only ALL_FACTS_BELOW.
+ALL_FACTS_CHARS = 16_000
 MIN_SCORE = 2.0  # one hit on the topic or a keyword, or two words of the fact's own text
 # The same bar once matches are weighted (above ALL_FACTS_BELOW, see FactStore.weights), where
 # a word counts for less than 1 unless it is in a single fact: one topic hit on a word found in
@@ -69,6 +76,13 @@ STOP_WORDS = {
     "but", "for", "to", "of", "in", "on", "at", "with", "about", "from", "please", "tell", "me",
     "have", "has", "any", "some", "be", "am", "so", "if", "not", "no", "yes", "ok", "okay",
 }
+
+
+def whole_facts_on() -> bool:
+    """FACTS_WHOLE: a store of at most ALL_FACTS_CHARS is given to the model whole, however many
+    facts it has. On unless FACTS_WHOLE=off; off, only a store of ALL_FACTS_BELOW facts or fewer
+    is, as before 11 Dec 2026."""
+    return (os.getenv("FACTS_WHOLE") or "on").strip().lower() not in ("off", "0", "no", "false")
 
 
 def _words(text: str) -> list[str]:
@@ -163,6 +177,7 @@ class FactStore:
         # with no honesty rule of Trana's. False (Trana): general knowledge is allowed,
         # invented specifics are not (FACTS_HEADER and the honesty rule below).
         self.only_facts = only_facts
+        self.whole_chars = ALL_FACTS_CHARS if whole_facts_on() else 0  # FACTS_WHOLE
         self._weights: dict[str, float] | None = None
         self.load()
 
@@ -225,6 +240,12 @@ class FactStore:
 
     # ---------------------------------------------------------------- retrieval
 
+    def fits_whole(self) -> bool:
+        """The whole store goes to the model on every turn: ALL_FACTS_BELOW facts or fewer, or
+        (FACTS_WHOLE) ALL_FACTS_CHARS of text or fewer. Above that, retrieval decides."""
+        return (len(self.facts) <= ALL_FACTS_BELOW
+                or sum(len(f.topic) + len(f.text) for f in self.facts) <= self.whole_chars)
+
     def search(self, question: str, top_k: int = TOP_K) -> list[Hit]:
         """The facts worth putting in front of this question, best first."""
         asked = {w for w in _words(question) if w not in STOP_WORDS}
@@ -249,11 +270,11 @@ class FactStore:
         """How much a match on each word counts: 1 for a word in one fact, falling towards
         log 2 / log(n + 1) (0.15 at 100 facts) for a word in all n of them.
 
-        Only above ALL_FACTS_BELOW, where retrieval decides what the model sees; a smaller
-        store is given whole, its scores only label matches on the dashboard, and they stay
+        Only for a store too big to give whole (fits_whole), where retrieval decides what the
+        model sees; a smaller store is given whole, its scores only label matches on the dashboard, and they stay
         the plain counts they have always been.
         """
-        if len(self.facts) <= ALL_FACTS_BELOW:
+        if self.fits_whole():
             return {}
         if self._weights is None:
             seen: Counter[str] = Counter()
@@ -271,7 +292,7 @@ class FactStore:
         the caller's own words matched.
         """
         matched = {h.fact.id: h for h in self.search(question, top_k=max(TOP_K, len(self.facts)))}
-        if len(self.facts) <= ALL_FACTS_BELOW:
+        if self.fits_whole():
             return [matched.get(f.id) or Hit(f, 0.0, []) for f in self.facts]
         # Above that: the pinned facts, always, then the best matches for this question.
         pinned = [matched.get(f.id) or Hit(f, 0.0, []) for f in self.facts if f.pinned]
@@ -282,7 +303,7 @@ class FactStore:
     def gives_all(self) -> bool:
         """True while given() hands the model the whole store, the same for every question, so
         the facts go with the notes that stay the same all call (exotel_app.call_notes)."""
-        return 0 < len(self.facts) <= ALL_FACTS_BELOW
+        return bool(self.facts) and self.fits_whole()
 
     def prompt(self, hits: list[Hit]) -> str:
         """The system message placed in front of the caller's turn."""

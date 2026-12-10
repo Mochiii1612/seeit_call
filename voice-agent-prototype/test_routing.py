@@ -7,6 +7,7 @@ Fakes for the phone line (call_fakes.py): no network, no API key, no real call.
 """
 
 import asyncio
+import json
 import logging
 import os
 import shutil
@@ -16,11 +17,12 @@ import threading
 import tempfile
 import time
 import wave
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
 
-from call_fakes import FakeLLM, phone_call  # noqa: E402  (sets fake keys first)
+from call_fakes import LOG, FakeLLM, phone_call  # noqa: E402  (sets fake keys first)
 
 import psycopg  # noqa: E402
 
@@ -138,7 +140,65 @@ async def main_async(urls, ids, settings, trana) -> None:
         for task in c._tasks:
             task.cancel()
 
+    await caller_memory_lookup(urls, ids, router)
     await own_voice(urls, ids, settings, trana)
+
+
+CALLER = "+919000000001"  # made up
+
+
+async def caller_memory_lookup(urls, ids, router) -> None:
+    print("\na caller who has called before (CALLER_MEMORY)")
+    route = (await router().pick(NUMBER)).route
+    check("a number with no earlier calls: nothing", await router().past(route, CALLER) is None)
+    now = datetime.now(timezone.utc)
+    with psycopg.connect(urls.admin) as conn:
+        for n, (ago, summary, fields, checks, callback, done) in enumerate((
+                (timedelta(days=1), "Wanted a callback tomorrow at 6 PM.",
+                 {"name": "Parthi", "locality": "Nellore", "monthly_bill": "2000"}, {"name": "unconfirmed"},
+                 now + timedelta(hours=8), False),
+                (timedelta(days=2), "", {"name": "Partha", "roof_type": "concrete"}, {}, None, False),
+                (timedelta(days=200), "Long ago.", {"ownership": "own"}, {}, None, False))):
+            call_id = conn.execute(
+                "INSERT INTO calls (workspace_id, provider, provider_call_id, direction, from_number, started_at, summary)"
+                " VALUES (%s, 'vobiz', %s, 'inbound', %s, %s, %s) RETURNING id",
+                (ids["workspace_id"], f"memory-{n}", CALLER, now - ago, summary)).fetchone()[0]
+            conn.execute("INSERT INTO leads (workspace_id, call_id, caller_number, fields, field_checks, callback_at, done,"
+                         " created_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                         (ids["workspace_id"], call_id, CALLER, json.dumps(fields), json.dumps(checks), callback, done,
+                          now - ago))
+    past = await router().past(route, "09000000001")  # as a provider may write it
+    check("its calls of the last 90 days, the latest first", past is not None and past.calls == 2
+          and past.last_summary == "Wanted a callback tomorrow at 6 PM.", past)
+    check("each detail's latest value, and its check", past is not None
+          and past.known == {"name": "Parthi", "locality": "Nellore", "monthly_bill": "2000", "roof_type": "concrete"}
+          and past.checks == {"name": "unconfirmed"}, past and (past.known, past.checks))
+    check("the call back that is due", past is not None and past.callback_at is not None)
+    check("another number knows nothing of it", await router().past(route, "+919000000002") is None)
+    hang = await asyncio.start_server(lambda rd, wr: asyncio.sleep(3600), "127.0.0.1", 0)
+    slow = router(url=f"postgresql://callvilo_agent@127.0.0.1:{hang.sockets[0].getsockname()[1]}/none")
+    started = time.perf_counter()
+    try:
+        await slow.past(route, CALLER)
+        failed = False
+    except Exception:  # noqa: BLE001
+        failed = True
+    took = time.perf_counter() - started
+    check(f"Postgres that never answers: it gives up ({took:.1f} s) and the call goes on without it",
+          failed and took < 2.5, took)
+    hang.close()
+
+    call, _ = phone_call(FakeLLM(), employee=router().fallback)
+    call.router = router()
+    await call.pick_employee(NUMBER)
+    await call.recall(CALLER)
+    check("on the call: the note, with what is known and the call back",
+          "CALLER WHO HAS CALLED BEFORE" in call.past_note and "Parthi" in call.past_note
+          and "due to call them back" in call.past_note, call.past_note)
+    check("  and the log line names no value, only which details", any(
+        "caller memory: 2 earlier call(s)" in line and "Parthi" not in line for line in LOG.lines[-3:]), LOG.lines[-3:])
+    for task in call._tasks:
+        task.cancel()
 
 
 def tone(path: Path, hz: float, seconds: float = 0.6) -> bytes:

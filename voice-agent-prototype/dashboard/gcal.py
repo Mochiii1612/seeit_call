@@ -445,7 +445,9 @@ async def sync_one(db: Database, settings: DashboardSettings, api: GoogleCalenda
     calendar_id = row["calendar_id"]
     try:
         access = await api.refresh(token)
-        busy = await api.busy(access, ["primary", calendar_id], now, now + timedelta(days=SYNC_DAYS))
+        # The main calendar only: the Callvilo calendar holds the bookings, which the agent counts
+        # from leads, so a slot that takes several callers is not filled by the first (booking.py).
+        busy = await api.busy(access, ["primary"], now, now + timedelta(days=SYNC_DAYS))
     except Revoked as exc:
         log.warning("calendar: workspace %s: Google refused the token; marked for reconnecting", str(workspace_id)[:8])
         await _mark(db, workspace_id, status="broken", problem=str(exc))

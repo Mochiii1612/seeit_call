@@ -135,6 +135,19 @@ def request_checks() -> None:
           requested_language("Kannada lo cheppandi", ("en", "te", "hi", "ta")) is None
           and requested_language("Bengali mein bolo") is None)
 
+    print("\n10 Dec 23:45: saying which language one speaks asks for it (HOLD_LANGUAGE)")
+    for text, code in (("I am speaking Tamil.", "ta"), ("I only know Telugu", "te"),
+                       ("I understand Hindi better", "hi"), ("నాకు తెలుగు వచ్చు", "te"),
+                       ("எனக்கு தமிழ் தான் தெரியும்", "ta"), ("Mujhe Hindi aati hai", "hi")):
+        check(f"{text!r} asks for {code}", requested_language(text) == code, requested_language(text))
+    check("'My Telugu is not very good but okay' still does not",
+          requested_language("My Telugu is not very good but okay") is None)
+    check("HOLD_LANGUAGE=off: 'I am speaking Tamil.' is no request, as before",
+          requested_language("I am speaking Tamil.", speaks=False) is None)
+    tracker = LanguageTracker(supported=("en", "te", "hi", "ta"))
+    tracker.observe("te-IN", "Yeah, speaking of women,")
+    check("  and on the call it switches at once", tracker.observe("en-IN", "I am speaking Tamil.") == "ta")
+
     tracker = LanguageTracker(supported=("en", "te", "hi", "ta"))
     tracker.observe("en-IN", "Hi, I'm thinking of getting solar for my house.")
     got = tracker.observe("en-IN", "Telugu lo cheppandi")

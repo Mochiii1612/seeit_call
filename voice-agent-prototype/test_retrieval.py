@@ -32,7 +32,9 @@ def check(label: str, ok: bool, detail: object = "") -> None:
 def store_of(facts: list[dict], glossary: Glossary | None = GLOSSARY) -> FactStore:
     path = Path(tempfile.mkdtemp(prefix="test_retrieval_")) / "facts.json"
     path.write_text(json.dumps({"employee": "Example Solar", "facts": facts}, ensure_ascii=False), encoding="utf-8")
-    return FactStore(path, glossary=glossary, only_facts=True)
+    store = FactStore(path, glossary=glossary, only_facts=True)
+    store.whole_chars = 0  # a website's hundred passages: too much text to give whole (ALL_FACTS_CHARS)
+    return store
 
 
 def glossary() -> None:

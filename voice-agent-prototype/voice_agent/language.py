@@ -134,12 +134,23 @@ SPEAK_VERBS = {
     "kn": ("mathadi", "matadi", "maathadi", "mathadtira", "matadtira"),
     "ml": ("samsarikkamo", "samsarikku", "samsarikkoo"),
 }
+# More request words (HOLD_LANGUAGE): saying which language one speaks or knows is asking for it.
+# On 10 Dec 2026 23:45 "I am speaking Tamil." was answered in English ("No problem, I can speak
+# Tamil."); only the caller's next turn, "Speaking Tamil.", two words, switched the call.
+# NATIVE REVIEW NEEDED for the Indian-language ones.
+SPEAKS_WORDS = {
+    "speaking", "talking", "speaks", "know", "knows", "understand", "prefer", "want", "only", "comfortable",
+    "vachu", "vastundi", "telusu", "aati", "aata", "samajh", "theriyum", "teriyum", "pesuren", "pesuven",
+    "వచ్చు", "వస్తుంది", "తెలుసు", "మాట్లాడుతున్నాను", "మాట్లాడతాను",
+    "आती", "आता", "समझ", "समझता", "समझती",
+    "தெரியும்", "பேசுறேன்", "பேசுவேன்", "பேசுகிறேன்",
+}
 REQUEST_WINDOW = 3  # words before or after the name in which a request word must be
 MAX_REQUEST_WORDS = 12  # a longer turn is about something else, even if it names a language
 _WORD_EDGES = ".,!?;:'\"“”‘’()।॥…-"
 
 
-def requested_language(text: str, supported: tuple[str, ...] = SUPPORTED) -> str | None:
+def requested_language(text: str, supported: tuple[str, ...] = SUPPORTED, speaks: bool = True) -> str | None:
     """The language `text` asks the agent to speak, if it is an explicit request for one of
     `supported`; else None. "Telugu lo cheppandi" -> "te", "Can you speak in Hindi?" -> "hi",
     "தமிழ்ல பேசுங்க" -> "ta"; "I'm from Tamil Nadu" -> None. With no language name it can make out,
@@ -149,7 +160,10 @@ def requested_language(text: str, supported: tuple[str, ...] = SUPPORTED) -> str
     Two different languages named in one turn ("not Hindi, Telugu lo cheppandi") are
     ambiguous, so nothing is switched; the model still hears the words and can answer in
     either.
+
+    `speaks` (HOLD_LANGUAGE): "I am speaking Tamil", "I only know Telugu" ask too (SPEAKS_WORDS).
     """
+    request_words = REQUEST_WORDS | SPEAKS_WORDS if speaks else REQUEST_WORDS
     words = [w.strip(_WORD_EDGES).lower() for w in text.replace("-", " - ").split()]
     words = [w for w in words if w]
     if not words or len(words) > MAX_REQUEST_WORDS:
@@ -168,7 +182,7 @@ def requested_language(text: str, supported: tuple[str, ...] = SUPPORTED) -> str
             # A turn that is only the name, or the name and one word ("Telugu.", "English
             # please", "हिंदी?"), is a request too: it answers "which language?", or it is the
             # caller's whole request.
-            if glued or any(w in REQUEST_WORDS for w in nearby) or len(words) <= 2:
+            if glued or any(w in request_words for w in nearby) or len(words) <= 2:
                 asked.add(code)
     if not asked:
         asked = {code for code, verbs in SPEAK_VERBS.items()
@@ -235,7 +249,7 @@ class LanguageTracker:
 
     def observe(self, detected: str | None, text: str) -> str:
         """Take Sarvam's label for one turn; return the language to actually use."""
-        if asked := requested_language(text, self.supported):
+        if asked := requested_language(text, self.supported, speaks=self.hold):
             # The caller's request beats the label: "Telugu lo cheppandi" comes back en-IN.
             self.requested.append((asked, text))
             self.current = self.asked = asked

@@ -57,6 +57,17 @@
 #   ./deploy.sh booking on|off  offer callers only the times free on the owner's Google Calendar
 #                        (BOOKING=1; needs routing on and the calendar connected in Settings); restarts
 #                        the agent when quiet
+#   ./deploy.sh facts-whole on|off  give the model all of an employee's facts while they are under
+#                        16,000 characters, whatever the caller's language (FACTS_WHOLE; on unless off)
+#   ./deploy.sh repeat-guard on|off  never say the caller something they have heard word for word
+#                        (REPEAT_ANSWERS; on unless off)
+#   ./deploy.sh stt-finals on|off  leave out a keyterm Sarvam added, and keep a final over a partial
+#                        only a word longer (STT_FINALS; on unless off)
+#   ./deploy.sh caller-memory on|off  tell the model what a returning caller said before (CALLER_MEMORY;
+#                        on unless off; needs routing on)
+#   ./deploy.sh checklist on|off  tell the model each turn which details are known and still needed,
+#                        worked out in the background (GOAL_CHECKLIST; on unless off; about Rs 0.50 a call)
+#                        These five restart the agent when quiet.
 #   ./deploy.sh silence <ms>|default  how long a caller must be quiet before their turn ends
 #                        (STT_SILENCE_MS, 300-1500; default 700); restarts the agent when quiet
 #   ./deploy.sh latency [since]  how long callers waited for replies, stage by stage, from the
@@ -104,7 +115,7 @@ OFFLINE_TESTS=(test_exit_intent test_language test_resample test_sanitize test_c
                test_no_trana_homes test_playback test_groq_429 test_barge_in test_barge_in_stuck
                test_prompt_cache test_templates test_retrieval test_ingest test_details
                test_reply_end test_llm_provider test_call_cost test_latency test_questions test_failures
-               test_cartesia_voice test_no_credit_call test_booking)
+               test_cartesia_voice test_no_credit_call test_booking test_caller_memory)
 # Run here only, before copying: they need this git checkout, which the server does not have.
 # The dashboard's need the laptop's Postgres (docker compose -f dev/compose.yaml up -d --wait).
 LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashboard_google test_dashboard_leads test_dashboard_hire
@@ -129,7 +140,7 @@ FORCE=0
 case "${1:-}" in
   owners|fingerprints) ;;  # take paths, for the tests
   # Take an argument of their own (on|off, a number, an employee id); each checks it itself.
-  calls-to-pg|routing|keyterms|noisy-line|booking|silence|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits)
+  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits)
      [ -z "${3:-}" ] || { echo "unexpected ${3}: ./deploy.sh $1 takes one argument" >&2; exit 1; } ;;
   *) if [ "${2:-}" = "--force" ]; then
        FORCE=1
@@ -628,7 +639,7 @@ case "${1:-status}" in
     fi
     ssh "$HOST" "systemctl restart trana-agent && sleep 3 && journalctl -u trana-agent --since '-10s' -o cat | grep -E 'credits:|postgres:' | tail -2"
     ;;
-  calls-to-pg|routing|keyterms|noisy-line|booking|silence)
+  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence)
     if [ "$1" = silence ]; then
       if [ "${2:-}" != default ] && ! { [[ "${2:-}" =~ ^[0-9]+$ ]] && [ "$2" -ge 300 ] && [ "$2" -le 1500 ]; }; then
         echo "  usage: ./deploy.sh silence <300-1500 ms>|default" >&2; exit 1
@@ -641,10 +652,15 @@ case "${1:-status}" in
     elif [ "$1" = keyterms ]; then line="STT_KEYTERMS=$([ "$2" = on ] && echo 1 || echo 0)"; key=STT_KEYTERMS
     elif [ "$1" = noisy-line ]; then line="NOISY_LINE=$([ "$2" = on ] && echo on || echo off)"; key=NOISY_LINE
     elif [ "$1" = booking ]; then line="BOOKING=$([ "$2" = on ] && echo 1 || echo 0)"; key=BOOKING
+    elif [ "$1" = facts-whole ]; then line="FACTS_WHOLE=$2"; key=FACTS_WHOLE
+    elif [ "$1" = repeat-guard ]; then line="REPEAT_ANSWERS=$2"; key=REPEAT_ANSWERS
+    elif [ "$1" = stt-finals ]; then line="STT_FINALS=$2"; key=STT_FINALS
+    elif [ "$1" = caller-memory ]; then line="CALLER_MEMORY=$2"; key=CALLER_MEMORY
+    elif [ "$1" = checklist ]; then line="GOAL_CHECKLIST=$2"; key=GOAL_CHECKLIST
     else line="ROUTING=$([ "$2" = on ] && echo db || echo off)"; key=ROUTING; fi
-    # STT_KEYTERMS, STT_SILENCE_MS, NOISY_LINE and BOOKING came later than setup-calls, so their lines may not be
-    # there yet: they are added. "silence default" removes the line, and the agent uses 700 ms.
-    ssh "$HOST" "[ -f /opt/trana/data/agent-db.env ] && { [ $key = STT_KEYTERMS ] || [ $key = STT_SILENCE_MS ] || [ $key = NOISY_LINE ] || [ $key = BOOKING ] || grep -q '^$key=' /opt/trana/data/agent-db.env; }" \
+    # Only CALLS_TO_PG and ROUTING come with setup-calls; the later lines may not be there yet: they are
+    # added. "silence default" removes the line, and the agent uses 700 ms.
+    ssh "$HOST" "[ -f /opt/trana/data/agent-db.env ] && { [ $key != CALLS_TO_PG ] && [ $key != ROUTING ] || grep -q '^$key=' /opt/trana/data/agent-db.env; }" \
       || { echo "  run ./deploy.sh setup-calls first" >&2; exit 1; }
     ssh "$HOST" "set -e; f=/opt/trana/data/agent-db.env; umask 077; \
       { grep -v '^$key=' \$f || true; [ -z '$line' ] || echo '$line'; } > \$f.new; chown root:trana \$f.new; chmod 640 \$f.new; mv \$f.new \$f"

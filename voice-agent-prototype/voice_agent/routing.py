@@ -42,6 +42,7 @@ import psycopg
 
 from voice_agent import agent_db
 from voice_agent.booking import Diary, read_diary
+from voice_agent.caller_memory import LOOKUP_TIMEOUT_S, Past, read_past
 from voice_agent.call_records import Route, route_of
 from voice_agent.employee import EmployeeConfig
 from voice_agent.employee_db import fact_from_row, from_version
@@ -161,6 +162,25 @@ class Router:
         if self.booking and picked.from_database:
             picked = replace(picked, diary=diary, diary_why=diary_why)
         return picked
+
+    async def past(self, route: Route, caller: str) -> Past | None:
+        """What the workspace knows of `caller` from earlier calls (voice_agent/caller_memory.py):
+        read for each call, never cached, since the cache above is per dialled number. None if
+        they have not called before; raises if Postgres fails or is slow (the caller logs it)."""
+        number = agent_db.e164(caller)
+        if not number:
+            return None
+
+        async def look() -> Past | None:
+            conn = await agent_db.connect(self.url, LOOKUP_TIMEOUT_S)
+            try:
+                async with conn.transaction():
+                    await agent_db.enter_workspace(conn, route.workspace_id)
+                    return await read_past(conn, route.workspace_id, number, datetime.now(timezone.utc))
+            finally:
+                await conn.close()
+
+        return await asyncio.wait_for(look(), LOOKUP_TIMEOUT_S)
 
     def _build(self, version: dict, facts: list[dict], route: Route) -> Picked:
         """The version as the call's employee, with its clips loaded and converted: blocking

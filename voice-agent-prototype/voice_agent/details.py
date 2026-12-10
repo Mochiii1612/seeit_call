@@ -295,10 +295,12 @@ def caller_spoke(call: dict) -> bool:
     return any((t.get("transcript") or "").strip() for t in call.get("turns") or [])
 
 
-async def extract(llm, details, business: str, call: dict, greeting: str = "") -> dict[str, str | None] | None:
+async def extract(llm, details, business: str, call: dict, greeting: str = "",
+                  purpose: str = "details") -> dict[str, str | None] | None:
     """The details the caller gave, or None if the request failed or came back unreadable.
-    Never raises: the call is over, and a failure here must not hide anything else."""
-    notes = await _request(llm, details, business, call, greeting, notes=False)
+    Never raises: the call is over (or, for the checklist, still going: voice_agent/goals.py),
+    and a failure here must not hide anything else."""
+    notes = await _request(llm, details, business, call, greeting, notes=False, purpose=purpose)
     return notes.details if notes else None
 
 
@@ -316,7 +318,8 @@ async def extract_checked(llm, details, business: str, call: dict, greeting: str
     return await _request(llm, details, business, call, greeting, notes=False)
 
 
-async def _request(llm, details, business: str, call: dict, greeting: str, notes: bool) -> CallNotes | None:
+async def _request(llm, details, business: str, call: dict, greeting: str, notes: bool,
+                   purpose: str = "details") -> CallNotes | None:
     if not details or not caller_spoke(call):
         return None
     called = None
@@ -326,7 +329,8 @@ async def _request(llm, details, business: str, call: dict, greeting: str, notes
     try:
         text = await asyncio.wait_for(
             llm.complete(messages(details, business, transcript_of(call, greeting), notes, called),
-                         max_tokens=NOTES_MAX_TOKENS if notes else MAX_TOKENS, temperature=0.0),
+                         max_tokens=NOTES_MAX_TOKENS if notes else MAX_TOKENS, temperature=0.0,
+                         **({"purpose": purpose} if purpose != "details" else {})),
             TIMEOUT_S)
     except Exception as exc:  # noqa: BLE001 - after the call; report and carry on
         log.warning("details: the request failed (%s: %s)", type(exc).__name__, str(exc)[:200])

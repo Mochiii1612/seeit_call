@@ -14,6 +14,7 @@ it; the other has none, and must not be answered with an invention.
 
 import asyncio
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -177,8 +178,21 @@ def what_the_model_sees() -> None:
         big = FactStore(Path(tmp) / "facts.json")
         for n in range(30):
             big.upsert(f"topic {n}", f"Fact number {n} is about widget {n}.", [f"widget{n}"])
+        check("30 short facts are still given whole: under ALL_FACTS_CHARS of text (FACTS_WHOLE)",
+              len(big.given("tell me about widget7")) == 30 and big.gives_all)
+        # On 10 Dec 2026 a Tamil caller's words matched none of 59 English facts, so the model saw none.
+        tamil = big.given("விட்ஜெட் பத்தி சொல்லுங்க")
+        check("so a question in another language gets every fact too", len(tamil) == 30)
+        os.environ["FACTS_WHOLE"] = "off"
+        try:
+            old_rule = FactStore(Path(tmp) / "facts.json")
+        finally:
+            os.environ.pop("FACTS_WHOLE")
+        check("FACTS_WHOLE=off: over ALL_FACTS_BELOW facts means retrieval, as before",
+              len(old_rule.given("tell me about widget7")) <= 6 and not old_rule.gives_all)
+        big.whole_chars = 0  # as a store of more than ALL_FACTS_CHARS would be
         check("a store too big for the prompt falls back to retrieval",
-              len(big.given("tell me about widget7")) <= 6)
+              len(big.given("tell me about widget7")) <= 6 and not big.gives_all)
         check("and retrieval still finds the right one",
               big.given("tell me about widget7")[0].fact.topic == "topic 7")
 

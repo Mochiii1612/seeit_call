@@ -2,6 +2,7 @@
  "template": "solar_inbound",
  "about": "The enquiry line of a rooftop solar installer: answers only from the business's facts (all of them sent every turn) and arranges a callback for a free site survey. The system prompt is hand-written, in solar_inbound.prompt.md. Every line that is not English needs native-speaker review, the exact lines (exact_lines_native_review) first.",
  "prompt": "solar_inbound.prompt.md",
+ "glossary": "solar_glossary.json",
  "greeting": "Hello, this is the AI assistant for {business}. How can I help you with solar today?",
  "details": [
   {"key": "name", "label": "Name", "ask": "their name"},

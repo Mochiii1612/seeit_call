@@ -49,7 +49,7 @@ from dashboard.mailer import make_mailer
 from dashboard.otp import OtpSender, make_sender
 from dashboard.usage import LimitReached, Meter
 from voice_agent import call_cost, pricing
-from voice_agent.booking import DAY_NAMES, NOTICE_MINUTES, SLOT_MINUTES, Hours, MAX_AHEAD_DAYS
+from voice_agent.booking import DAY_NAMES, MAX_AHEAD_DAYS, NOTICE_MINUTES, PER_SLOT_MAX, SLOT_MINUTES, Hours
 
 log = logging.getLogger(__name__)
 HERE = Path(__file__).resolve().parent
@@ -934,7 +934,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                 "error": request.query_params.get("error", "")[:300], "saved": request.query_params.get("saved") == "1",
                 "hours": Hours.from_json(found["employee"].get("booking")),
                 "booking_form": {"days": DAY_NAMES, "slots": SLOT_MINUTES, "notices": NOTICE_MINUTES,
-                                 "ahead": range(1, MAX_AHEAD_DAYS + 1)},
+                                 "ahead": range(1, MAX_AHEAD_DAYS + 1), "per_slot": range(1, PER_SLOT_MAX + 1)},
                 "google": await gcal.connection(db, session) if settings.google_enabled else None}
 
     @app.get("/hire/{employee_id}/{step}")

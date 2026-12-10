@@ -118,8 +118,19 @@ async def main() -> None:
     check("so the request before shares only its first two messages with it (the system prompt and the facts)",
           shared(before, english) == 2, shared(before, english))
 
-    print(f"\na store too big to send whole ({ALL_FACTS_BELOW + 5} facts)")
+    print(f"\n{ALL_FACTS_BELOW + 5} short facts, under ALL_FACTS_CHARS: given whole, before the history (FACTS_WHOLE)")
+    whole = store_of(ALL_FACTS_BELOW + 5)
+    first, second = await one_call(whole, TELUGU[:2])
+    notes = [m["content"] for m in first[1:last_user(first)] if m["role"] == "system"]
+    check("the facts and the honesty rule go with the notes that stay the same all call",
+          notes[0].startswith("FACTS ABOUT") and notes[0].count("\n- ") == ALL_FACTS_BELOW + 5,
+          [n[:30] for n in notes])
+    check("so the next request shares them (the provider caches them)", shared(first, second) >= last_user(first) + 1,
+          shared(first, second))
+
+    print(f"\na store too big to send whole ({ALL_FACTS_BELOW + 5} facts of more than ALL_FACTS_CHARS)")
     big = store_of(ALL_FACTS_BELOW + 5)
+    big.whole_chars = 0  # as a website's hundred passages would be
     first, second = await one_call(big, TELUGU[:2])
     notes = [m["content"] for m in first[1:last_user(first)] if m["role"] == "system"]
     after = [m["content"] for m in first[last_user(first) + 1:]]
