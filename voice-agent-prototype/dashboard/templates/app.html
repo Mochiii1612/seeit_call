@@ -28,10 +28,10 @@
         {% endfor %}
       {% endfor %}
     </div>
-    <div class="credits">
-      <span class="credits-label">Credits</span>
+    <div class="credits{% if balance_paise <= 0 %} is-empty{% endif %}">
+      <span class="credits-label">Credits{% if balance_paise <= 0 %} · used up{% endif %}</span>
       <span class="credits-amount">{{ balance_paise | rupees }}</span>
-      <a class="btn btn-primary" href="/billing">Add credits</a>
+      <a class="btn btn-small" href="/billing">Add credits</a>
     </div>
     <a class="credits-mini" href="/billing" title="Credits: {{ balance_paise | rupees }}">{{ icon("rupee", 18) }}<span class="sr-only">Credits: {{ balance_paise | rupees }}</span></a>
     <form class="signout" method="post" action="/logout">
