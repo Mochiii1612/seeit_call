@@ -50,7 +50,8 @@ from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from voice_agent import barge_in, call_cost, exotel, telephony, vobiz
 from voice_agent.barge_in import TalkOver
 from voice_agent.config import load_exotel_settings, load_settings, load_vobiz_settings
-from voice_agent.clock import time_note
+from voice_agent.booking import booking_on
+from voice_agent.clock import india_now, time_note
 from voice_agent.conversation import CUT_OFF_MARKER, Conversation
 from voice_agent import details as caller_details
 from voice_agent.agent_db import load_agent_db_settings
@@ -536,6 +537,7 @@ class LoopbackCall:
         # left (no_credit), the busy line plays instead of the greeting and the call ends.
         self.credits_on = bool(router is not None and router.credits)
         self.no_credit = False
+        self.diary = None  # BOOKING=1: the owner's free times to offer (voice_agent/booking.py); None: ask as before
         self.routed = False  # True: an employee version from Postgres answered, not EMPLOYEE
         self.call_summary = ""  # from the post-call request, with CALLS_TO_PG=1
         self.outcome = ""
@@ -676,8 +678,9 @@ class LoopbackCall:
                        f"they say now. Do not repeat what they heard."
                        + ("" if self.asked.cut else " Say the rest only if it still matters.")
                        if cut else "")
-        return "\n\n".join(note for note in (time_note(), self.location.prompt(), self.search.note(), interrupted,
-                                             *self.asked.notes(acknowledged)) if note)
+        diary = self.diary.note(india_now()) if self.diary is not None else ""
+        return "\n\n".join(note for note in (time_note(), self.location.prompt(), self.search.note(), diary,
+                                             interrupted, *self.asked.notes(acknowledged)) if note)
 
     def spawn(self, coro, label: str) -> asyncio.Task:
         """Start a background task that reports its own failure.
@@ -838,6 +841,12 @@ class LoopbackCall:
         if picked.from_database:
             self.routed = True
             self.no_credit = picked.no_credit
+            self.diary = picked.diary
+            if self.router.booking and not picked.no_credit:
+                free = picked.diary.free(india_now()) if picked.diary else []
+                self.say(f"booking: {len(free)} free slot(s) to offer, the first {free[0]:%a %d %b %H:%M} (BOOKING)"
+                         if free else f"booking: no free times to offer ({picked.diary_why or 'calendar full'}); "
+                         "the agent asks for a time, as before")
             self.employee = picked.employee
             self._prompt_24k = picked.prompt
             if picked.nudge:  # its own voice's nudges; without them it keeps EMPLOYEE's
@@ -2619,12 +2628,16 @@ def build_app(mode: str = "loopback") -> FastAPI:
             background.append(asyncio.create_task(prune_forever(pg.url, RECORDINGS_ROOT), name="retention"))
         if mode == "agent" and pg.routing:
             state["router"] = Router(pg.url, fallback=employee, fallback_prompt=state["prompt"], settings=settings,
-                                     clip=recorded_clip, rates=LINE_RATES, warm=load_goodbyes, credits=pg.credits)
+                                     clip=recorded_clip, rates=LINE_RATES, warm=load_goodbyes, credits=pg.credits,
+                                     booking=booking_on())
             if pg.credits:
                 background.append(asyncio.create_task(rent_forever(pg.url), name="rent"))
         log.info("postgres: calls written %s; routing %s", "on (CALLS_TO_PG=1)" if state["records"] else "off",
                  f"by the dialled number, {employee.id} as the fallback (ROUTING=db)" if state["router"]
                  else f"off: {employee.id} answers every call")
+        log.info("booking: %s", "on (BOOKING=1): callers are offered only the times free on the owner's Google Calendar"
+                 if state["router"] and booking_on() else "off (BOOKING): the agent asks for a time, as before"
+                 if not booking_on() else "off: BOOKING=1 needs routing on (ROUTING=db)")
         log.info("credits: %s", "on (CREDITS=1): calls charged, no credit -> the busy line, rent taken daily"
                  if pg.credits else "off: calls are not charged, and every call is answered")
         log.info("auth: %d credential(s) accepted, via Basic auth or ?token=", len(accepted))

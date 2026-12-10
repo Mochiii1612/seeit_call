@@ -26,4 +26,42 @@
   <p class="card-sub">Only the workspace's owner can rename it.</p>
   {% endif %}
 </section>
+{% if calendar_on %}
+<section class="card" aria-labelledby="calendar-heading" id="calendar">
+  <div>
+    <h2 id="calendar-heading">Google Calendar</h2>
+    <p class="card-sub">Your AI employees offer callers only the times you're free, and every agreed callback or visit goes into a “Callvilo” calendar in your Google account, with the caller's name, number and area.</p>
+  </div>
+  {% if calendar_done == "connected" %}<div class="alert alert-notice" role="status">Google Calendar connected.</div>{% endif %}
+  {% if calendar_done == "disconnected" %}<div class="alert alert-notice" role="status">Google Calendar disconnected. The “Callvilo” calendar and its events stay in your Google account.</div>{% endif %}
+  {% if calendar_error %}<div class="alert alert-error" role="alert">{{ calendar_error }}</div>{% endif %}
+  {% if calendar and calendar.status != "connected" %}
+  <div class="alert alert-error" role="alert">{{ calendar.problem or "Google stopped Callvilo's access to the calendar. Connect it again." }}</div>
+  {% endif %}
+  {% if calendar %}
+  <dl class="rates">
+    <div><dt>Account</dt><dd>{{ calendar.google_email }}</dd></div>
+    <div><dt>Status</dt><dd>{% if calendar.status == "connected" %}Connected{% if calendar.synced_at %}, checked {{ calendar.synced_at.astimezone(tz).strftime("%-I:%M %p").lower() }}{% endif %}{% else %}Needs connecting again{% endif %}</dd></div>
+    <div><dt>Added to the calendar</dt><dd>{{ calendar.added }} {{ "callback or visit" if calendar.added == 1 else "callbacks and visits" }}{% if calendar.failed %} ({{ calendar.failed }} couldn't be added){% endif %}</dd></div>
+  </dl>
+  {% if calendar.problem and calendar.status == "connected" %}<p class="card-sub">Last check: {{ calendar.problem }}</p>{% endif %}
+  {% endif %}
+  {% if can_connect %}
+  <div class="inline-form">
+    {% if not calendar or calendar.status != "connected" %}
+    <a class="btn btn-primary" href="/settings/calendar/connect">{{ "Connect again" if calendar else "Connect Google Calendar" }}</a>
+    {% endif %}
+    {% if calendar %}
+    <form method="post" action="/settings/calendar/disconnect">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="btn btn-quiet" type="submit">Disconnect</button>
+    </form>
+    {% endif %}
+  </div>
+  <p class="card-sub">Callvilo sees only when you're busy, never what your events are, and changes nothing outside its own calendar. Set the hours each employee can book under its Settings tab.</p>
+  {% else %}
+  <p class="card-sub">Only the workspace's owner or a manager can connect Google Calendar.</p>
+  {% endif %}
+</section>
+{% endif %}
 {% endblock %}

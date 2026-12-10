@@ -40,7 +40,7 @@ from psycopg_pool import PoolTimeout
 from email.parser import BytesParser
 from email.policy import HTTP
 
-from dashboard import activity, auth, catalogue, credits, employees, google, knowledge, leads, onboarding, performance, recording, schedule
+from dashboard import activity, auth, catalogue, credits, employees, gcal, google, knowledge, leads, onboarding, performance, recording, schedule
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -49,6 +49,7 @@ from dashboard.mailer import make_mailer
 from dashboard.otp import OtpSender, make_sender
 from dashboard.usage import LimitReached, Meter
 from voice_agent import call_cost, pricing
+from voice_agent.booking import DAY_NAMES, NOTICE_MINUTES, SLOT_MINUTES, Hours, MAX_AHEAD_DAYS
 
 log = logging.getLogger(__name__)
 HERE = Path(__file__).resolve().parent
@@ -101,7 +102,8 @@ def due_text(at: datetime | None, tz: ZoneInfo, now: datetime | None = None) -> 
 
 def create_app(settings: DashboardSettings, *, db: Database | None = None, sender: OtpSender | None = None,
                google_exchange: google.TokenExchange | None = None, assistant=None, fetch=None,
-               recorder: Recorder | None = None, mailer=None) -> FastAPI:
+               recorder: Recorder | None = None, mailer=None,
+               calendar_api: gcal.GoogleCalendarApi | None = None, sync_calendars: bool = True) -> FastAPI:
     db = db or Database(settings.database_url)
     assistant = assistant or make_assistant(settings.assistant, api_key=settings.sarvam_api_key,
                                             model=settings.assistant_model)
@@ -143,6 +145,18 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             except Exception as exc:  # noqa: BLE001 - try again next time
                 log.warning("low-credit emails: not checked this time: %s: %s", type(exc).__name__, str(exc)[:200])
             await asyncio.sleep(ALERT_EVERY_S)
+    calendar_api = calendar_api or gcal.GoogleCalendarApi(settings)
+
+    async def calendars_forever() -> None:
+        """Google Calendar (dashboard/gcal.py), every gcal.SYNC_EVERY_S while Google is set up."""
+        while True:
+            try:
+                await gcal.sync_all(db, settings, calendar_api)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - try again next time
+                log.warning("calendar: not synced this time: %s: %s", type(exc).__name__, str(exc)[:200])
+            await asyncio.sleep(gcal.SYNC_EVERY_S)
     reading: set[asyncio.Task] = set()  # websites being read, kept so they are not collected
     sender = sender or make_sender(settings)
     if settings.google_enabled and google_exchange is None:
@@ -150,6 +164,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     prefix = "__Host-" if settings.cookie_secure else ""
     SESSION, CSRF, LOGIN = f"{prefix}cv_session", f"{prefix}cv_csrf", f"{prefix}cv_login"
     GOOGLE = f"{prefix}cv_google"  # the Google sign-in under way: state, nonce, PKCE verifier
+    CALENDAR = f"{prefix}cv_calendar"  # connecting Google Calendar: the same, and who started it where
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -166,9 +181,14 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         log.info("low-credit emails: %s", f"on, sent by {mailer.name}" if mailer.enabled
                  else f"off (EMAIL_SENDER={mailer.name})")
         alerts = asyncio.create_task(alert_forever(), name="low-credit emails") if mailer.enabled else None
+        log.info("Google Calendar: %s", f"on, read every {gcal.SYNC_EVERY_S} s" if settings.google_enabled
+                 else "off (no Google client)")
+        syncing = (asyncio.create_task(calendars_forever(), name="google calendar")
+                   if settings.google_enabled and sync_calendars else None)
         yield
-        if alerts is not None:
-            alerts.cancel()
+        for task in (alerts, syncing):
+            if task is not None:
+                task.cancel()
         for task in list(reading):
             task.cancel()
         await db.close()
@@ -532,9 +552,77 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         view.__name__ = f"later_{path.strip('/')}"
         return view
 
+    async def settings_extra(request: Request, session: auth.Session | None = None) -> dict:
+        session = session or await app_session(request)
+        return {"calendar": await gcal.connection(db, session) if session and settings.google_enabled else None,
+                "calendar_on": settings.google_enabled,
+                "can_connect": bool(session and session.can(*gcal.CAN_CONNECT)),
+                "calendar_done": request.query_params.get("calendar", "")}
+
     @app.get("/settings")
     async def settings_page(request: Request) -> Response:
-        return await page(request, "/settings", "settings.html", {"saved": request.query_params.get("saved") == "1"})
+        return await page(request, "/settings", "settings.html", {"saved": request.query_params.get("saved") == "1",
+                                                                  **await settings_extra(request)})
+
+    @app.get("/settings/calendar/connect")
+    async def calendar_connect(request: Request) -> Response:
+        if not settings.google_enabled:
+            return Response("Not found\n", status_code=404, media_type="text/plain")
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        if not session.can(*gcal.CAN_CONNECT):
+            return refused("Only the workspace's owner or a manager can connect Google Calendar.")
+        url, flow = gcal.start(settings, session)
+        response = RedirectResponse(url, status_code=303)
+        cookie(response, CALENDAR, flow, google.FLOW_TTL_S, samesite="lax")  # Lax: back with Google's redirect
+        return response
+
+    @app.get("/settings/calendar/callback")
+    async def calendar_callback(request: Request) -> Response:
+        if not settings.google_enabled:
+            return Response("Not found\n", status_code=404, media_type="text/plain")
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+
+        async def failed(message: str) -> Response:
+            response = await page(request, "/settings", "settings.html",
+                                  {**await settings_extra(request, session), "calendar_error": message}, 400)
+            drop_cookie(response, CALENDAR)
+            return response
+
+        params = request.query_params
+        if params.get("error"):
+            return await failed("Connecting Google Calendar was cancelled." if params.get("error") == "access_denied"
+                                else gcal.FAILED)
+        flow = gcal.read_flow(settings.secret, request.cookies.get(CALENDAR))
+        if flow is None or not hmac.compare_digest(params.get("state", "").encode(), flow.state.encode()):
+            return await failed("That connection has expired or was started elsewhere. Please try again.")
+        try:
+            await gcal.connect(db, settings, calendar_api, session, flow, params.get("code", ""), client_ip(request))
+        except gcal.CalendarError as exc:
+            return await failed(str(exc))
+        try:  # the busy times now, so calls can offer free times straight away
+            await gcal.sync_one(db, settings, calendar_api, session.workspace_id)
+        except Exception as exc:  # noqa: BLE001 - the loop tries again
+            log.warning("calendar: first sync failed: %s: %s", type(exc).__name__, str(exc)[:200])
+        response = RedirectResponse("/settings?calendar=connected#calendar", status_code=303)
+        drop_cookie(response, CALENDAR)
+        return response
+
+    @app.post("/settings/calendar/disconnect")
+    async def calendar_disconnect(request: Request) -> Response:
+        if await form(request) is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        try:
+            await gcal.disconnect(db, settings, calendar_api, session, client_ip(request))
+        except gcal.CalendarError as exc:
+            return refused(str(exc))
+        return RedirectResponse("/settings?calendar=disconnected#calendar", status_code=303)
 
     @app.post("/settings/workspace")
     async def rename_workspace(request: Request) -> Response:
@@ -547,7 +635,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         error = await onboarding.rename_workspace(db, session, fields.get("name", ""), client_ip(request))
         if error:
             return await page(request, "/settings", "settings.html",
-                              {"error": error, "name_input": fields.get("name", "")[:100]}, 400)
+                              {"error": error, "name_input": fields.get("name", "")[:100],
+                               **await settings_extra(request, session)}, 400)
         return RedirectResponse("/settings?saved=1", status_code=303)
 
     # ------------------------------------------------------------------ numbers and credits
@@ -636,7 +725,9 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         today = datetime.now(context["tz"]).date()
         start = schedule.parse_start(request.query_params.get("from", ""), today)
         return render(request, "calendar.html", {
-            **context, **await schedule.calendar(db, session, context["tz"], start)})
+            **context, **await schedule.calendar(db, session, context["tz"], start),
+            "google": await gcal.connection(db, session) if settings.google_enabled else None,
+            "google_on": settings.google_enabled})
 
     @app.get("/conversations")
     async def conversations_page(request: Request) -> Response:
@@ -840,7 +931,11 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if found is None:
             return None
         return {**await shell(request, session, path), **found, "editable": employees.can_edit(session),
-                "error": request.query_params.get("error", "")[:300], "saved": request.query_params.get("saved") == "1"}
+                "error": request.query_params.get("error", "")[:300], "saved": request.query_params.get("saved") == "1",
+                "hours": Hours.from_json(found["employee"].get("booking")),
+                "booking_form": {"days": DAY_NAMES, "slots": SLOT_MINUTES, "notices": NOTICE_MINUTES,
+                                 "ahead": range(1, MAX_AHEAD_DAYS + 1)},
+                "google": await gcal.connection(db, session) if settings.google_enabled else None}
 
     @app.get("/hire/{employee_id}/{step}")
     async def hire_step(request: Request, employee_id: str, step: str) -> Response:
@@ -995,6 +1090,20 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return with_error(back_to(employee_id, where, tab), str(exc))
         anchor = fields.get("action") in ("add_step",) or "remove_step" in fields or "remove_rule" in fields
         return RedirectResponse(back_to(employee_id, where, tab, saved="" if anchor else "1"), status_code=303)
+
+    @app.post("/employees/{employee_id}/booking")
+    async def employee_booking(request: Request, employee_id: str) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await editor(request)
+        if isinstance(session, Response):
+            return session
+        try:
+            await employees.save_booking(db, session, employee_id, fields)
+        except employees.Refused as exc:
+            return with_error(back_to(employee_id, "", "settings"), str(exc))
+        return RedirectResponse(back_to(employee_id, "", "settings", saved="1") + "#booking", status_code=303)
 
     EMPLOYEE_TABS = {"script": "Call script", "knowledge": "Knowledge", "details": "Details to collect",
                      "voice": "Voice & language", "rules": "Calling rules", "settings": "Settings"}

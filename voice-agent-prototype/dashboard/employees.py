@@ -32,6 +32,7 @@ from dashboard.auth import Session
 from dashboard.compose import clean_line
 from dashboard.db import Database, Scoped
 from dashboard.usage import LimitReached, Meter
+from voice_agent.booking import Hours
 
 EDITORS = ("owner", "manager")
 MANUAL_SOURCE = "Added by you"
@@ -543,6 +544,42 @@ async def save(db: Database, session: Session, employee_id: str, section: str, f
             what = ("business name" if normal.get("business_name", employee["business_name"]) != employee["business_name"]
                     else SECTIONS[section])
             await activity.add(q, session, "employee.edited", target=f"{normal.get('name', employee['name'])}: {what}")
+
+
+def parse_booking(form: dict[str, str]) -> Hours:
+    """The booking hours form as Hours; Refused when it does not make sense."""
+    days = tuple(d for d in range(7) if form.get(f"day_{d}") == "1")
+    start, end = form.get("start", ""), form.get("end", "")
+    hours = Hours.from_json({"on": form.get("on") == "1", "days": list(days), "start": start, "end": end,
+                             "slot": _int(form.get("slot")), "ahead": _int(form.get("ahead")),
+                             "notice": _int(form.get("notice"))})
+    if hours.on and not days:
+        raise Refused("Choose at least one day it can book.")
+    if (f"{hours.start:%H:%M}", f"{hours.end:%H:%M}") != (start, end):
+        raise Refused("The closing time must be after the opening time.")
+    return hours
+
+
+def _int(text: str | None) -> int | None:
+    return int(text) if (text or "").isdigit() else None
+
+
+async def save_booking(db: Database, session: Session, employee_id: str, form: dict[str, str]) -> None:
+    """The hours it may book in (voice_agent/booking.py). Live at once: not part of a version, so
+    the employee is not marked as having unpublished changes."""
+    eid = _editable(session, employee_id)
+    hours = parse_booking(form)
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        employee = await _employee(q, eid, lock=True)
+        if employee is None:
+            raise Refused("No such employee in this workspace.")
+        before = Hours.from_json(employee["booking"])
+        if before == hours:
+            return
+        await q.execute("UPDATE employees SET booking = %(booking)s WHERE workspace_id = %(ws)s AND id = %(id)s",
+                        booking=json.dumps(hours.to_json()), id=eid)
+        await activity.add(q, session, "employee.edited", target=f"{employee['name']}: booking hours",
+                           before=before.summary() if before.on else "Off", after=hours.summary() if hours.on else "Off")
 
 
 async def propose(db: Database, session: Session, employee_id: str, steps: list[dict], note: str) -> None:

@@ -1,0 +1,213 @@
+"""Booking during the call (BOOKING=1): the agent offers callers only the times the owner is free.
+
+    hours = Hours.from_json(employee_row["booking"])        # the employee's booking hours
+    free = free_slots(hours, busy, booked, now)             # what can still be booked
+    note = booking_note(free, hours, now)                   # the per-turn line for the model
+
+The owner's busy times come from Google Calendar, read every few minutes by the dashboard into
+calendar_busy (dashboard/gcal.py); the agent never talks to Google. Times already agreed on
+earlier calls (leads.callback_at) count as taken too, so two callers are not offered the same
+slot once the first call is written. A slot is free when it is inside the hours, at least
+`notice` minutes ahead, and overlaps nothing busy or booked.
+
+The time the caller agrees is worked out after the call, as before (voice_agent/details.py
+CALLBACK), and becomes a Google Calendar event from there (dashboard/gcal.py).
+
+Off (the default), or with no calendar connected or one not read for STALE_MINUTES: no note,
+and the agent asks for a time as it always has.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from datetime import datetime, time, timedelta
+
+DAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+SLOT_MINUTES = (15, 30, 45, 60, 90, 120)
+MAX_AHEAD_DAYS = 14
+NOTICE_MINUTES = (0, 30, 60, 120, 240, 1440)
+STALE_MINUTES = 30  # a calendar not read for this long is not trusted: no times offered
+NOTE_DAYS = 4  # the days with free times the note lists; more is a longer prompt for little use
+
+
+def booking_on() -> bool:
+    """BOOKING: offer callers only free times from the owner's Google Calendar. Off unless BOOKING=1."""
+    return (os.getenv("BOOKING") or "").strip().lower() in ("1", "on", "yes", "true")
+
+
+def _clock(text: object, default: time) -> time:
+    try:
+        hh, mm = str(text).split(":")
+        return time(int(hh), int(mm))
+    except (TypeError, ValueError):
+        return default
+
+
+@dataclass(frozen=True)
+class Hours:
+    """When an employee may book: Mon-Sat 10:00-18:00, 30-minute slots, up to 7 days ahead, not
+    within the next hour, unless the owner set otherwise."""
+
+    on: bool = True
+    days: tuple[int, ...] = (0, 1, 2, 3, 4, 5)  # Monday is 0
+    start: time = time(10, 0)
+    end: time = time(18, 0)
+    slot: int = 30  # minutes
+    ahead: int = 7  # days, today included
+    notice: int = 60  # minutes
+
+    @classmethod
+    def from_json(cls, data: object) -> "Hours":
+        """The hours as stored (employees.booking); anything missing or unusable is the default."""
+        d = data if isinstance(data, dict) else {}
+        base = cls()
+        days = d.get("days", base.days)
+        days = tuple(sorted({int(x) for x in days if isinstance(x, int) and 0 <= x <= 6})) \
+            if isinstance(days, (list, tuple)) else base.days
+        start, end = _clock(d.get("start"), base.start), _clock(d.get("end"), base.end)
+        if end <= start:
+            start, end = base.start, base.end
+        slot = d.get("slot") if d.get("slot") in SLOT_MINUTES else base.slot
+        ahead = d.get("ahead") if isinstance(d.get("ahead"), int) and 1 <= d["ahead"] <= MAX_AHEAD_DAYS else base.ahead
+        notice = d.get("notice") if d.get("notice") in NOTICE_MINUTES else base.notice
+        return cls(on=d.get("on", True) is not False, days=days, start=start, end=end, slot=slot,
+                   ahead=ahead, notice=notice)
+
+    def to_json(self) -> dict:
+        return {"on": self.on, "days": list(self.days), "start": f"{self.start:%H:%M}", "end": f"{self.end:%H:%M}",
+                "slot": self.slot, "ahead": self.ahead, "notice": self.notice}
+
+    def summary(self) -> str:
+        """"Mon–Sat, 10:00 am–6:00 pm, 30-minute slots, up to 7 days ahead"."""
+        return (f"{day_ranges(self.days)}, {clock(self.start)}–{clock(self.end)}, {self.slot}-minute slots, "
+                f"up to {self.ahead} day{'' if self.ahead == 1 else 's'} ahead")
+
+
+def clock(t: time | datetime) -> str:
+    """"10:00 am", "6:30 pm"."""
+    return f"{t.hour % 12 or 12}:{t.minute:02d} {'am' if t.hour < 12 else 'pm'}"
+
+
+def day_ranges(days: tuple[int, ...]) -> str:
+    """(0, 1, 2, 3, 4, 5) -> "Mon–Sat"; (0, 2, 4) -> "Mon, Wed, Fri"."""
+    if not days:
+        return "no days"
+    runs: list[list[int]] = []
+    for d in days:
+        if runs and d == runs[-1][-1] + 1:
+            runs[-1].append(d)
+        else:
+            runs.append([d])
+    return ", ".join(DAY_NAMES[r[0]] if len(r) == 1 else f"{DAY_NAMES[r[0]]}–{DAY_NAMES[r[-1]]}" if len(r) > 2
+                     else f"{DAY_NAMES[r[0]]}, {DAY_NAMES[r[1]]}" for r in runs)
+
+
+def free_slots(hours: Hours, busy: list[tuple[datetime, datetime]], booked: list[datetime],
+               now: datetime) -> list[datetime]:
+    """The start of every slot that is still free, in `now`'s time zone, earliest first."""
+    if not hours.on or not hours.days:
+        return []
+    length = timedelta(minutes=hours.slot)
+    taken = [(a.astimezone(now.tzinfo), b.astimezone(now.tzinfo)) for a, b in busy]
+    taken += [(b.astimezone(now.tzinfo), b.astimezone(now.tzinfo) + length) for b in booked]
+    earliest = now + timedelta(minutes=hours.notice)
+    out = []
+    for n in range(hours.ahead):
+        day = (now + timedelta(days=n)).date()
+        if day.weekday() not in hours.days:
+            continue
+        at = datetime.combine(day, hours.start, now.tzinfo)
+        close = datetime.combine(day, hours.end, now.tzinfo)
+        while at + length <= close:
+            if at >= earliest and not any(a < at + length and at < b for a, b in taken):
+                out.append(at)
+            at += length
+    return out
+
+
+def _windows(starts: list[datetime], length: timedelta) -> list[tuple[datetime, datetime]]:
+    """Back-to-back free slots joined into windows: (first start, last end)."""
+    out: list[tuple[datetime, datetime]] = []
+    for at in starts:
+        if out and out[-1][1] == at:
+            out[-1] = (out[-1][0], at + length)
+        else:
+            out.append((at, at + length))
+    return out
+
+
+def _day_label(day, today) -> str:
+    gap = (day - today).days
+    name = f"{day:%a} {day.day} {day:%b}"
+    return {0: f"Today ({name})", 1: f"Tomorrow ({name})"}.get(gap, name)
+
+
+def booking_note(free: list[datetime], hours: Hours, now: datetime) -> str:
+    """The line the model gets each turn: the free times, a day per line, as windows."""
+    if not hours.on:
+        return ""
+    length = timedelta(minutes=hours.slot)
+    by_day: dict = {}
+    for at in free:
+        by_day.setdefault(at.date(), []).append(at)
+    lines = []
+    for day in sorted(by_day)[:NOTE_DAYS]:
+        windows = ", ".join(f"{clock(a)} to {clock(b)}" for a, b in _windows(by_day[day], length))
+        lines.append(f"- {_day_label(day, now.date())}: {windows}")
+    if not lines:
+        return ("BOOKING: the team's calendar has no free time in the next "
+                f"{hours.ahead} days. If the caller wants a visit or a call back, do not agree a time: say the "
+                "team will call them to fix one.")
+    return ("BOOKING: the team's free times for a visit or a call back (India time), from their calendar. Each "
+            f"takes {hours.slot} minutes and can start at any {hours.slot}-minute mark inside these:\n"
+            + "\n".join(lines) + "\n"
+            "When it is time to agree a time, offer the earliest one or two free times. If the caller asks for "
+            "another time, agree it only if it is inside these; if it is not, say that time is taken and offer the "
+            "nearest free ones. Never agree a time that is not listed here. Say the day and time back clearly, in "
+            "the caller's language, keeping the time words in English as people do on the phone.")
+
+
+@dataclass(frozen=True)
+class Diary:
+    """What routing found for a call's workspace and employee (voice_agent/routing.py): its
+    hours, the owner's busy times and the times already booked. The free times are worked out
+    from it on every turn, so a call that runs past a slot stops offering it."""
+
+    hours: Hours
+    busy: tuple[tuple[datetime, datetime], ...] = ()
+    booked: tuple[datetime, ...] = ()
+
+    def free(self, now: datetime) -> list[datetime]:
+        return free_slots(self.hours, list(self.busy), list(self.booked), now)
+
+    def note(self, now: datetime) -> str:
+        return booking_note(self.free(now), self.hours, now)
+
+
+async def read_diary(conn, workspace_id, employee_id, now: datetime) -> tuple[Diary | None, str]:
+    """The diary for a call, read inside routing's workspace transaction, or None and why not.
+    Run in a savepoint: a failure here (the tables not there yet) costs the call its free times,
+    never its employee."""
+    async with conn.transaction():
+        connection = await (await conn.execute(
+            "SELECT status, synced_at FROM calendar_connections WHERE workspace_id = %s", (workspace_id,))).fetchone()
+        if connection is None:
+            return None, "no calendar connected"
+        if connection["status"] != "connected":
+            return None, "calendar disconnected"
+        if connection["synced_at"] is None or connection["synced_at"] < now - timedelta(minutes=STALE_MINUTES):
+            return None, "calendar not read recently"
+        row = await (await conn.execute("SELECT booking FROM employees WHERE id = %s", (employee_id,))).fetchone()
+        hours = Hours.from_json(row["booking"] if row else {})
+        if not hours.on:
+            return None, "booking off for this employee"
+        until = now + timedelta(days=hours.ahead + 1)
+        busy = await (await conn.execute(
+            "SELECT starts_at, ends_at FROM calendar_busy WHERE workspace_id = %s AND ends_at > %s AND starts_at < %s"
+            " ORDER BY starts_at", (workspace_id, now, until))).fetchall()
+        booked = await (await conn.execute(
+            "SELECT callback_at FROM leads WHERE workspace_id = %s AND NOT done AND callback_at >= %s"
+            " AND callback_at < %s", (workspace_id, now - timedelta(hours=2), until))).fetchall()
+    return Diary(hours, tuple((b["starts_at"], b["ends_at"]) for b in busy),
+                 tuple(b["callback_at"] for b in booked)), "calendar"

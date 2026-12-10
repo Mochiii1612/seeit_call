@@ -49,6 +49,8 @@ dev/run_dashboard.sh sets them.
                      "Continue with Google": both or neither (then the button is not shown).
                      The secret lives in /opt/callvilo/dashboard.env (./deploy.sh google-signin
                      puts it there) or a laptop's dev/.env: never in a tracked file.
+                     The same client connects Google Calendar from Settings (dashboard/gcal.py): its
+                     redirect URIs must also include DASHBOARD_URL/settings/calendar/callback.
 """
 
 from __future__ import annotations

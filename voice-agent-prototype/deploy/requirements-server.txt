@@ -2,12 +2,15 @@
 # locally. Generated from the local venv minus the microphone/speaker libraries
 # (sounddevice, soundfile and their cffi deps), which the phone path never imports.
 # The customer dashboard (dashboard_app.py) adds Jinja2/MarkupSafe (its pages) and psycopg
-# with its binary build and pool (Postgres). The agent does not import them.
+# with its binary build and pool (Postgres), and cryptography with cffi/pycparser (sealing the
+# Google Calendar tokens, dashboard/gcal.py). The agent does not import them.
 annotated-doc==0.0.5
 annotated-types==0.8.0
 anyio==4.15.1
 certifi==2026.7.22
+cffi==2.1.1
 click==8.5.0
+cryptography==51.0.1
 distro==1.9.0
 fastapi==0.141.1
 groq==1.7.0
@@ -21,6 +24,7 @@ numpy==2.5.3
 psycopg-binary==3.3.10
 psycopg-pool==3.3.4
 psycopg==3.3.10
+pycparser==3.0
 pydantic==2.13.5
 pydantic_core==2.46.5
 python-dotenv==1.2.3

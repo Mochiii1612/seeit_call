@@ -54,6 +54,9 @@
 #                        callers' areas are heard as spelled (STT_KEYTERMS); restarts the agent when quiet
 #   ./deploy.sh noisy-line on|off  barge-in learns the line's background, and a "hello?" over a
 #                        reply not yet heard lets it play (NOISY_LINE; on unless off); restarts the agent when quiet
+#   ./deploy.sh booking on|off  offer callers only the times free on the owner's Google Calendar
+#                        (BOOKING=1; needs routing on and the calendar connected in Settings); restarts
+#                        the agent when quiet
 #   ./deploy.sh silence <ms>|default  how long a caller must be quiet before their turn ends
 #                        (STT_SILENCE_MS, 300-1500; default 700); restarts the agent when quiet
 #   ./deploy.sh latency [since]  how long callers waited for replies, stage by stage, from the
@@ -101,12 +104,13 @@ OFFLINE_TESTS=(test_exit_intent test_language test_resample test_sanitize test_c
                test_no_trana_homes test_playback test_groq_429 test_barge_in test_barge_in_stuck
                test_prompt_cache test_templates test_retrieval test_ingest test_details
                test_reply_end test_llm_provider test_call_cost test_latency test_questions test_failures
-               test_cartesia_voice test_no_credit_call)
+               test_cartesia_voice test_no_credit_call test_booking)
 # Run here only, before copying: they need this git checkout, which the server does not have.
 # The dashboard's need the laptop's Postgres (docker compose -f dev/compose.yaml up -d --wait).
 LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashboard_google test_dashboard_leads test_dashboard_hire
              test_dashboard_performance
-             test_employee_import test_call_records test_routing test_two_calls test_assign_number test_credits)
+             test_employee_import test_call_records test_routing test_two_calls test_assign_number test_credits
+             test_dashboard_calendar)
 DRAIN_MAX_S=900   # how long push and env wait for live calls to end
 
 # What push copies: the files git tracks in this directory, as they are on disk (the files
@@ -125,7 +129,7 @@ FORCE=0
 case "${1:-}" in
   owners|fingerprints) ;;  # take paths, for the tests
   # Take an argument of their own (on|off, a number, an employee id); each checks it itself.
-  calls-to-pg|routing|keyterms|noisy-line|silence|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits)
+  calls-to-pg|routing|keyterms|noisy-line|booking|silence|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits)
      [ -z "${3:-}" ] || { echo "unexpected ${3}: ./deploy.sh $1 takes one argument" >&2; exit 1; } ;;
   *) if [ "${2:-}" = "--force" ]; then
        FORCE=1
@@ -624,7 +628,7 @@ case "${1:-status}" in
     fi
     ssh "$HOST" "systemctl restart trana-agent && sleep 3 && journalctl -u trana-agent --since '-10s' -o cat | grep -E 'credits:|postgres:' | tail -2"
     ;;
-  calls-to-pg|routing|keyterms|noisy-line|silence)
+  calls-to-pg|routing|keyterms|noisy-line|booking|silence)
     if [ "$1" = silence ]; then
       if [ "${2:-}" != default ] && ! { [[ "${2:-}" =~ ^[0-9]+$ ]] && [ "$2" -ge 300 ] && [ "$2" -le 1500 ]; }; then
         echo "  usage: ./deploy.sh silence <300-1500 ms>|default" >&2; exit 1
@@ -636,10 +640,11 @@ case "${1:-status}" in
     elif [ "$1" = calls-to-pg ]; then line="CALLS_TO_PG=$([ "$2" = on ] && echo 1 || echo 0)"; key=CALLS_TO_PG
     elif [ "$1" = keyterms ]; then line="STT_KEYTERMS=$([ "$2" = on ] && echo 1 || echo 0)"; key=STT_KEYTERMS
     elif [ "$1" = noisy-line ]; then line="NOISY_LINE=$([ "$2" = on ] && echo on || echo off)"; key=NOISY_LINE
+    elif [ "$1" = booking ]; then line="BOOKING=$([ "$2" = on ] && echo 1 || echo 0)"; key=BOOKING
     else line="ROUTING=$([ "$2" = on ] && echo db || echo off)"; key=ROUTING; fi
-    # STT_KEYTERMS, STT_SILENCE_MS and NOISY_LINE came later than setup-calls, so their lines may not be
+    # STT_KEYTERMS, STT_SILENCE_MS, NOISY_LINE and BOOKING came later than setup-calls, so their lines may not be
     # there yet: they are added. "silence default" removes the line, and the agent uses 700 ms.
-    ssh "$HOST" "[ -f /opt/trana/data/agent-db.env ] && { [ $key = STT_KEYTERMS ] || [ $key = STT_SILENCE_MS ] || [ $key = NOISY_LINE ] || grep -q '^$key=' /opt/trana/data/agent-db.env; }" \
+    ssh "$HOST" "[ -f /opt/trana/data/agent-db.env ] && { [ $key = STT_KEYTERMS ] || [ $key = STT_SILENCE_MS ] || [ $key = NOISY_LINE ] || [ $key = BOOKING ] || grep -q '^$key=' /opt/trana/data/agent-db.env; }" \
       || { echo "  run ./deploy.sh setup-calls first" >&2; exit 1; }
     ssh "$HOST" "set -e; f=/opt/trana/data/agent-db.env; umask 077; \
       { grep -v '^$key=' \$f || true; [ -z '$line' ] || echo '$line'; } > \$f.new; chown root:trana \$f.new; chmod 640 \$f.new; mv \$f.new \$f"
@@ -647,7 +652,7 @@ case "${1:-status}" in
     if ! wait_for_quiet; then
       echo "  Not restarted yet: run the same command again when the line is quiet."; exit 1
     fi
-    ssh "$HOST" "systemctl restart trana-agent && sleep 3 && journalctl -u trana-agent --since '-10s' -o cat | grep -F 'postgres:' | tail -1"
+    ssh "$HOST" "systemctl restart trana-agent && sleep 3 && journalctl -u trana-agent --since '-10s' -o cat | grep -E 'postgres:|booking:' | tail -2"
     "$0" status
     ;;
   latency)

@@ -30,6 +30,8 @@ ACTIONS = {
     "employee.removed": "Deleted an employee",
     "workspace.city": "Changed the workspace's city",
     "credits.added": "Credits added",
+    "calendar.connected": "Connected Google Calendar",
+    "calendar.disconnected": "Disconnected Google Calendar",
 }
 TEXT_CHARS = 200
 

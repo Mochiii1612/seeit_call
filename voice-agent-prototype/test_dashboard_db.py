@@ -74,6 +74,10 @@ def make_workspace(conn, name: str, phone: str) -> dict:
                  (ws, ids["call"]))
     conn.execute("INSERT INTO activity_log (workspace_id, user_id, action) VALUES (%s, %s, 'signed_in')", (ws, ids["user"]))
     conn.execute("INSERT INTO usage_log (workspace_id, user_id, kind, ok) VALUES (%s, %s, 'facts', true)", (ws, ids["user"]))
+    conn.execute("INSERT INTO calendar_connections (workspace_id, google_email, refresh_token) VALUES (%s, %s, %s)",
+                 (ws, f"{name.lower()}@example.com", b"sealed"))
+    conn.execute("INSERT INTO calendar_busy (workspace_id, starts_at, ends_at) VALUES (%s, now(), now() + interval '1 hour')",
+                 (ws,))
     return ids
 
 

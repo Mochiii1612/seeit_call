@@ -256,6 +256,45 @@
     </div>
     <p class="card-sub">Used in its prompt, and in its opening line where that names the business. Publish changes for calls to use it.</p>
   </form>
+  <form method="post" action="/employees/{{ employee.id }}/booking" class="panel" id="booking">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <h2 class="panel-title">Booking hours</h2>
+    {% if not google %}
+    <p class="card-sub">When Google Calendar is connected (in <a class="btn-link" href="/settings#calendar">Settings</a>), {{ employee.name }} offers callers only the times that are free in these hours, and each agreed time goes into your calendar.</p>
+    {% elif google.status != "connected" %}
+    <p class="card-sub">Google Calendar needs connecting again (in <a class="btn-link" href="/settings#calendar">Settings</a>). Until then {{ employee.name }} asks callers for a time, as before.</p>
+    {% else %}
+    <p class="card-sub">{{ employee.name }} offers callers only the times free on {{ google.google_email }}'s calendar, inside these hours. Changes apply from the next call; no need to publish.</p>
+    {% endif %}
+    <label class="language"><input type="checkbox" name="on" value="1" {% if hours.on %}checked{% endif %} {% if not editable %}disabled{% endif %}> Offer free times from the calendar</label>
+    <fieldset class="languages" {% if not editable %}disabled{% endif %}>
+      <legend class="field-label">Days</legend>
+      {% for name in booking_form.days %}
+      <label class="language"><input type="checkbox" name="day_{{ loop.index0 }}" value="1" {% if loop.index0 in hours.days %}checked{% endif %}> {{ name }}</label>
+      {% endfor %}
+    </fieldset>
+    <div class="inline-form">
+      <label class="field-label field-narrow">From
+        <input type="time" name="start" class="field" step="900" value="{{ '%02d:%02d' % (hours.start.hour, hours.start.minute) }}" {% if not editable %}readonly{% endif %}></label>
+      <label class="field-label field-narrow">To
+        <input type="time" name="end" class="field" step="900" value="{{ '%02d:%02d' % (hours.end.hour, hours.end.minute) }}" {% if not editable %}readonly{% endif %}></label>
+      <label class="field-label field-narrow">Each visit or call
+        <select name="slot" class="mode" {% if not editable %}disabled{% endif %}>
+          {% for m in booking_form.slots %}<option value="{{ m }}"{% if m == hours.slot %} selected{% endif %}>{{ m }} minutes</option>{% endfor %}
+        </select></label>
+    </div>
+    <div class="inline-form">
+      <label class="field-label field-narrow">Book up to
+        <select name="ahead" class="mode" {% if not editable %}disabled{% endif %}>
+          {% for d in booking_form.ahead %}<option value="{{ d }}"{% if d == hours.ahead %} selected{% endif %}>{{ d }} day{{ "" if d == 1 else "s" }} ahead</option>{% endfor %}
+        </select></label>
+      <label class="field-label field-narrow">Not sooner than
+        <select name="notice" class="mode" {% if not editable %}disabled{% endif %}>
+          {% for m in booking_form.notices %}<option value="{{ m }}"{% if m == hours.notice %} selected{% endif %}>{{ "now" if m == 0 else ("1 day" if m == 1440 else (m // 60 ~ " hour" ~ ("" if m == 60 else "s") if m >= 60 else m ~ " minutes")) }}{{ " from the call" if m else "" }}</option>{% endfor %}
+        </select></label>
+    </div>
+    {% if editable %}<div class="form-foot"><button class="btn btn-quiet" type="submit">Save booking hours</button></div>{% endif %}
+  </form>
   <section class="panel">
     <h2 class="panel-title">Versions</h2>
     <p class="card-sub">Each time it goes live or you publish changes, a version is saved. Calls use the live one.</p>

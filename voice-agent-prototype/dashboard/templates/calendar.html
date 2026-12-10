@@ -6,6 +6,7 @@
   <div>
     <h1>Calendar</h1>
     <p class="page-sub">When your team is to call each lead back, as the caller agreed on the call.</p>
+    {% if google_on %}<p class="page-sub">{% if google and google.status == "connected" %}Each agreed time is also added to the “Callvilo” calendar in {{ google.google_email }}'s Google Calendar.{% elif google %}Google Calendar needs <a class="btn-link" href="/settings#calendar">connecting again</a>; agreed times are added once it is.{% else %}<a class="btn-link" href="/settings#calendar">Connect Google Calendar</a> to have each agreed time added there too.{% endif %}</p>{% endif %}
   </div>
   <nav class="cal-nav" aria-label="Weeks">
     <a class="cal-step" href="/calendar?from={{ prev.isoformat() }}" aria-label="A week earlier">‹</a>

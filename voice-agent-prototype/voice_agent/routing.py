@@ -35,9 +35,13 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
 from pathlib import Path
 
+import psycopg
+
 from voice_agent import agent_db
+from voice_agent.booking import Diary, read_diary
 from voice_agent.call_records import Route, route_of
 from voice_agent.employee import EmployeeConfig
 from voice_agent.employee_db import fact_from_row, from_version
@@ -60,6 +64,8 @@ class Picked:
     nudges: dict = field(default_factory=dict)  # language -> its nudge in that language, 24 kHz
     no_credit: bool = False  # CREDITS=1 and the workspace's balance is at or under zero: the busy line only
     balance_paise: int | None = None  # what the look-up found, for the log; None with credits off
+    diary: Diary | None = None  # BOOKING=1: the free times to offer (voice_agent/booking.py); None: ask as before
+    diary_why: str = ""  # for the log: why there is no diary, with BOOKING=1
 
     @property
     def from_database(self) -> bool:
@@ -70,12 +76,14 @@ class Router:
     def __init__(self, url: str, *, fallback: EmployeeConfig, fallback_prompt: bytes, settings,
                  clip: Callable[[Path], bytes | None], timeout_s: float = TIMEOUT_S, cache_s: float = CACHE_S,
                  failed_cache_s: float = FAILED_CACHE_S, rates: tuple[int, ...] = (),
-                 warm: Callable[[EmployeeConfig], None] | None = None, credits: bool = False) -> None:
+                 warm: Callable[[EmployeeConfig], None] | None = None, credits: bool = False,
+                 booking: bool = False) -> None:
         self.url = url
         self.fallback = fallback
         self.fallback_prompt = fallback_prompt
         self.settings = settings
         self.clip = clip  # the greeting clip at a path, or None if it is not there; never synthesizes
+        self.booking = booking  # BOOKING=1: read the workspace's calendar too (voice_agent/booking.py)
         self.timeout_s = timeout_s
         self.cache_s = cache_s
         self.failed_cache_s = failed_cache_s
@@ -136,6 +144,13 @@ class Router:
                     balance = (await (await conn.execute(
                         "SELECT coalesce(sum(amount_paise), 0) AS paise FROM credit_ledger WHERE workspace_id = %s",
                         (route.workspace_id,))).fetchone())["paise"]
+                diary, diary_why = None, ""
+                if self.booking and employee is not None and employee["status"] == "live":
+                    try:
+                        diary, diary_why = await read_diary(conn, route.workspace_id, route.employee_id,
+                                                            datetime.now(timezone.utc))
+                    except psycopg.Error as exc:
+                        diary_why = f"calendar unreadable ({type(exc).__name__})"
         finally:
             await conn.close()
         if employee is None or employee["status"] != "live" or version is None:
@@ -143,6 +158,8 @@ class Router:
         picked = await asyncio.to_thread(self._build, version, facts, route)
         if balance is not None and picked.from_database:
             picked = replace(picked, balance_paise=int(balance), no_credit=balance <= 0)
+        if self.booking and picked.from_database:
+            picked = replace(picked, diary=diary, diary_why=diary_why)
         return picked
 
     def _build(self, version: dict, facts: list[dict], route: Route) -> Picked:

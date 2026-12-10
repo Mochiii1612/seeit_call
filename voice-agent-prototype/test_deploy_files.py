@@ -225,6 +225,7 @@ def arguments() -> None:
                         (("routing", "maybe"), "usage: ./deploy.sh routing on|off"),
                         (("keyterms", "maybe"), "usage: ./deploy.sh keyterms on|off"),
                         (("noisy-line", "maybe"), "usage: ./deploy.sh noisy-line on|off"),
+                        (("booking", "maybe"), "usage: ./deploy.sh booking on|off"),
                         (("import-employee", "a b"), "usage: ./deploy.sh import-employee"),
                         (("call-costs", "maybe"), "usage: ./deploy.sh call-costs [write]"),
                         (("assistant", "on", "now"), "takes one argument"),
