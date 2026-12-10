@@ -17,6 +17,7 @@ import csv
 import io
 import uuid
 from datetime import datetime, timedelta
+from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 from dashboard import activity
@@ -230,6 +231,44 @@ async def calls_list(db: Database, session: Session, limit: int = LIST_LIMIT) ->
             "SELECT c.id, c.from_number, c.started_at, c.duration_s, c.language, c.outcome, c.summary,"
             " l.fields->>'name' AS name FROM calls c LEFT JOIN leads l ON l.call_id = c.id"
             " WHERE c.workspace_id = %(ws)s ORDER BY c.started_at DESC LIMIT %(limit)s", limit=limit)
+
+
+def list_query(source: str, search: str = "", outcome: str = "") -> str:
+    """The query a call's page is opened with from a list, so its side list is that list: "" from
+    Conversations; "?from=leads" from Leads, with the Leads page's search and filter."""
+    if source != "leads":
+        return ""
+    params = {"from": "leads"}
+    if search.strip():
+        params["q"] = search.strip()[:SEARCH_CHARS]
+    if outcome in OUTCOMES:
+        params["outcome"] = outcome
+    return "?" + urlencode(params)
+
+
+async def side_list(db: Database, session: Session, source: str, search: str = "",
+                    outcome: str = "") -> list[dict]:
+    """The list beside a call's page (Conversations or Leads, as it was opened from), each item
+    {id, name, at, summary, outcome, duration_s}, newest first. Leads without a call are left
+    out: they have no page to open."""
+    if source == "leads":
+        listing = await lead_list(db, session, search=search, outcome=outcome)
+        return [{"id": row["call_id"], "name": (row["fields"] or {}).get("name") or "Caller",
+                 "at": row["started_at"] or row["created_at"], "summary": row["summary"] or "",
+                 "outcome": row["outcome"] or "", "duration_s": row["duration_s"]}
+                for row in listing["leads"] if row["call_id"]]
+    return [{"id": row["id"], "name": row["name"] or mask(row["from_number"] or "") or "Unknown number",
+             "at": row["started_at"], "summary": row["summary"] or "", "outcome": row["outcome"] or "",
+             "duration_s": row["duration_s"]} for row in await calls_list(db, session)]
+
+
+def neighbours(items: list[dict], call_id: str) -> tuple[dict | None, dict | None]:
+    """(the newer call, the older call) beside `call_id` in a side list."""
+    ids = [str(item["id"]) for item in items]
+    if call_id not in ids:
+        return None, None
+    i = ids.index(call_id)
+    return (items[i - 1] if i > 0 else None), (items[i + 1] if i + 1 < len(items) else None)
 
 
 def _cell(value: object) -> str:

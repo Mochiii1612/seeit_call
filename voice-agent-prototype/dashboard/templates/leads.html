@@ -43,7 +43,7 @@
   {% for l in leads %}
   <tr{% if l.done %} class="is-done"{% endif %}>
     <td class="cell-name">
-      {% if l.call_id %}<a href="/conversations/{{ l.call_id }}">{{ l.fields.get("name") or "Caller" }}</a>{% else %}{{ l.fields.get("name") or "Caller" }}{% endif %}
+      {% if l.call_id %}<a href="/conversations/{{ l.call_id }}{{ list_query }}">{{ l.fields.get("name") or "Caller" }}</a>{% else %}{{ l.fields.get("name") or "Caller" }}{% endif %}
       {% set note = check_note(l, "name") %}{% if note %}<span class="check-flag" title="{{ note }}">Check this<span class="sr-only">: {{ note }}</span></span>{% endif %}
       {% if l.done %}<span class="done-mark">Done</span>{% endif %}
     </td>

@@ -19,6 +19,7 @@ sections behind the sidebar links say which phase builds them.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import ipaddress
 import logging
@@ -155,6 +156,11 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     templates.env.globals["previews"] = {v.key: f"/static/voices/{v.key}.wav" for v in catalogue.VOICES
                                          if (HERE / "static" / "voices" / f"{v.key}.wav").is_file()}
     templates.env.filters["language_name"] = catalogue.language_name
+    # The stylesheet and script by their content: a deploy changes the URL, so no browser keeps
+    # an old copy (10 Dec 2026: new buttons showed unstyled until a hard reload).
+    templates.env.globals["asset"] = {
+        name: f"/static/{name}?v={hashlib.sha256((HERE / 'static' / name).read_bytes()).hexdigest()[:10]}"
+        for name in ("app.css", "app.js")}
 
     @app.middleware("http")
     async def headers(request: Request, call_next):
@@ -521,7 +527,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         listing = await leads.lead_list(db, session, search=search, outcome=outcome)
         return render(request, "leads.html", {**await shell(request, session, "/leads"), **listing,
                                                "search": search, "outcome": outcome if outcome in leads.OUTCOMES else "",
-                                               "when": leads.when})
+                                               "when": leads.when, "list_query": leads.list_query("leads", search, outcome)})
 
     @app.get("/leads.csv")
     async def leads_csv(request: Request) -> Response:
@@ -558,10 +564,21 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                                                                           found["call"]["recording_path"]))
         for turn, start in zip(found["turns"], starts):
             turn["start_s"] = start
+        # The list it was opened from goes beside it (Leads with that page's search and filter, or
+        # Conversations), the open call lit, so the next one is a click away.
+        source = "leads" if request.query_params.get("from") == "leads" else "conversations"
+        search = request.query_params.get("q", "")[:leads.SEARCH_CHARS]
+        outcome = request.query_params.get("outcome", "")
+        items = await leads.side_list(db, session, source, search, outcome)
+        newer, older = leads.neighbours(items, str(found["call"]["id"]))
+        list_query = leads.list_query(source, search, outcome)
         return render(request, "conversation.html", {
-            **await shell(request, session, "/conversations"), **found, "when": leads.when,
-            "playable": bool(playable and all(p.exists() for p in playable)),
-            "back": "/leads" if found["lead"] else "/conversations"})
+            **await shell(request, session, "/leads" if source == "leads" else "/conversations"), **found,
+            "when": leads.when, "playable": bool(playable and all(p.exists() for p in playable)),
+            "source": source, "items": items, "newer": newer, "older": older, "list_query": list_query,
+            "list_filters": {"q": search, "outcome": outcome},
+            "back": ("/leads" + list_query.replace("from=leads&", "").replace("?from=leads", "")
+                     if source == "leads" else "/conversations")})
 
     @app.post("/conversations/{call_id}/done")
     async def conversation_done(request: Request, call_id: str) -> Response:
@@ -573,7 +590,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return RedirectResponse("/login", status_code=303)
         if not await leads.set_done(db, session, call_id, fields.get("done") == "1", client_ip(request)):
             return Response("You can't change this lead.\n", status_code=403, media_type="text/plain")
-        return RedirectResponse(f"/conversations/{call_id}", status_code=303)
+        back = leads.list_query(fields.get("from", ""), fields.get("q", ""), fields.get("outcome", ""))
+        return RedirectResponse(f"/conversations/{call_id}{back}", status_code=303)
 
     @app.get("/conversations/{call_id}/recording.wav")
     async def conversation_recording(request: Request, call_id: str) -> Response:

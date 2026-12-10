@@ -1,9 +1,37 @@
 {% extends "app.html" %}
 {% set name = (lead.fields.get("name") if lead else None) or (call.from_number | pretty) or "Unknown caller" %}
 {% block title %}Callvilo · {{ name }}{% endblock %}
+{% block inner_class %} main-wide{% endblock %}
 {% block main %}
+<div class="split">
+<aside class="call-list" aria-label="{{ 'Leads' if source == 'leads' else 'Conversations' }}">
+  <div class="call-list-head">
+    <span class="side-label">{{ "Leads" if source == "leads" else "Conversations" }}{% if source == "leads" and (list_filters.q or list_filters.outcome) %} · filtered{% endif %}</span>
+    <a href="{{ back }}">See all</a>
+  </div>
+  <ol class="call-items">
+    {% for item in items %}
+    {% set open = item.id | string == call.id | string %}
+    <li><a class="call-item{% if open %} is-open{% endif %}" href="/conversations/{{ item.id }}{{ list_query }}"{% if open %} aria-current="page"{% endif %}>
+      <span class="call-item-top"><span class="call-item-name">{{ item.name }}</span><span class="call-item-when">{{ when(item.at, tz) }}</span></span>
+      <span class="call-item-line">{{ item.summary or "No summary" }}</span>
+      <span class="call-item-meta">{% if item.outcome %}<span class="chip chip-{{ item.outcome }}">{{ item.outcome | outcome }}</span>{% endif %}{% if item.duration_s is not none %}<span>{{ item.duration_s | length }}</span>{% endif %}</span>
+    </a></li>
+    {% else %}
+    <li class="call-items-empty">Nothing here.</li>
+    {% endfor %}
+  </ol>
+</aside>
 <div class="conversation">
-<a class="back" href="{{ back }}">← {{ "Leads" if back == "/leads" else "Conversations" }}</a>
+<div class="conv-nav">
+  <a class="back" href="{{ back }}">← {{ "Leads" if source == "leads" else "Conversations" }}</a>
+  {% if newer or older %}
+  <span class="conv-steps">
+    {% if newer %}<a href="/conversations/{{ newer.id }}{{ list_query }}" title="{{ newer.name }}">‹ Newer</a>{% else %}<span class="conv-step-off">‹ Newer</span>{% endif %}
+    {% if older %}<a href="/conversations/{{ older.id }}{{ list_query }}" title="{{ older.name }}">Older ›</a>{% else %}<span class="conv-step-off">Older ›</span>{% endif %}
+  </span>
+  {% endif %}
+</div>
 <div class="page-head page-head-row">
   <div>
     <h1>{{ name }}</h1>
@@ -18,6 +46,7 @@
     {% if lead and session.can("owner", "manager") %}
     <form method="post" action="/conversations/{{ call.id }}/done">
       <input type="hidden" name="csrf" value="{{ csrf }}">
+      {% if source == "leads" %}<input type="hidden" name="from" value="leads"><input type="hidden" name="q" value="{{ list_filters.q }}"><input type="hidden" name="outcome" value="{{ list_filters.outcome }}">{% endif %}
       {% if lead.done %}
       <input type="hidden" name="done" value="0">
       <button class="btn btn-quiet" type="submit">Done · mark as not done</button>
@@ -103,6 +132,7 @@
     </section>
     {% endif %}
   </aside>
+</div>
 </div>
 </div>
 {% endblock %}

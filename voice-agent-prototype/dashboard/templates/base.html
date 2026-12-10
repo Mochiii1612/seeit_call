@@ -6,8 +6,8 @@
 <meta name="robots" content="noindex">
 <title>{% block title %}Callvilo{% endblock %}</title>
 <link rel="preload" href="/static/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/static/app.css">
-<script src="/static/app.js" defer></script>
+<link rel="stylesheet" href="{{ asset['app.css'] }}">
+<script src="{{ asset['app.js'] }}" defer></script>
 {% block head %}{% endblock %}
 </head>
 <body>

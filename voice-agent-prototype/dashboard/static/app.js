@@ -199,3 +199,10 @@ if (player && transcript) {
     });
   }
 }
+
+// A call's page: its list scrolls to the open call (only the list, not the page).
+const openItem = document.querySelector(".call-items .is-open");
+if (openItem) {
+  const list = openItem.closest(".call-items");
+  list.scrollTop = openItem.offsetTop - list.offsetTop - list.clientHeight / 3;
+}

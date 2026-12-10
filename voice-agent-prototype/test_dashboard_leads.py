@@ -271,6 +271,30 @@ def pages(urls, root: Path, ids: dict) -> None:
         check("a call with no lead: in Conversations, no mark-done", "Mark as done" not in silent
               and client.get("/conversations").text.count('class="cell-name"') == 5)  # CALL-NOPE too
 
+        print("\na call's page: the list it was opened from beside it")
+        meena_id = call_ids["CALL-MEENA"]
+        filtered = client.get("/leads", params={"outcome": "call_back"}).text
+        check("Leads links open the call with the list's search and filter",
+              f'href="/conversations/{meena_id}?from=leads&amp;outcome=call_back"' in filtered, filtered[:0])
+        page = client.get(f"/conversations/{meena_id}", params={"from": "leads", "outcome": "call_back"}).text
+        side = page[page.index('class="call-list"'):page.index("</aside>")]
+        check("from Leads: the filtered leads beside it, the open one lit",
+              "Meena" in side and "Anil Rao" not in side and 'class="call-item is-open"' in side
+              and 'aria-current="page"' in side and "· filtered" in side, side[:600])
+        check("  back goes to Leads with the same filter", 'href="/leads?outcome=call_back"' in page)
+        page = client.get(f"/conversations/{anil}").text
+        side = page[page.index('class="call-list"'):page.index("</aside>")]
+        check("from Conversations: every call beside it", side.count('<li><a class="call-item') == 5, side.count('<li><a class="call-item'))
+        check("  newer and older links in the same list", "‹ Newer" in page and "Older ›" in page
+              and page.count('href="/conversations/') >= 7)
+        r = post(client, f"/conversations/{meena_id}/done", {"done": "1", "from": "leads", "outcome": "call_back"})
+        check("mark as done keeps the list it was opened from",
+              r.status_code == 303 and r.headers["location"] == f"/conversations/{meena_id}?from=leads&outcome=call_back",
+              r.headers.get("location"))
+        post(client, f"/conversations/{meena_id}/done", {"done": "0"})
+        check("the stylesheet and script by version, so a deploy is seen at once",
+              '/static/app.css?v=' in page and '/static/app.js?v=' in page)
+
         r = post(client, f"/conversations/{anil}/done", {"done": "1"})
         check("mark as done", r.status_code == 303 and "Done · mark as not done" in client.get(f"/conversations/{anil}").text)
         check("shown as done in the list", 'class="done-mark">Done' in client.get("/leads").text)
