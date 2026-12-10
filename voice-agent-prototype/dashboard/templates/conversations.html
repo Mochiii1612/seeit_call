@@ -1,22 +1,65 @@
 {% extends "app.html" %}
 {% block title %}Callvilo · Conversations{% endblock %}
 {% block main %}
-<div class="page-head">
-  <h1>Conversations</h1>
-  <p class="page-sub">Every call your AI employee answered, newest first.</p>
+<div class="page-head page-head-row">
+  <div class="head-main">
+    <span class="head-icon">{{ icon("conversations", 22) }}</span>
+    <div>
+      <span class="eyebrow">Results</span>
+      <h1>Conversations</h1>
+      <p class="page-sub">Every call your AI employee answered, with its transcript and recording.</p>
+    </div>
+  </div>
+  <div class="head-actions">
+    <a class="btn btn-quiet btn-small btn-icon" href="/conversations{{ page_query(filters) }}" title="Refresh">{{ icon("refresh", 17) }}<span class="sr-only">Refresh</span></a>
+    <a class="btn btn-quiet btn-small" href="/conversations.csv{{ page_query(filters) }}" download>{{ icon("download", 17) }}Download CSV</a>
+  </div>
 </div>
+
+<section class="stats stat-cards" aria-label="The calls listed below">
+  <div class="stat">
+    <span class="stat-top"><span class="stat-label">Calls</span><span class="stat-icon">{{ icon("phone", 17) }}</span></span>
+    <span class="stat-value">{{ summary.calls }}</span>
+    <span class="stat-sub">{{ RANGES[filters.range] }}{% if is_filtered and (filters.q or filters.outcome or filters.employee) %}, filtered{% endif %}</span>
+  </div>
+  <div class="stat stat-teal">
+    <span class="stat-top"><span class="stat-label">Became leads</span><span class="stat-icon">{{ icon("leads", 17) }}</span></span>
+    <span class="stat-value">{{ summary.leads }}</span>
+    <span class="stat-sub">{% if summary.conversion is none %}No calls{% else %}{{ summary.conversion }}% of calls{% endif %}</span>
+  </div>
+  <div class="stat">
+    <span class="stat-top"><span class="stat-label">Average call</span><span class="stat-icon">{{ icon("clock", 17) }}</span></span>
+    <span class="stat-value">{% if summary.average_s is none %}—{% else %}{{ summary.average_s | length }}{% endif %}</span>
+    <span class="stat-sub">{{ (summary.talk_s / 60) | round | int }} min of talk in all</span>
+  </div>
+  {% if see_costs %}
+  <div class="stat stat-saffron" id="calls-cost">
+    <span class="stat-top"><span class="stat-label">Spent on calls</span><span class="stat-icon">{{ icon("rupee", 17) }}</span></span>
+    <span class="stat-value">{% if summary.cost and summary.cost.calls %}{{ summary.cost.total | money }}{% else %}—{% endif %}</span>
+    <span class="stat-sub">{% if summary.cost and summary.cost.calls %}{{ summary.cost.calls }} call{{ "" if summary.cost.calls == 1 else "s" }} priced{% if summary.cost.estimated %}, partly estimated{% endif %}{% else %}No cost data for these calls{% endif %}</span>
+  </div>
+  {% endif %}
+</section>
+
+{% if calls or is_filtered %}
+{% with base="/conversations", views=False, open_filter=False, noun="conversation", shown=calls | count, search_hint="Search name, phone or what was said" %}{% include "_list_tools.html" %}{% endwith %}
+{% endif %}
+
 {% if calls %}
+{% set show_who = employees | count > 1 %}
 <div class="table-wrap">
 <table class="table">
-  <thead><tr><th scope="col">Caller</th><th scope="col">Summary</th><th scope="col">Length</th>
-    <th scope="col">Language</th><th scope="col">Outcome</th><th scope="col">When</th></tr></thead>
+  <thead><tr><th scope="col">Caller</th><th scope="col">Summary</th>{% if show_who %}<th scope="col">Employee</th>{% endif %}
+    <th scope="col">Length</th><th scope="col">Language</th><th scope="col">Outcome</th><th scope="col">When</th></tr></thead>
   <tbody>
-  {% for c in calls %}
+  {% for c in calls %}{% set name = c.name or (c.from_number | mask) or "Unknown number" %}
   <tr>
-    <td class="cell-name"><a href="/conversations/{{ c.id }}">{{ c.name or (c.from_number | mask) or "Unknown number" }}</a></td>
+    <td class="cell-name"><span class="name-with-avatar"><span class="avatar-sm{% if not c.name %} avatar-quiet{% endif %}" aria-hidden="true">{% if c.name %}{{ c.name | initials }}{% else %}{{ icon("phone", 15) }}{% endif %}</span>
+      <span class="name-stack"><a href="/conversations/{{ c.id }}{{ list_query }}">{{ name }}</a>{% if c.name and c.from_number %}<span class="name-sub">{{ c.from_number | mask }}</span>{% endif %}</span></span></td>
     <td class="cell-summary">{{ c.summary }}{% if not c.summary %}<span class="not-given">No summary</span>{% endif %}</td>
-    <td>{{ c.duration_s | length }}</td>
-    <td>{{ c.language | language }}</td>
+    {% if show_who %}<td class="cell-muted">{{ c.employee_name or "" }}</td>{% endif %}
+    <td class="cell-muted">{{ c.duration_s | length }}</td>
+    <td class="cell-muted">{{ c.language | language }}</td>
     <td>{% if c.outcome %}<span class="chip chip-{{ c.outcome }}">{{ c.outcome | outcome }}</span>{% endif %}</td>
     <td class="cell-when">{{ when(c.started_at, tz) }}</td>
   </tr>
@@ -24,10 +67,19 @@
   </tbody>
 </table>
 </div>
+{% elif is_filtered %}
+<section class="empty empty-center">
+  <span class="empty-icon">{{ icon("search", 22) }}</span>
+  <h2>No conversations match</h2>
+  <p>Nothing matches these filters. Try a wider time range, or another outcome.</p>
+  <p><a class="btn btn-quiet btn-small" href="/conversations">Show all conversations</a></p>
+</section>
 {% else %}
-<section class="empty">
+<section class="empty empty-center">
+  <span class="empty-icon">{{ icon("conversations", 22) }}</span>
   <h2>No conversations yet</h2>
-  <p>Calls your AI employee answers show up here, with their transcript and recording.</p>
+  <p>Calls your AI employee answers show up here, with their transcript, summary and recording.</p>
+  <p><a class="btn btn-teal btn-small" href="/employees">Go to my employees</a></p>
 </section>
 {% endif %}
 {% endblock %}

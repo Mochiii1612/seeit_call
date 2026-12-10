@@ -136,26 +136,83 @@ async def fields_of(q) -> list[dict]:
     return list(seen.values())
 
 
-async def lead_list(db: Database, session: Session, *, search: str = "", outcome: str = "",
+# The filters the Leads and Conversations lists take (and pass on to a call's page, so the list
+# beside it is the same list): search, outcome, employee, a time range, the order, and for leads
+# only the ones not marked done.
+RANGES = {"": "Any time", "today": "Today", "7d": "Last 7 days", "30d": "Last 30 days", "90d": "Last 90 days"}
+RANGE_DAYS = {"7d": 7, "30d": 30, "90d": 90}
+SORTS = {"": "Newest first", "oldest": "Oldest first", "name": "Name, A to Z"}
+FILTERS = ("q", "outcome", "employee", "range", "sort", "open")
+NO_FILTERS = dict.fromkeys(FILTERS, "")
+
+
+def filters_of(params) -> dict:
+    """The list filters in a query string or form, each checked: anything unknown is dropped."""
+    get = params.get
+    employee = (get("employee") or "").strip()
+    try:
+        employee = str(uuid.UUID(employee)) if employee else ""
+    except ValueError:
+        employee = ""
+    return {"q": (get("q") or "").strip()[:SEARCH_CHARS],
+            "outcome": get("outcome") if get("outcome") in OUTCOMES else "",
+            "employee": employee,
+            "range": get("range") if get("range") in RANGES else "",
+            "sort": get("sort") if get("sort") in SORTS else "",
+            "open": "1" if get("open") == "1" else ""}
+
+
+def since(range_key: str, tz: ZoneInfo, now: datetime | None = None) -> datetime | None:
+    """The start of a time range in the workspace's time zone: Today from midnight, the last N
+    days from midnight N-1 days ago; None for any time."""
+    if range_key not in RANGE_DAYS and range_key != "today":
+        return None
+    midnight = (now or datetime.now(tz)).astimezone(tz).replace(hour=0, minute=0, second=0, microsecond=0)
+    return midnight - timedelta(days=RANGE_DAYS.get(range_key, 1) - 1)
+
+
+def filtered(filters: dict) -> bool:
+    """Whether a list is narrowed (the order alone does not narrow it)."""
+    return any(filters.get(k) for k in FILTERS if k != "sort")
+
+
+async def lead_list(db: Database, session: Session, filters: dict | None = None, *, tz: ZoneInfo | None = None,
                     limit: int = LIST_LIMIT) -> dict:
-    """The leads, newest first, with the columns to show and this week's counts."""
-    outcome = outcome if outcome in OUTCOMES else ""
+    """The leads that pass `filters` (filters_of), newest first unless sorted otherwise, with the
+    columns to show, the workspace's totals for the stat cards and this week's counts."""
+    f = {**NO_FILTERS, **(filters or {})}
+    start = since(f["range"], tz or ZoneInfo("Asia/Kolkata"))
+    order = {"oldest": "coalesce(c.started_at, l.created_at) ASC",
+             "name": "lower(nullif(l.fields->>'name', '')) ASC NULLS LAST, coalesce(c.started_at, l.created_at) DESC"
+             }.get(f["sort"], "coalesce(c.started_at, l.created_at) DESC")
     async with db.workspace(session.workspace_id, session.user_id) as q:
         fields = await fields_of(q)
         rows = await q.all(
             "SELECT l.id, l.call_id, l.caller_number, l.fields, l.field_checks, l.outcome, l.done, l.created_at,"
-            " c.summary,"
+            " l.callback_at, l.employee_id, e.name AS employee_name, c.summary,"
             " c.started_at, c.duration_s FROM leads l LEFT JOIN calls c ON c.id = l.call_id"
+            " LEFT JOIN employees e ON e.workspace_id = l.workspace_id AND e.id = l.employee_id"
             " WHERE l.workspace_id = %(ws)s AND (%(outcome)s = '' OR l.outcome = %(outcome)s)"
             " AND (%(search)s = '' OR l.caller_number ILIKE %(like)s OR l.fields::text ILIKE %(like)s"
             "      OR c.summary ILIKE %(like)s)"
-            " ORDER BY coalesce(c.started_at, l.created_at) DESC LIMIT %(limit)s",
-            outcome=outcome, search=search.strip(), like=_like(search), limit=limit)
+            " AND (%(emp)s::uuid IS NULL OR l.employee_id = %(emp)s::uuid)"
+            " AND (%(start)s::timestamptz IS NULL OR coalesce(c.started_at, l.created_at) >= %(start)s::timestamptz)"
+            " AND (NOT %(open)s OR NOT l.done)"
+            f" ORDER BY {order} LIMIT %(limit)s",
+            outcome=f["outcome"], search=f["q"], like=_like(f["q"]), emp=f["employee"] or None, start=start,
+            open=bool(f["open"]), limit=limit)
         week = await q.all("SELECT outcome, count(*) AS n FROM leads WHERE workspace_id = %(ws)s"
                            " AND created_at > now() - interval '7 days' GROUP BY outcome")
+        totals = await q.one(
+            "SELECT count(*) AS total, count(*) FILTER (WHERE outcome = 'booked') AS booked,"
+            " count(*) FILTER (WHERE outcome = 'call_back' AND NOT done) AS call_back,"
+            " count(*) FILTER (WHERE NOT done) AS open FROM leads WHERE workspace_id = %(ws)s")
+        employees = await q.all("SELECT id, name FROM employees WHERE workspace_id = %(ws)s AND hire_step = 'done'"
+                                " ORDER BY created_at")
     counts = {row["outcome"]: row["n"] for row in week}
     return {"leads": rows, "columns": [f for f in fields if f["key"] != "name"][:LIST_FIELDS],
-            "all_fields": fields, "week_total": sum(counts.values()), "week": counts}
+            "all_fields": fields, "week_total": sum(counts.values()), "week": counts, "totals": totals,
+            "employees": employees, "limited": len(rows) >= limit}
 
 
 async def conversation(db: Database, session: Session, call_id: str) -> dict | None:
@@ -225,41 +282,85 @@ async def set_done(db: Database, session: Session, call_id: str, done: bool, ip:
     return True
 
 
-async def calls_list(db: Database, session: Session, limit: int = LIST_LIMIT) -> list[dict]:
+async def calls_list(db: Database, session: Session, filters: dict | None = None, *, tz: ZoneInfo | None = None,
+                     limit: int = LIST_LIMIT) -> list[dict]:
+    """The calls that pass `filters` (filters_of; "open" does not apply), newest first unless
+    sorted otherwise."""
+    f = {**NO_FILTERS, **(filters or {})}
+    start = since(f["range"], tz or ZoneInfo("Asia/Kolkata"))
+    order = {"oldest": "c.started_at ASC",
+             "name": "lower(nullif(l.fields->>'name', '')) ASC NULLS LAST, c.started_at DESC"
+             }.get(f["sort"], "c.started_at DESC")
     async with db.workspace(session.workspace_id, session.user_id) as q:
         return await q.all(
-            "SELECT c.id, c.from_number, c.started_at, c.duration_s, c.language, c.outcome, c.summary,"
-            " l.fields->>'name' AS name FROM calls c LEFT JOIN leads l ON l.call_id = c.id"
-            " WHERE c.workspace_id = %(ws)s ORDER BY c.started_at DESC LIMIT %(limit)s", limit=limit)
+            "SELECT c.id, c.from_number, c.started_at, c.duration_s, c.language, c.outcome, c.summary, c.employee_id,"
+            " e.name AS employee_name, l.fields->>'name' AS name, (l.id IS NOT NULL) AS lead"
+            " FROM calls c LEFT JOIN leads l ON l.call_id = c.id"
+            " LEFT JOIN employees e ON e.workspace_id = c.workspace_id AND e.id = c.employee_id"
+            " WHERE c.workspace_id = %(ws)s AND (%(outcome)s = '' OR c.outcome = %(outcome)s)"
+            " AND (%(search)s = '' OR c.from_number ILIKE %(like)s OR c.summary ILIKE %(like)s"
+            "      OR l.fields::text ILIKE %(like)s)"
+            " AND (%(emp)s::uuid IS NULL OR c.employee_id = %(emp)s::uuid)"
+            " AND (%(start)s::timestamptz IS NULL OR c.started_at >= %(start)s::timestamptz)"
+            f" ORDER BY {order} LIMIT %(limit)s",
+            outcome=f["outcome"], search=f["q"], like=_like(f["q"]), emp=f["employee"] or None, start=start,
+            limit=limit)
 
 
-def list_query(source: str, search: str = "", outcome: str = "") -> str:
-    """The query a call's page is opened with from a list, so its side list is that list: "" from
-    Conversations; "?from=leads" from Leads, with the Leads page's search and filter."""
+async def calls_summary(db: Database, session: Session, calls: list[dict]) -> dict:
+    """The Conversations page's cards for the calls listed: how many, how many became leads,
+    their average length, and (owners and managers) what they cost at today's rates."""
+    lengths = [c["duration_s"] for c in calls if c["duration_s"] is not None]
+    out = {"calls": len(calls), "leads": sum(1 for c in calls if c["lead"]),
+           "average_s": round(sum(lengths) / len(lengths)) if lengths else None,
+           "talk_s": sum(lengths), "cost": None}
+    out["conversion"] = round(100 * out["leads"] / out["calls"]) if out["calls"] else None
+    if session.can("owner", "manager") and calls:
+        async with db.workspace(session.workspace_id, session.user_id) as q:
+            used = await q.all("SELECT call_id, kind, model, input_tokens, cached_tokens, output_tokens, characters,"
+                               " audio_seconds, billed_minutes, estimated FROM usage_log WHERE workspace_id = %(ws)s"
+                               " AND call_id = ANY(%(ids)s) ORDER BY id", ids=[c["id"] for c in calls])
+        by_call: dict = {}
+        for row in used:
+            by_call.setdefault(row["call_id"], []).append(row)
+        priced = [p for p in (cost_of(rows) for rows in by_call.values()) if p is not None]
+        out["cost"] = {"total": sum(p.total for p in priced), "calls": len(priced),
+                       "estimated": any(p.estimated for p in priced) or not all(p.complete for p in priced)}
+    return out
+
+
+def list_query(source: str, filters: dict | None = None) -> str:
+    """The query a call's page is opened with from a list, so its side list is that list:
+    "?from=leads" and the filters from Leads; the filters alone from Conversations."""
+    params = {"from": "leads"} if source == "leads" else {}
+    f = filters_of(filters or {})
     if source != "leads":
-        return ""
-    params = {"from": "leads"}
-    if search.strip():
-        params["q"] = search.strip()[:SEARCH_CHARS]
-    if outcome in OUTCOMES:
-        params["outcome"] = outcome
-    return "?" + urlencode(params)
+        f["open"] = ""
+    params.update({k: v for k, v in f.items() if v})
+    return "?" + urlencode(params) if params else ""
 
 
-async def side_list(db: Database, session: Session, source: str, search: str = "",
-                    outcome: str = "") -> list[dict]:
-    """The list beside a call's page (Conversations or Leads, as it was opened from), each item
-    {id, name, at, summary, outcome, duration_s}, newest first. Leads without a call are left
-    out: they have no page to open."""
+def page_query(filters: dict, **changes: str) -> str:
+    """A list page's own query string with some filters changed ("" removes one)."""
+    f = {**filters_of(filters), **changes}
+    params = {k: v for k, v in f.items() if v}
+    return "?" + urlencode(params) if params else ""
+
+
+async def side_list(db: Database, session: Session, source: str, filters: dict | None = None,
+                    tz: ZoneInfo | None = None) -> list[dict]:
+    """The list beside a call's page (Conversations or Leads, as it was opened from, with that
+    page's filters), each item {id, name, at, summary, outcome, duration_s}. Leads without a
+    call are left out: they have no page to open."""
     if source == "leads":
-        listing = await lead_list(db, session, search=search, outcome=outcome)
+        listing = await lead_list(db, session, filters, tz=tz)
         return [{"id": row["call_id"], "name": (row["fields"] or {}).get("name") or "Caller",
                  "at": row["started_at"] or row["created_at"], "summary": row["summary"] or "",
                  "outcome": row["outcome"] or "", "duration_s": row["duration_s"]}
                 for row in listing["leads"] if row["call_id"]]
     return [{"id": row["id"], "name": row["name"] or mask(row["from_number"] or "") or "Unknown number",
              "at": row["started_at"], "summary": row["summary"] or "", "outcome": row["outcome"] or "",
-             "duration_s": row["duration_s"]} for row in await calls_list(db, session)]
+             "duration_s": row["duration_s"]} for row in await calls_list(db, session, filters, tz=tz)]
 
 
 def neighbours(items: list[dict], call_id: str) -> tuple[dict | None, dict | None]:
@@ -291,6 +392,18 @@ def csv_text(listing: dict, tz: ZoneInfo) -> str:
                         + [", ".join(f["label"] for f in fields if check_note(lead, f["key"]))]
                         + [outcome_label(lead["outcome"]) if lead["outcome"] else "", _cell(lead["summary"] or ""),
                            "yes" if lead["done"] else "no"])
+    return out.getvalue()
+
+
+def calls_csv_text(calls: list[dict], tz: ZoneInfo) -> str:
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(["When", "Phone", "Name", "Employee", "Length (s)", "Language", "Outcome", "Summary"])
+    for c in calls:
+        writer.writerow([f"{c['started_at'].astimezone(tz):%Y-%m-%d %H:%M}", c["from_number"], _cell(c["name"] or ""),
+                         _cell(c["employee_name"] or ""), "" if c["duration_s"] is None else c["duration_s"],
+                         language(c["language"]), outcome_label(c["outcome"]) if c["outcome"] else "",
+                         _cell(c["summary"] or "")])
     return out.getvalue()
 
 

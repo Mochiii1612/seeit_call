@@ -119,18 +119,6 @@ if (nameInput && nameSets.length) {
   }
 }
 
-// Performance's filters: picking an employee or a period shows it at once; the dates show
-// only for "Custom dates" (without this script they are always there, with a Show button).
-const perf = document.querySelector("[data-perf-filters]");
-if (perf) {
-  const period = perf.elements.period;
-  const dates = perf.querySelector("[data-perf-dates]");
-  const sync = () => { dates.hidden = period.value !== "custom"; };
-  sync();
-  period.addEventListener("change", () => { sync(); if (period.value !== "custom") perf.requestSubmit(); });
-  perf.elements.employee.addEventListener("change", () => perf.requestSubmit());
-}
-
 // A call's recording on the Conversation page: the turn being heard is lit (and kept in view),
 // a click on a turn plays the call from there, and the ⋮ menu sets how fast it plays.
 const player = document.getElementById("call-player");
@@ -205,4 +193,23 @@ const openItem = document.querySelector(".call-items .is-open");
 if (openItem) {
   const list = openItem.closest(".call-items");
   list.scrollTop = openItem.offsetTop - list.offsetTop - list.clientHeight / 3;
+}
+
+// The sidebar folded to icons (wide screens): remembered in a cookie, so the next page comes
+// folded too (the server reads it; no jump while the page loads).
+for (const button of document.querySelectorAll("[data-rail-toggle]")) {
+  button.addEventListener("click", () => {
+    const shell = button.closest(".shell");
+    const rail = shell.classList.toggle("is-rail");
+    button.setAttribute("aria-pressed", String(rail));
+    button.title = rail ? "Show the menu" : "Fold the menu to icons";
+    document.cookie = `cv_rail=${rail ? "1" : "0"}; path=/; max-age=31536000; SameSite=Lax`;
+  });
+}
+
+// List filters: a menu applies as soon as it changes (the Apply button is for no script).
+for (const form of document.querySelectorAll("form[data-autosubmit]")) {
+  for (const control of form.querySelectorAll("select, input[type=checkbox]")) {
+    control.addEventListener("change", () => form.requestSubmit());
+  }
 }

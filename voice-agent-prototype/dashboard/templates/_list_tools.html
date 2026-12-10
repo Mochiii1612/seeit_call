@@ -1,0 +1,48 @@
+{#- The filter bar of Leads and Conversations. Needs: base ("/leads" or "/conversations"),
+    filters, employees, view, views (whether List / Cards shows), open_filter (Leads only),
+    noun ("lead" / "conversation"), shown, limited. Without script the Apply button sends it. -#}
+<form class="list-tools" method="get" action="{{ base }}" role="search" data-autosubmit>
+  {% if view %}<input type="hidden" name="view" value="{{ view }}">{% endif %}
+  <div class="tools-row">
+    <label class="search-box">
+      {{ icon("search", 17) }}
+      <span class="sr-only">Search</span>
+      <input class="search-input" type="search" name="q" value="{{ filters.q }}" maxlength="60"
+             placeholder="{{ search_hint }}">
+    </label>
+    <label class="tool-select"><span class="sr-only">Order</span>
+      <select name="sort">{% for k, label in SORTS.items() %}<option value="{{ k }}"{% if filters.sort == k %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+    </label>
+    {% if views %}
+    <nav class="view-switch" aria-label="Show as">
+      <a href="{{ base }}{{ page_query(filters) }}"{% if not view %} aria-current="page"{% endif %}>{{ icon("list", 16) }}List</a>
+      <a href="{{ base }}{{ page_query(filters, view='cards') }}"{% if view == "cards" %} aria-current="page"{% endif %}>{{ icon("cards", 16) }}Cards</a>
+    </nav>
+    {% endif %}
+  </div>
+  <div class="tools-row tools-chips">
+    {% if employees | count > 1 %}
+    <label class="tool-select{% if filters.employee %} is-set{% endif %}"><span class="sr-only">Employee</span>
+      <select name="employee"><option value="">All employees</option>
+        {% for e in employees %}<option value="{{ e.id }}"{% if filters.employee == e.id | string %} selected{% endif %}>{{ e.name }}</option>{% endfor %}
+      </select>
+    </label>
+    {% endif %}
+    <label class="tool-select{% if filters.range %} is-set{% endif %}"><span class="sr-only">When</span>
+      <select name="range">{% for k, label in RANGES.items() %}<option value="{{ k }}"{% if filters.range == k %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+    </label>
+    <label class="tool-select{% if filters.outcome %} is-set{% endif %}"><span class="sr-only">Outcome</span>
+      <select name="outcome"><option value="">All outcomes</option>
+        {% for code, label in OUTCOMES.items() %}<option value="{{ code }}"{% if filters.outcome == code %} selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select>
+    </label>
+    {% if open_filter %}
+    <label class="tool-check{% if filters.open %} is-set{% endif %}">
+      <input type="checkbox" name="open" value="1"{% if filters.open %} checked{% endif %}> Not done yet
+    </label>
+    {% endif %}
+    <button class="btn btn-dark btn-small tools-apply" type="submit">Apply</button>
+    {% if is_filtered %}<a class="btn-link tools-clear" href="{{ base }}{% if view %}?view={{ view }}{% endif %}">Clear filters</a>{% endif %}
+  </div>
+</form>
+<p class="showing">{% if limited %}Showing the {{ shown }} {{ "oldest" if filters.sort == "oldest" else "newest" }}{% else %}Showing <strong>{{ shown }}</strong>{% endif %} {{ noun }}{{ "" if shown == 1 else "s" }}{% if is_filtered %} that match{% endif %}</p>

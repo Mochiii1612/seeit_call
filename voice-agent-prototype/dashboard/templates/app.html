@@ -1,13 +1,15 @@
 {% extends "base.html" %}
 {% block body %}
-<div class="shell">
+<div class="shell{% if rail %} is-rail{% endif %}">
 <nav class="sidebar" aria-label="Main">
   <div class="sidebar-top">
     <a href="/" aria-label="Callvilo home">{% include "_brand.html" %}</a>
     <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="sidebar-menu">Menu</button>
+    <button class="rail-toggle" type="button" data-rail-toggle aria-pressed="{{ 'true' if rail else 'false' }}"
+            title="{{ 'Show the menu' if rail else 'Fold the menu to icons' }}">{{ icon("sidebar", 18) }}<span class="sr-only">Fold the menu to icons</span></button>
   </div>
   <div class="sidebar-menu" id="sidebar-menu">
-    <div class="workspace-card">
+    <div class="workspace-card" title="{{ workspace.name }}">
       <span class="workspace-chip" aria-hidden="true">{{ initials }}</span>
       <span class="workspace-text">
         <span class="workspace-name">{{ workspace.name }}</span>
@@ -16,9 +18,13 @@
     </div>
     <div class="nav">
       {% for group, links in nav %}
-        {% if group %}<span class="nav-group">{{ group }}</span>{% endif %}
-        {% for href, label in links %}
-        <a href="{{ href }}"{% if href == path %} aria-current="page"{% endif %}>{{ label }}</a>
+        {% if group %}<span class="nav-group"><span class="nav-group-text">{{ group }}</span></span>{% endif %}
+        {% for href, label, icon_name, badge, badge_note in links %}
+        <a href="{{ href }}"{% if href == path %} aria-current="page"{% endif %} title="{{ label }}{% if badge %} · {{ badge_note }}{% endif %}">
+          <span class="nav-icon">{{ icon(icon_name, 18) }}{% if badge %}<span class="nav-dot" aria-hidden="true"></span>{% endif %}</span>
+          <span class="nav-label">{{ label }}</span>
+          {% if badge %}<span class="nav-badge"><span aria-hidden="true">{{ badge if badge < 100 else "99+" }}</span><span class="sr-only">: {{ badge_note }}</span></span>{% endif %}
+        </a>
         {% endfor %}
       {% endfor %}
     </div>
@@ -27,10 +33,11 @@
       <span class="credits-amount">{{ balance_paise | rupees }}</span>
       <a class="btn btn-primary" href="/billing">Add credits</a>
     </div>
+    <a class="credits-mini" href="/billing" title="Credits: {{ balance_paise | rupees }}">{{ icon("rupee", 18) }}<span class="sr-only">Credits: {{ balance_paise | rupees }}</span></a>
     <form class="signout" method="post" action="/logout">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <span class="signout-who">{{ session.who }}</span>
-      <button class="btn-link" type="submit">Sign out</button>
+      <button class="btn-link" type="submit" title="Sign out"><span class="signout-icon">{{ icon("signout", 18) }}</span><span class="signout-text">Sign out</span></button>
     </form>
   </div>
 </nav>

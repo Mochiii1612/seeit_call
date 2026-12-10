@@ -168,8 +168,13 @@ def pages(urls, root: Path, ids: dict) -> None:
         check("phone numbers masked in the list", "+91 98••• ••567" in text and "+919800000567" not in text)
         check("columns from the employee's fields; a missing value says so",
               "Area / locality" in text and "Monthly electricity bill" in text and "Not given" in text)
-        check("this week's counts: 3 new, 1 booked, 1 call back, 0 not interested",
-              [s.split("</span>")[0] for s in text.split('class="stat-value">')[1:]] == ["3", "1", "1", "0"])
+        check("the cards: 3 leads, 1 booked, 1 waiting for a call back, 3 not done yet",
+              [s.split("</span>")[0] for s in text.split('class="stat-value">')[1:]] == ["3", "1", "1", "3"])
+        check("each card opens the leads it counts", 'href="/leads?outcome=call_back&amp;open=1"' in text
+              and 'href="/leads?open=1"' in text)
+        check("the sidebar: an icon per link, and today's new leads as a badge on Leads",
+              text.count('<span class="nav-icon">') >= 10 and "3 new today" in text, text[:0])
+        check("Showing 3 leads", "Showing <strong>3</strong> leads" in text)
         check("outcomes as chips", 'chip chip-booked">Booked' in text and 'chip chip-call_back">Call back' in text)
         for q, who in (("lake view", "Anil Rao"), ("99000", "Meena"), ("survey", "Anil Rao")):
             found = client.get("/leads", params={"q": q}).text
@@ -187,7 +192,21 @@ def pages(urls, root: Path, ids: dict) -> None:
         check("search treats % as a character", "No leads match" in client.get("/leads", params={"q": "%"}).text)
         booked = client.get("/leads", params={"outcome": "call_back"}).text
         check("the outcome filter", "Meena" in booked and "Anil Rao" not in booked
-              and 'href="/leads?outcome=call_back" aria-current="page"' in booked)
+              and '<option value="call_back" selected>' in booked and "Clear filters" in booked)
+        rows_of = lambda page: page.count('class="cell-name"')
+        check("time range: today has all three; an unknown range shows all",
+              rows_of(client.get("/leads", params={"range": "today"}).text) == 3
+              and rows_of(client.get("/leads", params={"range": "1y"}).text) == 3)
+        oldest = client.get("/leads", params={"sort": "oldest"}).text
+        check("oldest first", oldest.index("=HYPERLINK") < oldest.index("Meena") < oldest.index("Anil Rao"))
+        by_name = client.get("/leads", params={"sort": "name"}).text
+        check("by name", by_name.index("Anil Rao") < by_name.index("Meena"))
+        cards = client.get("/leads", params={"view": "cards", "outcome": "booked"}).text
+        check("Cards: one card per lead, opening its call with the filters kept",
+              cards.count('class="lead-card"') == 1 and "Anil Rao" in cards
+              and "?from=leads&amp;outcome=booked" in cards, cards[:0])
+        check("a filter for one employee that is not theirs: none", "No leads match" in client.get(
+            "/leads", params={"employee": "00000000-0000-0000-0000-000000000000"}).text)
         check("an unknown outcome shows all", client.get("/leads", params={"outcome": "x' OR 1=1"}).text.count(
             'class="cell-name"') == 3)
 
@@ -205,6 +224,25 @@ def pages(urls, root: Path, ids: dict) -> None:
               and next(row for row in rows if "Meena" in row)[-4] == "Name, Area / locality", rows)
         check("CSV: the filter applies", len(list(csv.reader(io.StringIO(
             client.get("/leads.csv", params={"outcome": "booked"}).text)))) == 2)
+
+        print("\nConversations")
+        text = client.get("/conversations").text
+        check("the cards: 5 calls, 3 became leads, and what they cost (owner)",
+              [s.split("</span>")[0] for s in text.split('class="stat-value">')[1:]][:2] == ["5", "3"]
+              and 'id="calls-cost"' in text, text[:0])
+        check("filters: outcome", client.get("/conversations", params={"outcome": "booked"}).text.count(
+            'class="cell-name"') == 1)
+        check("search in what was said", "Anil Rao" in client.get("/conversations", params={"q": "survey"}).text)
+        found = client.get("/conversations", params={"outcome": "booked"}).text
+        check("a call opened from a filtered list keeps the filter for its side list",
+              "?outcome=booked" in found and "· filtered" in client.get(
+                  f"/conversations/{call_ids['CALL-ANIL']}", params={"outcome": "booked"}).text)
+        r = client.get("/conversations.csv")
+        rows = list(csv.reader(io.StringIO(r.text)))
+        check("CSV of the calls", "attachment" in r.headers["content-disposition"] and len(rows) == 6
+              and rows[0][:3] == ["When", "Phone", "Name"], rows[:2])
+        check("the sidebar folded to icons, as the cookie says", 'class="shell is-rail"' in client.get(
+            "/conversations", cookies={"cv_rail": "1"}).text and 'class="shell is-rail"' not in text)
 
         print("\na Conversation")
         anil = call_ids["CALL-ANIL"]

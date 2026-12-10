@@ -6,7 +6,7 @@
 <div class="split">
 <aside class="call-list" aria-label="{{ 'Leads' if source == 'leads' else 'Conversations' }}">
   <div class="call-list-head">
-    <span class="side-label">{{ "Leads" if source == "leads" else "Conversations" }}{% if source == "leads" and (list_filters.q or list_filters.outcome) %} · filtered{% endif %}</span>
+    <span class="side-label">{{ "Leads" if source == "leads" else "Conversations" }}{% if is_filtered %} · filtered{% endif %}</span>
     <a href="{{ back }}">See all</a>
   </div>
   <ol class="call-items">
@@ -46,7 +46,8 @@
     {% if lead and session.can("owner", "manager") %}
     <form method="post" action="/conversations/{{ call.id }}/done">
       <input type="hidden" name="csrf" value="{{ csrf }}">
-      {% if source == "leads" %}<input type="hidden" name="from" value="leads"><input type="hidden" name="q" value="{{ list_filters.q }}"><input type="hidden" name="outcome" value="{{ list_filters.outcome }}">{% endif %}
+      {% if source == "leads" %}<input type="hidden" name="from" value="leads">{% endif %}
+      {% for k, v in list_filters.items() if v %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
       {% if lead.done %}
       <input type="hidden" name="done" value="0">
       <button class="btn btn-quiet" type="submit">Done · mark as not done</button>

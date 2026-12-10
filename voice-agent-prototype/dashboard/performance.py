@@ -22,7 +22,14 @@ call (voice_agent/call_records.py); nothing here is stored.
                         to that employee and marks the group's questions answered by it
                         (employees.add_fact); calls use it once the employee is published.
 
-The period: today, the last 7 or 30 days (today included), or custom dates, at most MAX_DAYS
+    compared            calls, leads, conversion and average call against the period of the same
+                        length just before it ("+3 vs the 7 days before")
+    funnel              calls → talked 30 s or more → became leads → booked, each as a share of calls
+    languages           calls.language, the language each call mostly ran in
+    leaderboard         per hired employee: calls, leads, conversion, average call, cost
+    live                calls in the last hour and the last 24 hours, whatever the period
+
+The period: today, the last 7, 30 or 90 days (today included), or custom dates, at most MAX_DAYS
 (calls are kept 90 days).
 """
 
@@ -42,7 +49,9 @@ from dashboard.auth import Session
 from dashboard.db import Database
 from dashboard.leads import OUTCOMES, cost_of
 
-PERIODS = {"today": "Today", "7d": "Last 7 days", "30d": "Last 30 days", "custom": "Custom dates"}
+PERIODS = {"today": "Today", "7d": "Last 7 days", "30d": "Last 30 days", "90d": "Last 90 days",
+           "custom": "Custom dates"}
+TALKED_S = 30  # a call this long or longer was a conversation, not a hang-up or a wrong number
 DEFAULT_PERIOD = "7d"
 MAX_DAYS = 92
 GROUPS_SHOWN = 15
@@ -94,8 +103,8 @@ def _date(text: str) -> date | None:
 
 def period_of(key: str, first: str, last: str, today: date) -> tuple[Period, str]:
     """The period asked for, and an error to show if the dates could not be used as given."""
-    if key in ("today", "7d", "30d"):
-        days = {"today": 1, "7d": 7, "30d": 30}[key]
+    if key in ("today", "7d", "30d", "90d"):
+        days = {"today": 1, "7d": 7, "30d": 30, "90d": 90}[key]
         return Period(key, today - timedelta(days=days - 1), today), ""
     if key != "custom":
         return period_of(DEFAULT_PERIOD, "", "", today)
@@ -201,6 +210,21 @@ def hour_label(hour: int) -> str:
     return f"{h} {'am' if hour < 12 else 'pm'}"
 
 
+def change(now: float | None, before: float | None, unit: str = "") -> dict | None:
+    """A KPI card's comparison with the period before: {"text": "+3", "dir": "up"|"down"|"same"},
+    or None when there is nothing to compare with."""
+    if now is None or before is None:
+        return None
+    diff = round(now - before)
+    if unit == "s":
+        text = f"{'+' if diff > 0 else '−' if diff < 0 else ''}{abs(diff)} s"
+    elif unit == "pt":
+        text = f"{'+' if diff > 0 else '−' if diff < 0 else ''}{abs(diff)} pt"
+    else:
+        text = f"{'+' if diff > 0 else '−' if diff < 0 else ''}{abs(diff)}"
+    return {"text": "No change" if diff == 0 else text, "dir": "up" if diff > 0 else "down" if diff < 0 else "same"}
+
+
 def seconds_text(ms: float | None) -> str:
     if ms is None:
         return "—"
@@ -234,10 +258,21 @@ async def report(db: Database, session: Session, tz: ZoneInfo, period: Period, e
         scope = {"start": start, "end": end, "emp": eid}
         ever = await q.one("SELECT EXISTS (SELECT 1 FROM calls WHERE workspace_id = %(ws)s) AS any")
         calls = await q.all(
-            "SELECT c.id, c.started_at, c.duration_s, c.outcome, (l.id IS NOT NULL) AS lead"
+            "SELECT c.id, c.started_at, c.duration_s, c.outcome, c.language, c.employee_id, (l.id IS NOT NULL) AS lead"
             " FROM calls c LEFT JOIN leads l ON l.workspace_id = c.workspace_id AND l.call_id = c.id"
             " WHERE c.workspace_id = %(ws)s AND c.started_at >= %(start)s AND c.started_at < %(end)s"
             " AND (%(emp)s::uuid IS NULL OR c.employee_id = %(emp)s::uuid)", **scope)
+        before = await q.one(
+            "SELECT count(*) AS calls, count(l.id) AS leads, avg(c.duration_s) AS average_s"
+            " FROM calls c LEFT JOIN leads l ON l.workspace_id = c.workspace_id AND l.call_id = c.id"
+            " WHERE c.workspace_id = %(ws)s AND c.started_at >= %(pstart)s AND c.started_at < %(start)s"
+            " AND (%(emp)s::uuid IS NULL OR c.employee_id = %(emp)s::uuid)",
+            pstart=start - (end - start), **scope)
+        live = await q.one(
+            "SELECT count(*) FILTER (WHERE started_at > now() - interval '1 hour') AS hour,"
+            " count(*) FILTER (WHERE started_at > now() - interval '24 hours') AS day"
+            " FROM calls WHERE workspace_id = %(ws)s AND started_at > now() - interval '24 hours'"
+            " AND (%(emp)s::uuid IS NULL OR employee_id = %(emp)s::uuid)", **scope)
         speed = await q.one(
             "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY gap) AS median, count(*) AS n FROM ("
             " SELECT t.speaker, lag(t.speaker) OVER w AS before, t.at_ms - lag(t.at_ms) OVER w AS gap"
@@ -293,17 +328,60 @@ async def report(db: Database, session: Session, tz: ZoneInfo, period: Period, e
                      "pct": round(100 * outcomes.get(code, 0) / total) if total else 0} for code, label in shown]
 
     cost = None
+    cost_by_call: dict = {}
     if see_costs:
         by_call: dict = {}
         for row in used:
             by_call.setdefault(row["call_id"], []).append(row)
-        priced = [cost_of(rows) for rows in by_call.values()]
-        priced = [p for p in priced if p is not None]
+        cost_by_call = {cid: p for cid, p in ((cid, cost_of(rows)) for cid, rows in by_call.items()) if p is not None}
+        priced = list(cost_by_call.values())
         cost = {"calls": len(priced), "unpriced": total - len(priced),
                 "average": fmean(p.total for p in priced) if priced else None,
                 "total": sum(p.total for p in priced),
                 "estimated": any(p.estimated for p in priced),
                 "complete": all(p.complete for p in priced)}
+
+    # Compared with the period of the same length just before.
+    prior_conversion = round(100 * before["leads"] / before["calls"]) if before["calls"] else None
+    conversion = round(100 * leads / total) if total else None
+    compared = {
+        "calls": change(total, before["calls"]) if before["calls"] or total else None,
+        "leads": change(leads, before["leads"]) if before["calls"] or total else None,
+        "conversion": change(conversion, prior_conversion, "pt"),
+        "average_s": change(round(fmean(lengths)) if lengths else None,
+                            float(before["average_s"]) if before["average_s"] is not None else None, "s"),
+    }
+    before_text = ("vs yesterday" if period.days == 1 else f"vs the {period.days} days before")
+
+    talked = sum(1 for c in calls if (c["duration_s"] or 0) >= TALKED_S)
+    booked = sum(1 for c in calls if c["outcome"] == "booked")
+    funnel = [{"label": "Calls answered", "n": total},
+              {"label": f"Talked {TALKED_S} s or more", "n": talked},
+              {"label": "Became leads", "n": leads},
+              {"label": "Booked", "n": booked}]
+    for step in funnel:
+        step["pct"] = round(100 * step["n"] / total) if total else 0
+
+    spoken = Counter(c["language"] or "" for c in calls)
+    languages = [{"code": code, "n": n, "pct": round(100 * n / total) if total else 0}
+                 for code, n in sorted(spoken.items(), key=lambda kv: (-kv[1], kv[0]))]
+
+    board = []
+    for e in employees:
+        mine = [c for c in calls if c["employee_id"] == e["id"]]
+        if eid and e["id"] != eid:
+            continue
+        lens = [c["duration_s"] for c in mine if c["duration_s"] is not None]
+        n_leads = sum(1 for c in mine if c["lead"])
+        priced_mine = [cost_by_call[c["id"]] for c in mine if c["id"] in cost_by_call]
+        board.append({"id": e["id"], "name": e["name"], "calls": len(mine), "leads": n_leads,
+                      "conversion": round(100 * n_leads / len(mine)) if mine else None,
+                      "average_s": round(fmean(lens)) if lens else None,
+                      "cost": sum(p.total for p in priced_mine) if priced_mine else None})
+    board.sort(key=lambda row: (-row["calls"], -row["leads"], row["name"]))
+    top_calls = max((row["calls"] for row in board), default=0)
+    for row in board:
+        row["share"] = round(100 * row["calls"] / top_calls) if top_calls else 0
 
     groups = group_questions(asked)
     names = {e["id"]: e["name"] for e in employees}
@@ -311,7 +389,9 @@ async def report(db: Database, session: Session, tz: ZoneInfo, period: Period, e
     return {
         "period": period, "employees": employees, "employee": str(eid) if eid else "", "employee_name": one,
         "ever": ever["any"], "calls": total, "leads": leads,
-        "conversion": round(100 * leads / total) if total else None,
+        "conversion": conversion, "compared": compared, "before_text": before_text,
+        "funnel": funnel, "languages": languages, "board": board,
+        "live": {"hour": live["hour"], "day": live["day"]},
         "per_day_average": total / period.days,
         "average_s": round(fmean(lengths)) if lengths else None,
         "reply_ms": float(speed["median"]) if speed and speed["median"] is not None else None,

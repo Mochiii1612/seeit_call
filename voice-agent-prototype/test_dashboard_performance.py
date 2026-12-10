@@ -103,7 +103,7 @@ def unit() -> None:
 
 
 def numbers(text: str) -> dict:
-    labels = re.findall(r'class="stat-label">([^<]+)</span>\s*<span class="stat-value">([^<]+)</span>', text)
+    labels = re.findall(r'class="stat-label">([^<]+)</span>.*?<span class="stat-value">([^<]+)</span>', text, re.S)
     return {k: unescape(v) for k, v in labels}
 
 
@@ -142,7 +142,9 @@ def pages(urls, root: Path, ids: dict, emp_b) -> None:
         check("calls per day: today's bar has 2 calls, both leads", 'title="' + performance.day_label(TODAY) + ': 2 calls, 2 became leads"' in text)
         check("every day of the period has a bar, the table too",
               text.count('class="bar-col" title=') == 7 + 24 and "<td>" + performance.day_label(TODAY - timedelta(days=6)) + "</td>" in text)
-        ended = dict(re.findall(r'<span class="outcome-row"><span>([^<]+)</span><span class="outcome-n">(\d+)', text))
+        panel = lambda page, key: page[page.index(f'id="{key}"'):][:page[page.index(f'id="{key}"'):].index("</section>")]  # noqa: E731
+        ended = dict(re.findall(r'<span class="outcome-row"><span>([^<]+)</span><span class="outcome-n">(\d+)',
+                                panel(text, "ended")))
         check("how calls ended", ended == {"Booked": "2", "Call back": "1", "Just asking": "1", "Not interested": "1",
                                            "Wrong number": "0"}, ended)
         check("busiest hour, in the workspace's time zone: 10 am (2 calls; 6 pm has 2 too, later)",
@@ -156,6 +158,21 @@ def pages(urls, root: Path, ids: dict, emp_b) -> None:
                   ("Which brand of panels do you use?", "Asked of Kiran", "1")], gaps)
         check("'Add the answer' on each", text.count("Add the answer</summary>") == 3)
         check("no inline style anywhere (the Content-Security-Policy refuses it)", 'style="' not in text)
+        funnel = dict(re.findall(r'<span class="outcome-row"><span>([^<]+)</span><span class="outcome-n">(\d+)',
+                                 panel(text, "funnel")))
+        check("from call to booking: 5 calls, 3 leads, 2 booked", funnel.get("Calls answered") == "5"
+              and funnel.get("Became leads") == "3" and funnel.get("Booked") == "2", funnel)
+        langs = dict(re.findall(r'<span class="outcome-row"><span>([^<]+)</span><span class="outcome-n">(\d+)',
+                                panel(text, "langs")))
+        check("languages callers spoke add up to the calls", sum(int(n) for n in langs.values()) == 5, langs)
+        board = panel(text, "leaderboard")
+        check("the leaderboard: both employees, the busier first, with cost for the owner",
+              board.index(name_a) < board.index("Kiran") and "<th scope=\"col\" class=\"num\">Cost</th>" in board
+              and "employee=" + str(emp_b) in board, board[:0])
+        check("compared with the 7 days before: none then, so +5", "▲ +5</span> <span class=\"delta-note\">vs the 7 days before" in text)
+        check("the live line", "in the last hour" in text and "in the last 24 hours" in text)
+        check("the period tabs, 90 days among them", 'href="/performance?period=90d"' in text
+              and 'href="/performance?period=7d" aria-current="page"' in text)
 
         print("\nfilters")
         kiran = numbers(owner.get("/performance", params={"employee": str(emp_b)}).text)
@@ -166,6 +183,8 @@ def pages(urls, root: Path, ids: dict, emp_b) -> None:
               numbers(owner.get("/performance", params={"employee": "nope"}).text)["Calls answered"] == "5")
         today = numbers(owner.get("/performance", params={"period": "today"}).text)
         check("today: 2 calls", today["Calls answered"] == "2" and today["Leads created"] == "2", today)
+        check("90 days: the 6 calls too", numbers(owner.get("/performance", params={"period": "90d"}).text)[
+            "Calls answered"] == "6")
         month = owner.get("/performance", params={"period": "30d"}).text
         check("30 days: 6 calls, the wrong number among them",
               numbers(month)["Calls answered"] == "6" and '<span>Wrong number</span><span class="outcome-n">1' in month)

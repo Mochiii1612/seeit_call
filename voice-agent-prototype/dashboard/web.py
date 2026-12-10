@@ -25,7 +25,7 @@ import ipaddress
 import logging
 import secrets
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit
 from zoneinfo import ZoneInfo
@@ -56,14 +56,18 @@ BIG_FORM_BYTES = 512 * 1024  # the facts list and the call script, all at once
 MAX_UPLOAD_BYTES = knowledge.MAX_FILE_BYTES + 64 * 1024
 LOGIN_COOKIE_S = 900  # the number being signed in, between sending the code and entering it
 
-# The sidebar: (path, label) per group; a group of None has no heading.
+# The sidebar: (path, label, icon) per group; a group of None has no heading.
 NAV = (
-    (None, (("/", "Home"),)),
-    ("AI employees", (("/employees", "All employees"), ("/hire", "Hire an employee"))),
-    ("Results", (("/leads", "Leads"), ("/calendar", "Calendar"), ("/conversations", "Conversations"),
-                 ("/performance", "Performance"))),
-    ("Workspace", (("/billing", "Numbers & credits"), ("/activity", "Activity"), ("/settings", "Settings"))),
+    (None, (("/", "Home", "home"),)),
+    ("AI employees", (("/employees", "All employees", "employees"), ("/hire", "Hire an employee", "hire"))),
+    ("Results", (("/leads", "Leads", "leads"), ("/calendar", "Calendar", "calendar"),
+                 ("/conversations", "Conversations", "conversations"), ("/performance", "Performance", "performance"))),
+    ("Workspace", (("/billing", "Numbers & credits", "billing"), ("/activity", "Activity", "activity"),
+                   ("/settings", "Settings", "settings"))),
 )
+# The sidebar folded to its icons, as the user left it (set by app.js; read here so the page
+# comes folded, with no jump).
+RAIL_COOKIE = "cv_rail"
 OWNER_ONLY = {"/activity"}
 # The sections not built yet, and the phase of the plan that builds each.
 LATER = {
@@ -97,6 +101,14 @@ def rupees(paise: int) -> str:
 def initials(name: str) -> str:
     words = [w for w in name.split() if w[:1].isalnum()]
     return ("".join(w[0] for w in words[:2]) or "?").upper()
+
+
+def due_text(at: datetime | None, tz: ZoneInfo, now: datetime | None = None) -> str:
+    """When a call-back is due: "Today, 6:00 pm", "Tomorrow, 10:00 am", "Fri 12 Dec, 11:00 am"."""
+    if at is None:
+        return ""
+    at = at.astimezone(tz)
+    return f"{schedule.day_name(at, (now or datetime.now(tz)).astimezone(tz).date())}, {schedule.clock(at)}"
 
 
 def create_app(settings: DashboardSettings, *, db: Database | None = None, sender: OtpSender | None = None,
@@ -162,6 +174,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     templates.env.globals["asset"] = {
         name: f"/static/{name}?v={hashlib.sha256((HERE / 'static' / name).read_bytes()).hexdigest()[:10]}"
         for name in ("app.css", "app.js")}
+    templates.env.globals["icon"] = templates.env.get_template("_icons.html").module.icon
+    templates.env.filters["initials"] = initials
 
     @app.middleware("http")
     async def headers(request: Request, call_next):
@@ -288,12 +302,23 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             workspace = await q.one("SELECT name, city, timezone FROM workspaces WHERE id = %(ws)s")
             balance = await q.one("SELECT coalesce(sum(amount_paise), 0) AS paise FROM credit_ledger "
                                   "WHERE workspace_id = %(ws)s")
-        now = datetime.now(ZoneInfo(workspace["timezone"]))
-        nav = tuple((group, tuple(link for link in links if link[0] not in OWNER_ONLY or session.can("owner")))
+            now = datetime.now(ZoneInfo(workspace["timezone"]))
+            # The sidebar's counts: leads in since midnight; call-backs due by tonight or missed.
+            midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            counts = await q.one(
+                "SELECT count(*) FILTER (WHERE created_at >= %(midnight)s) AS new_leads,"
+                " count(*) FILTER (WHERE callback_at IS NOT NULL AND NOT done AND callback_at < %(tonight)s"
+                "                  AND callback_at > %(midnight)s - interval '7 days') AS due"
+                " FROM leads WHERE workspace_id = %(ws)s", midnight=midnight, tonight=midnight + timedelta(days=1))
+        badges = {"/leads": (counts["new_leads"], f"{counts['new_leads']} new today"),
+                  "/calendar": (counts["due"], f"{counts['due']} call-back{'' if counts['due'] == 1 else 's'} due today")}
+        nav = tuple((group, tuple((*link, *badges.get(link[0], (0, ""))) for link in links
+                                  if link[0] not in OWNER_ONLY or session.can("owner")))
                     for group, links in NAV)
         return {"session": session, "workspace": workspace, "initials": initials(workspace["name"]),
                 "first_name": (session.name.split() or [""])[0], "tz": ZoneInfo(workspace["timezone"]),
                 "balance_paise": balance["paise"], "nav": nav, "path": path,
+                "rail": request.cookies.get(RAIL_COOKIE) == "1",
                 "today": f"{now:%A}, {now.day} {now:%B}"}
 
     async def app_session(request: Request) -> auth.Session | None:
@@ -518,26 +543,32 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     templates.env.globals["OUTCOMES"] = leads.OUTCOMES
     templates.env.globals["check_note"] = leads.check_note
 
+    def list_context(filters: dict, view: str) -> dict:
+        """What the Leads and Conversations pages' filter bars need."""
+        return {"filters": filters, "search": filters["q"], "outcome": filters["outcome"], "view": view,
+                "is_filtered": leads.filtered(filters), "RANGES": leads.RANGES, "SORTS": leads.SORTS,
+                "page_query": leads.page_query, "when": leads.when, "due": due_text}
+
     @app.get("/leads")
     async def leads_page(request: Request) -> Response:
         session = await app_session(request)
         if session is None:
             return RedirectResponse("/login", status_code=303)
-        search = request.query_params.get("q", "")[:leads.SEARCH_CHARS]
-        outcome = request.query_params.get("outcome", "")
-        listing = await leads.lead_list(db, session, search=search, outcome=outcome)
-        return render(request, "leads.html", {**await shell(request, session, "/leads"), **listing,
-                                               "search": search, "outcome": outcome if outcome in leads.OUTCOMES else "",
-                                               "when": leads.when, "list_query": leads.list_query("leads", search, outcome)})
+        context = await shell(request, session, "/leads")
+        filters = leads.filters_of(request.query_params)
+        view = "cards" if request.query_params.get("view") == "cards" else ""
+        listing = await leads.lead_list(db, session, filters, tz=context["tz"])
+        return render(request, "leads.html", {**context, **listing, **list_context(filters, view),
+                                               "list_query": leads.list_query("leads", filters)})
 
     @app.get("/leads.csv")
     async def leads_csv(request: Request) -> Response:
         session = await app_session(request)
         if session is None:
             return RedirectResponse("/login", status_code=303)
-        listing = await leads.lead_list(db, session, search=request.query_params.get("q", "")[:leads.SEARCH_CHARS],
-                                        outcome=request.query_params.get("outcome", ""), limit=10_000)
         context = await shell(request, session, "/leads")
+        listing = await leads.lead_list(db, session, leads.filters_of(request.query_params), tz=context["tz"],
+                                        limit=10_000)
         day = datetime.now(context["tz"])
         return Response(leads.csv_text(listing, context["tz"]), media_type="text/csv; charset=utf-8",
                         headers={"Content-Disposition": f'attachment; filename="leads-{day:%Y-%m-%d}.csv"'})
@@ -558,9 +589,28 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         session = await app_session(request)
         if session is None:
             return RedirectResponse("/login", status_code=303)
-        calls = await leads.calls_list(db, session)
-        return render(request, "conversations.html", {**await shell(request, session, "/conversations"),
-                                                      "calls": calls, "when": leads.when})
+        context = await shell(request, session, "/conversations")
+        filters = {**leads.filters_of(request.query_params), "open": ""}
+        calls = await leads.calls_list(db, session, filters, tz=context["tz"])
+        async with db.workspace(session.workspace_id, session.user_id) as q:
+            hired = await q.all("SELECT id, name FROM employees WHERE workspace_id = %(ws)s AND hire_step = 'done'"
+                                " ORDER BY created_at")
+        return render(request, "conversations.html", {
+            **context, **list_context(filters, ""), "calls": calls, "employees": hired,
+            "summary": await leads.calls_summary(db, session, calls), "limited": len(calls) >= leads.LIST_LIMIT,
+            "list_query": leads.list_query("conversations", filters), "see_costs": session.can("owner", "manager")})
+
+    @app.get("/conversations.csv")
+    async def conversations_csv(request: Request) -> Response:
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        context = await shell(request, session, "/conversations")
+        calls = await leads.calls_list(db, session, leads.filters_of(request.query_params), tz=context["tz"],
+                                       limit=10_000)
+        day = datetime.now(context["tz"])
+        return Response(leads.calls_csv_text(calls, context["tz"]), media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="conversations-{day:%Y-%m-%d}.csv"'})
 
     @app.get("/conversations/{call_id}")
     async def conversation_page(request: Request, call_id: str) -> Response:
@@ -579,18 +629,19 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         # The list it was opened from goes beside it (Leads with that page's search and filter, or
         # Conversations), the open call lit, so the next one is a click away.
         source = "leads" if request.query_params.get("from") == "leads" else "conversations"
-        search = request.query_params.get("q", "")[:leads.SEARCH_CHARS]
-        outcome = request.query_params.get("outcome", "")
-        items = await leads.side_list(db, session, source, search, outcome)
+        filters = leads.filters_of(request.query_params)
+        if source != "leads":
+            filters["open"] = ""
+        context = await shell(request, session, "/leads" if source == "leads" else "/conversations")
+        items = await leads.side_list(db, session, source, filters, context["tz"])
         newer, older = leads.neighbours(items, str(found["call"]["id"]))
-        list_query = leads.list_query(source, search, outcome)
         return render(request, "conversation.html", {
-            **await shell(request, session, "/leads" if source == "leads" else "/conversations"), **found,
+            **context, **found,
             "when": leads.when, "playable": bool(playable and all(p.exists() for p in playable)),
-            "source": source, "items": items, "newer": newer, "older": older, "list_query": list_query,
-            "list_filters": {"q": search, "outcome": outcome},
-            "back": ("/leads" + list_query.replace("from=leads&", "").replace("?from=leads", "")
-                     if source == "leads" else "/conversations")})
+            "source": source, "items": items, "newer": newer, "older": older,
+            "list_query": leads.list_query(source, filters), "list_filters": filters,
+            "is_filtered": leads.filtered(filters),
+            "back": ("/leads" if source == "leads" else "/conversations") + leads.page_query(filters)})
 
     @app.post("/conversations/{call_id}/done")
     async def conversation_done(request: Request, call_id: str) -> Response:
@@ -602,7 +653,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return RedirectResponse("/login", status_code=303)
         if not await leads.set_done(db, session, call_id, fields.get("done") == "1", client_ip(request)):
             return Response("You can't change this lead.\n", status_code=403, media_type="text/plain")
-        back = leads.list_query(fields.get("from", ""), fields.get("q", ""), fields.get("outcome", ""))
+        back = leads.list_query(fields.get("from", ""), leads.filters_of(fields))
         return RedirectResponse(f"/conversations/{call_id}{back}", status_code=303)
 
     @app.get("/conversations/{call_id}/recording.wav")

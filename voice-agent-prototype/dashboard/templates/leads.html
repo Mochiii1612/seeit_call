@@ -2,66 +2,115 @@
 {% block title %}Callvilo · Leads{% endblock %}
 {% block main %}
 <div class="page-head page-head-row">
-  <div>
-    <h1>Leads</h1>
-    <p class="page-sub">Everyone your AI employee spoke to, with the details they gave.</p>
+  <div class="head-main">
+    <span class="head-icon">{{ icon("leads", 22) }}</span>
+    <div>
+      <span class="eyebrow">Results</span>
+      <h1>Leads</h1>
+      <p class="page-sub">Everyone your AI employee spoke to, with the details they gave.</p>
+    </div>
   </div>
-  <a class="btn btn-quiet" href="/leads.csv{% if search or outcome %}?q={{ search | urlencode }}&amp;outcome={{ outcome }}{% endif %}" download>Download CSV</a>
+  <div class="head-actions">
+    <a class="btn btn-quiet btn-small btn-icon" href="/leads{{ page_query(filters, view=view) }}" title="Refresh">{{ icon("refresh", 17) }}<span class="sr-only">Refresh</span></a>
+    <a class="btn btn-quiet btn-small" href="/leads.csv{{ page_query(filters) }}" download>{{ icon("download", 17) }}Download CSV</a>
+  </div>
 </div>
 
-<section class="stats" aria-label="The last 7 days">
-  <div class="stat"><span class="stat-label">New this week</span><span class="stat-value">{{ week_total }}</span></div>
-  <div class="stat"><span class="stat-label">Booked</span><span class="stat-value">{{ week.get("booked", 0) }}</span></div>
-  <div class="stat"><span class="stat-label">Want a call back</span><span class="stat-value">{{ week.get("call_back", 0) }}</span></div>
-  <div class="stat"><span class="stat-label">Not interested</span><span class="stat-value">{{ week.get("not_interested", 0) }}</span></div>
+<section class="stats stat-cards" aria-label="All your leads">
+  <a class="stat stat-link" href="/leads">
+    <span class="stat-top"><span class="stat-label">Total leads</span><span class="stat-icon">{{ icon("leads", 17) }}</span></span>
+    <span class="stat-value">{{ totals.total }}</span>
+    <span class="stat-sub">{{ week_total }} new this week</span>
+  </a>
+  <a class="stat stat-link stat-teal" href="/leads?outcome=booked">
+    <span class="stat-top"><span class="stat-label">Booked</span><span class="stat-icon">{{ icon("check", 17) }}</span></span>
+    <span class="stat-value">{{ totals.booked }}</span>
+    <span class="stat-sub">{{ week.get("booked", 0) }} this week</span>
+  </a>
+  <a class="stat stat-link stat-saffron" href="/leads?outcome=call_back&amp;open=1">
+    <span class="stat-top"><span class="stat-label">Waiting for a call back</span><span class="stat-icon">{{ icon("phone", 17) }}</span></span>
+    <span class="stat-value">{{ totals.call_back }}</span>
+    <span class="stat-sub">Not marked done</span>
+  </a>
+  <a class="stat stat-link stat-red" href="/leads?open=1">
+    <span class="stat-top"><span class="stat-label">Not done yet</span><span class="stat-icon">{{ icon("inbox", 17) }}</span></span>
+    <span class="stat-value">{{ totals.open }}</span>
+    <span class="stat-sub">Leads nobody has dealt with</span>
+  </a>
 </section>
 
-<div class="filters">
-  <form method="get" action="/leads" class="search" role="search">
-    {% if outcome %}<input type="hidden" name="outcome" value="{{ outcome }}">{% endif %}
-    <label class="sr-only" for="lead-search">Search leads</label>
-    <input id="lead-search" class="field" type="search" name="q" value="{{ search }}" maxlength="60"
-           placeholder="Search name, phone or area">
-  </form>
-  <nav class="segments" aria-label="Filter by outcome">
-    <a href="/leads{% if search %}?q={{ search | urlencode }}{% endif %}"{% if not outcome %} aria-current="page"{% endif %}>All</a>
-    {% for code, label in OUTCOMES.items() %}
-    <a href="/leads?outcome={{ code }}{% if search %}&amp;q={{ search | urlencode }}{% endif %}"{% if outcome == code %} aria-current="page"{% endif %}>{{ label }}</a>
-    {% endfor %}
-  </nav>
-</div>
+{% if totals.total %}
+{% with base="/leads", views=True, open_filter=True, noun="lead", shown=leads | count, search_hint="Search name, phone or area" %}{% include "_list_tools.html" %}{% endwith %}
+{% endif %}
 
-{% if leads %}
+{% if leads and view == "cards" %}
+<ul class="lead-cards">
+  {% for l in leads %}{% set name = l.fields.get("name") or "Caller" %}
+  <li class="lead-card{% if l.done %} is-done{% endif %}">
+    <a class="lead-card-link" {% if l.call_id %}href="/conversations/{{ l.call_id }}{{ list_query }}"{% endif %}>
+      <span class="lead-card-top">
+        <span class="avatar-sm" aria-hidden="true">{{ name | initials }}</span>
+        <span class="lead-card-who"><span class="lead-card-name">{{ name }}</span><span class="lead-card-phone">{{ l.caller_number | mask }}</span></span>
+        {% if l.outcome %}<span class="chip chip-{{ l.outcome }}">{{ l.outcome | outcome }}</span>{% endif %}
+      </span>
+      {% if columns %}
+      <dl class="lead-card-fields">
+        {% for f in columns %}<div><dt>{{ f.label }}</dt><dd>{{ l.fields.get(f.key) or "—" }}{% if check_note(l, f.key) %} <span class="check-flag" title="{{ check_note(l, f.key) }}">Check</span>{% endif %}</dd></div>{% endfor %}
+      </dl>
+      {% endif %}
+      {% if l.summary %}<span class="lead-card-summary">{{ l.summary }}</span>{% endif %}
+      <span class="lead-card-foot">
+        <span>{{ icon("clock", 14) }}{{ when(l.started_at or l.created_at, tz) }}</span>
+        {% if l.callback_at and not l.done %}<span class="lead-card-due">{{ icon("phone", 14) }}{{ due(l.callback_at, tz) }}</span>{% endif %}
+        {% if l.done %}<span class="done-mark">Done</span>{% endif %}
+      </span>
+    </a>
+  </li>
+  {% endfor %}
+</ul>
+{% elif leads %}
+{% set show_who = employees | count > 1 %}
+{% set show_due = leads | selectattr("callback_at") | list | count > 0 %}
 <div class="table-wrap">
 <table class="table">
   <thead><tr>
     <th scope="col">Name</th><th scope="col">Phone</th>
     {% for f in columns %}<th scope="col">{{ f.label }}</th>{% endfor %}
-    <th scope="col">Outcome</th><th scope="col">When</th>
+    {% if show_who %}<th scope="col">Employee</th>{% endif %}
+    <th scope="col">Outcome</th>{% if show_due %}<th scope="col">Call back</th>{% endif %}<th scope="col">When</th>
   </tr></thead>
   <tbody>
-  {% for l in leads %}
+  {% for l in leads %}{% set name = l.fields.get("name") or "Caller" %}
   <tr{% if l.done %} class="is-done"{% endif %}>
-    <td class="cell-name">
-      {% if l.call_id %}<a href="/conversations/{{ l.call_id }}{{ list_query }}">{{ l.fields.get("name") or "Caller" }}</a>{% else %}{{ l.fields.get("name") or "Caller" }}{% endif %}
+    <td class="cell-name"><span class="name-with-avatar"><span class="avatar-sm" aria-hidden="true">{{ name | initials }}</span><span>
+      {% if l.call_id %}<a href="/conversations/{{ l.call_id }}{{ list_query }}">{{ name }}</a>{% else %}{{ name }}{% endif %}
       {% set note = check_note(l, "name") %}{% if note %}<span class="check-flag" title="{{ note }}">Check this<span class="sr-only">: {{ note }}</span></span>{% endif %}
       {% if l.done %}<span class="done-mark">Done</span>{% endif %}
-    </td>
+    </span></span></td>
     <td class="cell-phone">{{ l.caller_number | mask }}</td>
     {% for f in columns %}{% set note = check_note(l, f.key) %}<td>{{ l.fields.get(f.key) or "" }}{% if not l.fields.get(f.key) %}<span class="not-given">Not given</span>{% endif %}{% if note %} <span class="check-flag" title="{{ note }}">Check this<span class="sr-only">: {{ note }}</span></span>{% endif %}</td>{% endfor %}
+    {% if show_who %}<td class="cell-muted">{{ l.employee_name or "" }}</td>{% endif %}
     <td>{% if l.outcome %}<span class="chip chip-{{ l.outcome }}">{{ l.outcome | outcome }}</span>{% else %}<span class="not-given">Not noted</span>{% endif %}</td>
+    {% if show_due %}<td class="cell-when">{% if l.callback_at and not l.done %}<a href="/calendar?from={{ l.callback_at.astimezone(tz).date().isoformat() }}">{{ due(l.callback_at, tz) }}</a>{% endif %}</td>{% endif %}
     <td class="cell-when">{{ when(l.started_at or l.created_at, tz) }}</td>
   </tr>
   {% endfor %}
   </tbody>
 </table>
 </div>
-{% elif search or outcome %}
-<section class="empty"><h2>No leads match</h2><p><a class="btn-link" href="/leads">Show all leads</a></p></section>
+{% elif totals.total %}
+<section class="empty empty-center">
+  <span class="empty-icon">{{ icon("search", 22) }}</span>
+  <h2>No leads match</h2>
+  <p>Nothing matches these filters. Try a wider time range, or another outcome.</p>
+  <p><a class="btn btn-quiet btn-small" href="/leads{% if view %}?view={{ view }}{% endif %}">Show all leads</a></p>
+</section>
 {% else %}
-<section class="empty">
+<section class="empty empty-center">
+  <span class="empty-icon">{{ icon("leads", 22) }}</span>
   <h2>No leads yet</h2>
-  <p>When your AI employee answers a call, the caller and what they asked for show up here.</p>
+  <p>When your AI employee answers a call, the caller and what they asked for show up here: the outcome, the details they gave, and the whole conversation.</p>
+  <p><a class="btn btn-teal btn-small" href="/employees">Go to my employees</a></p>
 </section>
 {% endif %}
 {% endblock %}
