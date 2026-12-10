@@ -488,8 +488,14 @@ def busy_at(language: str, sample_rate: int, voice: str) -> bytes | None:
     return resample_pcm(pcm, 24000, sample_rate) if pcm else None
 
 
+def busy_languages(employee: EmployeeConfig) -> tuple[str, ...]:
+    """The languages a no-credit call may play its busy line in: the employee's first, then English."""
+    return tuple(dict.fromkeys((*(employee.languages or ())[:1], FALLBACK_LANGUAGE)))
+
+
 def load_goodbyes(employee: EmployeeConfig) -> None:
-    """Every goodbye, call-back and busy line in the employee's clip set, loaded and converted
+    """Every goodbye and call-back line in the employee's clip set, and the busy lines it may play
+    (busy_languages: not all six, as this runs inside the router's time limit), loaded and converted
     (goodbye_at, call_back_at and busy_at keep them). Blocking: at start-up, or in the router's thread."""
     for language in GOODBYES:
         for rate in LINE_RATES:
@@ -497,7 +503,7 @@ def load_goodbyes(employee: EmployeeConfig) -> None:
     for language in CALL_BACK:
         for rate in LINE_RATES:
             call_back_at(language, rate, employee.clips)
-    for language in BUSY:
+    for language in busy_languages(employee):
         for rate in LINE_RATES:
             busy_at(language, rate, employee.clips)
 
@@ -1420,7 +1426,7 @@ class LoopbackCall:
         """(the clip a no-credit call plays, what it is, for the log): the busy line in the
         employee's first language, else English; else the call-back line; else the goodbye."""
         voice = self.employee.clips
-        languages = tuple(dict.fromkeys((*(self.employee.languages or ())[:1], FALLBACK_LANGUAGE)))
+        languages = busy_languages(self.employee)
         for code in languages:
             if (clip := busy_at(code, self.rate, voice)) is not None:
                 return clip, f"busy line ({code})"
