@@ -285,6 +285,37 @@ def only_acknowledgement(text: str, languages: tuple[str, ...]) -> bool:
     return bool(said)
 
 
+# The words a caller starts a sentence with and then stops to think: a turn of only these is
+# not finished. On 10 Dec 2026, asked when the team should call, a caller said "I mean," and
+# paused; the agent took that as the answer and asked the same question again. NATIVE REVIEW
+# NEEDED for the Indian-language ones.
+UNFINISHED: tuple[str, ...] = (
+    "i", "i mean", "i think", "i want", "i am", "i'm", "my", "we", "we are", "so", "and", "but", "or",
+    "the", "a", "an", "it", "it's", "it is", "uh", "um", "umm", "er", "erm", "like", "actually",
+    "basically", "well", "because", "you know", "what i mean is", "the thing is", "and then",
+    "అంటే", "అది", "మరి", "ఇంకా", "ఏంటంటే", "ante", "adi", "mari", "inka", "entante",
+    "मतलब", "वो", "तो", "और", "matlab", "woh", "wo", "toh", "aur",
+    "அது", "அப்புறம்", "வந்து", "adhu", "vandhu",
+)
+UNFINISHED_MAX_WORDS = 4
+
+
+def unfinished(text: str) -> bool:
+    """`text` is only the start of a sentence ("I mean,", "I", "అంటే"): its words are all
+    UNFINISHED ones, at most UNFINISHED_MAX_WORDS of them."""
+    said = words(text)
+    if not said or len(said) > UNFINISHED_MAX_WORDS:
+        return False
+    phrases = sorted({tuple(words(p)) for p in UNFINISHED}, key=len, reverse=True)
+    i = 0
+    while i < len(said):
+        match = next((p for p in phrases if tuple(said[i:i + len(p)]) == p), None)
+        if match is None:
+            return False
+        i += len(match)
+    return True
+
+
 def sounds_like_echo(text: str, ours: str) -> bool:
     """Most of `text`'s words are words of what the agent itself is saying. One word is never
     judged this way: "no" or "wait" may well be in our reply and still be the caller's."""

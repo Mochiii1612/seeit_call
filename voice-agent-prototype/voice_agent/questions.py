@@ -32,6 +32,21 @@ last question was a yes/no question (no question word, no "or"), an acknowledgem
 ("అవును", "haan", "yes", "okay", "hmm") is taken as yes: the model is told so, and a reply that
 asks it again, in any words, is caught by the guard for the rest of the call (close_question,
 a looser test than same_question, used only for these).
+
+Two more, from the 10 Dec 2026 09:21 Telugu call (NO_REPEATS, on):
+
+  * A question the caller puts off is answered. Asked for the monthly bill, the caller said
+    "Okay, I will let you know"; two questions later the agent asked for the bill again. Now
+    "I'll let you know", "తర్వాత చెప్తా", "తెలియదు", "baad mein batata hoon" (put_off) mark the
+    question they answer as put off: the model is told not to ask it again, and a reply that
+    does, in any words close to it (about_same), is caught by the guard for the rest of the call.
+  * A check answered with more than a yes is settled. The agent asked "Ramu గారు, కరెక్టేనా?",
+    the caller said "Yes, Ravi", and the agent asked "Ravi గారు, కరెక్టేనా?". Now when the
+    last question checks something (is_check) and the caller says more than an acknowledgement,
+    the model is told to take their version and go on, and the reply to that turn may not check
+    anything again.
+
+NO_REPEATS=off: neither, as before 10 Dec 2026.
 """
 
 from __future__ import annotations
@@ -177,6 +192,68 @@ def yes_no(question: str) -> bool:
     return True
 
 
+# What a caller says to put a question off: they will tell later, or they do not know. Matched as
+# whole words, anywhere in a turn of at most PUT_OFF_MAX_WORDS. NATIVE REVIEW NEEDED.
+PUT_OFF = (
+    # English ("I'll" is "i ll" once the apostrophe is gone)
+    "let you know", "tell you later", "tell later", "say later", "inform you later", "get back to you",
+    "don't know", "dont know", "do not know", "not sure", "no idea", "don't remember", "dont remember",
+    "can't say", "cannot say", "will check and tell", "check and tell", "skip it", "skip that",
+    # Telugu, in its script and in Latin letters
+    "తర్వాత చెప్తా", "తర్వాత చెప్తాను", "తర్వాత చెబుతా", "తర్వాత చెబుతాను", "తరువాత చెప్తా", "తరువాత చెప్తాను",
+    "తెలియదు", "తెలీదు", "గుర్తు లేదు", "చూసి చెప్తా", "చూసి చెప్తాను",
+    "tarvata chepta", "tarvatha chepta", "tarvata cheptha", "tarvatha cheptha", "taruvata chepta",
+    "tarvata cheptanu", "tarvatha cheptanu", "teliyadu", "theliyadu", "teliyadhu", "telidu", "gurthu ledu",
+    "gurtu ledu", "chusi chepta", "chusi cheptha",
+    # Hindi
+    "baad mein bataunga", "baad mein bataungi", "baad mein batata", "baad mein batati", "baad me bataunga",
+    "baad me batata", "pata nahi", "pata nahin", "nahi pata", "nahin pata", "maloom nahi",
+    "बाद में बताऊंगा", "बाद में बताऊँगा", "बाद में बताती", "बाद में बताता", "पता नहीं", "नहीं पता", "मालूम नहीं",
+    # Tamil
+    "அப்புறம் சொல்றேன்", "பிறகு சொல்றேன்", "தெரியாது", "appuram solren", "aprom solren", "theriyadhu",
+    "theriyathu", "teriyadu",
+)
+PUT_OFF_MAX_WORDS = 10  # a longer turn says something else too: the model judges it
+
+
+def put_off(text: str) -> bool:
+    """The caller's `text` puts the question off ("Okay, I will let you know", "తెలియదు")."""
+    said = words(text)
+    if not said or len(said) > PUT_OFF_MAX_WORDS:
+        return False
+    for phrase in PUT_OFF:
+        p = words(phrase)
+        if any(said[i:i + len(p)] == p for i in range(len(said) - len(p) + 1)):
+            return True
+    return False
+
+
+# A yes/no question with one of these checks something the caller said ("Ravi గారు,
+# కరెక్టేనా?", "Did I get that right?"). Matched inside the question's words, lower case.
+# NATIVE REVIEW NEEDED.
+CHECK_WORDS = ("correct", "right", "కరెక్ట", "సరైన", "సరేనా", "సరియేనా", "సరి కదా", "సరిగ్గా",
+               "सही", "ठीक है ना", "sahi", "சரியா", "சரிதான", "ಸರಿನಾ", "ಸರಿ ಅಲ್ವಾ", "ശരിയാണോ")
+
+
+def is_check(question: str) -> bool:
+    """`question` checks something back with the caller: a yes/no question with CHECK_WORDS."""
+    low = question.lower()
+    return yes_no(question) and any(w in low for w in CHECK_WORDS)
+
+
+ABOUT_SAME_MIN = 2  # content words shared, for a put-off question to count as asked again
+
+
+def about_same(a: str, b: str) -> bool:
+    """`a` asks about what `b` asked, loosely: close_question, or two content words shared
+    ("What is your monthly bill roughly?", "Roughly how much is the bill?"). Only for a question
+    the caller has put off."""
+    if close_question(a, b):
+        return True
+    x, y = content_words(a), content_words(b)
+    return bool(x and y) and _shared(x, y) >= ABOUT_SAME_MIN
+
+
 def word_for_word(a: str, b: str) -> bool:
     """`a` and `b` are the same words, punctuation and case aside."""
     return bool(words(a)) and words(a) == words(b)
@@ -191,6 +268,8 @@ class Guard:
     repeat: str = ""
     exhausted: list[str] = field(default_factory=list)
     answered: list[str] = field(default_factory=list)
+    put_off: list[str] = field(default_factory=list)  # questions the caller put off (about_same)
+    no_check: bool = False  # the caller has just answered a check: no check in this reply
 
     def broken(self, text: str) -> list[str]:
         """The questions in `text` this guard forbids, each with why."""
@@ -198,6 +277,10 @@ class Guard:
         for q in questions_in(text):
             if any(close_question(q, old) for old in self.answered):
                 found.append((q, "the caller already said yes to it"))
+            elif any(about_same(q, old) for old in self.put_off):
+                found.append((q, "the caller put it off"))
+            elif self.no_check and is_check(q):
+                found.append((q, "a check again, right after the caller answered the last one"))
             elif self.repeat and word_for_word(q, self.repeat):
                 found.append((q, "the same words as the last question, after only an acknowledgement"))
             elif any(same_question(q, old) for old in self.exhausted):
@@ -217,20 +300,38 @@ class Guard:
                 "or ask if they have any other question.")
 
     def __bool__(self) -> bool:
-        return bool(self.repeat or self.exhausted or self.answered)
+        return bool(self.repeat or self.exhausted or self.answered or self.put_off or self.no_check)
 
 
 class AskedQuestions:
     """The questions the caller heard in one call, the one they cut off, and the ones they
     answered yes to."""
 
-    def __init__(self, yes_answers: bool = True) -> None:
+    def __init__(self, yes_answers: bool = True, no_repeats: bool = True) -> None:
         # yes_answers=False (YES_ANSWERS=off): an acknowledgement is never a yes, and no "any
         # time" note: the rules as they were before 9 Dec 21:05.
         self.yes_answers = yes_answers
+        # no_repeats=False (NO_REPEATS=off): put-off questions and answered checks are not
+        # tracked: the rules as they were before 10 Dec.
+        self.no_repeats = no_repeats
         self.heard: list[str] = []  # each question the caller heard in full, in order
         self.cut: str = ""  # the question of a reply the caller cut off before hearing it all
         self.answered: list[str] = []  # the yes/no questions the caller has said yes to
+        self.put_off: list[str] = []  # the questions the caller put off ("I'll let you know")
+        self.checked: tuple[str, str] = ("", "")  # (the check, the caller's answer) for this turn only
+
+    def caller_said(self, text: str, acknowledged: bool) -> None:
+        """The caller's words this turn, before guard() and notes(): a question they put off, or a
+        check they answered with more than a yes (NO_REPEATS)."""
+        self.checked = ("", "")
+        last = self.heard[-1] if self.heard else ""
+        if not self.no_repeats or not last or self.cut:
+            return
+        if put_off(text):
+            if not any(about_same(last, q) for q in self.put_off):
+                self.put_off.append(last)
+        elif is_check(last) and not acknowledged:
+            self.checked = (last, text)
 
     def times(self, question: str) -> int:
         return sum(same_question(question, q) for q in self.heard)
@@ -289,6 +390,16 @@ class AskedQuestions:
         if before:
             out.append("The caller has already said yes to " + ", ".join(f'"{q}"' for q in before)
                        + ". Do not ask that again, in any words.")
+        if self.put_off:
+            out.append("The caller put off " + ", ".join(f'"{q}"' for q in self.put_off)
+                       + ' (they will tell later, or do not know). That is their answer: say "no problem" if it '
+                       "fits and go on to the next thing you need to know. Do not ask it again in this call, "
+                       "in any words.")
+        check, answer = self.checked
+        if check:
+            out.append(f'You checked "{check}" and the caller answered: "{answer}". If they corrected you, use '
+                       "their version from now on, say it once, and go on to the next thing you need to know. "
+                       "Do not check it again.")
         for q in self.exhausted():
             out.append(f'You have asked "{q}" {MAX_ASKS} times already. Do not ask it again, in any words: '
                        "move on to something else.")
@@ -299,4 +410,5 @@ class AskedQuestions:
         last = self.heard[-1] if self.heard else ""
         yes = self.said_yes_to(acknowledged)
         return Guard(repeat=last if acknowledged and not yes else "", exhausted=self.exhausted(),
-                     answered=self.answered + ([yes] if yes and yes not in self.answered else []))
+                     answered=self.answered + ([yes] if yes and yes not in self.answered else []),
+                     put_off=list(self.put_off), no_check=bool(self.checked[0]))

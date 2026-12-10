@@ -304,6 +304,28 @@ def yes_answers_on() -> bool:
     return (os.getenv("YES_ANSWERS") or "on").strip().lower() not in ("off", "0", "no", "false")
 
 
+def no_repeats_on() -> bool:
+    """NO_REPEATS: a question the caller put off ("I'll let you know", "తర్వాత చెప్తా") is not
+    asked again, and right after the caller answers a check ("Ravi గారు, కరెక్టేనా?") with more
+    than a yes, the reply checks nothing again (voice_agent/questions.py). On unless
+    NO_REPEATS=off; off, as before 10 Dec 2026."""
+    return (os.getenv("NO_REPEATS") or "on").strip().lower() not in ("off", "0", "no", "false")
+
+
+def wait_for_rest_on() -> bool:
+    """WAIT_FOR_REST: a turn that is only the start of a sentence ("I mean,", "I", "అంటే";
+    barge_in.unfinished) is not answered at once: the agent waits UNFINISHED_WAIT_S for the
+    rest, longer while the caller is still talking. On unless WAIT_FOR_REST=off; off, every
+    final is answered at once, as before 10 Dec 2026."""
+    return (os.getenv("WAIT_FOR_REST") or "on").strip().lower() not in ("off", "0", "no", "false")
+
+
+# How long a half-sentence waits for the rest (WAIT_FOR_REST): this long with no more speech, or
+# at most UNFINISHED_MAX_WAIT_S while the caller goes on talking and the rest has not come.
+UNFINISHED_WAIT_S = 1.5
+UNFINISHED_MAX_WAIT_S = 6.0
+
+
 def read_back_on() -> bool:
     """READ_BACK: the agent reads the caller's name and area back as it gets them (a note on
     every request, voice_agent/details.read_back_note). On unless READ_BACK=off; off, the
@@ -557,7 +579,8 @@ class LoopbackCall:
         self._held: list[tuple[str, str, float]] = []  # said over the greeting or a nudge
         self._carry = ""  # the caller's words of a turn interrupted before they heard any reply
         self._cut_note = ""  # what the caller heard of a reply they interrupted, for the next request
-        self.asked = AskedQuestions(yes_answers_on())  # the questions the caller heard, and one they cut off (voice_agent/questions.py)
+        self.asked = AskedQuestions(yes_answers_on(), no_repeats_on())  # the questions the caller heard, and one they cut off (voice_agent/questions.py)
+        self._unfinished = ""  # a half-sentence waiting for the rest (WAIT_FOR_REST)
         self._speech_rate: list[tuple[int, float]] = []  # (characters, seconds) of replies played whole
         self.barge_ins: Counter[str] = Counter()
         self._barged_at: float | None = None  # the first barge-in since the agent's audio last went out
@@ -1606,9 +1629,11 @@ class LoopbackCall:
 
     # ------------------------------------------------------------------- agent
 
-    def start_turn(self, transcript: str, language: str, at: float, barged: bool = False) -> None:
+    def start_turn(self, transcript: str, language: str, at: float, barged: bool = False,
+                   waited: bool = False) -> None:
         """One caller utterance -> one spoken reply. Runs as its own task so the websocket
-        keeps reading while Groq and Cartesia work."""
+        keeps reading while Groq and Cartesia work. `waited`: a half-sentence that waited for
+        the rest and got none (WAIT_FOR_REST)."""
         transcript = transcript.strip()
         if self.failure is not None:
             self.say(f"   (heard after {self.failure.headline}; the call is ending, not answered): "
@@ -1627,6 +1652,15 @@ class LoopbackCall:
         if self._turn_task and not self._turn_task.done():
             self.say(f"   (a turn is already running, ignored): {self.shown(transcript)}")
             return
+        if self._unfinished and not waited:  # the rest of a half-sentence
+            self.say(f"   (the rest of {self.shown(self._unfinished)}: answering both together)")
+            transcript, self._unfinished = f"{self._unfinished} {transcript}", ""
+        elif not waited and not barged and wait_for_rest_on() and barge_in.unfinished(transcript):
+            self._unfinished = transcript
+            self.say(f"   (only the start of a sentence: {self.shown(transcript)}; waiting up to "
+                     f"{UNFINISHED_WAIT_S:g} s for the rest)")
+            self.spawn(self.wait_for_rest(language, at), "unfinished")
+            return
         if self._carry:  # they cut off the last reply before hearing any of it: one question
             self.say(f"   (with the words of the turn they interrupted: {self.shown(self._carry)})")
             transcript, self._carry = f"{self._carry} {transcript}", ""
@@ -1634,6 +1668,23 @@ class LoopbackCall:
         city_answer = self.location.take_answer(transcript)
         self._turn_task = self.spawn(self.run_turn(transcript, language, at, city_answer, barged),
                                      f"turn {self._turn_count + 1}")
+
+    async def wait_for_rest(self, language: str, at: float) -> None:
+        """A half-sentence waits for the rest (WAIT_FOR_REST): UNFINISHED_WAIT_S with no more
+        speech, or until the caller's next words arrive, at most UNFINISHED_MAX_WAIT_S. The next
+        final takes it (start_turn); if none comes, it is answered on its own."""
+        held_at = self.now()
+        while self._unfinished:
+            waited = self.now() - held_at
+            more = self._speech_started is not None or (self._last_speech_end or 0.0) > held_at
+            if waited >= UNFINISHED_MAX_WAIT_S or (waited >= UNFINISHED_WAIT_S and not more):
+                break
+            await asyncio.sleep(0.1)
+        if not self._unfinished:
+            return
+        held, self._unfinished = self._unfinished, ""
+        self.say(f"   (no more words after {self.shown(held)} in {self.now() - held_at:.1f} s: answering it)")
+        self.start_turn(held, language, at, waited=True)
 
     async def run_turn(self, transcript: str, language: str, at: float, city_answer: bool = False,
                        barged: bool = False) -> None:
@@ -1682,6 +1733,13 @@ class LoopbackCall:
         # Only "hmm" / "okay": the last question must not come back word for word, and no question
         # the caller has heard MAX_ASKS times may come back at all (voice_agent/questions.py).
         acknowledged = barge_in.only_acknowledgement(transcript, barge_in.lists_for(self.languages.current))
+        put_off_before = len(self.asked.put_off)
+        self.asked.caller_said(transcript, acknowledged)  # a question put off, a check answered (NO_REPEATS)
+        if len(self.asked.put_off) > put_off_before:
+            self.say(f"questions: the caller put off {self.asked.put_off[-1]!r}; it is not asked again (NO_REPEATS)")
+        if self.asked.checked[0]:
+            self.say(f"questions: the caller answered the check {self.asked.checked[0]!r} with more than a yes; "
+                     "no check in this reply (NO_REPEATS)")
         guard = self.asked.guard(acknowledged)
         notes = call_notes(self.facts, hits, language, self.employee.language_note)
         if read_back_on():

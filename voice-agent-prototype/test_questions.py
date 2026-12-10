@@ -150,7 +150,7 @@ async def never_a_third_time() -> None:
     tts = FakeTTS()
     call = agent_call(llm, tts=tts)
     await caller_says(call, "Naya kaam hai.")
-    await caller_says(call, "I am not sure.")
+    await caller_says(call, "It is for something new.")
     await caller_says(call, "Okay.")
     check("the third request says it was asked twice and must not be asked again",
           "2 times already. Do not ask it again, in any words" in notes_of(llm, 2), notes_of(llm, 2)[-400:])
@@ -223,17 +223,158 @@ async def flag_off() -> None:
         call = agent_call(llm, tts=tts)
     finally:
         del os.environ["YES_ANSWERS"]
-    for said in ("Naya kaam hai.", "I am not sure.", "Okay."):
+    for said in ("Naya kaam hai.", "It is for something new.", "Okay."):
         await caller_says(call, said)
     check("  a guarded reply with no question left is only what is left", tts.texts()[-1] == "Okay.", tts.texts())
     await end_call(call)
 
 
+# The 10 Dec 09:21 Telugu call (the caller's names are Ramu and Ravi here)
+BILL = "సరే అండి. నెలకి current bill సుమారు ఎంత వస్తుంది?"
+BILL_AGAIN = "సరే అండి. మీ నెలవారీ current bill సుమారు ఎంత వస్తుంది?"
+ASK_NAME = "పర్లేదు అండి. మీ పేరు చెప్తారా?"
+CHECK_RAMU = "Ramu గారు, కరెక్టేనా?"
+CHECK_RAVI = "Ravi గారు, కరెక్టేనా?"
+ASK_AREA = "సరే Ravi గారు. మీ ఇల్లు ఏ area లో ఉంది?"
+
+
+def no_repeat_rules() -> None:
+    print("\nputting a question off (10 Dec 09:21)")
+    for said in ("Okay, I will let you know.", "I'll tell you later", "తర్వాత చెప్తాను అండి", "తెలియదు",
+                 "bill tarvata chepta", "Baad mein bataunga", "पता नहीं", "I don't know.", "தெரியாது"):
+        check(f"{said!r} puts it off", questions.put_off(said))
+    for said in ("Five thousand.", "Okay.", "Evening PM.", "I know the bill, it is about three thousand rupees "
+                 "every month and in summer it goes up to five thousand"):
+        check(f"{said!r} does not", not questions.put_off(said))
+    check("the bill asked again in other endings is about the same question", questions.about_same(BILL_AGAIN, BILL))
+    check("...and in English other words too", questions.about_same(
+        "Roughly how much is the bill each month?", "What is your monthly electricity bill roughly?"))
+    check("the name question is not", not questions.about_same(ASK_NAME, BILL))
+
+    print("\nchecks")
+    for q in (CHECK_RAMU, "Did I get that right, Ravi?", "Ravi, Gandhi Nagar, evening. Is that correct?",
+              "Ravi, अंटे सही है?".replace("अंटे ", "")):
+        check(f"{q!r} is a check", questions.is_check(q))
+    for q in (ASK_NAME, BILL, "Is this for a home, a shop, or a factory?", "మీ ఇల్లు ఏ area లో ఉంది?"):
+        check(f"{q!r} is not", not questions.is_check(q))
+
+
+async def put_off_bill() -> None:
+    print("\n10 Dec 09:21: the bill put off, then asked again two questions later")
+    llm = FakeLLM(BILL, ASK_NAME, BILL_AGAIN, "సరే Ravi గారు. మీ ఇల్లు ఏ area లో ఉంది?")
+    tts = FakeTTS()
+    call = agent_call(llm, tts=tts)
+    await caller_says(call, "ఇంటి కోసం.", "te-IN")
+    await caller_says(call, "Okay, I will let you know.", "en-IN")
+    check("the request says the bill was put off",
+          f'put off "{BILL.split(". ")[1]}"' in notes_of(llm, 1), notes_of(llm, 1)[-400:])
+    await caller_says(call, "Ravi.", "en-IN")
+    check("the bill asked again is not spoken: asked once more",
+          len(llm.requests) == 4 and "the caller put it off" in notes_of(llm, 3), len(llm.requests))
+    check("  the caller hears the area question instead", tts.texts()[-1] == ASK_AREA, tts.texts())
+    check("  the log says so", "the caller put off" in LOG.text(), "")
+    await end_call(call)
+
+
+async def corrected_name() -> None:
+    print("\n10 Dec 09:21: a name check corrected, and the model checks the new name too")
+    llm = FakeLLM(CHECK_RAMU, CHECK_RAVI, ASK_AREA)
+    tts = FakeTTS()
+    call = agent_call(llm, tts=tts)
+    await caller_says(call, "Ramu.", "te-IN")
+    await caller_says(call, "Yes, Ravi.", "en-IN")
+    check("the request says take their version and do not check again",
+          "Do not check it again" in notes_of(llm, 1) and CHECK_RAMU in notes_of(llm, 1), notes_of(llm, 1)[-400:])
+    check("the second check is not spoken: asked once more",
+          len(llm.requests) == 3 and "a check again" in notes_of(llm, 2), len(llm.requests))
+    check("  the caller hears the area question", tts.texts()[-1] == ASK_AREA, tts.texts())
+    await end_call(call)
+
+    print("\n'అవును' to the check is still a yes, not a correction")
+    llm = FakeLLM(CHECK_RAMU, "సరే అండి. మీ ఇల్లు ఏ area లో ఉంది?")
+    call = agent_call(llm, tts=FakeTTS())
+    await caller_says(call, "Ramu.", "te-IN")
+    await caller_says(call, "అవును.", "te-IN")
+    check("two requests, no correction note", len(llm.requests) == 2 and "Do not check it again" not in notes_of(llm, 1))
+    await end_call(call)
+
+
+def user_words(llm: FakeLLM, request: int) -> str:
+    return [m["content"] for m in llm.requests[request]["messages"] if m["role"] == "user"][-1]
+
+
+async def half_sentence() -> None:
+    import exotel_app
+    from voice_agent.barge_in import unfinished
+
+    print("\nhalf a sentence waits for the rest (10 Dec 09:21: 'I mean,')")
+    for said in ("I mean,", "I", "So", "అంటే...", "matlab", "I mean, the"):
+        check(f"{said!r} is unfinished", unfinished(said))
+    for said in ("Evening PM.", "Mm.", "Okay.", "Ravi.", "I mean, evening is fine", "No."):
+        check(f"{said!r} is not", not unfinished(said))
+
+    llm = FakeLLM("సరే అండి. సాయంత్రం మా team call చేస్తారు.")
+    call = agent_call(llm, tts=FakeTTS())
+    await caller_says(call, "I mean,", "en-IN")
+    check("'I mean,' alone asks the LLM nothing yet", len(llm.requests) == 0 and call._unfinished == "I mean,")
+    await caller_says(call, "evening six.", "en-IN")
+    check("the rest arrives: one request, with both", len(llm.requests) == 1
+          and "I mean, evening six." in user_words(llm, 0), user_words(llm, 0) if llm.requests else "")
+    await end_call(call)
+
+    llm = FakeLLM("సరే అండి. మా team ఎప్పుడు call చేయమంటారు?")
+    call = agent_call(llm, tts=FakeTTS())
+    old = exotel_app.UNFINISHED_WAIT_S
+    exotel_app.UNFINISHED_WAIT_S = 0.05
+    try:
+        await caller_says(call, "I mean,", "en-IN")
+        for _ in range(50):
+            if call._turn_task is not None:
+                break
+            await asyncio.sleep(0.02)
+    finally:
+        exotel_app.UNFINISHED_WAIT_S = old
+    if call._turn_task is not None:
+        await call._turn_task
+        _, source = call._queue.get_nowait()  # played, as caller_says plays it: that asks the LLM
+        [chunk async for chunk in source]
+    check("no more words: it is answered on its own after the wait", len(llm.requests) == 1, len(llm.requests))
+    await end_call(call)
+
+    os.environ["WAIT_FOR_REST"] = "off"
+    try:
+        llm = FakeLLM("సరే అండి.")
+        call = agent_call(llm, tts=FakeTTS())
+        await caller_says(call, "I mean,", "en-IN")
+        check("WAIT_FOR_REST=off: answered at once, as before", len(llm.requests) == 1, len(llm.requests))
+        await end_call(call)
+    finally:
+        del os.environ["WAIT_FOR_REST"]
+
+
+async def no_repeats_off() -> None:
+    print("\nNO_REPEATS=off: as before")
+    os.environ["NO_REPEATS"] = "off"
+    try:
+        llm = FakeLLM(BILL, ASK_NAME, BILL_AGAIN)
+        tts = FakeTTS()
+        call = agent_call(llm, tts=tts)
+        await caller_says(call, "ఇంటి కోసం.", "te-IN")
+        await caller_says(call, "Okay, I will let you know.", "en-IN")
+        await caller_says(call, "Ravi.", "en-IN")
+        check("the bill is asked again (twice is allowed)", tts.texts()[-1] == BILL_AGAIN and len(llm.requests) == 3,
+              tts.texts())
+        await end_call(call)
+    finally:
+        del os.environ["NO_REPEATS"]
+
+
 async def main() -> None:
     rules()
     telugu_style()
+    no_repeat_rules()
     for scenario in (hmm_then_the_same_words, never_a_third_time, a_real_answer_is_not_guarded, telugu_yes,
-                     flag_off):
+                     flag_off, put_off_bill, corrected_name, half_sentence, no_repeats_off):
         await scenario()
     print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")
     sys.exit(1 if failures else 0)
