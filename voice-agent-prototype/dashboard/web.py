@@ -887,8 +887,13 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         session = await app_session(request)
         if session is None:
             return RedirectResponse("/login", status_code=303)
-        return render(request, "employees.html", {**await shell(request, session, "/employees"),
-                                                  "employees": await employees.employee_list(db, session)})
+        everyone = await employees.employee_list(db, session)
+        show = request.query_params.get("show", "")
+        show = show if show in ("live", "paused", "draft") else ""
+        counts = {"all": len(everyone), **{s: sum(e["state"] == s for e in everyone) for s in ("live", "paused", "draft")}}
+        return render(request, "employees.html", {
+            **await shell(request, session, "/employees"), "when": leads.when, "show": show, "counts": counts,
+            "employees": [e for e in everyone if not show or e["state"] == show]})
 
     @app.get("/employees/{employee_id}")
     async def employee_page(request: Request, employee_id: str) -> Response:

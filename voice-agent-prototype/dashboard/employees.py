@@ -92,10 +92,24 @@ async def employee_list(db: Database, session: Session) -> list[dict]:
             "SELECT e.id, e.name, e.status, e.hire_step, e.job_type, e.languages, e.voice, e.created_at,"
             " (SELECT p.e164 FROM phone_numbers p WHERE p.workspace_id = %(ws)s AND p.employee_id = e.id"
             "    AND p.status = 'active' ORDER BY p.created_at LIMIT 1) AS number,"
-            " (SELECT count(*) FROM facts f WHERE f.workspace_id = %(ws)s AND f.employee_id = e.id AND f.enabled) AS facts"
-            " FROM employees e WHERE e.workspace_id = %(ws)s ORDER BY e.created_at")
+            " (SELECT count(*) FROM facts f WHERE f.workspace_id = %(ws)s AND f.employee_id = e.id AND f.enabled) AS facts,"
+            # For the employee's card: today in the workspace's own time zone, this week the last 7 days.
+            " (SELECT count(*) FROM calls c WHERE c.workspace_id = %(ws)s AND c.employee_id = e.id"
+            "    AND c.started_at >= (date_trunc('day', now() AT TIME ZONE w.timezone) AT TIME ZONE w.timezone))"
+            "    AS calls_today,"
+            " (SELECT max(c.started_at) FROM calls c WHERE c.workspace_id = %(ws)s AND c.employee_id = e.id) AS last_call,"
+            " (SELECT count(*) FROM leads l WHERE l.workspace_id = %(ws)s AND l.employee_id = e.id"
+            "    AND l.created_at > now() - interval '7 days') AS leads_week,"
+            " (SELECT count(*) FROM leads l WHERE l.workspace_id = %(ws)s AND l.employee_id = e.id"
+            "    AND l.outcome = 'booked' AND l.created_at > now() - interval '7 days') AS booked_week"
+            " FROM employees e JOIN workspaces w ON w.id = e.workspace_id"
+            " WHERE e.workspace_id = %(ws)s ORDER BY e.created_at")
     for row in rows:
         row["job"] = catalogue.job(row["job_type"])
+        row["state"] = "draft" if row["hire_step"] != "done" else ("live" if row["status"] == "live" else "paused")
+        speaker = (row["voice"] or {}).get("speaker", "")
+        row["voice_name"] = next((v.name for v in catalogue.VOICES if v.key == speaker), "")
+        row["voice_key"] = speaker
     return rows
 
 

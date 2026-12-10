@@ -853,6 +853,15 @@ def flow(urls, clips_dir: Path) -> None:
               (usage(urls, "facts"), usage(urls, "rewrite"), usage(urls, "draft")))
         text = client.get("/employees").text
         check("All employees: the live one and the draft", "Asha" in text and "Continue hiring" in text)
+        check("  as cards, with today's and this week's numbers, and a card to hire another",
+              text.count('class="employee-card"') == 2 and "Calls today" in text and "Leads this week" in text
+              and 'class="employee-card hire-card"' in text)
+        check("  tabs with counts: All 2, Live 1, Draft 1", '>All <span class="seg-count">2<' in text
+              and '>Live <span class="seg-count">1<' in text and '>Draft <span class="seg-count">1<' in text, text[:0])
+        drafts = client.get("/employees", params={"show": "draft"}).text
+        check("  the Draft tab shows only the draft, and no hire card",
+              drafts.count('class="employee-card"') == 1 and "Continue hiring" in drafts
+              and "hire-card" not in drafts and 'href="/employees?show=draft" aria-current="page"' in drafts)
         r = post(client, f"/employees/{did}/delete", {})
         check("Discard this draft", r.status_code == 303 and "Continue hiring" not in client.get("/employees").text)
         check("a live employee can't be deleted", "error=" in post(client, f"{page}/delete", {}).headers["location"])

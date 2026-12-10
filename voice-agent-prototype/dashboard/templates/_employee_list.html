@@ -1,23 +1,51 @@
-{% if employees %}
-<ul class="employee-list">
+{% set state_names = {"live": "Live", "paused": "Paused", "draft": "Draft"} %}
+{% if employees or hire_card %}
+<ul class="employee-cards">
   {% for e in employees %}
-  <li class="employee-row">
-    <span class="avatar" aria-hidden="true">{{ e.name[:1] | upper }}</span>
-    <span class="employee-text">
-      <a class="employee-name" href="{{ '/employees/' ~ e.id if e.hire_step == 'done' else '/hire/' ~ e.id ~ '/' ~ e.hire_step }}">{{ e.name }}</a>
-      <span class="employee-sub">{{ e.job.title if e.job else e.job_type }} · {% for code in e.languages %}{{ code | language_name }}{% if not loop.last %}, {% endif %}{% endfor %}</span>
-    </span>
-    <span class="employee-state">
-      {% if e.hire_step != "done" %}
-      <span class="chip chip-draft">Draft</span>
-      <a class="btn-link" href="/hire/{{ e.id }}/{{ e.hire_step }}">Continue hiring</a>
+  {% set href = '/employees/' ~ e.id if e.state != 'draft' else '/hire/' ~ e.id ~ '/' ~ e.hire_step %}
+  <li class="employee-card">
+    <div class="employee-card-top">
+      <span class="avatar avatar-{{ e.state }}" aria-hidden="true">{{ e.name[:1] | upper }}<span class="status-dot"></span></span>
+      <span class="employee-text">
+        <span class="employee-title">
+          <a class="employee-name" href="{{ href }}">{{ e.name }}</a>
+          <span class="chip chip-{{ e.state }}">{{ state_names[e.state] }}</span>
+        </span>
+        <span class="employee-sub">{{ e.job.title if e.job else e.job_type }}</span>
+        <span class="employee-sub employee-last">{% if e.last_call %}Last call {{ when(e.last_call, tz) }}{% elif e.state == "draft" %}Still being hired{% else %}No calls yet{% endif %}</span>
+      </span>
+    </div>
+    <div class="employee-tags">
+      <span class="tag">{% for code in e.languages %}{{ code | language_name }}{% if not loop.last %}, {% endif %}{% endfor %}</span>
+      {% if e.voice_name %}<span class="tag">Voice: {{ e.voice_name }}</span>{% endif %}
+      {% if e.state != "draft" %}<span class="tag employee-number">{{ e.number | pretty if e.number else "No phone number yet" }}</span>{% endif %}
+    </div>
+    <div class="employee-stats">
+      <div><strong>{{ e.calls_today }}</strong><span>Calls today</span></div>
+      <div><strong>{{ e.leads_week }}</strong><span>Leads this week</span></div>
+      <div><strong>{{ e.booked_week }}</strong><span>Booked this week</span></div>
+    </div>
+    <div class="employee-actions">
+      {% if e.state == "draft" %}
+      <a class="btn btn-quiet" href="{{ href }}">Continue hiring</a>
       {% else %}
-      <span class="chip {{ 'chip-live' if e.status == 'live' else 'chip-paused' }}">{{ "Live" if e.status == "live" else "Paused" }}</span>
-      <span class="employee-number">{{ e.number | pretty if e.number else "No phone number yet" }}</span>
+      <a class="btn btn-quiet" href="{{ href }}">Open</a>
       {% endif %}
-    </span>
+      {% if e.voice_key and previews.get(e.voice_key) %}
+      <button class="voice-play" type="button" data-src="{{ previews[e.voice_key] }}" aria-label="Hear {{ e.voice_name }}'s voice" title="Hear the voice">▶</button>
+      {% endif %}
+    </div>
   </li>
   {% endfor %}
+  {% if hire_card and session.can("owner", "manager") %}
+  <li class="employee-card hire-card">
+    <a href="/hire">
+      <span class="hire-plus" aria-hidden="true">+</span>
+      <strong>Hire a new employee</strong>
+      <span>Ready in about 5 minutes</span>
+    </a>
+  </li>
+  {% endif %}
 </ul>
 {% else %}
 <div class="empty">
