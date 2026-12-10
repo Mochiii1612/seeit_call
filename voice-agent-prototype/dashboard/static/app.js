@@ -132,7 +132,7 @@ if (perf) {
 }
 
 // A call's recording on the Conversation page: the turn being heard is lit (and kept in view),
-// a click on a turn plays the call from there, and the speed buttons set how fast it plays.
+// a click on a turn plays the call from there, and the ⋮ menu sets how fast it plays.
 const player = document.getElementById("call-player");
 const transcript = player && document.querySelector('.transcript[data-follows="call-player"]');
 if (player && transcript) {
@@ -166,6 +166,15 @@ if (player && transcript) {
       player.play();
     });
   }
+  // The ⋮ menu beside the player closes on a click outside it, on Escape, and once used.
+  const menu = document.querySelector(".player-menu");
+  if (menu) {
+    document.addEventListener("click", (e) => { if (!menu.contains(e.target)) menu.removeAttribute("open"); });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && menu.open) { menu.removeAttribute("open"); menu.querySelector("summary").focus(); }
+    });
+    menu.querySelector(".menu-item")?.addEventListener("click", () => menu.removeAttribute("open"));
+  }
   const speeds = document.querySelector(".speeds");
   if (speeds) {
     speeds.hidden = false;
@@ -177,6 +186,7 @@ if (player && transcript) {
           b.classList.toggle("speed-on", b === button);
           b.setAttribute("aria-pressed", b === button ? "true" : "false");
         }
+        menu?.removeAttribute("open");
       });
     }
     // The browser's own menu can change the speed too: keep the buttons in step.

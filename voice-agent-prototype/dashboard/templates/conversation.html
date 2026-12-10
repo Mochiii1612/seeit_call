@@ -35,18 +35,22 @@
   <section class="transcript-card" aria-label="The call">
     {% if playable %}
     <div class="player-box">
-    <audio class="player" id="call-player" controls preload="metadata" src="/conversations/{{ call.id }}/recording.wav">
-      <a href="/conversations/{{ call.id }}/recording.wav?download=1">Download the recording</a>
-    </audio>
-    <div class="player-bar">
-      <div class="speeds" role="group" aria-label="Playback speed" hidden>
-        {% for rate in ("0.75", "1", "1.25", "1.5", "2") %}
-        <button type="button" class="speed{% if rate == '1' %} speed-on{% endif %}" data-rate="{{ rate }}"
-                aria-pressed="{{ 'true' if rate == '1' else 'false' }}">{{ rate }}×</button>
-        {% endfor %}
-      </div>
-      <a class="btn btn-quiet btn-small" href="/conversations/{{ call.id }}/recording.wav?download=1">Download recording</a>
-    </div>
+      <audio class="player" id="call-player" controls preload="metadata" src="/conversations/{{ call.id }}/recording.wav">
+        <a href="/conversations/{{ call.id }}/recording.wav?download=1">Download the recording</a>
+      </audio>
+      <details class="player-menu">
+        <summary aria-label="More: playback speed, download" title="Playback speed, download">⋮</summary>
+        <div class="menu-panel">
+          <div class="speeds" role="group" aria-label="Playback speed" hidden>
+            <span class="menu-label">Playback speed</span>
+            {% for rate in ("0.75", "1", "1.25", "1.5", "2") %}
+            <button type="button" class="speed{% if rate == '1' %} speed-on{% endif %}" data-rate="{{ rate }}"
+                    aria-pressed="{{ 'true' if rate == '1' else 'false' }}">{{ "Normal" if rate == "1" else rate ~ "×" }}</button>
+            {% endfor %}
+          </div>
+          <a class="menu-item" href="/conversations/{{ call.id }}/recording.wav?download=1">Download recording</a>
+        </div>
+      </details>
     </div>
     {% else %}
     <p class="player-missing">No recording for this call.</p>

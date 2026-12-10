@@ -263,18 +263,29 @@ h1, h2, h3 { font-family: var(--display); font-weight: 600; margin: 0; }
   display: flex; flex-direction: column; gap: 18px; }
 .player { width: 100%; }
 /* The player stays in reach while the transcript scrolls; the turn being heard is lit. */
-.player-box { position: sticky; top: 0; z-index: 2; display: flex; flex-direction: column; gap: 10px;
-  margin: -20px -20px 0; padding: 20px 20px 12px; background: var(--white); border-radius: 16px 16px 0 0;
+.player-box { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 8px;
+  margin: -20px -20px 0; padding: 20px 20px 14px; background: var(--white); border-radius: 16px 16px 0 0;
   border-bottom: 1px solid var(--line); }
-.player-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
-.speeds { display: flex; gap: 4px; padding: 3px; border-radius: 10px; background: var(--base); border: 1px solid var(--line); }
+.player-box .player { flex: 1; min-width: 0; }
+/* The ⋮ beside the player: playback speed and download. */
+.player-menu { position: relative; flex: none; }
+.player-menu summary { list-style: none; display: flex; align-items: center; justify-content: center;
+  width: 38px; height: 38px; border-radius: 10px; border: 1px solid var(--line); background: var(--white);
+  font-size: 20px; line-height: 1; color: var(--ink); cursor: pointer; user-select: none; }
+.player-menu summary::-webkit-details-marker { display: none; }
+.player-menu summary:hover, .player-menu[open] summary { background: var(--base); }
+.menu-panel { position: absolute; right: 0; top: calc(100% + 6px); min-width: 200px; padding: 6px;
+  display: flex; flex-direction: column; background: var(--white); border: 1px solid var(--line);
+  border-radius: 12px; box-shadow: 0 8px 24px rgba(22, 24, 29, 0.12); }
+.speeds { display: flex; flex-direction: column; padding-bottom: 6px; margin-bottom: 6px; border-bottom: 1px solid var(--line); }
 .speeds[hidden] { display: none; }
-.speed { padding: 6px 10px; border: none; border-radius: 8px; background: none; color: var(--ink);
-  font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
-.speed:hover { background: var(--white); }
-.speed-on { background: var(--teal); color: var(--white); }
-.speed-on:hover { background: var(--teal-dark); }
-.btn-small { padding: 8px 12px; font-size: 13px; }
+.menu-label { padding: 6px 10px 4px; font-size: 12px; letter-spacing: 0.4px; text-transform: uppercase;
+  color: var(--muted); font-weight: 600; }
+.speed, .menu-item { display: flex; align-items: center; padding: 8px 10px; border: none; border-radius: 8px;
+  background: none; color: var(--ink); font: inherit; font-size: 14px; text-align: left; text-decoration: none; cursor: pointer; }
+.speed:hover, .menu-item:hover { background: var(--base); color: var(--ink); }
+.speed-on { color: var(--teal-dark); font-weight: 600; }
+.speed-on::after { content: "✓"; margin-left: auto; }
 .transcript[data-follows] .turn[data-start] .turn-text { cursor: pointer; transition: box-shadow 0.15s; }
 .turn-playing .turn-text { box-shadow: 0 0 0 2px var(--teal); }
 .turn-playing .turn-who { color: var(--teal-dark); font-weight: 600; }
