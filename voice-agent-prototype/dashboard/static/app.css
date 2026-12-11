@@ -1137,3 +1137,173 @@ body { background: radial-gradient(1100px 700px at 0% 0%, #D3EEDF 0%, transparen
 @media (prefers-reduced-transparency: reduce) {
   .sidebar, .menu-panel, .card-menu-panel { background: var(--white); -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
+
+/* ================================================================== editorial
+   The look of the landing page (callvilo.tech, site-src/): warm paper, ink, one mint-teal accent,
+   serif titles and numbers (Instrument Serif), small monospace labels, hairlines instead of
+   shadows. A layer over everything above, so the layout and every class stay as they were.
+   The sidebar is the landing page's night; the work area stays light for reading. */
+@font-face { font-family: "Instrument Serif"; font-style: normal; font-weight: 400; font-display: swap;
+  src: url("fonts/instrument-serif-latin.woff2") format("woff2"); }
+@font-face { font-family: "Instrument Serif"; font-style: italic; font-weight: 400; font-display: swap;
+  src: url("fonts/instrument-serif-italic-latin.woff2") format("woff2"); }
+
+:root {
+  --base: #F4F1EA; --panel: #FAF8F3; --white: #FFFFFF; --ink: #101412; --muted: #5B615D;
+  --line: #E5E0D5; --field: #D3CDC0;
+  --teal: #0E7C6B; --teal-dark: #0B5E52; --teal-tint: #E5F1EC; --teal-line: #C7E0D6; --mint: #62D6B0;
+  --saffron: #E8900C; --saffron-tint: #FBF0DF; --saffron-ink: #87490A; --saffron-line: #F1DAB4; --amber: #A85F06;
+  --night: #0A0E0C; --night-2: #111814; --night-3: #18211C;
+  --dark-2: #0A0E0C; --dark-3: #18211C; --dark-line: rgba(242, 238, 229, 0.12); --dark-muted: rgba(242, 238, 229, 0.62);
+  --dark-chip: rgba(242, 238, 229, 0.85); --ivory: #F2EEE5;
+  --glass: var(--white); --glass-strong: var(--white); --glass-line: var(--line); --glass-blur: none;
+  --shadow-sm: none; --shadow-md: 0 18px 40px -24px rgba(16, 20, 18, 0.28);
+  --serif: "Instrument Serif", Georgia, "Times New Roman", serif;
+  --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+}
+/* Small headings (card titles, job names) in Inter; the serif is kept for the big ones below. */
+:root { --display: "Inter", system-ui, sans-serif; }
+h2, h3, .job h4 { letter-spacing: -0.01em; }
+body { background: var(--base); background-attachment: scroll; -webkit-font-smoothing: antialiased; }
+::selection { background: var(--mint); color: var(--night); }
+:focus-visible { outline: 1.5px solid var(--teal); outline-offset: 3px; }
+a:hover { color: var(--teal-dark); }
+
+/* Type: serif for titles and numbers, Inter for everything you read, mono for small labels. */
+.page-head h1, .head-main h1, .section-title, .login-form h2, .empty h2, .card > h2, .hire-main h1, .hire-main h2,
+.jobs-card h2, .employee-card .employee-name, .stat-value, .credits-amount, .login-hero h1 {
+  font-family: var(--serif); font-weight: 400; letter-spacing: -0.02em; }
+.page-head h1, .head-main h1 { font-size: 46px; line-height: 1.02; }
+.section-title { font-size: 34px; line-height: 1.05; }
+.card > h2 { font-size: 26px; }
+.empty h2 { font-size: 28px; }
+.stat-value { font-size: 44px; line-height: 1; letter-spacing: -0.03em; }
+.employee-card .employee-name { font-size: 24px; }
+.eyebrow, .nav-group, .credits-label, .table th, .lead-card-fields dt {
+  font-family: var(--mono); font-weight: 500; letter-spacing: 0.12em; text-transform: uppercase; }
+.eyebrow { font-size: 11px; color: var(--muted); margin-bottom: 6px; }
+.page-head .date { font-family: var(--mono); font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; }
+
+/* Sidebar: night, ivory text, mint for where you are. */
+.sidebar { background: var(--night); color: var(--ivory); border-right: 0;
+  -webkit-backdrop-filter: none; backdrop-filter: none; }
+.brand-mark { background: var(--ivory); color: var(--night); border-radius: 8px; }
+.brand-mark svg { stroke: var(--night); }
+.brand-name { font-family: var(--serif); font-weight: 400; font-size: 26px; letter-spacing: -0.02em; }
+.sidebar .brand-name { color: var(--ivory); }
+.rail-toggle { color: var(--dark-muted); }
+.rail-toggle:hover { background: rgba(242, 238, 229, 0.08); border-color: transparent; color: var(--ivory); }
+.workspace-card { background: var(--night-3); border-color: var(--dark-line); box-shadow: none; }
+.workspace-name { color: var(--ivory); }
+.workspace-sub { color: var(--dark-muted); }
+.workspace-chip { background: rgba(98, 214, 176, 0.14); color: var(--mint); font-family: var(--serif); font-size: 16px; font-weight: 400; }
+.nav-group { font-size: 10.5px; color: rgba(242, 238, 229, 0.4); }
+.nav a { color: rgba(242, 238, 229, 0.72); }
+.nav a:hover { background: rgba(242, 238, 229, 0.06); color: var(--ivory); }
+.nav-icon { color: rgba(242, 238, 229, 0.45); }
+.nav a:hover .nav-icon { color: var(--ivory); }
+.nav a[aria-current="page"] { background: rgba(242, 238, 229, 0.09); color: var(--ivory); box-shadow: inset 2px 0 0 var(--mint); font-weight: 500; }
+.nav a[aria-current="page"] .nav-icon { color: var(--mint); }
+.nav-badge { background: var(--mint); color: var(--night); }
+.nav-dot { background: var(--mint); box-shadow: 0 0 0 2px var(--night); }
+.is-rail .nav-group::before { background: var(--dark-line); }
+.credits { background: var(--night-3); border-color: var(--dark-line); color: var(--ivory); }
+.credits-label { font-size: 10.5px; color: var(--dark-muted); }
+.credits-amount { font-size: 30px; }
+.credits .btn { background: var(--ivory); color: var(--night); border-radius: 999px; }
+.credits .btn:hover { background: #FFFFFF; color: var(--night); }
+.credits.is-low { background: rgba(232, 144, 12, 0.1); border-color: rgba(232, 144, 12, 0.35); }
+.credits.is-low .credits-label { color: #F3B65E; }
+.credits.is-empty { background: rgba(220, 70, 50, 0.1); border-color: rgba(220, 90, 70, 0.4); }
+.credits.is-empty .credits-label, .credits.is-empty .credits-note { color: #F29B8C; }
+.credits.is-empty .btn { background: #E5533F; color: #FFFFFF; }
+.credits.is-empty .btn:hover { background: #F06450; }
+.credits-mini, .is-rail .credits-mini { background: var(--night-3); border-color: var(--dark-line); color: var(--mint); }
+.signout { color: var(--dark-muted); }
+.signout .btn-link { color: var(--ivory); }
+.is-rail .signout-icon { color: var(--dark-muted); }
+
+/* Page heads: the coloured tile becomes a quiet outlined mark. */
+.head-icon { background: transparent; color: var(--ink); border: 1px solid var(--field); box-shadow: none; border-radius: 12px; }
+.main { padding-top: 40px; }
+
+/* Buttons: ink pills for the main action, outlined pills for the rest. */
+.btn { border-radius: 999px; font-weight: 500; }
+.btn-primary { background: var(--ink); color: #FFFFFF; box-shadow: none; }
+.btn-primary:hover { background: #222A26; color: #FFFFFF; }
+.btn-quiet { background: transparent; border-color: var(--field); }
+.btn-quiet:hover { border-color: var(--ink); color: var(--ink); }
+.btn-icon { border-radius: 50%; }
+.btn-link { color: var(--teal-dark); font-weight: 500; text-decoration: underline; text-decoration-color: var(--teal-line); text-underline-offset: 3px; }
+.field, .search-box, .tool-select select, .tool-check { border-color: var(--field); }
+.field:focus, .search-box:focus-within { border-color: var(--ink); box-shadow: 0 0 0 3px rgba(16, 20, 18, 0.06); }
+.tool-select select, .tool-check, .search-box { border-radius: 999px; }
+.tool-select.is-set select, .tool-check.is-set { border-color: var(--teal); background-color: var(--teal-tint); color: var(--teal-dark); }
+.segments, .view-switch { border-radius: 999px; background: var(--white); border-color: var(--line); }
+.segments a, .view-switch a { border-radius: 999px; }
+.segments a[aria-current="page"], .view-switch a[aria-current="page"] { background: var(--ink); color: #FFFFFF; }
+
+/* Surfaces: white on paper, hairlines, no blur. */
+.card, .stat, .table-wrap, .panel, .about-card, .source-card, .facts-card, .areas-card, .side-card, .empty,
+.employee-card, .lead-card-link, .upcoming a, .transcript-card, .code-box {
+  background-color: var(--white); border-color: var(--line); box-shadow: none; }
+.menu-panel, .card-menu-panel { background: var(--white); border-color: var(--line); box-shadow: var(--shadow-md);
+  -webkit-backdrop-filter: none; backdrop-filter: none; }
+.stat { border-radius: 18px; padding: 20px 22px; }
+.stat-icon { background: transparent; border: 1px solid var(--line); color: var(--muted); border-radius: 50%; }
+.stat-teal .stat-icon, .stat-blue .stat-icon { background: var(--teal-tint); border-color: var(--teal-line); color: var(--teal-dark); }
+.stat-saffron .stat-icon, .stat-red .stat-icon { background: var(--saffron-tint); border-color: var(--saffron-line); color: var(--amber); }
+.stat-link:hover, .lead-card-link[href]:hover, .employee-card:hover { border-color: var(--ink); box-shadow: var(--shadow-md); }
+.empty-icon { background: transparent; border-color: var(--field); border-radius: 50%; }
+
+/* Tables: small mono headings, hairlines, a warm hover. */
+.table th { background: transparent; font-size: 10.5px; color: var(--muted); border-bottom: 1px solid var(--line); }
+.table td { border-bottom-color: #EFEBE2; }
+.table tbody tr:hover td { background: #FBF9F4; }
+.avatar-sm { border-radius: 50%; background: var(--teal-tint); color: var(--teal-dark); font-family: var(--serif); font-size: 15px; font-weight: 400; }
+.avatar-quiet { background: var(--base); color: var(--muted); }
+.chip { font-weight: 500; }
+.lead-card-link { border-radius: 18px; }
+.lead-card-fields { background: var(--panel); border: 1px solid #EFEBE2; }
+
+/* Alerts keep their colours, with hairlines. */
+.alert { border: 1px solid transparent; }
+.alert-error { border-color: #F2C9C2; }
+.alert-notice { border-color: var(--teal-line); }
+
+/* The dark cards (jobs, try-a-call, changes): the landing page's night, with its green glow. */
+.jobs-card, .try-card, .change-card { background: radial-gradient(600px 320px at 100% 0%, rgba(14, 124, 107, 0.35), transparent 65%), var(--night);
+  border: 1px solid rgba(242, 238, 229, 0.06); box-shadow: 0 30px 60px -36px rgba(10, 14, 12, 0.7); }
+.jobs-card .btn-dark { background: var(--night-3); border-color: var(--dark-line); }
+.jobs-card .btn-primary, .try-card .btn-primary, .change-card .btn-primary { background: var(--ivory); color: var(--night); }
+.jobs-card .btn-primary:hover, .try-card .btn-primary:hover, .change-card .btn-primary:hover { background: #FFFFFF; color: var(--night); }
+
+/* Sign-in: the landing page's hero on the left. */
+.login-hero { background: radial-gradient(700px 420px at 90% 0%, rgba(14, 124, 107, 0.32), transparent 62%),
+  radial-gradient(520px 420px at 0% 100%, rgba(14, 124, 107, 0.16), transparent 60%), var(--night); color: var(--ivory); }
+.login-hero h1 { font-size: 60px; line-height: 0.98; letter-spacing: -0.03em; }
+.login-hero h1 span { color: var(--mint); font-style: italic; }
+.login-hero p { color: var(--dark-muted); }
+.login-hero .brand-name { color: var(--ivory); }
+.login-form h2 { font-size: 40px; }
+.bubble-agent { background: rgba(14, 124, 107, 0.45); border: 1px solid rgba(98, 214, 176, 0.2); }
+.bubble-caller { background: rgba(242, 238, 229, 0.07); border-color: rgba(242, 238, 229, 0.1); -webkit-backdrop-filter: none; backdrop-filter: none; }
+.login-hero h1 span, .chips li { -webkit-backdrop-filter: none; backdrop-filter: none; }
+
+/* The hire flow's page. */
+.hire-step-now { background: var(--white); border-color: var(--line); }
+.hire-step-now .hire-dot { background: var(--ink); border-color: var(--ink); }
+.hire-step-done .hire-dot { background: var(--teal); border-color: var(--teal); }
+.hire-card { border: 1px dashed var(--field); background: var(--panel); }
+.hire-plus { background: var(--ink); }
+
+.today .stat { padding: 12px 18px; border-radius: 16px; }
+.today .stat-value { font-size: 32px; }
+.jobs-card h3 { font-family: var(--serif); font-weight: 400; font-size: 30px; line-height: 1.1; letter-spacing: -0.02em; }
+
+@media (max-width: 760px) {
+  .page-head h1, .head-main h1 { font-size: 36px; }
+  .section-title { font-size: 28px; }
+  .stat-value { font-size: 36px; }
+  .login-hero h1 { font-size: 40px; }
+}
