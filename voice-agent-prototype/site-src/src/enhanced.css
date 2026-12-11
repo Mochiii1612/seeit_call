@@ -80,3 +80,8 @@
   .feed-list { min-height: 252px; }
   .feed-list li:nth-child(n+4) { display: none; }
 }
+
+/* "Let it ring." in marbled ink (InkType.js): the real text stays, see-through, under the ink. */
+.finale .display { position: relative; }
+.ink-canvas { position: absolute; pointer-events: none; }
+.finale .display.inked, .finale .display.inked em { color: transparent; }
