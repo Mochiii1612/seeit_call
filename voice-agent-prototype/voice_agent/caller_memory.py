@@ -30,7 +30,7 @@ import os
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from voice_agent.booking import clock
+from voice_agent.booking import book_on_call_on, clock
 from voice_agent.clock import IST
 
 LOOKBACK_DAYS = 90  # calls older than this are not brought up
@@ -115,6 +115,11 @@ def note(past: Past | None, details, business: str, now: datetime) -> str:
         lines.append(f"- The team is due to call them back {_when(past.callback_at, now)}.")
     elif past.followed_up:
         lines.append("- The team has already followed up their last enquiry.")
+    elif book_on_call_on():
+        # 11 Dec 2026: a returning caller said a 4 PM call back had been booked; none was due, and
+        # the agent answered "I can't tell you about that".
+        lines.append("- No call back is booked for them now. If they say one was, say you can't see it "
+                     "and offer to fix a time on this call.")
     lines.append(
         "How to use this: in your first reply, greet them as someone who has called before (by name, once, if "
         "you have it). Do not ask again for anything already known; if they give something different, take their "

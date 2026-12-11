@@ -94,7 +94,17 @@ def note() -> None:
     check("a full slot is 'already booked', with the two nearest; outside the hours, the hours",
           "already booked" in text and "two nearest free times" in text and "say when the team works" in text)
     check("and never a time that is not free", "Never agree a time that is not inside these" in text)
+    check("BOOK_ON_CALL: it books on this call, over the template's can't-book rule",
+          "You CAN book a visit or a call back on this call" in text and "never say you cannot book" in text
+          and "ask which day and time suits them" in text and "say it is booked" in text, text)
+    os.environ["BOOK_ON_CALL"] = "off"
+    try:
+        check("BOOK_ON_CALL=off: the note as before",
+              "You CAN book" not in booking_note(free_slots(h, busy, [], now), h, now))
+    finally:
+        del os.environ["BOOK_ON_CALL"]
     full = booking_note([], h, now)
+    check("no free time: nothing about booking on this call", "You CAN book" not in full, full)
     check("no free time: say the team will call to fix one", "do not agree a time" in full and "team will call" in full,
           full)
     check("off: no line at all", booking_note([], Hours(on=False), now) == "")

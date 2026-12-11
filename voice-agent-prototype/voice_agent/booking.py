@@ -45,6 +45,23 @@ def booking_on() -> bool:
     return (os.getenv("BOOKING") or "").strip().lower() in ("1", "on", "yes", "true")
 
 
+def book_on_call_on() -> bool:
+    """BOOK_ON_CALL: with free times listed, the note tells the model it books on this call, over the
+    template's "I can't book it on this call" rule. On unless BOOK_ON_CALL=off; off, as before 11 Dec 2026."""
+    return (os.getenv("BOOK_ON_CALL") or "on").strip().lower() not in ("off", "0", "no", "false")
+
+
+# On 11 Dec 2026 a caller asked for a call back "by tomorrow morning" with 80 free slots listed, and
+# the agent said the template's exact line "I can't book it on this call; our team will call you back
+# to schedule it." Every template's prompt (frozen into each published version) has that rule; the
+# note came after it but never said it no longer held, so the model kept to the rule.
+BOOK_ON_CALL = (
+    "You CAN book a visit or a call back on this call, from these times. This replaces the instruction to "
+    "say you can't book: while these times are listed, never say you cannot book. When the caller asks to "
+    "book, or the call back time comes up, ask which day and time suits them, then agree one of these. "
+    "Once agreed, say it is booked, with the day and time, and that the team will call them then.")
+
+
 def _clock(text: object, default: time) -> time:
     try:
         hh, mm = str(text).split(":")
@@ -178,7 +195,8 @@ def booking_note(free: list[datetime], hours: Hours, now: datetime) -> str:
             f"takes {hours.slot} minutes and can start at any {hours.slot}-minute mark inside these, the last one "
             f"{hours.slot} minutes before a window ends:\n"
             + "\n".join(lines) + f"\n{works}\n"
-            "How to talk about times:\n"
+            + (BOOK_ON_CALL + "\n" if book_on_call_on() else "")
+            + "How to talk about times:\n"
             "- When it is time to agree a time, offer at most two: the earliest free ones, or the ones nearest "
             "what the caller wants.\n"
             "- If the caller asks when you are free, give one or two short ranges by part of the day (\"tomorrow "

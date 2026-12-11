@@ -58,6 +58,16 @@ def memory_note() -> None:
     check("and how to use it: greet them, do not ask again, someone else on the phone", "greet them as someone" in text
           and "Do not ask again for anything already known" in text and "someone else using this phone" in text)
     check("a first call: no note", caller_memory.note(None, DETAILS, "Example Solar", NOW) == "")
+    check("a call back is due: no 'none booked' line", "No call back is booked" not in text, text)
+    none = caller_memory.note(replace(past, callback_at=None), DETAILS, "X", NOW)
+    check("none due (11 Dec 22:34): say so, and offer to fix a time on this call",
+          "No call back is booked for them now" in none and "offer to fix a time on this call" in none, none)
+    os.environ["BOOK_ON_CALL"] = "off"
+    try:
+        check("BOOK_ON_CALL=off: no such line, as before",
+              "No call back is booked" not in caller_memory.note(replace(past, callback_at=None), DETAILS, "X", NOW))
+    finally:
+        del os.environ["BOOK_ON_CALL"]
     done = replace(past, callback_at=None, followed_up=True)
     check("the team already followed up", "already followed up" in caller_memory.note(done, DETAILS, "X", NOW))
     os.environ["CALLER_MEMORY"] = "off"

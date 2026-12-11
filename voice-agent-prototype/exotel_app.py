@@ -400,6 +400,66 @@ def keyterm_sentences(final: str, keyterms, partial: str) -> list[str]:
     return out
 
 
+def keyterm_swaps_on() -> bool:
+    """KEYTERM_SWAPS: a keyterm Sarvam's final puts in place of words its partial heard is swapped
+    back for those words (keyterm_swaps). On unless KEYTERM_SWAPS=off; off, as before 11 Dec 2026."""
+    return (os.getenv("KEYTERM_SWAPS") or "on").strip().lower() not in ("off", "0", "no", "false")
+
+
+def _token_words(tokens: list[str]) -> list[str]:
+    """Each whitespace token's words joined, "" for a token of punctuation only."""
+    return [" ".join(barge_in.words(t)) for t in tokens]
+
+
+def keyterm_swaps(final: str, keyterms, partial: str) -> tuple[str, list[tuple[str, str]]]:
+    """`final` with each keyterm that `partial` (the last partial of the same utterance) does not
+    have replaced by the words the partial has in its place, and the swaps made.
+
+    On 11 Dec 2026 a Telugu caller's partial "మా ఇల్లు కాంక్రీ" (my house is concrete) came back as
+    the final "మా ఇల్లు Power Astra Solar ఉంది.", twice, and "నాకు సబ్సిడీ గురించి అసలు అవసరమే" as
+    "నాకు Power Astra Solar గురించి అసలు అవసరమే లేదు.": the business name, given as a keyterm, took
+    the place of what was said mid-sentence, where keyterm_sentences (whole sentences) cannot see
+    it. The place is found from the words either side: after the final's words before the keyterm,
+    up to its first word after it (or the partial's end). Nothing is swapped when the partial has
+    no words there (it may just lag behind the speech, and the caller may have said the name), or
+    more than three words beyond the keyterm's own (the two do not line up), or a word of the
+    keyterm itself (the partial "Is Power Astra" was only behind the final "Is Power Astra Solar")."""
+    swaps: list[tuple[str, str]] = []
+    heard = f" {' '.join(barge_in.words(partial))} "
+    p_tokens = partial.split()
+    p_words = _token_words(p_tokens)
+    for keyterm in sorted(keyterms, key=lambda k: -len(barge_in.words(k))):
+        k_words = barge_in.words(keyterm)
+        if not k_words or f" {' '.join(k_words)} " in heard:
+            continue
+        f_tokens = final.split()
+        f_words = _token_words(f_tokens)
+        n = len(k_words)
+        at = next((i for i in range(len(f_words) - n + 1) if f_words[i:i + n] == k_words), None)
+        if at is None:
+            continue
+        before = [w for w in f_words[:at] if w]
+        after = [w for w in f_words[at + n:] if w]
+        start = 0
+        if before:  # just after the same occurrence of the last word before the keyterm
+            last, nth = before[-1], before.count(before[-1])
+            hits = [i for i, w in enumerate(p_words) if w == last]
+            if len(hits) < nth:
+                continue
+            start = hits[nth - 1] + 1
+        end = next((i for i in range(start, len(p_words)) if after and p_words[i] == after[0]), len(p_words))
+        put = [t for t, w in zip(p_tokens[start:end], p_words[start:end]) if w]
+        if not put or len(put) > n + 3 or set(_token_words(put)) & set(k_words):
+            continue  # nothing there, not lined up, or the keyterm's own start ("Is Power Astra"): a lag
+        tail = f_tokens[at + n - 1]
+        ending = tail[len(tail.rstrip(".,!?;:।")):]  # the keyterm's own full stop or comma stays
+        if ending and not put[-1].endswith(ending):
+            put[-1] = put[-1].rstrip(".,!?;:।") + ending
+        final = " ".join(f_tokens[:at] + put + f_tokens[at + n:])
+        swaps.append((keyterm, " ".join(put)))
+    return final, swaps
+
+
 def barge_in_providers() -> set[str]:
     """The providers whose callers can interrupt the agent: BARGE_IN, else BARGE_IN_DEFAULT."""
     raw = os.getenv("BARGE_IN")
@@ -635,6 +695,7 @@ class LoopbackCall:
         self._partial: tuple[int, str] | None = None  # (utterance_idx, text): Sarvam's latest partial
         self.fuller_partials = 0  # finals replaced by a partial with more words (fuller_final)
         self.stt_finals = stt_finals_on()  # STT_FINALS (fuller_final)
+        self.keyterm_swaps = keyterm_swaps_on()  # KEYTERM_SWAPS (fuller_final)
         self._keyterms: tuple[str, ...] = ()  # what Sarvam was given as keyterms
         self.silence_ms = SILENCE_DURATION_MS  # the call's own, from silence_ms() when its STT starts
         self.stt_error: str | None = None
@@ -1793,6 +1854,11 @@ class LoopbackCall:
             self.say(f"STT: the final for utterance {partial[0]} has {' '.join(added)!r}, a keyterm its partial "
                      f"does not have; left out (STT_FINALS)")
             final = " ".join(s for s in questions.sentences(final) if s not in added)
+        if self.keyterm_swaps:
+            final, swaps = keyterm_swaps(final, self._keyterms, text)
+            for keyterm, put in swaps:
+                self.say(f"STT: the final for utterance {partial[0]} has {keyterm!r} where its partial heard "
+                         f"{put!r}; using the partial's words (KEYTERM_SWAPS)")
         if self.stt_finals:
             if len(barge_in.words(final)) >= FULLER_SHARE * len(barge_in.words(text)):
                 return final

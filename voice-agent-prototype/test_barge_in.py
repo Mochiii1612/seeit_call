@@ -817,6 +817,34 @@ async def fuller_final() -> None:
     got = utterance(24, ["Power Astra Solar"], "Power Astra Solar.")
     check("a keyterm the partial has too is the caller's", got == "Power Astra Solar.", got)
 
+    print("\n11 Dec 22:34 (KEYTERM_SWAPS): the business name put in place of what the caller said")
+    got = utterance(25, ["మా", "మా ఇల్లు కాంక్ర"], "మా ఇల్లు Power Astra Solar ఉంది.", "te-IN")
+    check("'మా ఇల్లు Power Astra Solar ఉంది.' after the partial 'మా ఇల్లు కాంక్ర': the partial's word put back",
+          got == "మా ఇల్లు కాంక్ర ఉంది.", got)
+    check("  and the log says so", any("where its partial heard 'కాంక్ర'" in line for line in LOG.lines[-4:]))
+    got = utterance(26, ["నేను అడగలేదు నాకు సబ్సిడీ గురించి అసలు అవసరమే"],
+                    "నేను అడగలేదు. నాకు Power Astra Solar గురించి అసలు అవసరమే లేదు.", "te-IN")
+    check("mid-sentence, with the final's last word ('లేదు', not) kept",
+          got == "నేను అడగలేదు. నాకు సబ్సిడీ గురించి అసలు అవసరమే లేదు.", got)
+    got = utterance(27, ["Once again, make a call to"], "Once I make a call to Ongole.")
+    check("an area after the partial's last word (it lags): the final", got == "Once I make a call to Ongole.", got)
+    got = utterance(28, ["I want Power Astra Solar"], "I want Power Astra Solar panels.")
+    check("a keyterm the partial heard too: the final", got == "I want Power Astra Solar panels.", got)
+    swapped = exotel_app.keyterm_swaps("మా ఇల్లు Power Astra Solar ఉంది.", call._keyterms,
+                                       "మా ఇల్లు ఒక పెద్ద పాత పెంకుటిల్లు ఇంకా ఏమో తెలియదు")
+    check("far more words there than the keyterm's (not lined up): no swap", swapped[1] == [], swapped)
+    os.environ["KEYTERM_SWAPS"] = "off"
+    try:
+        no_swaps = agent_call(FakeLLM())
+    finally:
+        del os.environ["KEYTERM_SWAPS"]
+    no_swaps.mode, no_swaps._keyterms = "transcribe", call._keyterms
+    no_swaps.on_stt_event(SimpleNamespace(kind="partial", text="మా ఇల్లు కాంక్ర", utterance_idx=1, language=None))
+    no_swaps.on_stt_event(SimpleNamespace(kind="final", text="మా ఇల్లు Power Astra Solar ఉంది.", utterance_idx=1,
+                                          language="te-IN"))
+    check("KEYTERM_SWAPS=off: the final as before", no_swaps.finals[-1][1] == "మా ఇల్లు Power Astra Solar ఉంది.",
+          no_swaps.finals[-1][1])
+
     os.environ["STT_FINALS"] = "off"
     try:
         old_rule = agent_call(FakeLLM())
