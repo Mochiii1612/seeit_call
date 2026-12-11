@@ -55,3 +55,28 @@
   .marquee-track.rolling, .live-dot.pulse { animation: none; }
   .stage-frame .scene { transition: none; }
 }
+
+/* Voices: the glass orb (React Bits Strands) beside the list on wide screens, above it on
+   narrow ones; it swells with the sample that is playing. Only when WebGL2 works (has-orb). */
+.has-orb .voices-body { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 56px; align-items: center; }
+.has-orb .voice { grid-template-columns: 44px 190px 1fr 52px 150px; gap: 20px; }
+.has-orb .voice-orb { display: block; width: 380px; height: 380px; cursor: pointer; }
+@media (max-width: 1020px) {
+  .has-orb .voices-body { grid-template-columns: 1fr; gap: 8px; }
+  .has-orb .voice-orb { order: -1; width: 260px; height: 260px; margin: 0 auto; }
+  .has-orb .voice { grid-template-columns: 40px 1fr 52px; }
+}
+
+/* Star Border (React Bits) on two buttons: it brings its own surface and track, so the
+   button's own border and fill step aside; the size stays the page's. */
+.btn.star-border { height: 52px; padding: 0 26px; gap: 10px; border: 0; line-height: 1; font-weight: 500; font-size: 15px; font-family: inherit; }
+.star-inner { display: contents; }
+.btn.star-border.btn-line:hover::before { box-shadow: inset 0 0 0 1px var(--mist); }
+.btn.star-border.btn-ivory:hover { background: #fff; }
+.star-slot { display: contents; }
+
+/* Phones: the hero's feed keeps its three newest calls. */
+@media (max-width: 720px) {
+  .feed-list { min-height: 252px; }
+  .feed-list li:nth-child(n+4) { display: none; }
+}

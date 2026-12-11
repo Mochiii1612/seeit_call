@@ -130,7 +130,7 @@ SAME = [  # (host, method, path, body, headers): must be answered exactly as bef
     ("www.callvilo.tech", "GET", "/vobiz/answer/x", "", {}),
 ]
 LANDING = [("GET", "/"), ("HEAD", "/"), ("GET", "/site/landing.css"), ("GET", "/site/fonts/inter-latin.woff2"),
-           ("GET", "/site/favicon.svg"), ("GET", "/site/voices/priya.wav")]
+           ("GET", "/site/favicon.svg"), ("GET", "/site/voices/priya.wav"), ("GET", "/site/og.png")]
 
 
 def main() -> None:
@@ -171,13 +171,13 @@ def main() -> None:
                 check(f"{method:4} callvilo.tech{path} -> {new['status']}, not sent to the agent", new["status"] == 200
                       and new["agent got"] is None and "default-src 'none'" in csp, new["status"])
             page = ask(NEW_PORT, "callvilo.tech", "GET", "/")["body"]
-            check("Start free buttons, to Google sign-in on app.callvilo.tech",
-                  page.count("Start free") >= 1 and 'href="https://app.callvilo.tech/login/google"' in page)
+            check("Sign up free buttons, to Google sign-in on app.callvilo.tech",
+                  page.count("Sign up free") >= 1 and 'href="https://app.callvilo.tech/login/google"' in page)
             scripts = re.findall(r'<script[^>]*src="([^"]+)"', page)
-            check("only its own script, nothing from another site but app.callvilo.tech", len(scripts) == 1
+            check("only its own script, nothing from another site but app.callvilo.tech (and its own address, canonical)", len(scripts) == 1
                   and scripts[0].startswith("/site/assets/") and "<script>" not in page
                   and "script-src 'self'" in csp
-                  and set(re.findall(r'(?:href|src)="(https?://[^"/]+)', page)) == {"https://app.callvilo.tech"})
+                  and set(re.findall(r'(?:href|src)="(https?://[^"/]+)', page)) <= {"https://app.callvilo.tech", "https://callvilo.tech"})
             script = ask(NEW_PORT, "callvilo.tech", "GET", scripts[0]) if scripts else {"status": 0}
             check("the script is served from /site/assets/", script["status"] == 200, script["status"])
             missing = ask(NEW_PORT, "callvilo.tech", "GET", "/site/nothing-here.js")

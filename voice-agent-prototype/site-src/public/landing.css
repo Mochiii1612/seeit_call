@@ -24,7 +24,7 @@
 :root {
   --night: #0A0E0C; --night-2: #0F1512; --night-3: #151D19; --card: rgba(255,255,255,.035);
   --ivory: #F2EEE5; --ivory-2: #E6E0D2; --paper: #F4F1EA;
-  --mist: rgba(242,238,229,.66); --dim: rgba(242,238,229,.42); --hair: rgba(242,238,229,.11); --hair-2: rgba(242,238,229,.18);
+  --mist: rgba(242,238,229,.66); --dim: rgba(242,238,229,.58); --hair: rgba(242,238,229,.11); --hair-2: rgba(242,238,229,.18);
   --ink: #101412; --ink-mist: #4F5652; --ink-hair: rgba(16,20,18,.1);
   --mint: #62D6B0; --teal: #0E7C6B; --saffron: #F0A04B;
   --serif: "Instrument Serif", "Times New Roman", serif;
@@ -177,7 +177,7 @@ em { font-style: italic; }
 
 /* Product: the paper section */
 .product { background: var(--paper); color: var(--ink); padding: 140px 0 120px; border-radius: 40px 40px 0 0; margin-top: 60px; }
-.product .eyebrow { color: rgba(16,20,18,.5); }
+.product .eyebrow { color: rgba(16,20,18,.64); }
 .product .display-2 em { color: var(--teal); }
 .product .sec-lede { color: var(--ink-mist); }
 .browser-wrap { max-width: 1120px; margin: 0 auto; padding: 0 32px; perspective: 1800px; }
@@ -213,7 +213,8 @@ em { font-style: italic; }
 
 /* Voices */
 .voices { padding: 140px 0 120px; }
-.room { max-width: var(--max); margin: 0 auto; padding: 0 32px; }
+.voices-body { max-width: var(--max); margin: 0 auto; padding: 0 32px; }
+.voice-orb { display: none; }
 .voice { display: grid; grid-template-columns: 56px 220px 1fr 56px 260px; align-items: center; gap: 24px; padding: 26px 0; border-top: 1px solid var(--hair); }
 .voice:last-child { border-bottom: 1px solid var(--hair); }
 .v-n { color: var(--dim); }
@@ -294,7 +295,7 @@ em { font-style: italic; }
   .hero-facts { grid-template-columns: 1fr; margin-top: 56px; }
   .hero-facts div, .hero-facts div + div { padding: 20px 0; border-left: 0; border-top: 1px solid var(--hair); }
   .hero-facts div:first-child { border-top: 0; }
-  .sec-head, .story-grid, .room, .browser-wrap, .product-points { padding-left: 20px; padding-right: 20px; }
+  .sec-head, .story-grid, .voices-body, .browser-wrap, .product-points { padding-left: 20px; padding-right: 20px; }
   .sec-head.split { flex-direction: column; align-items: flex-start; }
   .story, .voices { padding-top: 96px; }
   .product { padding: 96px 0 80px; border-radius: 28px 28px 0 0; }
@@ -310,6 +311,18 @@ em { font-style: italic; }
   .foot-base { padding: 20px; }
   .feed-list li { grid-template-columns: 46px 1fr; }
   .feed-list em { display: none; }
+  /* A shorter page on phones: the same story, with the extras of each scene left out. */
+  .story, .voices { padding-top: 72px; }
+  .story { padding-bottom: 48px; }
+  .voices { padding-bottom: 72px; }
+  .step { padding: 32px 0; row-gap: 10px; }
+  .step-time { font-size: 40px; }
+  .step h3 { font-size: 30px; }
+  .scene { padding: 14px; }
+  .scene-memory .known, .scene-cal .scene-note, .scene-night .chips { display: none; }
+  .product { padding: 72px 0 56px; }
+  .pricing-in { padding-top: 56px; }
+  .finale { padding: 88px 20px 96px; }
 }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }

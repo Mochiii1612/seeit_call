@@ -717,7 +717,7 @@ case "${1:-status}" in
       echo | openssl s_client -connect "$IP:443" -servername "$addr" 2>/dev/null \
         | openssl x509 -noout -enddate 2>/dev/null | sed 's/notAfter=/           certificate expires /' || true
     done
-    if curl -s -m 10 "https://$DOMAIN/" | grep -q 'Start free'; then
+    if curl -s -m 10 "https://$DOMAIN/" | grep -q 'Sign up free'; then
       echo "  ok       https://$DOMAIN/ landing page"
     else
       echo "  DOWN     https://$DOMAIN/ landing page"

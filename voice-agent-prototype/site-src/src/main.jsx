@@ -3,9 +3,12 @@
 // this file fails to load, still gets the whole page.
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { flushSync } from 'react-dom';
 import { MotionConfig } from 'motion/react';
 import Threads from './bits/Threads.jsx';
+import StarBorder from './bits/StarBorder.jsx';
 import Feed from './Feed.jsx';
+import VoiceOrb from './VoiceOrb.jsx';
 import { voices } from './voices.js';
 import './enhanced.css';
 
@@ -83,7 +86,37 @@ if (track && row && !reduced) {
   track.classList.add('rolling');
 }
 
-voices(document.querySelectorAll('[data-voice]'), document.querySelector('[data-hear]'));
+// A star travels round two buttons ("Hear it answer" and the last "Sign up free"). Each button is
+// rebuilt as React Bits' StarBorder with the same tag, attributes and contents, before the voice
+// player looks for "Hear it answer"; without script the plain button stays.
+function star(el) {
+  const ivory = el.dataset.star === 'ivory';
+  const props = { as: el.tagName.toLowerCase(), className: el.className, radius: 26, thickness: 1,
+    duration: 5, trailLength: 0.35, glow: 0.7, hover: reduced ? 'none' : 'lap',
+    color: ivory ? '#0E7C6B' : '#62D6B0',
+    backgroundColor: ivory ? '#F2EEE5' : 'transparent', textColor: ivory ? '#0A0E0C' : '#F2EEE5',
+    borderColor: ivory ? 'transparent' : 'rgba(242,238,229,.18)' };
+  for (const { name, value } of el.attributes) {
+    if (name !== 'class' && name !== 'style') props[name.startsWith('data-') || name.startsWith('aria-') ? name : name === 'for' ? 'htmlFor' : name] = value;
+  }
+  const slot = document.createElement('span');
+  slot.className = 'star-slot';
+  el.replaceWith(slot);
+  flushSync(() => createRoot(slot).render(
+    <StarBorder {...props}><span className="star-inner" dangerouslySetInnerHTML={{ __html: el.innerHTML }} /></StarBorder>));
+}
+if (!reduced) document.querySelectorAll('[data-star]').forEach(star);
+
+const meter = voices(document.querySelectorAll('[data-voice]'), document.querySelector('[data-hear]'));
+
+// The orb beside the voices, if this browser has WebGL2; a click plays (or stops) the first voice.
+const orb = document.getElementById('voice-orb');
+const gl2 = (() => { try { return !!document.createElement('canvas').getContext('webgl2'); } catch { return false; } })();
+if (orb && gl2) {
+  orb.closest('.voices')?.classList.add('has-orb');
+  orb.addEventListener('click', () => meter.toggle());
+  mount(orb, <VoiceOrb meter={meter} />);
+}
 
 // Parts rise into place the first time they scroll into view; the dashboard straightens up.
 if (!reduced && 'IntersectionObserver' in window) {

@@ -10,7 +10,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 SITE="${SITE:-/srv/callvilo-site}"  # another folder only for dev/check_caddy_routes.py
 install -d -m 755 "$SITE" "$SITE/fonts" "$SITE/assets" "$SITE/voices"
-install -m 644 site/index.html site/landing.css site/favicon.svg "$SITE/"
+install -m 644 site/index.html site/landing.css site/favicon.svg site/og.png "$SITE/"  # og.png: the picture shown when the link is shared
 install -m 644 site/assets/* "$SITE/assets/"
 install -m 644 dashboard/static/voices/*.wav "$SITE/voices/"  # the voice samples the page plays
 install -m 644 dashboard/static/fonts/*.woff2 dashboard/static/fonts/OFL-*.txt "$SITE/fonts/"
