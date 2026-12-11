@@ -35,6 +35,7 @@ class Audio:
     pcm: bytes  # 16-bit PCM at CallStarted.sample_rate
     chunk: object = None  # the provider's frame counter as sent, for the jitter report
     timestamp: object = None  # the provider's audio clock in ms as sent, for the continuity check
+    problem: str = ""  # something wrong with the stream, found in this frame: logged once, as an error
 
 
 @dataclass(frozen=True)
@@ -197,7 +198,9 @@ class PcmChunker:
 
 
 class VobizTelephony:
-    """Vobiz's bidirectional audio stream, 8 kHz mu-law (voice_agent/vobiz.py).
+    """Vobiz's bidirectional audio stream (voice_agent/vobiz.py): 8 kHz mu-law, or 16 kHz L16
+    under VOBIZ_AUDIO=l16_16k. `asked` is what the answer XML asked for; the start event says
+    what the stream really carries, and that is what both directions use.
 
     From and To are not on the stream: they come from the answer webhook, kept in `pending`
     and claimed here by the call id in the stream URL (?call=), or else by start.callId.
@@ -212,21 +215,31 @@ class VobizTelephony:
     # dropped", and checkpoints queued before the clear are never reported.
     confirms_clear = True
 
-    def __init__(self, pending: vobiz.PendingCalls, url_call_id: str = "") -> None:
+    def __init__(self, pending: vobiz.PendingCalls, url_call_id: str = "",
+                 asked: vobiz.StreamFormat = vobiz.MULAW_8K) -> None:
         self.pending = pending
         self.url_call_id = url_call_id
+        self.asked = asked
+        self.format = asked
         self.stream_id = ""
         self.call: vobiz.CallRequest | None = None
+        self.byte_order: vobiz.ByteOrderCheck | None = None  # L16 only: warns once if it looks swapped
 
     def parse(self, message: dict) -> InboundEvent:
         kind = message.get("event")
         if kind == "start":
-            s = vobiz.parse_start(message)
+            s = vobiz.parse_start(message, self.asked)
             self.stream_id = s.stream_id
+            self.format = s.format
+            self.byte_order = None if s.format.mulaw else vobiz.ByteOrderCheck(s.format.sample_rate)
             self.call = self.pending.claim(self.url_call_id, s.call_id)
             c = self.call
             details = [f"        mediaFormat={(message.get('start') or {}).get('mediaFormat')}  "
-                       f"tracks={list(s.tracks)}  extra_headers={s.extra_headers!r}"]
+                       f"tracks={list(s.tracks)}  extra_headers={s.extra_headers!r}  "
+                       f"audio={s.format.name} (asked for {self.asked.name}, VOBIZ_AUDIO)"]
+            if s.format != self.asked:
+                details.append(f"        note: the stream is {s.format.name}, not the {self.asked.name} the "
+                               f"answer XML asked for; both directions use {s.format.name}")
             if c is None:
                 details.append(f"        WARNING: no answer-webhook details for this call (url call="
                                f"{self.url_call_id!r}, callId={s.call_id!r}), so From and To are unknown")
@@ -244,7 +257,9 @@ class VobizTelephony:
                 details=tuple(details))
         if kind == "media":
             media = message.get("media") or {}
-            return Audio(vobiz.decode_media(message), media.get("chunk"), media.get("timestamp"))
+            pcm = vobiz.decode_media(message, self.format)
+            problem = (self.byte_order.feed(pcm) if self.byte_order else None) or ""
+            return Audio(pcm, media.get("chunk"), media.get("timestamp"), problem)
         if kind == "playedStream":
             return PlaybackDone(message.get("name"))
         if kind == "clearedAudio":
@@ -264,7 +279,7 @@ class VobizTelephony:
         return PcmChunker(sample_rate * 2 * VOBIZ_CHUNK_MS // 1000)
 
     def play_audio(self, pcm: bytes) -> str:
-        return vobiz.play_audio_message(self.stream_id, pcm)
+        return vobiz.play_audio_message(self.stream_id, pcm, self.format)
 
     def playback_marker(self, name: str) -> str:
         return vobiz.checkpoint_message(self.stream_id, name)

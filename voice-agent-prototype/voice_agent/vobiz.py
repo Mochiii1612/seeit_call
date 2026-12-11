@@ -27,8 +27,16 @@ On the websocket, JSON text frames:
     no inbound stop and the socket closing is the end, while the REST stream page lists it.
     Both end the call here.
 
-Audio: 8 kHz mu-law both ways (voice_agent/mulaw.py converts), raw, base64, no header. A
-playAudio's declared rate is not resampled by Vobiz: a wrong one plays fast or slow.
+Audio: raw, base64, no header, in one of two formats (StreamFormat, VOBIZ_AUDIO in exotel_app.py):
+  * MULAW_8K, the default: 8 kHz mu-law both ways (voice_agent/mulaw.py converts).
+  * L16_16K: 16-bit PCM at 16 kHz both ways, passed through untouched. Vobiz lists it for both
+    directions; whether the caller's handset hears more than 8 kHz depends on the carrier leg,
+    which Vobiz does not promise ("the carrier, SIP, or PSTN leg may use a lower-rate codec").
+    The docs do not give L16's byte order. We send and read little-endian, and ByteOrderCheck
+    warns in the call log if the caller's first seconds look byte-swapped.
+The start event's mediaFormat ({"encoding": "audio/x-l16", "sampleRate": 16000}) says which one
+a stream carries; it is read from there, not assumed. A playAudio's declared rate is not
+resampled by Vobiz: a wrong one plays fast or slow. It need not match the inbound format.
 
 Docs read 3 Dec 2026: https://www.vobiz.ai/docs/xml/stream.md and its subpages
 (initiate, stream-events, play-audio, checkpoint-event, clear-audio, stop-event, dtmf,
@@ -46,12 +54,34 @@ from dataclasses import dataclass
 from urllib.parse import quote
 from xml.sax.saxutils import escape
 
+import numpy as np
+
 from voice_agent.mulaw import pcm16_to_ulaw, ulaw_to_pcm16
 
 SAMPLE_RATE = 8000
 STREAM_CONTENT_TYPE = "audio/x-mulaw;rate=8000"  # <Stream contentType>: what Vobiz sends us
 PLAY_CONTENT_TYPE = "audio/x-mulaw"  # playAudio media.contentType: what we send
 ULAW_FRAME_BYTES = 160  # 20 ms at 8 kHz, one byte per sample
+
+
+@dataclass(frozen=True)
+class StreamFormat:
+    """One audio format for both directions of the stream."""
+
+    name: str  # VOBIZ_AUDIO's value
+    stream_content_type: str  # <Stream contentType>: what Vobiz sends us
+    play_content_type: str  # playAudio media.contentType: what we send
+    sample_rate: int
+
+    @property
+    def mulaw(self) -> bool:
+        return self.play_content_type == PLAY_CONTENT_TYPE
+
+
+MULAW_8K = StreamFormat("mulaw_8k", STREAM_CONTENT_TYPE, PLAY_CONTENT_TYPE, SAMPLE_RATE)
+L16_16K = StreamFormat("l16_16k", "audio/x-l16;rate=16000", "audio/x-l16", 16000)
+L16_8K = StreamFormat("l16_8k", "audio/x-l16;rate=8000", "audio/x-l16", 8000)  # never asked for; read if it comes
+FORMATS = {f.name: f for f in (MULAW_8K, L16_16K)}  # what VOBIZ_AUDIO may choose
 
 
 class VobizProtocolError(ValueError):
@@ -80,11 +110,11 @@ def parse_call_request(fields: dict[str, str]) -> CallRequest:
                        direction=fields.get("Direction", ""), received_at=time.monotonic())
 
 
-def answer_xml(stream_url: str) -> str:
-    """The reply to the answer webhook: open a two-way 8 kHz mu-law stream for the whole call."""
+def answer_xml(stream_url: str, fmt: StreamFormat = MULAW_8K) -> str:
+    """The reply to the answer webhook: open a two-way stream in `fmt` for the whole call."""
     return ('<?xml version="1.0" encoding="UTF-8"?>\n'
             "<Response>\n"
-            f'    <Stream bidirectional="true" keepCallAlive="true" contentType="{STREAM_CONTENT_TYPE}">'
+            f'    <Stream bidirectional="true" keepCallAlive="true" contentType="{fmt.stream_content_type}">'
             f"{escape(stream_url)}</Stream>\n"
             "</Response>\n")
 
@@ -144,9 +174,11 @@ class StreamStart:
     sample_rate: int
     tracks: tuple[str, ...]
     extra_headers: str
+    format: StreamFormat = MULAW_8K  # what the stream carries, both ways
 
 
-def parse_start(message: dict) -> StreamStart:
+def parse_start(message: dict, asked: StreamFormat = MULAW_8K) -> StreamStart:
+    """`asked` is the format the answer XML asked for: what a start without mediaFormat carries."""
     start = message.get("start") or {}
     stream_id = start.get("streamId") or message.get("streamId")
     if not stream_id:
@@ -155,16 +187,25 @@ def parse_start(message: dict) -> StreamStart:
     encoding = str(media_format.get("encoding") or "")
     raw_rate = media_format.get("sampleRate")
     try:
-        sample_rate = int(raw_rate) if raw_rate not in (None, "") else SAMPLE_RATE
+        sample_rate = int(raw_rate) if raw_rate not in (None, "") else asked.sample_rate
     except (TypeError, ValueError):
         raise VobizProtocolError(f"unreadable sampleRate {raw_rate!r} in start message") from None
-    # We ask for mu-law at 8 kHz in the answer XML. Anything else means the XML did not take
-    # effect, and decoding it as mu-law would turn speech into noise, so refuse it loudly.
-    if encoding and "mulaw" not in encoding.lower() and "ulaw" not in encoding.lower():
+    # The stream is read as what it says it is, so a call answered just before VOBIZ_AUDIO
+    # changed still works. A format we cannot read would turn speech into noise: refused loudly.
+    kind = encoding.lower()
+    if not kind:
+        kind = "mulaw" if asked.mulaw else "l16"
+    if "mulaw" in kind or "ulaw" in kind:
+        if sample_rate != SAMPLE_RATE:
+            raise VobizProtocolError(f"mu-law stream at {sample_rate} Hz; mu-law is 8000 Hz only")
+        fmt = MULAW_8K
+    elif "l16" in kind:
+        fmt = {16000: L16_16K, 8000: L16_8K}.get(sample_rate)
+        if fmt is None:
+            raise VobizProtocolError(f"L16 stream at {sample_rate} Hz; this server reads 8000 or 16000")
+    else:
         raise VobizProtocolError(f"stream is {encoding!r} at {sample_rate} Hz; this server asks for "
-                                 f"{STREAM_CONTENT_TYPE} and handles nothing else")
-    if sample_rate != SAMPLE_RATE:
-        raise VobizProtocolError(f"mu-law stream at {sample_rate} Hz; mu-law is 8000 Hz only")
+                                 f"{asked.stream_content_type} and reads only mu-law or L16")
     return StreamStart(
         call_id=str(start.get("callId") or ""),
         stream_id=str(stream_id),
@@ -173,23 +214,61 @@ def parse_start(message: dict) -> StreamStart:
         sample_rate=sample_rate,
         tracks=tuple(start.get("tracks") or ()),
         extra_headers=str(message.get("extra_headers") or ""),
+        format=fmt,
     )
 
 
-def decode_media(message: dict) -> bytes:
-    """A media frame's audio as 16-bit PCM at 8 kHz."""
+def decode_media(message: dict, fmt: StreamFormat = MULAW_8K) -> bytes:
+    """A media frame's audio as 16-bit little-endian PCM at fmt.sample_rate."""
     try:
-        ulaw = base64.b64decode(message["media"]["payload"], validate=True)
+        raw = base64.b64decode(message["media"]["payload"], validate=True)
     except (KeyError, TypeError, ValueError, binascii.Error) as exc:
         raise VobizProtocolError(f"media message without a decodable payload: {exc}") from None
-    return ulaw_to_pcm16(ulaw)
+    if fmt.mulaw:
+        return ulaw_to_pcm16(raw)
+    return raw[:len(raw) - len(raw) % 2]  # L16 is whole samples; a stray odd byte is dropped
 
 
-def play_audio_message(stream_id: str, pcm: bytes) -> str:
-    """16-bit PCM at 8 kHz, sent as mu-law."""
-    payload = base64.b64encode(pcm16_to_ulaw(pcm)).decode("ascii")
+def play_audio_message(stream_id: str, pcm: bytes, fmt: StreamFormat = MULAW_8K) -> str:
+    """16-bit PCM at fmt.sample_rate, sent as mu-law or as it is."""
+    payload = base64.b64encode(pcm16_to_ulaw(pcm) if fmt.mulaw else pcm).decode("ascii")
     return json.dumps({"event": "playAudio", "streamId": stream_id,
-                       "media": {"contentType": PLAY_CONTENT_TYPE, "sampleRate": SAMPLE_RATE, "payload": payload}})
+                       "media": {"contentType": fmt.play_content_type, "sampleRate": fmt.sample_rate,
+                                 "payload": payload}})
+
+
+class ByteOrderCheck:
+    """Whether a call's L16 audio reads as little-endian, from its first `seconds` of audio.
+
+    Vobiz does not say. Speech and line noise change smoothly from one sample to the next; read
+    in the wrong order, each sample's low byte becomes its high byte and the audio jumps about
+    like static. So the order whose sample-to-sample steps are far smaller is taken to be the
+    right one. Returns a warning once, if big-endian looks right, and nothing otherwise.
+    """
+
+    def __init__(self, sample_rate: int, seconds: float = 2.0) -> None:
+        self.needed = int(sample_rate * seconds)
+        self.seen = 0
+        self.little = 0  # sum of |step| between samples, read little-endian
+        self.big = 0
+        self.done = False
+
+    def feed(self, pcm: bytes) -> str | None:
+        if self.done or len(pcm) < 4:
+            return None
+        a = np.frombuffer(pcm, "<i2").astype(np.int32)
+        b = np.frombuffer(pcm, ">i2").astype(np.int32)
+        self.little += int(np.abs(np.diff(a)).sum())
+        self.big += int(np.abs(np.diff(b)).sum())
+        self.seen += len(a)
+        if self.seen < self.needed:
+            return None
+        self.done = True
+        if self.big * 4 < self.little:
+            return (f"L16 audio looks big-endian (average step {self.little // self.seen} read little-endian, "
+                    f"{self.big // self.seen} big-endian): the caller and the agent will hear noise. "
+                    f"Set VOBIZ_AUDIO=mulaw_8k and restart")
+        return None
 
 
 def checkpoint_message(stream_id: str, name: str) -> str:

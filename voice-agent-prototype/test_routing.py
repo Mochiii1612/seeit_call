@@ -238,7 +238,7 @@ async def own_voice(urls, ids, settings, trana) -> None:
         try:
             def router():
                 return Router(urls.agent, fallback=trana, fallback_prompt=b"TRANA", settings=settings,
-                              clip=exotel_app.recorded_clip, rates=exotel_app.LINE_RATES, warm=exotel_app.load_goodbyes)
+                              clip=exotel_app.recorded_clip, rates=exotel_app.line_rates(), warm=exotel_app.load_goodbyes)
 
             picked = await router().pick(NUMBER)
             e = picked.employee

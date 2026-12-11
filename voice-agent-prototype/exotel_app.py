@@ -15,8 +15,9 @@ Modes:
   transcribe  STT only, for measuring end-of-speech behaviour over a real phone line
   loopback    plays the caller's own words back; proves audio flows both ways
 
-Nothing is resampled on the live path: Exotel, Sarvam and Cartesia all run at 8 kHz. The
-recorded clips (greetings, nudges, goodbyes; 24 kHz) are converted once, in a thread, and kept.
+Nothing is resampled on the live path: Sarvam and Cartesia run at the line's rate (8 kHz for
+Exotel; 8 kHz for Vobiz, or 16 kHz under VOBIZ_AUDIO=l16_16k). The recorded clips (greetings,
+nudges, goodbyes; 24 kHz) are converted once per line rate, in a thread, and kept.
 
 Vobiz calls arrive the same way through a second provider: its answer webhook
 (/vobiz/answer/<VOBIZ_STREAM_SECRET>) is answered with XML that opens a stream to
@@ -317,6 +318,15 @@ def no_repeats_on() -> bool:
     return (os.getenv("NO_REPEATS") or "on").strip().lower() not in ("off", "0", "no", "false")
 
 
+def vobiz_audio() -> vobiz.StreamFormat:
+    """VOBIZ_AUDIO: the format Vobiz calls stream in, both ways (voice_agent/vobiz.py).
+    mulaw_8k (the default, as before 11 Dec 2026): 8 kHz mu-law. l16_16k: 16-bit PCM at 16 kHz,
+    so speech recognition and the voice run at 16 kHz and nothing is squeezed to 8 bits; the
+    caller hears more than 8 kHz only if the carrier leg carries it. Read at start-up (a change
+    needs a restart); anything else is mulaw_8k, with a warning in the start-up log."""
+    return vobiz.FORMATS.get((os.getenv("VOBIZ_AUDIO") or "").strip().lower(), vobiz.MULAW_8K)
+
+
 def wait_for_rest_on() -> bool:
     """WAIT_FOR_REST: a turn that is only the start of a sentence ("I mean,", "I", "అంటే";
     barge_in.unfinished) is not answered at once: the agent waits UNFINISHED_WAIT_S for the
@@ -497,9 +507,12 @@ def goodbye_at(language: str, sample_rate: int, voice: str) -> bytes | None:
     return resample_pcm(pcm, 24000, sample_rate) if pcm else None
 
 
-# The rates calls run at: Exotel and Vobiz both stream 8 kHz. Clips are converted to these
-# in advance, in a thread, so a call's start and its goodbye convert nothing on the event loop.
-LINE_RATES = tuple(sorted({exotel.DEFAULT_SAMPLE_RATE, vobiz.SAMPLE_RATE}))
+def line_rates() -> tuple[int, ...]:
+    """The rates calls run at: Exotel and Vobiz stream 8 kHz, and Vobiz 16 kHz under
+    VOBIZ_AUDIO=l16_16k (8 kHz is kept, for a call answered before a restart). Clips are converted
+    to these in advance, in a thread, so a call's start and its goodbye convert nothing on the
+    event loop. A function, as .env is read at start-up, after this module is imported."""
+    return tuple(sorted({exotel.DEFAULT_SAMPLE_RATE, vobiz.SAMPLE_RATE, vobiz_audio().sample_rate}))
 
 
 @lru_cache(maxsize=32)
@@ -529,21 +542,23 @@ def load_goodbyes(employee: EmployeeConfig) -> None:
     """Every goodbye and call-back line in the employee's clip set, and the busy lines it may play
     (busy_languages: not all six, as this runs inside the router's time limit), loaded and converted
     (goodbye_at, call_back_at and busy_at keep them). Blocking: at start-up, or in the router's thread."""
+    rates = line_rates()
     for language in GOODBYES:
-        for rate in LINE_RATES:
+        for rate in rates:
             goodbye_at(language, rate, employee.clips)
     for language in CALL_BACK:
-        for rate in LINE_RATES:
+        for rate in rates:
             call_back_at(language, rate, employee.clips)
     for language in busy_languages(employee):
-        for rate in LINE_RATES:
+        for rate in rates:
             busy_at(language, rate, employee.clips)
 
 
 def warm_clips(employee: EmployeeConfig, clips: list[bytes]) -> None:
     """These 24 kHz clips and the employee's goodbyes, converted to the line rates. Blocking."""
+    rates = line_rates()
     for pcm in clips:
-        for rate in LINE_RATES:
+        for rate in rates:
             if pcm:
                 warm_at_rate(pcm, PROMPT_RATE, rate)
     load_goodbyes(employee)
@@ -796,6 +811,9 @@ class LoopbackCall:
             await self.on_start(event)
         elif isinstance(event, telephony.Audio):
             self.on_media(event)
+            if event.problem:
+                self.say(f"{label}: WARNING {event.problem}")
+                self.errors.append(f"{label}: {event.problem}")
         elif isinstance(event, telephony.PlaybackDone):
             self.on_mark(event.name)
         elif isinstance(event, telephony.Cleared):
@@ -853,7 +871,7 @@ class LoopbackCall:
                                              greeting=self.employee.greeting_text)
             # The employee's TTS (Cartesia, or Sarvam Bulbul) synthesizes at the line's own
             # rate, so nothing is resampled on the way out either: 8 kHz in from Exotel, 8 kHz
-            # to Sarvam STT, 8 kHz back out.
+            # to Sarvam STT, 8 kHz back out (16 kHz throughout for Vobiz under VOBIZ_AUDIO=l16_16k).
             self.tts = make_tts(settings, sample_rate=i.sample_rate, voice=self.employee.voice)
             await self.tts.__aenter__()
             # An employee that answers only from its business's documents never searches.
@@ -2733,6 +2751,12 @@ def build_app(mode: str = "loopback") -> FastAPI:
         state["accepted"] = accepted
         state["vobiz_secret"] = load_vobiz_settings().stream_secret
         state["vobiz_pending"] = vobiz.PendingCalls()  # answer-webhook details until the stream connects
+        raw_audio = (os.getenv("VOBIZ_AUDIO") or "").strip()
+        if raw_audio and raw_audio.lower() not in vobiz.FORMATS:
+            log.warning("VOBIZ_AUDIO=%r is not one of %s; Vobiz calls use mulaw_8k",
+                        raw_audio, ", ".join(vobiz.FORMATS))
+        log.info("Vobiz audio: %s (%s; VOBIZ_AUDIO), clips converted to %s Hz",
+                 vobiz_audio().name, vobiz_audio().stream_content_type, "/".join(map(str, line_rates())))
         # Who answers: EMPLOYEE in .env (voice_agent/employee.py), Trana when it is unset. One
         # employee for every call today; routing by the dialled number will pick one per call.
         settings = load_settings()
@@ -2786,7 +2810,7 @@ def build_app(mode: str = "loopback") -> FastAPI:
             background.append(asyncio.create_task(prune_forever(pg.url, RECORDINGS_ROOT), name="retention"))
         if mode == "agent" and pg.routing:
             state["router"] = Router(pg.url, fallback=employee, fallback_prompt=state["prompt"], settings=settings,
-                                     clip=recorded_clip, rates=LINE_RATES, warm=load_goodbyes, credits=pg.credits,
+                                     clip=recorded_clip, rates=line_rates(), warm=load_goodbyes, credits=pg.credits,
                                      booking=booking_on())
             if pg.credits:
                 background.append(asyncio.create_task(rent_forever(pg.url), name="rent"))
@@ -2931,7 +2955,7 @@ def build_app(mode: str = "loopback") -> FastAPI:
                  who, call.direction or "?", call.call_uuid, call.from_number, call.to_number,
                  host, VOBIZ_STREAM_PATH, call.call_uuid)
         url = vobiz.stream_url(host, VOBIZ_STREAM_PATH, state["vobiz_secret"], call.call_uuid)
-        return Response(content=vobiz.answer_xml(url), media_type="application/xml")
+        return Response(content=vobiz.answer_xml(url, vobiz_audio()), media_type="application/xml")
 
     @app.websocket(VOBIZ_STREAM_PATH + "/{path_token}")
     async def vobiz_stream(ws: WebSocket, path_token: str) -> None:
@@ -2944,7 +2968,7 @@ def build_app(mode: str = "loopback") -> FastAPI:
         call_uuid = ws.query_params.get("call", "")
         log.info("incoming Vobiz websocket %s/<secret>?call=%s from %s  user-agent=%r",
                  VOBIZ_STREAM_PATH, call_uuid, caller_of(ws), ws.headers.get("user-agent"))
-        await run_call(ws, telephony.VobizTelephony(state["vobiz_pending"], call_uuid))
+        await run_call(ws, telephony.VobizTelephony(state["vobiz_pending"], call_uuid, vobiz_audio()))
 
     # Anything else is logged before it is refused. Without this, a websocket to a wrong
     # path was rejected silently by the router, and "Exotel never connected" looked the

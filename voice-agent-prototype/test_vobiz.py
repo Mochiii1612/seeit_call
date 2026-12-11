@@ -11,6 +11,8 @@
      stop event or a closed socket ends the call, and the dialled number reaches the record.
   4. The app itself, in process: the answer webhook refuses a wrong secret and answers the
      right one with XML whose stream URL then carries a call.
+  Each part also runs at 16 kHz L16 (VOBIZ_AUDIO=l16_16k): the XML, the start event, audio
+  passed through both ways, the byte-order check, and the clips converted to 16 kHz.
 
 Keys here are dummies set before anything reads .env; nothing is fetched or synthesized.
 """
@@ -22,6 +24,7 @@ import os
 import sys
 import tempfile
 import time
+import wave
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -33,6 +36,7 @@ os.environ.update({
     "TTS_BACKEND": "cartesia", "EXOTEL_ACCOUNT_SID": "sid-test", "EXOTEL_API_KEY": "key-test",
     "EXOTEL_API_TOKEN": "token-test", "EXOTEL_STREAM_SECRET": "exotel-test-secret",
     "VOBIZ_STREAM_SECRET": SECRET, "OPS_DB": str(TMP / "calls.db"),
+    "VOBIZ_AUDIO": "",  # mulaw_8k unless a check sets it, whatever .env says
 })
 
 import numpy as np  # noqa: E402
@@ -131,10 +135,13 @@ def protocol() -> None:
           == ("CALL-1", "STREAM-1", "500025", "audio/x-mulaw", 8000))
     check("start without streamId is refused",
           raises(lambda: vobiz.parse_start({"event": "start", "start": {"callId": "x"}})))
-    check("an L16 stream is refused (we asked for mu-law)",
-          raises(lambda: vobiz.parse_start(v_start(encoding="audio/x-l16", rate=16000))))
     check("mu-law at a rate other than 8000 is refused",
           raises(lambda: vobiz.parse_start(v_start(rate=16000))))
+    check("an encoding we cannot read is refused",
+          raises(lambda: vobiz.parse_start(v_start(encoding="audio/x-opus", rate=16000))))
+    check("L16 at 24 kHz is refused (Vobiz streams it outbound only)",
+          raises(lambda: vobiz.parse_start(v_start(encoding="audio/x-l16", rate=24000)), vobiz.VobizProtocolError))
+    check("start: mu-law is read as mulaw_8k", s.format is vobiz.MULAW_8K)
     ulaw = pcm16_to_ulaw(tone(20))
     pcm = vobiz.decode_media(v_media(ulaw))
     check("media: 160 mu-law bytes -> 320 bytes of 16-bit PCM", len(ulaw) == 160 and len(pcm) == 320)
@@ -142,6 +149,48 @@ def protocol() -> None:
     check("media without a payload is refused", raises(lambda: vobiz.decode_media({"event": "media", "media": {}})))
     check("media with a broken payload is refused",
           raises(lambda: vobiz.decode_media({"event": "media", "media": {"payload": "**"}})))
+
+    print("16 kHz L16 (VOBIZ_AUDIO=l16_16k)")
+    check("VOBIZ_AUDIO's choices: mulaw_8k and l16_16k", sorted(vobiz.FORMATS) == ["l16_16k", "mulaw_8k"])
+    stream16 = ET.fromstring(vobiz.answer_xml(url, vobiz.L16_16K)).find("Stream")
+    check('XML asks for contentType="audio/x-l16;rate=16000", still bidirectional and kept alive',
+          stream16.attrib == {"bidirectional": "true", "keepCallAlive": "true",
+                              "contentType": "audio/x-l16;rate=16000"} and stream16.text == url, stream16.attrib)
+    s16 = vobiz.parse_start(v_start(encoding="audio/x-l16", rate=16000), vobiz.L16_16K)
+    check("start as in Vobiz's docs ({encoding: audio/x-l16, sampleRate: 16000}) -> l16_16k",
+          s16.format is vobiz.L16_16K and s16.sample_rate == 16000, s16)
+    check("the start event decides, not what we asked: mu-law read as mu-law when L16 was asked for",
+          vobiz.parse_start(v_start(), vobiz.L16_16K).format is vobiz.MULAW_8K)
+    check("and L16 16 kHz read as L16 when mu-law was asked for",
+          vobiz.parse_start(v_start(encoding="audio/x-l16", rate=16000)).format is vobiz.L16_16K)
+    check("L16 at 8 kHz is read too (Vobiz's own default), as l16_8k",
+          vobiz.parse_start(v_start(encoding="audio/x-l16", rate=8000)).format is vobiz.L16_8K)
+    check("a start without mediaFormat is what we asked for",
+          vobiz.parse_start({"event": "start", "start": {"streamId": "S"}}, vobiz.L16_16K).format is vobiz.L16_16K)
+    check("a sampleRate given as a string is read", vobiz.parse_start(
+        v_start(encoding="audio/x-l16", rate="16000")).format is vobiz.L16_16K)
+    pcm16 = tone(20, 16000)
+    check("media: 640 L16 bytes (20 ms at 16 kHz) pass through untouched",
+          vobiz.decode_media(v_media(pcm16), vobiz.L16_16K) == pcm16 and len(pcm16) == 640)
+    check("a stray odd byte is dropped, not shifting every sample after it",
+          vobiz.decode_media(v_media(pcm16 + b"\x01"), vobiz.L16_16K) == pcm16)
+    play16 = json.loads(vobiz.play_audio_message("STREAM-1", tone(40, 16000), vobiz.L16_16K))
+    check("playAudio: contentType audio/x-l16, sampleRate 16000, the PCM as it is",
+          (play16["media"]["contentType"], play16["media"]["sampleRate"]) == ("audio/x-l16", 16000)
+          and base64.b64decode(play16["media"]["payload"]) == tone(40, 16000), play16["media"]["contentType"])
+
+    print("byte-order check")
+    quiet = (np.random.default_rng(1).normal(0, 40, 16000 * 3)).astype("<i2").tobytes()  # a quiet line
+    speech = tone(3000, 16000)
+    for label, audio in (("a quiet line", quiet), ("speech", speech)):
+        check_order = vobiz.ByteOrderCheck(16000)
+        said = [w for i in range(0, len(audio), 640) if (w := check_order.feed(audio[i:i + 640]))]
+        check(f"{label}, little-endian: no warning", said == [], said)
+        swapped = np.frombuffer(audio, "<i2").byteswap().tobytes()
+        check_order = vobiz.ByteOrderCheck(16000)
+        said = [w for i in range(0, len(swapped), 640) if (w := check_order.feed(swapped[i:i + 640]))]
+        check(f"{label}, byte-swapped: one warning, naming the fix",
+              len(said) == 1 and "big-endian" in said[0] and "VOBIZ_AUDIO=mulaw_8k" in said[0], said)
 
     print("messages we send")
     play = json.loads(vobiz.play_audio_message("STREAM-1", tone(40)))
@@ -204,6 +253,33 @@ def interface() -> None:
           and any("WARNING" in line for line in orphan.details))
     check("no stop is sent before a stream has started",
           telephony.VobizTelephony(vobiz.PendingCalls()).hang_up() == [])
+
+    print("Vobiz events at 16 kHz")
+    pending.add(vobiz.parse_call_request({"CallUUID": "CALL-2", "From": "919000000001", "To": "918000000002"}))
+    v16 = telephony.VobizTelephony(pending, "CALL-2", vobiz.L16_16K)
+    started16 = v16.parse(v_start(call_id="CALL-2", encoding="audio/x-l16", rate=16000))
+    check("start -> CallStarted at 16000 Hz, its format in the log lines",
+          started16.sample_rate == 16000 and any("audio=l16_16k (asked for l16_16k" in d for d in started16.details),
+          started16)
+    audio16 = v16.parse(v_media(tone(20, 16000)))
+    check("media -> Audio, the PCM as sent, no problem", audio16.pcm == tone(20, 16000) and audio16.problem == "")
+    check("reply audio goes out as L16 at 16 kHz",
+          json.loads(v16.play_audio(tone(40, 16000)))["media"]["sampleRate"] == 16000)
+    check("40 ms chunks at 16 kHz: 1,280 bytes", v16.chunker(16000).chunk_bytes == 1280)
+    swapped = telephony.VobizTelephony(vobiz.PendingCalls(), "CALL-3", vobiz.L16_16K)
+    swapped.parse(v_start(call_id="CALL-3", encoding="audio/x-l16", rate=16000))
+    back = np.frombuffer(tone(20, 16000), "<i2").byteswap().tobytes()
+    frames = [swapped.parse(v_media(back, chunk=n)) for n in range(150)]
+    problems = [f.problem for f in frames if f.problem]
+    check("byte-swapped audio: every frame still delivered, one of them carrying the warning",
+          all(isinstance(f, telephony.Audio) for f in frames) and len(problems) == 1, len(problems))
+    mixed = telephony.VobizTelephony(vobiz.PendingCalls(), "CALL-4", vobiz.L16_16K)
+    started = mixed.parse(v_start(call_id="CALL-4"))
+    check("asked for L16 but the stream is mu-law: 8 kHz both ways, with a note",
+          started.sample_rate == 8000 and mixed.format is vobiz.MULAW_8K
+          and any("not the l16_16k" in d for d in started.details)
+          and json.loads(mixed.play_audio(tone(40)))["media"]["contentType"] == "audio/x-mulaw")
+    check("no byte-order check on mu-law", mixed.parse(v_media(pcm16_to_ulaw(tone(20)))).problem == "")
 
     print("Vobiz chunks")
     chunker = v.chunker(8000)
@@ -328,6 +404,33 @@ async def call_logic() -> None:
           len(call.inbound) == 640 and call.stamp_jumps == 0)
     check("recordings land in recordings/vobiz/",
           any((exotel_app.RECORDINGS_ROOT / "vobiz").glob("*_CALL-9_in.wav")))
+
+    print("a 16 kHz Vobiz call through LoopbackCall")
+    ws = FakeSocket()
+    call = make_call(ws, telephony.VobizTelephony(vobiz.PendingCalls(), "CALL-16", vobiz.L16_16K))
+    runner = asyncio.create_task(call.run())
+    ws.push(v_start(call_id="CALL-16", stream_id="STREAM-16", encoding="audio/x-l16", rate=16000))
+    await wait_for(lambda: ws.events("checkpoint"))
+    plays = ws.events("playAudio")
+    check("the prompt goes out as L16 at 16 kHz, 1,280 bytes (40 ms) a message",
+          plays and {(p["media"]["contentType"], p["media"]["sampleRate"]) for p in plays} == {("audio/x-l16", 16000)}
+          and {len(base64.b64decode(p["media"]["payload"])) for p in plays} == {1280})
+    sent = b"".join(base64.b64decode(p["media"]["payload"]) for p in plays)
+    expected = exotel_app.resample_pcm(PROMPT_24K, 24000, 16000)
+    check("and is the prompt converted to 16 kHz, sample for sample", sent[:len(expected)] == expected)
+    ws.push({"event": "playedStream", "name": ws.events("checkpoint")[0]["name"]})
+    await wait_for(lambda: call.state == "listening")
+    ws.push(v_media(tone(20, 16000), chunk=1, stamp=1000))
+    ws.push(v_media(tone(20, 16000), chunk=2, stamp=1020))
+    ws.disconnect()
+    await asyncio.wait_for(runner, 5)
+    check("inbound: 2 frames -> 1,280 bytes, contiguous timestamps, no errors",
+          len(call.inbound) == 1280 and call.stamp_jumps == 0 and not call.errors, (len(call.inbound), call.errors))
+    rec = next((exotel_app.RECORDINGS_ROOT / "vobiz").glob("*_CALL-16_in.wav"), None)
+    if rec:
+        with wave.open(str(rec)) as w:
+            rate16 = w.getframerate()
+    check("its recording is a 16 kHz WAV", rec is not None and rate16 == 16000)
 
     print("socket closed with no stop event")
     ws = FakeSocket()
@@ -470,6 +573,30 @@ def app() -> None:
                     return False
                 time.sleep(0.01)
             return True
+
+        print("the app at 16 kHz (VOBIZ_AUDIO=l16_16k)")
+        os.environ["VOBIZ_AUDIO"] = "l16_16k"
+        exotel_app.ROOT = TMP
+        try:
+            check("clips are converted to 8 and 16 kHz", exotel_app.line_rates() == (8000, 16000))
+            r = client.post(f"/vobiz/answer/{SECRET}", data={**form, "CallUUID": "CALL-23"})
+            check("the answer XML asks for L16 at 16 kHz",
+                  ET.fromstring(r.text).find("Stream").get("contentType") == "audio/x-l16;rate=16000")
+            with client.websocket_connect(f"/vobiz/stream/{SECRET}?call=CALL-23") as ws:
+                ws.send_text(json.dumps(v_start(call_id="CALL-23", stream_id="STREAM-23",
+                                                encoding="audio/x-l16", rate=16000)))
+                first = json.loads(ws.receive_text())
+                check("its first reply is L16 at 16 kHz",
+                      (first.get("event"), first["media"]["contentType"], first["media"]["sampleRate"])
+                      == ("playAudio", "audio/x-l16", 16000), first.get("event"))
+            os.environ["VOBIZ_AUDIO"] = "nonsense"
+            check("an unknown VOBIZ_AUDIO is mu-law at 8 kHz",
+                  exotel_app.vobiz_audio() is vobiz.MULAW_8K and exotel_app.line_rates() == (8000,))
+        finally:
+            os.environ["VOBIZ_AUDIO"] = ""
+            exotel_app.ROOT = root
+        check("unset, VOBIZ_AUDIO is mu-law at 8 kHz, as before",
+              exotel_app.vobiz_audio() is vobiz.MULAW_8K and exotel_app.line_rates() == (8000,))
 
         old_limit = telephony.VobizTelephony.start_timeout_s
         telephony.VobizTelephony.start_timeout_s = 0.5
