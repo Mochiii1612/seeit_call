@@ -1,0 +1,57 @@
+/* Styles for the moving parts (main.jsx). The base page is public/landing.css. */
+
+/* Until the script has taken over the feed it waits (at most 1.2 s, so a script that never
+   loads still leaves it readable); without script it shows at once. */
+@keyframes show-anyway { to { visibility: visible; } }
+@media (scripting: enabled) {
+  html:not(.enhanced) #feed .feed-list { visibility: hidden; animation: show-anyway 0s 1.2s forwards; }
+}
+
+/* Hero: the headline rises in, line by line; the lines behind it fade up. */
+@keyframes rise { from { opacity: 0; transform: translateY(0.35em); filter: blur(8px); } to { opacity: 1; transform: none; filter: none; } }
+.hero .display .l1, .hero .display .l2, .hero .lede, .hero .actions, .hero .eyebrow, .feed, .hero-facts {
+  animation: rise 1s cubic-bezier(.2,.7,.2,1) both; }
+.hero .eyebrow { animation-delay: .05s; } .hero .display .l1 { animation-delay: .12s; } .hero .display .l2 { animation-delay: .24s; }
+.hero .lede { animation-delay: .38s; } .hero .actions { animation-delay: .48s; } .feed { animation-delay: .55s; } .hero-facts { animation-delay: .7s; }
+.hero-threads { opacity: 0; transition: opacity 2s ease; }
+.enhanced .hero-threads { opacity: 1; }
+.live-dot.pulse { animation: pulse 2s ease-out infinite; }
+@keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(98,214,176,.45); } 100% { box-shadow: 0 0 0 10px rgba(98,214,176,0); } }
+.feed-list { min-height: 382px; overflow: hidden; }
+
+/* Languages roll by (main.jsx repeats the row so the loop has no seam). */
+.marquee-track.rolling { animation: roll 40s linear infinite; }
+@keyframes roll { to { transform: translateX(-50%); } }
+.marquee:hover .marquee-track { animation-play-state: paused; }
+
+/* Story, wide screens: steps on the left, their scene held on the right. */
+.story-grid.staged { display: grid; grid-template-columns: 1fr 480px; gap: 72px; }
+.story-grid.staged .step { grid-template-columns: 150px 1fr; min-height: 62vh; align-content: center; opacity: .32; transition: opacity .5s ease; }
+.story-grid.staged .step.active { opacity: 1; }
+.story-grid.staged .step-time { font-size: 52px; }
+.story-grid.staged .step .scene { display: none; }
+.story-grid.staged .story-stage { display: block; position: sticky; top: calc(50vh - 230px); height: 460px; align-self: start; margin-top: 12vh; }
+.stage-frame { position: relative; height: 100%; }
+.stage-frame .scene { position: absolute; inset: 0 0 auto; margin: 0; max-width: none; opacity: 0; transform: translateY(16px) scale(.98);
+  transition: opacity .55s ease, transform .55s cubic-bezier(.2,.7,.2,1); pointer-events: none;
+  box-shadow: 0 50px 100px -50px rgba(0,0,0,.9), 0 0 0 1px rgba(98,214,176,.06); padding: 24px; }
+.stage-frame .scene.active { opacity: 1; transform: none; }
+.stage-dots { position: absolute; left: -32px; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; gap: 10px; }
+.stage-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--hair-2); transition: background .3s ease, transform .3s ease; }
+.stage-dots i.on { background: var(--mint); transform: scale(1.4); }
+
+/* Dashboard: tilted back, it straightens as it comes into view. */
+.browser.reveal { opacity: 0; transform: rotateX(18deg) translateY(60px) scale(.96); transform-origin: 50% 100%;
+  transition: opacity 1s ease, transform 1.3s cubic-bezier(.2,.7,.2,1); }
+.browser.reveal.in { opacity: 1; transform: none; }
+
+/* Everything else rises in once. */
+.reveal { opacity: 0; transform: translateY(28px); transition: opacity .9s ease, transform .9s cubic-bezier(.2,.7,.2,1); }
+.reveal.in { opacity: 1; transform: none; }
+.finale > .reveal:nth-child(3) { transition-delay: .1s; } .finale > .reveal:nth-child(4) { transition-delay: .2s; }
+
+@media (prefers-reduced-motion: reduce) {
+  .hero .display .l1, .hero .display .l2, .hero .lede, .hero .actions, .hero .eyebrow, .feed, .hero-facts { animation: none; }
+  .marquee-track.rolling, .live-dot.pulse { animation: none; }
+  .stage-frame .scene { transition: none; }
+}

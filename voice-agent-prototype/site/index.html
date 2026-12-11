@@ -3,80 +3,263 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Callvilo · An AI employee for your business phone</title>
-<meta name="description" content="Callvilo answers your business calls, calls new leads and works through call lists, in Indian languages and English. From ₹5 a minute.">
+<title>Callvilo · Never miss another call</title>
+<meta name="description" content="Callvilo answers your business phone in Telugu, Hindi, Tamil, Kannada, Malayalam and English, books visits into your Google Calendar and writes down every lead. From ₹5 a minute.">
+<meta name="theme-color" content="#0A0E0C">
 <link rel="icon" href="/site/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="/site/fonts/instrument-serif-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/site/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/site/landing.css">
+<!-- The page is whole without script: src/main.jsx only adds the moving parts. -->
+  <script type="module" crossorigin src="/site/assets/index-BrdV6mCG.js"></script>
+  <link rel="modulepreload" crossorigin href="/site/assets/rolldown-runtime-Dl_DZoUm.js">
+  <link rel="stylesheet" crossorigin href="/site/assets/index-idDW0cE7.css">
 </head>
 <body>
 
-<header class="top">
-  <a class="brand" href="/" aria-label="Callvilo home">
-    <span class="brand-mark"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M4 12h2M8 8v8M12 5v14M16 8v8M20 12h0"/></svg></span>
-    <span class="brand-name">Callvilo</span>
-  </a>
+<header class="bar">
+  <div class="bar-in">
+    <a class="logo" href="/" aria-label="Callvilo home">
+      <span class="logo-mark"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M4 12h2M8 8v8M12 5v14M16 8v8M20 12h0"/></svg></span>
+      <span class="logo-word">Callvilo</span>
+    </a>
+    <nav class="bar-links" aria-label="Main">
+      <a href="#story">How it works</a>
+      <a href="#dashboard">Dashboard</a>
+      <a href="#voices">Voices</a>
+      <a href="#pricing">Pricing</a>
+    </nav>
+    <div class="bar-end">
+      <a class="bar-signin" href="https://app.callvilo.tech/login">Sign in</a>
+      <a class="btn btn-ivory btn-small" href="https://app.callvilo.tech/login/google">Start free</a>
+    </div>
+  </div>
 </header>
 
 <main>
+
+<!-- Hero -->
 <section class="hero">
-  <div class="hero-copy">
-    <h1>An AI employee for your business phone.<span> It speaks your customers' language.</span></h1>
-    <p class="hero-line">Callvilo picks up your calls, rings new enquiries back and works through your call lists, day and night, so no customer waits for a person to be free.</p>
-    <div class="cta">
-      <a class="btn btn-primary" href="https://app.callvilo.tech/login/google">Start free</a>
-      <span class="cta-note">Free to sign up with your Google account.</span>
+  <div class="hero-threads" id="hero-threads" aria-hidden="true"></div>
+  <div class="hero-in">
+    <div class="hero-copy">
+      <p class="eyebrow"><span class="live-dot" aria-hidden="true"></span>AI receptionist for Indian businesses</p>
+      <h1 class="display"><span class="l1">Never miss</span> <span class="l2">another <em>call.</em></span></h1>
+      <p class="lede">Callvilo answers your business phone in six Indian languages, books visits straight into your calendar and writes down every lead. Day and night.</p>
+      <div class="actions">
+        <a class="btn btn-ivory" href="https://app.callvilo.tech/login/google">Start free <span class="arrow" aria-hidden="true">→</span></a>
+        <button class="btn btn-line hear" type="button" data-hear="/site/voices/priya.wav"><span class="hear-icon" aria-hidden="true"></span><span class="hear-text">Hear it answer</span></button>
+      </div>
     </div>
+
+    <aside class="feed" id="feed" aria-label="A day on a Callvilo line">
+      <div class="feed-head"><span><span class="live-dot" aria-hidden="true"></span>Live on your line</span><span class="mono">Today</span></div>
+      <ol class="feed-list">
+        <li><time class="mono">09:02</time><div><b>New enquiry</b><span lang="te">“సోలార్ సర్వే ఎప్పుడు చేస్తారు?”</span></div><em>Telugu</em></li>
+        <li><time class="mono">09:04</time><div><b>Visit booked</b><span>Sat 11:00 · in Google Calendar</span></div><em class="ok">Booked</em></li>
+        <li><time class="mono">13:15</time><div><b>Returning caller</b><span>Meena · asked about the subsidy on Tuesday</span></div><em>Hindi</em></li>
+        <li><time class="mono">18:40</time><div><b>Call back set</b><span>Tomorrow, 6:00 PM · Station Road</span></div><em>Tamil</em></li>
+        <li><time class="mono">23:12</time><div><b>After hours</b><span>Lead saved · summary ready by morning</span></div><em>English</em></li>
+      </ol>
+    </aside>
   </div>
-  <div class="call" aria-hidden="true">
-    <div class="call-head"><span class="dot"></span>Incoming call · 0:42</div>
-    <div class="bubble bubble-caller">Survey eppudu chestaru?</div>
-    <div class="bubble bubble-agent">Mee area cheppandi andi, ma team call chesi time fix chestaru.</div>
-    <div class="bubble bubble-caller">ठीक है, शनिवार को कॉल कीजिए।</div>
-    <div class="call-note">Lead saved · callback on Saturday</div>
-  </div>
+
+  <dl class="hero-facts">
+    <div><dt>6</dt><dd>languages, switching mid-sentence</dd></div>
+    <div><dt>24<small>h</small></dt><dd>on your line, every day</dd></div>
+    <div><dt>₹5</dt><dd>a minute, from prepaid credits</dd></div>
+  </dl>
 </section>
 
-<section class="jobs" aria-labelledby="jobs-heading">
-  <h2 id="jobs-heading">Three jobs, one employee</h2>
-  <div class="job-grid">
-    <article class="job">
-      <span class="job-icon" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2z"/></svg></span>
-      <h3>Answer calls</h3>
-      <p>Picks up every call to your number, answers from the details you give it, and notes what each caller needs.</p>
-    </article>
-    <article class="job">
-      <span class="job-icon" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9z"/></svg></span>
-      <h3>Call new leads</h3>
-      <p>Rings a new enquiry within minutes, while they are still interested, asks your questions and passes the good ones to your team.</p>
-    </article>
-    <article class="job">
-      <span class="job-icon" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg></span>
-      <h3>Call a list</h3>
-      <p>Works through a list of numbers for reminders, follow-ups or feedback, and tells you how each call went.</p>
-    </article>
-  </div>
-</section>
-
-<section class="facts">
-  <div class="fact" aria-labelledby="lang-heading">
-    <h2 id="lang-heading">Speaks the way your callers do</h2>
-    <p>It replies in the language the caller speaks.</p>
-    <ul class="chips" aria-label="Languages">
-      <li lang="te">తెలుగు</li><li lang="hi">हिन्दी</li><li lang="ta">தமிழ்</li>
-      <li lang="kn">ಕನ್ನಡ</li><li lang="ml">മലയാളം</li><li lang="en">English</li>
+<!-- Languages -->
+<section class="marquee" aria-label="Languages it speaks">
+  <div class="marquee-track">
+    <ul class="marquee-row">
+      <li lang="te">తెలుగు</li><li>Telugu</li><li lang="hi">हिन्दी</li><li>Hindi</li><li lang="ta">தமிழ்</li><li>Tamil</li>
+      <li lang="kn">ಕನ್ನಡ</li><li>Kannada</li><li lang="ml">മലയാളം</li><li>Malayalam</li><li>English</li>
     </ul>
   </div>
-  <div class="fact fact-price" aria-labelledby="price-heading">
-    <h2 id="price-heading">Pay for the minutes it talks</h2>
-    <p class="price">from ₹5<span>/min</span></p>
-    <p>Paid from prepaid credits in your workspace.</p>
+</section>
+
+<!-- A day on the line -->
+<section class="story" id="story" aria-labelledby="story-heading">
+  <header class="sec-head">
+    <p class="eyebrow">A day on your phone line</p>
+    <h2 id="story-heading" class="display-2">One employee. <em>Every</em> call, all day.</h2>
+  </header>
+
+  <div class="story-grid">
+    <ol class="story-steps">
+      <li class="step">
+        <time class="step-time">9:02<small>am</small></time>
+        <h3>A caller asks in Telugu.</h3>
+        <p>It answers in Telugu, from your own prices and areas, and follows along when the caller drifts into English.</p>
+        <div class="scene scene-talk">
+          <div class="scene-top"><span class="mono">Call · 0:48</span><span class="tag">Telugu → English</span></div>
+          <div class="say caller"><span lang="te">సోలార్ పెట్టించుకోవాలి, బిల్లు మూడు వేలు వస్తుంది.</span><small>I want solar, my bill is about 3,000.</small></div>
+          <div class="say agent"><span lang="te">తప్పకుండా. మీరు ఏ ఏరియాలో ఉంటారు?</span><small>Sure. Which area are you in?</small></div>
+          <div class="say caller"><span>Madhapur. Can you tell me the price in English?</span></div>
+          <div class="say agent"><span>Of course. After a free survey, our team gives you the exact price for your roof.</span></div>
+        </div>
+      </li>
+      <li class="step">
+        <time class="step-time">1:15<small>pm</small></time>
+        <h3>Meena rings again.</h3>
+        <p>It remembers her last call, so it picks up where she left off instead of asking for her details twice.</p>
+        <div class="scene scene-memory">
+          <div class="scene-top"><span class="mono">Returning caller</span><span class="tag">Hindi</span></div>
+          <div class="who"><span class="avatar">M</span><div><b>Meena</b><span class="mono">+91 99••• ••031</span></div></div>
+          <dl class="known">
+            <div><dt>Last call</dt><dd>Tuesday, 7:40 PM</dd></div>
+            <div><dt>Asked about</dt><dd>The PM Surya Ghar subsidy</dd></div>
+            <div><dt>Area</dt><dd>Station Road <i>✓</i></dd></div>
+          </dl>
+          <div class="say agent"><span lang="hi">नमस्ते मीना जी! पिछली बार आपने सब्सिडी के बारे में पूछा था।</span><small>Hello Meena ji! Last time you asked about the subsidy.</small></div>
+        </div>
+      </li>
+      <li class="step">
+        <time class="step-time">6:40<small>pm</small></time>
+        <h3>Saturday at eleven, booked.</h3>
+        <p>It looks at your Google Calendar, offers the caller two free times, and adds the visit the moment they agree.</p>
+        <div class="scene scene-cal">
+          <div class="scene-top"><span class="mono">Google Calendar</span><span class="tag ok">Added</span></div>
+          <div class="cal">
+            <span class="cal-h"></span><span class="cal-h">Thu</span><span class="cal-h">Fri</span><span class="cal-h on">Sat</span><span class="cal-h">Sun</span>
+            <span class="cal-t mono">10:00</span><span class="c"></span><span class="c busy">Busy</span><span class="c full">Full</span><span class="c"></span>
+            <span class="cal-t mono">11:00</span><span class="c busy">Busy</span><span class="c"></span><span class="c booked">Site visit · Ravi</span><span class="c"></span>
+            <span class="cal-t mono">12:00</span><span class="c"></span><span class="c"></span><span class="c"></span><span class="c offer">Offered</span>
+            <span class="cal-t mono">4:00</span><span class="c"></span><span class="c busy">Busy</span><span class="c"></span><span class="c"></span>
+          </div>
+          <p class="scene-note">Offered Sat 11:00 or Sun 12:00. The caller chose Saturday.</p>
+        </div>
+      </li>
+      <li class="step">
+        <time class="step-time">11:12<small>pm</small></time>
+        <h3>The office is closed. The phone isn't.</h3>
+        <p>Late calls are answered too. By morning every lead is on your dashboard, with a summary and the recording.</p>
+        <div class="scene scene-night">
+          <div class="scene-top"><span class="mono">Ready at 9:00 am</span><span class="tag">New lead</span></div>
+          <div class="who"><span class="avatar">R</span><div><b>Ravi Kumar</b><span class="mono">Madhapur · 2:14</span></div></div>
+          <p class="summary">Wants rooftop solar for his house, bill about ₹3,000 a month. Asked for a call back after 10 am.</p>
+          <div class="chips"><span>▶ Recording</span><span>Summary</span><span>Call back · 10:00 am</span></div>
+        </div>
+      </li>
+    </ol>
+    <div class="story-stage" id="story-stage" aria-hidden="true"></div>
   </div>
 </section>
+
+<!-- Dashboard -->
+<section class="product" id="dashboard" aria-labelledby="product-heading">
+  <header class="sec-head center">
+    <p class="eyebrow">Your dashboard</p>
+    <h2 id="product-heading" class="display-2">Every call, <em>written down.</em></h2>
+    <p class="sec-lede">Who called, what they wanted, what was agreed. The summary and recording appear the moment a call ends.</p>
+  </header>
+  <div class="browser-wrap">
+    <div class="browser" id="browser">
+      <div class="browser-top"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="url mono">app.callvilo.tech/leads</span></div>
+      <div class="app">
+        <aside class="app-side" aria-hidden="true">
+          <span class="app-logo"></span>
+          <span>Home</span><span class="on">Leads <b>3</b></span><span>Conversations</span><span>Calendar</span><span>Performance</span><span>Employees</span>
+        </aside>
+        <div class="app-main">
+          <div class="app-head"><b>Leads</b><span class="app-filters"><span class="on">All</span><span>Visit booked</span><span>Call back</span><span>Today</span></span></div>
+          <table class="app-table">
+            <thead><tr><th>Caller</th><th>Area</th><th>What they want</th><th>Outcome</th><th>When</th></tr></thead>
+            <tbody>
+              <tr><td><b>Ravi Kumar</b><span class="mono">+91 98••• ••210</span></td><td>Madhapur</td><td>Rooftop solar, bill ₹3,000</td><td><span class="pill-ok">Visit booked</span></td><td class="mono">9:04 am</td></tr>
+              <tr><td><b>Meena</b><span class="mono">+91 99••• ••031</span></td><td>Station Road</td><td>Subsidy for a 3 kW system</td><td><span class="pill-wait">Call back</span></td><td class="mono">1:15 pm</td></tr>
+              <tr><td><b>Anil Rao</b><span class="mono">+91 98••• ••567</span></td><td>Lake View</td><td>Price for a terrace</td><td><span class="pill-info">Asked price</span></td><td class="mono">6:40 pm</td></tr>
+              <tr><td><b>Lakshmi</b><span class="mono">+91 90••• ••118</span></td><td>Kukatpally</td><td>Warranty on inverters</td><td><span class="pill-wait">Call back</span></td><td class="mono">11:12 pm</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+  <ul class="product-points">
+    <li><b>Summary and recording</b><span>for every call, in English, whatever language it was in.</span></li>
+    <li><b>A calendar of call backs</b><span>so the times callers asked for are never lost.</span></li>
+    <li><b>Download as a spreadsheet</b><span>with full numbers, ready for your team to ring.</span></li>
+  </ul>
+</section>
+
+<!-- Voices -->
+<section class="voices" id="voices" aria-labelledby="voices-heading">
+  <header class="sec-head split">
+    <div>
+      <p class="eyebrow">Voices</p>
+      <h2 id="voices-heading" class="display-2">Choose who <em>answers.</em></h2>
+    </div>
+    <p class="sec-lede">These samples are in English. The same voices answer in your callers' languages.</p>
+  </header>
+  <ol class="room">
+    <li class="voice" data-voice="/site/voices/priya.wav"><span class="v-n mono">01</span><span class="v-name">Priya</span><span class="v-desc">Warm, unhurried</span><button class="v-play" type="button" aria-label="Play Priya"><span class="v-icon" aria-hidden="true"></span></button><span class="v-bar" aria-hidden="true"><i></i></span></li>
+    <li class="voice" data-voice="/site/voices/kavya.wav"><span class="v-n mono">02</span><span class="v-name">Kavya</span><span class="v-desc">Bright, friendly</span><button class="v-play" type="button" aria-label="Play Kavya"><span class="v-icon" aria-hidden="true"></span></button><span class="v-bar" aria-hidden="true"><i></i></span></li>
+    <li class="voice" data-voice="/site/voices/divya.wav"><span class="v-n mono">03</span><span class="v-name">Divya</span><span class="v-desc">Telugu-first, natural</span><button class="v-play" type="button" aria-label="Play Divya"><span class="v-icon" aria-hidden="true"></span></button><span class="v-bar" aria-hidden="true"><i></i></span></li>
+    <li class="voice" data-voice="/site/voices/rahul.wav"><span class="v-n mono">04</span><span class="v-name">Rahul</span><span class="v-desc">Calm, reassuring</span><button class="v-play" type="button" aria-label="Play Rahul"><span class="v-icon" aria-hidden="true"></span></button><span class="v-bar" aria-hidden="true"><i></i></span></li>
+    <li class="voice" data-voice="/site/voices/aditya.wav"><span class="v-n mono">05</span><span class="v-name">Aditya</span><span class="v-desc">Steady, clear</span><button class="v-play" type="button" aria-label="Play Aditya"><span class="v-icon" aria-hidden="true"></span></button><span class="v-bar" aria-hidden="true"><i></i></span></li>
+  </ol>
+</section>
+
+<!-- Pricing -->
+<section class="pricing" id="pricing" aria-labelledby="pricing-heading">
+  <div class="pricing-in">
+    <div class="price-big">
+      <p class="eyebrow">Pricing</p>
+      <h2 id="pricing-heading" class="price-figure">₹5 <em>a minute.</em></h2>
+      <p class="sec-lede">You pay for the minutes it spends on calls. That's all.</p>
+      <a class="btn btn-ivory" href="https://app.callvilo.tech/login/google">Start free <span class="arrow" aria-hidden="true">→</span></a>
+    </div>
+    <ul class="price-terms">
+      <li><b>Free to sign up</b><span>Sign in with Google and set up your employee.</span></li>
+      <li><b>Prepaid credits</b><span>Top up when you like. No contract.</span></li>
+      <li><b>Every call's cost, shown</b><span>On each call's page in your dashboard.</span></li>
+      <li><b>Change anything, any time</b><span>Its voice, its answers, its working hours.</span></li>
+    </ul>
+  </div>
+</section>
+
+<!-- FAQ -->
+<section class="faq" id="faq" aria-labelledby="faq-heading">
+  <div class="faq-in">
+    <h2 id="faq-heading" class="display-2">Questions, <em>answered.</em></h2>
+    <div class="faq-list">
+      <details><summary>Will callers know they're talking to an AI?</summary><p>If a caller asks, it says it is an AI assistant for your business. It never pretends to be a person.</p></details>
+      <details><summary>Which languages does it speak?</summary><p>Telugu, Hindi, Tamil, Kannada, Malayalam and English. It replies in the caller's language and switches when they do.</p></details>
+      <details><summary>What if it doesn't know the answer?</summary><p>It says so, notes the question and the caller's details, and your team gets a call back on the dashboard.</p></details>
+      <details><summary>Can it book appointments?</summary><p>Yes. Connect your Google Calendar and it offers callers only the times that are free, then adds the booking.</p></details>
+      <details><summary>How am I charged?</summary><p>By the minute it spends on calls, from prepaid credits in your workspace. Signing up is free.</p></details>
+    </div>
+  </div>
+</section>
+
+<!-- Finale -->
+<section class="finale" aria-labelledby="finale-heading">
+  <div class="finale-glow" aria-hidden="true"></div>
+  <h2 id="finale-heading" class="display">Let it <em>ring.</em></h2>
+  <p class="lede">Your first AI employee can be set up in minutes.</p>
+  <a class="btn btn-ivory" href="https://app.callvilo.tech/login/google">Start free <span class="arrow" aria-hidden="true">→</span></a>
+</section>
+
 </main>
 
 <footer class="foot">
-  <span>© 2026 Callvilo</span>
+  <div class="foot-in">
+    <div class="foot-brand">
+      <a class="logo" href="/" aria-label="Callvilo home">
+        <span class="logo-mark"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M4 12h2M8 8v8M12 5v14M16 8v8M20 12h0"/></svg></span>
+        <span class="logo-word">Callvilo</span>
+      </a>
+      <p>AI employees that answer your business phone, in the languages your customers speak.</p>
+    </div>
+    <div class="foot-col"><h3>Product</h3><a href="#story">How it works</a><a href="#dashboard">Dashboard</a><a href="#voices">Voices</a><a href="#pricing">Pricing</a></div>
+    <div class="foot-col"><h3>Speaks</h3><span>Telugu · Hindi · Tamil</span><span>Kannada · Malayalam</span><span>English</span></div>
+    <div class="foot-col"><h3>Account</h3><a href="https://app.callvilo.tech/login/google">Start free</a><a href="https://app.callvilo.tech/login">Sign in</a></div>
+  </div>
+  <div class="foot-base"><span>© 2026 Callvilo</span><span class="mono">Made in India</span></div>
 </footer>
 
 </body>

@@ -156,6 +156,7 @@ def restarts() -> None:
         "README.md": "none", "docs/STATUS.md": "none", "test_vobiz.py": "none", "dev/compose.yaml": "none",
         "deploy.sh": "none", "deploy/dashboard_setup.sh": "none", "deploy/calls_setup.sh": "none",
         "site/index.html": "none", "site/landing.css": "none", "deploy/install_site.sh": "none",
+        "site/assets/index-x.js": "none", "site-src/src/main.jsx": "none", "site-src/package.json": "none",
     }
     run = deploy(HERE, "owners", *expected)
     got = dict(reversed(line.split("\t")) for line in run.stdout.splitlines())

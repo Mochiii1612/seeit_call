@@ -227,6 +227,7 @@ owners() {
       |deploy/calls_setup.sh \
       |deploy/db_roles.sql|.gitignore|.env.example|requirements.txt) echo none ;;
     site/*|deploy/install_site.sh) echo none ;;  # the landing page: static, installed by every push
+    site-src/*) echo none ;;  # the landing page's source: built into site/ on the laptop
     *) echo agent ;;
   esac
 }

@@ -33,3 +33,6 @@ recordings/
 
 # Server logs (contain phone numbers and transcripts)
 logs/
+
+# The landing page build tools (site-src/); the built page is site/
+node_modules/
