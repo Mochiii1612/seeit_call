@@ -108,6 +108,11 @@ class DashboardSettings:
     sarvam_api_key: str = field(default="", repr=False)
     cartesia_api_key: str = field(default="", repr=False)
     email_sender: str = "print"
+    # CREDITS=1 in /opt/callvilo/dashboard.env (then restart the dashboard), set together with the
+    # agent's CREDITS=1 in its .env (voice_agent/agent_db.py):
+    # calls are charged and a business with no credit gets the busy line. Off, the dashboard does
+    # not warn that callers hear a busy message, because they don't.
+    credits_on: bool = False
 
     @property
     def production(self) -> bool:
@@ -207,4 +212,5 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
                              daily_limit_unpaid=limits["ASSISTANT_DAILY_LIMIT_UNPAID"], greeting_clips=clips,
                              clips_dir=Path((e.get("CLIPS_DIR") or "").strip() or DEFAULT_CLIPS[env]),
                              sarvam_api_key=sarvam_key,
-                             cartesia_api_key=(e.get("CARTESIA_API_KEY") or "").strip(), email_sender=email)
+                             cartesia_api_key=(e.get("CARTESIA_API_KEY") or "").strip(), email_sender=email,
+                             credits_on=(e.get("CREDITS") or "").strip() == "1")

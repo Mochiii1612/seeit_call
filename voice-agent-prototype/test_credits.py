@@ -208,8 +208,9 @@ def pages(urls, ids) -> None:
             user = admin.execute("INSERT INTO users (phone) VALUES (%s) RETURNING id", (phone,)).fetchone()[0]
             admin.execute("INSERT INTO memberships (workspace_id, user_id, role) VALUES (%s, %s, %s)", (ws, user, role))
 
-    def app():
-        return create_app(settings(urls.dashboard), sender=sender, mailer=DisabledMailer())  # emails: below
+    def app(credits_on: str = "1"):  # CREDITS=1: calls are charged, so the warnings are true
+        return create_app(settings(urls.dashboard, CREDITS=credits_on), sender=sender,
+                          mailer=DisabledMailer())  # emails: below
 
     print("\nthe Numbers & credits page")
     with TestClient(app(), follow_redirects=False) as client:
@@ -256,10 +257,15 @@ def pages(urls, ids) -> None:
               "No credit left" in home and 'class="credits is-empty"' in home and "busy" in home)
         check("the balance card on the page too", 'stat-balance is-empty' in client.get("/billing").text)
 
-    with TestClient(app(), follow_redirects=False) as manager:
+    with TestClient(app(credits_on=""), follow_redirects=False) as manager:  # CREDITS off: still at ₹0
         sign_in(manager, sender, "9800000004")
         check("a manager sees money too", manager.get("/billing").status_code == 200
               and 'id="balance"' in manager.get("/billing").text)
+        home, page = manager.get("/").text, manager.get("/billing").text
+        check("CREDITS off, at ₹0: no \"No credit left\" and no busy line, because calls go through",
+              "No credit left" not in home and "busy" not in home and 'class="credits is-free"' in home)
+        check("and the sidebar and the page say calls aren't charged yet",
+              "Calls aren’t charged yet" in home and "Calls aren’t charged yet" in page and "No credit left" not in page)
 
     with TestClient(app(), follow_redirects=False) as viewer:
         sign_in(viewer, sender, "9800000002")

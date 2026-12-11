@@ -11,7 +11,7 @@
       <li class="hire-step hire-step-done">
         <span class="hire-dot" aria-hidden="true">✓</span>
         <span><span class="hire-step-name">The job</span>
-          <span class="hire-step-sub">Solar · {{ job.title if job else employee.job_type }} · {{ employee.languages[0] | language_name }}</span></span>
+          <span class="hire-step-sub">{{ (catalogue.industry(employee.industry).name if catalogue.industry(employee.industry) else "") }} · {{ job.title if job else employee.job_type }} · {{ employee.languages[0] | language_name }}</span></span>
       </li>
       <li class="hire-step {{ 'hire-step-now' if step == 'business' else 'hire-step-done' }}"{% if step == "business" %} aria-current="step"{% endif %}>
         <span class="hire-dot" aria-hidden="true">{{ "2" if step == "business" else "✓" }}</span>

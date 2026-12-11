@@ -222,7 +222,7 @@ def flow(urls) -> None:
         r = client.get("/")
         check("added to Example Solar, Home shows it", r.status_code == 200 and f"Namaste, {EXAMPLE_NAME}" in r.text)
         for label in ("All employees", "Hire an employee", "Leads", "Conversations", "Performance",
-                      "Numbers &amp; credits", "Settings", "Add credits", "₹0"):
+                      "Numbers &amp; credits", "Settings", "₹0", "Calls aren’t charged yet"):  # CREDITS off
             check(f"the sidebar has {label!r}", label in r.text)
         check("Home is marked as the current page", 'href="/" aria-current="page"' in r.text)
         r = client.get("/billing")

@@ -180,7 +180,10 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                  settings.daily_limit_unpaid, settings.daily_limit)
         log.info("low-credit emails: %s", f"on, sent by {mailer.name}" if mailer.enabled
                  else f"off (EMAIL_SENDER={mailer.name})")
-        alerts = asyncio.create_task(alert_forever(), name="low-credit emails") if mailer.enabled else None
+        log.info("credits: %s", "on (CREDITS=1): low-credit warnings shown" if settings.credits_on
+                 else "off: calls are not charged, so no low-credit warnings")
+        alerts = (asyncio.create_task(alert_forever(), name="low-credit emails")
+                  if mailer.enabled and settings.credits_on else None)
         log.info("Google Calendar: %s", f"on, read every {gcal.SYNC_EVERY_S} s" if settings.google_enabled
                  else "off (no Google client)")
         syncing = (asyncio.create_task(calendars_forever(), name="google calendar")
@@ -201,6 +204,9 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     templates.env.globals["google_enabled"] = settings.google_enabled
     templates.env.globals["catalogue"] = catalogue
     templates.env.globals["assistant_mode"] = assistant.mode
+    # Notes meant for whoever runs a laptop copy ("a stand-in assistant") never show in production,
+    # even if a stand-in were ever let through there.
+    templates.env.globals["dev_notes"] = not settings.production
     # Voice previews: recorded once per voice (dev/make_voice_previews.py), the same for everyone.
     templates.env.globals["previews"] = {v.key: f"/static/voices/{v.key}.wav" for v in catalogue.VOICES
                                          if (HERE / "static" / "voices" / f"{v.key}.wav").is_file()}
@@ -355,7 +361,10 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         return {"session": session, "workspace": workspace, "initials": initials(workspace["name"]),
                 "first_name": (session.name.split() or [""])[0], "tz": ZoneInfo(workspace["timezone"]),
                 "balance_paise": balance["paise"], "nav": nav, "path": path, "money": money,
-                "credit_warning": credits.warning(int(balance["paise"]), prices()) if money else None,
+                "credits_on": settings.credits_on,
+                # Only while calls are charged (CREDITS=1): off, nobody hears the busy line.
+                "credit_warning": credits.warning(int(balance["paise"]), prices())
+                if money and settings.credits_on else None,
                 "rail": request.cookies.get(RAIL_COOKIE) == "1",
                 "today": f"{now:%A}, {now.day} {now:%B}"}
 
@@ -535,14 +544,22 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if session is None:
             return RedirectResponse("/login", status_code=303)
         context = await shell(request, session, path)
-        chosen = request.query_params.get("industry", "solar")
-        chosen = chosen if catalogue.industry(chosen) else "solar"
+        chosen = request.query_params.get("industry", "other")
+        chosen = chosen if catalogue.industry(chosen) else "other"
         stats = await leads.today(db, session, context["tz"]) if path == "/" else None
         failing = await leads.failing(db, session) if path == "/" else None
+        staff = await employees.employee_list(db, session) if path == "/" else []
+        # Home is the day's work once someone is hired, led by the live employee (a paused one
+        # if none is live); until then it is the hiring steps, templates first.
+        hired = sorted((e for e in staff if e["state"] != "draft"), key=lambda e: e["state"] != "live")
+        working = path == "/" and bool(hired)
         return render(request, "home.html", {
             **context, "stats": stats, "failing": failing, "when": leads.when, "industry": catalogue.industry(chosen), "jobs": catalogue.jobs_for(chosen),
-            "employees": await employees.employee_list(db, session) if path == "/" else [],
-            "solar_languages": catalogue.languages(catalogue.job("solar_enquiry")),
+            "employees": staff, "working": working, "featured": hired[:1], "hired_count": len(hired),
+            "drafts": [e for e in staff if e["state"] == "draft"],
+            "coming_up": await schedule.coming_up(db, session, context["tz"]) if working else [],
+            "latest": await leads.calls_list(db, session, tz=context["tz"], limit=6) if working else [],
+            "job_languages": catalogue.languages(catalogue.enquiry_job(chosen)),
             "language": request.query_params.get("language", ""),
             "ai_left": await ai_left(session, clips=False), **(extra or {})}, status)
 
@@ -898,7 +915,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         try:
             employee_id = await employees.create(db, session, fields.get("job", ""), fields.get("language", ""))
         except employees.Refused as exc:
-            return await home_page(request, "/", {"hire_error": str(exc)}, 400)
+            return await home_page(request, "/hire", {"hire_error": str(exc)}, 400)
         return RedirectResponse(f"/hire/{employee_id}/business", status_code=303)
 
     @app.post("/hire/describe")
@@ -911,19 +928,25 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return session
         words = fields.get("words", "").strip()
         if len(words) < 10:
-            return await home_page(request, "/", {"describe_error": "Say in a sentence or two what the job is.",
+            return await home_page(request, "/hire", {"describe_error": "Say in a sentence or two what the job is.",
                                                   "words": words[:1000]}, 400)
-        job = catalogue.job("solar_enquiry")
+        # The kind of business their words describe ("my dental clinic": a clinic's template).
+        job = catalogue.enquiry_job(catalogue.match_industry(words))
         context = await shell(request, session, "/")
         try:
             ws_name = context["workspace"]["name"]  # "Asha's workspace" is no business's name: not given
-            draft = await assistant.draft_job(words, "" if onboarding.is_default_name(ws_name) else ws_name,
-                                              context["workspace"]["city"],
-                                              catalogue.starting_point(job), meter(session))
+            try:
+                draft = await assistant.draft_job(words, "" if onboarding.is_default_name(ws_name) else ws_name,
+                                                  context["workspace"]["city"],
+                                                  catalogue.starting_point(job), meter(session))
+            except NotAvailable:
+                # No assistant (production, until it is turned on): the template, with their words
+                # as what the job is for. Free; they read and change it all at review.
+                draft = catalogue.with_words(catalogue.starting_point(job), words)
             employee_id = await employees.create(db, session, job.key, fields.get("language", ""), draft=draft,
                                                  words=words)
         except (NotAvailable, LimitReached, employees.Refused) as exc:
-            return await home_page(request, "/", {"describe_error": str(exc), "words": words[:1000]}, 400)
+            return await home_page(request, "/hire", {"describe_error": str(exc), "words": words[:1000]}, 400)
         return RedirectResponse(f"/hire/{employee_id}/business", status_code=303)
 
     async def employee_context(request: Request, session: auth.Session, employee_id: str, path: str) -> dict | None:

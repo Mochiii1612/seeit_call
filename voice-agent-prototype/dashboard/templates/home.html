@@ -1,19 +1,16 @@
 {% extends "app.html" %}
 {% block title %}Callvilo · {{ "Hire an employee" if path == "/hire" else "Home" }}{% endblock %}
 {% block main %}
+{% set can_hire = session.can("owner", "manager") %}
 {% if path == "/" %}
 <div class="page-head page-head-row">
   <div>
     <span class="date">{{ today }}</span>
     <h1>Namaste, {{ first_name or workspace.name }}</h1>
+    {% if not working %}<p class="page-sub">Let’s hire your first AI employee. Pick your kind of business: it takes about five minutes.</p>{% endif %}
   </div>
-  {% if stats %}
-  <ul class="today" aria-label="Today">
-    <li class="stat"><span class="stat-value">{{ stats.calls }}</span><span class="stat-label">Calls today</span></li>
-    <li class="stat"><span class="stat-value">{{ stats.leads }}</span><span class="stat-label">New leads</span></li>
-    <li class="stat stat-warm"><a href="/leads?outcome=call_back"><span class="stat-value">{{ stats.call_back }}</span>
-      <span class="stat-label">Need a call back</span></a></li>
-  </ul>
+  {% if working and can_hire %}
+  <a class="btn btn-quiet btn-small hire-another" href="/hire">{{ icon("plus", 16) }}Hire another employee</a>
   {% endif %}
 </div>
 {% if credit_warning %}
@@ -34,98 +31,162 @@
 <div class="page-head"><h1>Hire an employee</h1></div>
 {% endif %}
 
-<section class="hire" id="hire" aria-labelledby="hire-heading">
-  <div>
-    <span class="eyebrow">Hire an AI employee · Step 1 of 3</span>
-    <h2 id="hire-heading" class="section-title">What kind of business is it for?</h2>
-    <p class="page-sub">Each one starts with a ready-made call script, the details to collect and what never to say. You can change all of it later.</p>
-  </div>
-  <ul class="industries">
-    {% for i in catalogue.INDUSTRIES %}
-    <li>
-      {% if i.available %}
-      <a class="industry{% if industry.key == i.key %} industry-on{% endif %}" href="{{ path }}?industry={{ i.key }}#hire"
-         {% if industry.key == i.key %}aria-current="true"{% endif %}>
-        <span class="industry-mark mark-{{ loop.index0 % 6 }}" aria-hidden="true">{{ i.mark }}</span>
-        <span>{{ i.name }}</span>
-      </a>
-      {% else %}
-      <a class="industry industry-soon{% if industry.key == i.key %} industry-on{% endif %}" href="{{ path }}?industry={{ i.key }}#hire">
-        <span class="industry-mark mark-{{ loop.index0 % 6 }}" aria-hidden="true">{{ i.mark }}</span>
-        <span>{{ i.name }}<span class="soon">Coming soon</span></span>
-      </a>
-      {% endif %}
-    </li>
-    {% endfor %}
-  </ul>
-
-  <div class="jobs-card">
-    {% if industry.available %}
-    <form method="post" action="/hire/start" class="jobs-form">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <div class="jobs-head">
-        <h3>Ready-made jobs for solar businesses</h3>
-        <label class="speaks">Speaks
-          <select name="language" class="speaks-select">
-            {% for code in solar_languages %}
-            <option value="{{ code }}"{% if code == language %} selected{% endif %}>{{ code | language_name }}</option>
-            {% endfor %}
-          </select>
-        </label>
-      </div>
-      {% if hire_error %}<div class="alert alert-error" role="alert">{{ hire_error }}</div>{% endif %}
-      <ul class="jobs">
-        {% for j in jobs %}
-        <li class="job{% if j.available %} job-hot{% endif %}">
-          <span class="job-tag">{{ j.tag }}</span>
-          <h4>{{ j.title }}</h4>
-          <p>{{ j.description }}</p>
-          {% if j.available %}
-          <p class="job-collects">Collects: {% for f in catalogue.details(j) if f.required %}{{ f.label | lower }}{% if not loop.last %}, {% endif %}{% endfor %}</p>
-          {% if session.can("owner", "manager") %}
-          <button class="btn btn-primary job-use" type="submit" name="job" value="{{ j.key }}">Use this job</button>
-          {% else %}
-          <p class="job-why">Only the owner or a manager can hire.</p>
-          {% endif %}
-          {% else %}
-          <p class="job-why">{{ j.why_not }}</p>
-          {% endif %}
-        </li>
-        {% endfor %}
-      </ul>
-      <div class="describe">
-        <label for="describe-words" class="describe-label">Something different?</label>
-        <div class="describe-row">
-          <input id="describe-words" name="words" class="field field-dark" maxlength="1000"
-                 placeholder="Describe the job in your own words…" value="{{ words or '' }}"
-                 {% if describe_error %}aria-invalid="true" aria-describedby="describe-error"{% endif %}
-                 {% if not session.can("owner", "manager") %}disabled{% endif %}>
-          <button class="btn btn-dark" type="submit" formaction="/hire/describe"
-                  {% if not session.can("owner", "manager") %}disabled{% endif %}>Draft it</button>
-        </div>
-        {% if describe_error %}<span class="field-error field-error-dark" id="describe-error" role="alert">{{ describe_error }}</span>{% endif %}
-        {% if assistant_mode == "off" %}<span class="describe-note">Drafting from your own words comes when the assistant is turned on.</span>
-        {% elif assistant_mode == "fake" %}<span class="describe-note">This laptop uses a stand-in assistant: its drafts are placeholders.</span>{% endif %}
-        {% if ai_left is not none %}<span class="ai-left ai-left-dark">{{ ai_left }} AI action{{ "" if ai_left == 1 else "s" }} left today</span>{% endif %}
-      </div>
-    </form>
+{% if working %}
+{# ------------------------------------------------ the day's work, led by today's numbers and the live employee #}
+<section class="home-top" aria-label="Today">
+  <div class="stats stat-cards home-stats">
+    <a class="stat stat-link" href="/conversations?range=today">
+      <span class="stat-top"><span class="stat-label">Calls today</span><span class="stat-icon">{{ icon("phone", 17) }}</span></span>
+      <span class="stat-value">{{ stats.calls }}</span>
+      <span class="stat-sub">Since midnight</span>
+    </a>
+    <a class="stat stat-link stat-teal" href="/leads?range=today">
+      <span class="stat-top"><span class="stat-label">New leads</span><span class="stat-icon">{{ icon("leads", 17) }}</span></span>
+      <span class="stat-value">{{ stats.leads }}</span>
+      <span class="stat-sub">{% if money %}{{ stats.call_back }} need a call back{% else %}Since midnight{% endif %}</span>
+    </a>
+    <a class="stat stat-link{% if stats.missed %} stat-missed{% endif %}" href="/conversations?range=today">
+      <span class="stat-top"><span class="stat-label">Missed callers</span><span class="stat-icon">{{ icon("inbox", 17) }}</span></span>
+      <span class="stat-value">{{ stats.missed }}</span>
+      <span class="stat-sub">{% if stats.missed %}Not answered: ring them back{% else %}Nobody missed today{% endif %}</span>
+    </a>
+    {% if money %}
+    <a class="stat stat-link stat-balance{% if credit_warning %} is-{{ credit_warning.tone }}{% endif %}" href="/billing">
+      <span class="stat-top"><span class="stat-label">Credit balance</span><span class="stat-icon">{{ icon("rupee", 17) }}</span></span>
+      <span class="stat-value">{{ balance_paise | rupees }}</span>
+      <span class="stat-sub">{% if not credits_on %}Calls aren’t charged yet{% elif credit_warning %}{{ credit_warning.title }}{% else %}Enough for today’s calls{% endif %}</span>
+    </a>
     {% else %}
-    <div class="jobs-soon">
-      <h3>{{ industry.name }}: coming soon</h3>
-      <p>Callvilo starts with solar businesses. Employees for {{ industry.name | lower }} come next.</p>
-      <a class="btn btn-quiet" href="{{ path }}?industry=solar#hire">See the solar jobs</a>
+    <a class="stat stat-link stat-saffron" href="/leads?outcome=call_back&amp;open=1">
+      <span class="stat-top"><span class="stat-label">Need a call back</span><span class="stat-icon">{{ icon("clock", 17) }}</span></span>
+      <span class="stat-value">{{ stats.call_back }}</span>
+      <span class="stat-sub">Not marked done</span>
+    </a>
+    {% endif %}
+  </div>
+  <div class="home-employee">
+    <div class="section-head">
+      <h2 class="section-title">Your employee</h2>
+      {% if hired_count > 1 or drafts %}<a class="btn-link" href="/employees">All {{ employees | count }} {{ icon("arrow", 15) }}</a>{% endif %}
     </div>
+    {% with employees=featured, hire_card=False %}{% include "_employee_list.html" %}{% endwith %}
+  </div>
+</section>
+
+<section class="desk" aria-label="Today's work">
+  <div class="panel">
+    <div class="panel-head">
+      <h2 class="section-title">Call back next</h2>
+      <a class="btn-link" href="/calendar">Calendar {{ icon("arrow", 15) }}</a>
+    </div>
+    {% if coming_up %}
+    <ul class="rows">
+      {% for b in coming_up %}
+      <li class="row{% if b.overdue %} is-overdue{% endif %}">
+        <a href="/conversations/{{ b.call_id }}?from=leads">
+          <span class="row-when"><strong>{{ b.time }}</strong><span>{{ b.day }}</span></span>
+          <span class="row-main">
+            <strong>{{ b.name }}</strong>
+            <span>{% if b.area %}{{ b.area }}{% endif %}{% if b.area and b.said %} · {% endif %}{% if b.said %}said “{{ b.said }}”{% endif %}</span>
+          </span>
+          {% if b.overdue %}<span class="chip chip-overdue">Overdue</span>{% endif %}
+        </a>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="panel-empty">No call-backs waiting. When a caller asks to be rung back, they show here with the time they agreed.</p>
+    {% endif %}
+  </div>
+  <div class="panel">
+    <div class="panel-head">
+      <h2 class="section-title">Latest calls</h2>
+      <a class="btn-link" href="/conversations">All conversations {{ icon("arrow", 15) }}</a>
+    </div>
+    {% if latest %}
+    <ul class="rows">
+      {% for c in latest %}{% set name = c.name or (c.from_number | mask) or "Unknown number" %}
+      <li class="row">
+        <a href="/conversations/{{ c.id }}">
+          <span class="row-main">
+            <strong>{{ name }}</strong>
+            <span class="row-summary">{{ c.summary or ((c.duration_s | length) ~ " call") }}</span>
+          </span>
+          <span class="row-side">
+            {% if c.outcome %}<span class="chip chip-{{ c.outcome }}">{{ c.outcome | outcome }}</span>{% endif %}
+            <span class="row-time">{{ when(c.started_at, tz) }}</span>
+          </span>
+        </a>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="panel-empty">No calls yet. Ring your employee’s number to hear them answer.</p>
     {% endif %}
   </div>
 </section>
 
-{% if path == "/" %}
-<section class="your-employees" aria-labelledby="employees-heading">
-  <div class="section-head">
-    <h2 id="employees-heading" class="section-title">Your employees</h2>
-    {% if employees %}<a class="btn-link" href="/employees">See all</a>{% endif %}
-  </div>
-  {% include "_employee_list.html" %}
+{% if drafts %}{% include "_draft_strip.html" %}{% endif %}
+
+{% else %}
+{# ------------------------------------------------ hiring: a template per kind of business, then the job in your own words #}
+<section class="hire" id="hire" aria-labelledby="templates-heading">
+  <form method="post" action="/hire/start" class="hire-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {% if hire_error %}<div class="alert alert-error" role="alert">{{ hire_error }}</div>{% endif %}
+    <div class="section-head templates-head">
+      <div>
+        <h2 id="templates-heading" class="section-title">Pick your kind of business</h2>
+        <p class="templates-note">Each one starts with a ready-made call script, the details to collect and what never to say. You read and change all of it before it goes live.</p>
+      </div>
+      <label class="speaks-first"><span>Speaks first</span>
+        <select name="language" class="speaks-first-select" aria-label="The language it speaks first">
+          {% for code in job_languages %}
+          <option value="{{ code }}"{% if code == language %} selected{% endif %}>{{ code | language_name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+    </div>
+    <ul class="templates">
+      {% for i in catalogue.INDUSTRIES if i.available %}
+      <li>
+        <button class="tpl" type="submit" name="job" value="{{ catalogue.enquiry_job(i.key).key }}"
+                {% if not can_hire %}disabled{% endif %}>
+          <span class="tpl-art art-{{ i.key }}" aria-hidden="true"><img src="/static/templates/{{ i.key }}.jpg" alt="" width="640" height="320" loading="lazy" decoding="async"><span class="tpl-icon">{{ icon(i.mark, 20) }}</span></span>
+          <span class="tpl-body"><strong>{{ i.name }}</strong><small>{{ i.blurb }}</small></span>
+        </button>
+      </li>
+      {% endfor %}
+    </ul>
+
+    <div class="describe-box" aria-labelledby="describe-heading">
+      <div class="describe-box-head">
+        <h2 id="describe-heading" class="describe-title">Describe your own job</h2>
+        <span class="templates-note">Not listed, or something different? Say what it should do: it starts from the closest template.</span>
+      </div>
+      <ul class="job-types" aria-label="Job types">
+        <li class="job-type is-on">{{ icon("phone", 16) }}<span><strong>Answers your calls</strong><small>Ready today</small></span></li>
+        <li class="job-type">{{ icon("arrow", 16) }}<span><strong>Calls new leads in seconds</strong><small>Coming soon</small></span></li>
+        <li class="job-type">{{ icon("list", 16) }}<span><strong>Works through a list</strong><small>Coming soon</small></span></li>
+      </ul>
+      <label class="sr-only" for="describe-words">The job, in your own words</label>
+      <textarea id="describe-words" name="words" class="field describe-words" rows="2" maxlength="1000"
+                placeholder="For example: answer calls for my dental clinic, tell people our timings and fees, and take their name for a callback"
+                {% if describe_error %}aria-invalid="true" aria-describedby="describe-error"{% endif %}
+                {% if not can_hire %}disabled{% endif %}>{{ words or '' }}</textarea>
+      {% if describe_error %}<span class="field-error" id="describe-error" role="alert">{{ describe_error }}</span>{% endif %}
+      <div class="describe-foot">
+        <span class="describe-note">
+          {% if not can_hire %}Only the owner or a manager can hire.
+          {% elif dev_notes and assistant_mode == "fake" %}This laptop uses a stand-in assistant: its drafts are placeholders.{% endif %}
+          {% if ai_left is not none %}<span class="ai-left">{{ ai_left }} AI action{{ "" if ai_left == 1 else "s" }} left today</span>{% endif %}
+        </span>
+        <button class="btn btn-dark btn-small" type="submit" formaction="/hire/describe" {% if not can_hire %}disabled{% endif %}>Continue {{ icon("arrow", 16) }}</button>
+      </div>
+    </div>
+  </form>
 </section>
+
+{% if path == "/" and drafts %}{% include "_draft_strip.html" %}{% endif %}
 {% endif %}
 {% endblock %}

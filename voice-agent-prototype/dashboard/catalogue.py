@@ -1,8 +1,10 @@
 """What can be hired: the kinds of business, the ready-made jobs for each, the voices, and what a
 new employee starts with (its call script, the details it collects, what it never says).
 
-Only Solar is available; the other kinds of business show as "coming soon". Of the Solar jobs,
-answering enquiry calls is available; the two that call out wait for outbound calling.
+Every kind of business can hire an employee that answers its enquiry calls. Solar's runs on the
+solar template (its glossary, subsidy and survey lines, tested on real calls); every other kind's
+on the general one, business_inbound, with the business's kind in its Identity and a few things
+of its own never to say. The jobs that call out wait for outbound calling.
 
 A job names the agent template it runs on (voice_agent/assets/templates/<template>.json): the
 template's hand-written Style and Guardrails, its exact lines and its post-call details are
@@ -12,6 +14,7 @@ opening line, its steps, the details it collects and what it never says.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 from voice_agent import templates
@@ -22,8 +25,13 @@ from voice_agent.style import LANGUAGE_NAMES
 class Industry:
     key: str
     name: str
-    mark: str
+    mark: str  # its icon (dashboard/templates/_icons.html)
     available: bool = False
+    kind: str = ""  # what the business is, for the prompt's Identity: "a clinic"
+    answers: str = ""  # what callers ask about, for the job's description
+    never_say: tuple[str, ...] = ()  # its own, after the general ones
+    blurb: str = ""  # its card on the hiring page
+    words: tuple[str, ...] = ()  # what an owner describing the job might say: match_industry
 
 
 @dataclass(frozen=True)
@@ -53,18 +61,54 @@ class Voice:
 
 
 INDUSTRIES = (
-    Industry("solar", "Solar & rooftop power", "So", True),
-    Industry("real_estate", "Real estate", "Re"),
-    Industry("education", "Coaching & tuition", "Ed"),
-    Industry("health", "Clinics & hospitals", "Cl"),
-    Industry("vehicles", "Car & bike dealers", "Ve"),
-    Industry("building", "Interiors & building", "Bu"),
-    Industry("local", "Salons, gyms & local services", "Lo"),
-    Industry("retail", "Jewellery & clothing", "Sh"),
-    Industry("food", "Hotels & restaurants", "Fo"),
-    Industry("travel", "Travel & tours", "Tr"),
-    Industry("finance", "Loans & insurance", "Fi"),
-    Industry("other", "Something else", "+"),
+    Industry("real_estate", "Real estate", "building", True, "a real estate business",
+             "projects, prices and site visits", ("Promising a price or a flat that is not in your facts",),
+             "Plot, flat and villa enquiries, site visits",
+             ("real estate", "plot", "flat", "villa", "apartment", "property", "site visit", "builder", "layout",
+              "venture", "rent", "lease")),
+    Industry("health", "Clinics & hospitals", "health", True, "a clinic", "timings, doctors and fees",
+             ("Giving medical advice or a diagnosis",), "Appointments, doctor timings and fees",
+             ("clinic", "hospital", "doctor", "dental", "dentist", "patient", "pharmacy", "diagnostic", "lab test",
+              "physio", "eye", "skin", "health", "medical", "scan")),
+    Industry("education", "Coaching & tuition", "book", True, "a coaching and tuition centre",
+             "courses, batches and fees", ("Promising marks, ranks or results",),
+             "Admissions, demo classes, batches and fees",
+             ("coaching", "tuition", "school", "college", "course", "admission", "institute", "academy", "batch",
+              "student", "class", "exam", "training")),
+    Industry("vehicles", "Car & bike dealers", "car", True, "a car and bike dealership",
+             "models, prices and test drives", ("Promising a delivery date",), "Test drives, prices and service bookings",
+             ("car", "bike", "scooter", "showroom", "dealer", "test drive", "vehicle", "two wheeler", "ev ",
+              "service centre", "service center")),
+    Industry("building", "Interiors & building", "ruler", True, "an interiors and building business",
+             "services, designs and estimates", (), "Site measurements, designs and estimates",
+             ("interior", "construction", "contractor", "kitchen", "furniture", "renovation", "architect",
+              "modular", "painting", "flooring")),
+    Industry("local", "Salons, gyms & local services", "scissors", True, "a local services business",
+             "services, timings and prices", (), "Bookings, timings and prices for any local service",
+             ("salon", "spa", "gym", "fitness", "parlour", "parlor", "beauty", "yoga", "laundry", "repair", "plumber",
+              "electrician", "pest", "cleaning", "tailor")),
+    Industry("retail", "Jewellery & clothing", "gem", True, "a jewellery and clothing shop",
+             "collections, prices and offers", ("Quoting today's gold rate unless it is in your facts",),
+             "Collections, offers and store timings",
+             ("jewellery", "jewelry", "gold", "silver", "saree", "sari", "clothing", "clothes", "boutique", "textile",
+              "fashion", "store", "shop")),
+    Industry("food", "Hotels & restaurants", "food", True, "a hotel and restaurant", "menus, rooms and bookings",
+             (), "Table and room bookings, menus and timings",
+             ("restaurant", "hotel", "cafe", "café", "catering", "food", "room", "banquet", "bakery", "resort",
+              "table", "menu")),
+    Industry("travel", "Travel & tours", "plane", True, "a travel and tours business", "packages, dates and prices",
+             (), "Packages, dates and bookings",
+             ("travel", "tour", "ticket", "holiday", "package", "trip", "visa", "flight", "pilgrimage")),
+    Industry("finance", "Loans & insurance", "rupee", True, "a loans and insurance business",
+             "loans, policies and documents", ("Promising a loan or a claim will be approved",),
+             "Loan and insurance enquiries, documents and EMIs",
+             ("loan", "insurance", "emi", "credit card", "policy", "finance", "mutual fund", "kyc", "bank",
+              "gold loan")),
+    Industry("solar", "Solar & rooftop power", "sun", True, "a rooftop solar company",
+             "rooftop solar, subsidy and site surveys", (), "Rooftop solar enquiries, subsidy and site surveys",
+             ("solar", "rooftop", "panel", "inverter", "subsidy")),
+    Industry("other", "Any other business", "spark", True, "a business", "your business", (),
+             "Describe it below, or start here and change it later"),
 )
 
 SOLAR_STEPS = (
@@ -78,6 +122,41 @@ SOLAR_STEPS = (
     ("Read back and close", "Read back their name, area and callback time once and ask if that is correct. "
                             "Thank them and say the team will call back."),
 )
+
+GENERAL_STEPS = (
+    ("Greet and listen", "Say who you are and ask how you can help. Let them say why they called."),
+    ("Understand the need", "Find out what they are looking for, in a question or two."),
+    ("Answer from what you know", "Answer only from your knowledge. If the answer is not there, say the team "
+                                  "will confirm it on the callback."),
+    ("Take their details", "Ask for the details below, one at a time, skipping anything they already said."),
+    ("Read back and close", "Read back their name and callback time once and ask if that is correct. "
+                            "Thank them and say the team will call back."),
+)
+GENERAL_NEVER_SAY = ("Quoting a price that is not in your facts", "Promising a discount or an offer",
+                     "Promising an exact callback time")
+
+
+def _general_jobs(i: Industry) -> tuple[Job, ...]:
+    """An industry's jobs on the general template: answering enquiries, and the two that call out."""
+    return (
+        Job(f"{i.key}_enquiry", i.key, "Answer enquiry calls", "Most used",
+            f"Answers every call about {i.answers} from your own facts, and takes the caller's details "
+            "for a callback from your team.",
+            template="business_inbound", available=True,
+            identity=("You are {name}, an AI phone assistant for {business}, " + i.kind + " in {city}. You answer "
+                      "callers' questions about the business from what you know, and take their details so the "
+                      "team can call them back. You are friendly, calm and helpful, like a polite local office "
+                      "assistant. If asked, you say you are an AI."),
+            steps=GENERAL_STEPS, required=("name", "need", "callback_time"),
+            never_say=GENERAL_NEVER_SAY + i.never_say),
+        Job(f"{i.key}_new_leads", i.key, "Call new enquiries within a minute", "Calls out",
+            "Rings each new enquiry from your website or ads while they are still interested.",
+            why_not="Comes with outbound calling."),
+        Job(f"{i.key}_reminders", i.key, "Reminders and follow-ups", "Calls out",
+            "Reminds customers of their appointment or visit and follows up on quotations.",
+            why_not="Comes with outbound calling."),
+    )
+
 
 JOBS = (
     Job("solar_enquiry", "solar", "Answer enquiry calls", "Most used",
@@ -97,6 +176,7 @@ JOBS = (
     Job("solar_reminders", "solar", "Survey and quotation reminders", "Calls out",
         "Reminds customers of tomorrow's site survey and follows up on quotations.",
         why_not="Comes with outbound calling."),
+    *(job for i in INDUSTRIES if i.key != "solar" for job in _general_jobs(i)),
 )
 
 VOICES = (
@@ -138,6 +218,22 @@ def job(key: str) -> Job | None:
 
 def jobs_for(industry_key: str) -> tuple[Job, ...]:
     return tuple(j for j in JOBS if j.industry == industry_key)
+
+
+def match_industry(words: str) -> str:
+    """The kind of business an owner's own words describe, by the words each kind is known by:
+    "answer calls for my dental clinic" -> "health"; "other" when none (or a tie) says which."""
+    text = " ".join((words or "").lower().split())
+    scores = {i.key: sum(len(re.findall(r"\b" + re.escape(w.strip()) + r"(?:s|es)?\b", text)) for w in i.words)
+              for i in INDUSTRIES if i.words}
+    best = max(scores.values(), default=0)
+    found = [key for key, n in scores.items() if n == best]
+    return found[0] if best and len(found) == 1 else "other"
+
+
+def enquiry_job(industry_key: str) -> Job:
+    """The industry's job that answers enquiry calls (any other business's for one not known)."""
+    return job(f"{industry_key}_enquiry") or job("other_enquiry")
 
 
 def voice(key: str) -> Voice:
@@ -196,3 +292,13 @@ class Draft:
 def starting_point(the_job: Job) -> Draft:
     return Draft(steps=[{"title": t, "body": b} for t, b in the_job.steps], fields=details(the_job),
                  never_say=list(the_job.never_say))
+
+
+def with_words(start: Draft, words: str) -> Draft:
+    """A template's starting point with the owner's own description of the job as its second
+    step, "What this job is for" (what drafting does without the assistant)."""
+    body = " ".join((words or "").split())[:LIMITS["body"]].strip()
+    steps = [dict(s) for s in start.steps]
+    if body:
+        steps.insert(1, {"title": "What this job is for", "body": body})
+    return Draft(steps=steps[:LIMITS["steps"]], fields=[dict(f) for f in start.fields], never_say=list(start.never_say))

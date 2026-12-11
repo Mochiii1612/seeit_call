@@ -9,7 +9,7 @@
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <input type="hidden" name="from" value="{{ origin }}">
       <label class="sr-only" for="website-url">Website address</label>
-      <input id="website-url" name="url" class="field" maxlength="200" placeholder="examplesolar.in" inputmode="url"
+      <input id="website-url" name="url" class="field" maxlength="200" placeholder="yourbusiness.in" inputmode="url"
              autocomplete="url" value="{{ website.url | replace('https://', '') | replace('/', '') if website else '' }}"
              {% if not editable or reading %}disabled{% endif %}>
       <button class="btn btn-dark" type="submit" {% if not editable or reading %}disabled{% endif %}>Read site</button>

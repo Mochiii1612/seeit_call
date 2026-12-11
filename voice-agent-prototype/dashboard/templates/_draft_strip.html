@@ -1,0 +1,7 @@
+{#- Employees still being hired, one line each, on Home. -#}
+<ul class="draft-strip" aria-label="Still being hired">
+  {% for e in drafts %}
+  <li><span class="chip chip-draft">Draft</span><strong>{{ e.name }}</strong><span>{{ e.job.title if e.job else e.job_type }}</span>
+    <a class="btn-link" href="/hire/{{ e.id }}/{{ e.hire_step }}">Continue hiring {{ icon("arrow", 15) }}</a></li>
+  {% endfor %}
+</ul>

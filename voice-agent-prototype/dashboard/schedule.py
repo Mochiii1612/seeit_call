@@ -57,6 +57,19 @@ def _block(row: dict, tz: ZoneInfo, now: datetime) -> dict:
             "overdue": at < now and not row["done"], "employee_id": row["employee_id"]}
 
 
+async def coming_up(db: Database, session: Session, tz: ZoneInfo, n: int = 5,
+                    now: datetime | None = None) -> list[dict]:
+    """Home's "Call back next": the next `n` call-backs not marked done, overdue ones first (the
+    same list as the Calendar page's Coming up)."""
+    now = (now or datetime.now(tz)).astimezone(tz)
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        rows = await q.all(
+            "SELECT call_id, callback_at, outcome, done, fields, caller_number, employee_id FROM leads"
+            " WHERE workspace_id = %(ws)s AND NOT done AND callback_at >= %(a)s ORDER BY callback_at LIMIT %(n)s",
+            a=now - timedelta(days=OVERDUE_DAYS), n=n)
+    return [_block(r, tz, now) for r in rows]
+
+
 async def calendar(db: Database, session: Session, tz: ZoneInfo, start: date,
                    now: datetime | None = None) -> dict:
     """The grid for the DAYS from `start` (a Monday) and the Coming up list."""

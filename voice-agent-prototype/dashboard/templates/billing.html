@@ -31,6 +31,11 @@
   <strong>{{ credit_warning.title }}</strong>
   <span>{{ credit_warning.text }} <a href="#add-credits">How to add credits</a></span>
 </div>
+{% elif not credits_on %}
+<div class="credit-banner is-free" role="status">
+  <strong>Calls aren’t charged yet</strong>
+  <span>Your employees answer every call whatever the balance. Charging starts when credits are switched on.</span>
+</div>
 {% endif %}
 
 <section class="stats stat-cards billing-stats" aria-label="Your credits">

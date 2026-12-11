@@ -62,9 +62,9 @@ def site_url(typed: str) -> str:
     parts = urlsplit(typed)
     host = (parts.hostname or "").lower().rstrip(".")
     if parts.scheme.lower() not in ("http", "https") or not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", host):
-        raise ReadError("That doesn't look like a website address. Try something like examplesolar.in.")
+        raise ReadError("That doesn't look like a website address. Try something like yourbusiness.in.")
     if re.fullmatch(r"[0-9.]+", host):
-        raise ReadError("Use the website's name, like examplesolar.in, not a numeric address.")
+        raise ReadError("Use the website's name, like yourbusiness.in, not a numeric address.")
     if parts.port not in (None, 80, 443) or parts.username or parts.password:
         raise ReadError("Use the website's ordinary address, with no port or password in it.")
     return f"{parts.scheme.lower()}://{host}/"

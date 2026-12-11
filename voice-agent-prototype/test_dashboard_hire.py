@@ -15,6 +15,7 @@ stand-in (ASSISTANT=fake) or a fake LLM object. Needs the laptop's Postgres (dev
 """
 
 import asyncio
+import dataclasses
 import io
 import json
 import os
@@ -498,15 +499,24 @@ def flow(urls, clips_dir: Path) -> None:
         print("\nHome")
         r = client.get("/")
         text = r.text
-        check("the industries, Solar first and open", "Solar &amp; rooftop power" in text and "industry-on" in text
-              and text.count("Coming soon") == len(catalogue.INDUSTRIES) - 1)
-        check("Solar's jobs: one to hire, two that wait for outbound calling",
-              'name="job" value="solar_enquiry"' in text and text.count("Comes with outbound calling") == 2)
+        check("a photo template card for every kind of business first, then the job in your own words",
+              "Pick your kind of business" in text and 'action="/hire/start"' in text
+              and all(f'name="job" value="{catalogue.enquiry_job(i.key).key}"' in text for i in catalogue.INDUSTRIES)
+              and all(f'src="/static/templates/{i.key}.jpg"' in text for i in catalogue.INDUSTRIES)
+              and 'formaction="/hire/describe"' in text
+              and text.index("Pick your kind of business") < text.index("Describe your own job"))
+        check("  every photo is on disk and credited", all(
+              (Path(__file__).resolve().parent / "dashboard/static/templates" / f"{i.key}.jpg").is_file()
+              and f"| {i.key}.jpg |" in (Path(__file__).resolve().parent / "dashboard/static/templates/CREDITS.md").read_text()
+              for i in catalogue.INDUSTRIES))
+        check("the three kinds of job, calling out shown as coming soon",
+              text.count("Coming soon") == 2 and "Answers your calls" in text)
+        check("Home before anyone is hired: the hiring steps, no call lists, no counts, no big prompt",
+              "Pick your kind of business" in text and "Call back next" not in text and "Calls today" not in text
+              and "composer" not in text and "What should your AI employee do?" not in text)
         check("it speaks the template's languages", all(f'value="{c}"' in text for c in ("en", "te", "hi", "ta")))
-        check("today's counts", "Calls today" in text and "Need a call back" in text)
-        check("no employees yet", "No employees yet" in text)
+        check("on a laptop, the stand-in assistant says so", "stand-in assistant" in text)
         check("AI actions left today: 15 before the workspace's first top-up", "15 AI actions left today" in text)
-        check("another industry: coming soon", "Real estate: coming soon" in client.get("/?industry=real_estate").text)
         check("Hire an employee in the sidebar opens the jobs", 'href="/hire" aria-current="page"' in client.get("/hire").text)
 
         print("\nstep 2: your business")
@@ -518,7 +528,7 @@ def flow(urls, clips_dir: Path) -> None:
         text = client.get(business).text
         check("named from its voice's names, not Priya", "Teach Asha about your business" in text and "Step 2 of 3" in text)
         check("it opens in Telugu, with the template's Telugu greeting",
-              "Solar · Answer enquiry calls · Telugu" in text)
+              "Solar &amp; rooftop power · Answer enquiry calls · Telugu" in text)
         check("no facts: Next is not offered", "Add at least one fact to go on." in text)
         check("the step shows the AI actions left today", "15 AI actions left today" in text)
         check("its employee page waits until it is hired", client.get(f"/employees/{eid}").headers.get("location") == business)
@@ -749,7 +759,7 @@ def flow(urls, clips_dir: Path) -> None:
               and clips_[2] == clips_[1] != clips_[0] and usage(urls, "greeting") == 2)
 
         from voice_agent.tts_sarvam import SarvamTTSError
-        left = actions_left(client.get("/").text)
+        left = actions_left(client.get("/hire").text)
         real_speak = clips.FakeSpeaker.speak
 
         async def out_of_credit(self, text, language, speaker):
@@ -768,10 +778,10 @@ def flow(urls, clips_dir: Path) -> None:
               and "out of credit" in text and "No AI action was used" in text and versions == 3,
               (r.headers["location"], versions))
         check("the failed recording logged, and the AI action given back", usage(urls, "greeting", ok=False) == 1
-              and actions_left(client.get("/").text) == left, (usage(urls, "greeting", ok=False), left))
+              and actions_left(client.get("/hire").text) == left, (usage(urls, "greeting", ok=False), left))
         r = post(client, f"{page}/publish", {"tab": "script"})
         check("tried again once Sarvam works: published, one action used", "published=4" in r.headers["location"]
-              and actions_left(client.get("/").text) == left - 1, r.headers["location"])
+              and actions_left(client.get("/hire").text) == left - 1, r.headers["location"])
         with psycopg.connect(urls.admin, autocommit=True) as admin:  # a call's usage (voice_agent/call_cost.py)
             ws = admin.execute("SELECT workspace_id FROM employees WHERE id = %s", (eid,)).fetchone()[0]
             call = admin.execute("INSERT INTO calls (workspace_id, provider, provider_call_id, direction, started_at)"
@@ -780,7 +790,7 @@ def flow(urls, clips_dir: Path) -> None:
                 admin.execute("INSERT INTO usage_log (workspace_id, call_id, kind, ok) VALUES (%s, %s, %s, true)",
                               (ws, call, kind))
         check("a call's usage rows are not AI actions: the count is unchanged",
-              actions_left(client.get("/").text) == left - 1, actions_left(client.get("/").text))
+              actions_left(client.get("/hire").text) == left - 1, actions_left(client.get("/hire").text))
         # migrations/0009 gives the employees from before it the workspace's name, and leaves
         # updated_at alone so a live one shows no unpublished changes. Run again on this one, undone.
         backfill = (Path(__file__).resolve().parent / "dashboard" / "migrations" / "0009_business_name_areas.sql").read_text()
@@ -823,6 +833,14 @@ def flow(urls, clips_dir: Path) -> None:
         post(client, f"{page}/status", {"status": "live"})
         text = client.get("/").text
         check("Home lists it: live, no number yet", "Asha" in text and "chip-live" in text and "No phone number yet" in text)
+        check("Home once someone is hired: today's numbers, the credit and the live employee first",
+              all(w in text for w in ("Calls today", "New leads", "Missed callers", "Credit balance", "Your employee"))
+              and text.index("Calls today") < text.index("Call back next")
+              and text.index("Your employee") < text.index("Call back next"))
+        check("  the day's work below, the hiring steps on /hire behind a small Hire another employee button",
+              "Call back next" in text and "Latest calls" in text and "Pick your kind of business" not in text
+              and 'class="btn btn-quiet btn-small hire-another" href="/hire"' in text and "hire-card" not in text
+              and "Pick your kind of business" in client.get("/hire").text)
         with psycopg.connect(urls.admin, autocommit=True) as admin:
             admin.execute("UPDATE users SET email = 'hire-owner@example.com' WHERE id = (SELECT m.user_id FROM memberships m"
                           " JOIN employees e ON e.workspace_id = m.workspace_id WHERE e.id = %s AND m.role = 'owner')",
@@ -848,6 +866,10 @@ def flow(urls, clips_dir: Path) -> None:
         check("the stand-in's draft: the owner's words as a step", steps_[1]["body"].startswith("Call back people who missed us")
               and words.startswith("Call back people"))
         check("a second draft gets a name not taken (Meera)", "Teach Meera about your business" in client.get(f"/hire/{did}/business").text)
+        r = client.get("/")
+        check("Home with a live employee and a draft: the draft on a line of its own, a link to all 2",
+              r.status_code == 200 and 'class="draft-strip"' in r.text and f'href="/hire/{did}/' in r.text
+              and "All 2" in r.text, r.status_code)
         check("each assistant request logged: 2 reads, 1 rewrite, 1 draft",
               (usage(urls, "facts"), usage(urls, "rewrite"), usage(urls, "draft")) == (2, 1, 1),
               (usage(urls, "facts"), usage(urls, "rewrite"), usage(urls, "draft")))
@@ -901,18 +923,36 @@ def flow(urls, clips_dir: Path) -> None:
         check("can't change it", name == "Asha" and outside == 0, (name, outside))
     with TestClient(app("off"), follow_redirects=False, cookies=owner) as client:
         print("\nwith the assistant off (production's default)")
-        r = post(client, "/hire/describe", {"words": "Call back people who missed us and tell them about the survey."})
-        check("describing a job: said it needs the assistant", r.status_code == 400 and "not turned on yet" in r.text, (r.status_code, r.headers.get("location"), re.findall(r"describe[^<]{0,120}", r.text)[:4]))
+        r = post(client, "/hire/describe", {"words": "Answer calls for my dental clinic: timings, fees and appointments."})
+        check("describing a job: no assistant needed, the closest template with their words as a step",
+              r.status_code == 303 and r.headers["location"].endswith("/business"), (r.status_code, r.headers.get("location")))
+        with psycopg.connect(urls.admin, autocommit=True) as admin:
+            job_type, template, steps = admin.execute(
+                "SELECT job_type, template_key, steps FROM employees WHERE id = %s",
+                (r.headers["location"].split("/")[2],)).fetchone()
+        check("  a clinic's, on the general template", job_type == "health_enquiry" and template == "business_inbound",
+              (job_type, template))
+        check("  their words as \"What this job is for\", the second step",
+              steps[1] == {"title": "What this job is for",
+                           "body": "Answer calls for my dental clinic: timings, fees and appointments."}, steps[:2])
+        post(client, f"/employees/{r.headers['location'].split('/')[2]}/delete", {})
         text = client.get(f"/employees/{eid}?tab=script").text
         check("change it in your words: off, and why", re.search(r'<button class="btn btn-primary" type="submit"\s+disabled>Update script', text)
               is not None and "Comes when the assistant is turned on" in text)
-        check("Home: no AI actions to count", "AI action" not in client.get("/").text)
+        check("the hiring page: no AI actions to count", "AI action" not in client.get("/hire").text)
         draft = post(client, "/hire/start", {"job": "solar_enquiry", "language": "en"}).headers["location"].split("/")[2]
         check("a hire step still counts them: greetings are recorded at Go live", "AI actions left today" in client.get(
               f"/hire/{draft}/business").text)
     with TestClient(app("off", clips="off"), follow_redirects=False, cookies=owner) as client:
         check("the assistant and greeting clips both off: no count on a hire step", "AI action" not in client.get(
               f"/hire/{draft}/business").text)
+    # Production refuses ASSISTANT=fake (above); were one ever let through, its note still stays hidden.
+    production = dataclasses.replace(settings(urls.dashboard, ASSISTANT="fake", CLIPS_DIR=str(clips_dir)), env="production")
+    with TestClient(create_app(production, sender=sender, fetch=fixture_fetch), follow_redirects=False,
+                    cookies=owner) as client:
+        text = client.get("/hire").text
+        check("production never shows the stand-in assistant note",
+              "Describe your own job" in text and "stand-in" not in text.lower(), text[:0])
     used = usage(urls)
     with TestClient(app(limit=used, unpaid=used), follow_redirects=False, cookies=owner) as client:
         print(f"\nthe daily limit reached ({used} requests)")
@@ -936,11 +976,11 @@ def flow(urls, clips_dir: Path) -> None:
         r = post(client, "/hire/describe", {"words": "Call back people who missed us and tell them about the survey."})
         check("refused, saying a top-up raises it", r.status_code == 400
               and f"After your first credit top-up, it&#39;s {used + 2} a day." in r.text, re.findall(r"This workspace[^<]*", r.text))
-        check("Home: none left today", "0 AI actions left today" in r.text)
+        check("none left today", "0 AI actions left today" in r.text)
         with psycopg.connect(urls.admin, autocommit=True) as admin:
             admin.execute("INSERT INTO credit_ledger (workspace_id, kind, amount_paise) SELECT workspace_id, 'topup', 50000"
                           " FROM employees WHERE id = %s", (eid,))
-        check("topped up: two left today", "2 AI actions left today" in client.get("/").text)
+        check("topped up: two left today", "2 AI actions left today" in client.get("/hire").text)
         r = post(client, f"/employees/{eid}/rewrite", {"instruction": "Ask about the roof before anything else."})
         check("change it in your words: works again", "error=" not in r.headers["location"] and usage(urls) == used + 1,
               r.headers["location"])
