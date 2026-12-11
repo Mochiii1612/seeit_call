@@ -9,7 +9,6 @@ import Threads from './bits/Threads.jsx';
 import StarBorder from './bits/StarBorder.jsx';
 import Feed from './Feed.jsx';
 import VoiceOrb from './VoiceOrb.jsx';
-import { inkType } from './InkType.js';
 import { voices } from './voices.js';
 import './enhanced.css';
 
@@ -129,8 +128,5 @@ if (!reduced && 'IntersectionObserver' in window) {
   }, { rootMargin: '0px 0px -12% 0px' });
   parts.forEach(p => { p.classList.add('reveal'); seen.observe(p); });
 }
-
-// The last heading, "Let it ring.", in marbled ink that the pointer can stir.
-inkType(document.querySelector('.finale .display'), document.querySelector('.finale'), { reduced });
 
 document.documentElement.classList.add('enhanced');
