@@ -32,6 +32,7 @@ from dashboard.db import Database  # noqa: E402
 from dashboard.otp import FakeSender  # noqa: E402
 from dashboard.testdb import throwaway_database  # noqa: E402
 from dashboard.vobiz_api import MockVobiz, NotInInventory, Unclear, Vobiz, VobizError  # noqa: E402
+from dashboard.wallets import WalletRules  # noqa: E402
 from dashboard.web import create_app  # noqa: E402
 from test_dashboard_auth import ORIGIN, settings, sign_in  # noqa: E402
 
@@ -236,30 +237,43 @@ async def steps(world: World) -> None:
 
     print("\nour Vobiz wallet")
     w = world.workspace()
-    poor = MockVobiz(wallet_rupees=Decimal("700"))  # needs (100 + 500) x 1.18 = ₹708, + ₹2,000 for calls
+    poor = MockVobiz(wallet_rupees=Decimal("700"))  # needs (100 + 500) x 1.18 = ₹708, + the ₹50 floor
     oid, status = await placed(w, poor, mock_number(6))
     check("under setup + month + GST (₹708): held, alerted, credits kept, nothing bought",
-          status == "held" and world.order(oid)["held_reason"] == "wallet" and "₹2708.00 is needed" in alerts[-1]
+          status == "held" and world.order(oid)["held_reason"] == "wallet" and "₹758.00 is needed" in alerts[-1]
           and world.balance(w["ws"]) == 100000 - 74900 and not poor.owned, (status, alerts[-1:]))
     thin = world.workspace()
-    short = MockVobiz(wallet_rupees=Decimal("2707.99"))  # covers the number, not the ₹2,000 calls need after it
+    short = MockVobiz(wallet_rupees=Decimal("757.99"))  # covers the number, not the ₹50 floor after it
     tid, status = await placed(thin, short, mock_number(19))
-    check("enough for the number but not the ₹2,000 kept for calls: held, nothing bought",
-          status == "held" and not short.owned and "₹2000 kept for calls" in alerts[-1], alerts[-1:])
-    short.wallet_rupees = Decimal("2708")
+    check("enough for the number but not the ₹50 floor after it: held, nothing bought",
+          status == "held" and not short.owned and "₹50 kept: the ₹50 floor" in alerts[-1], alerts[-1:])
+    short.wallet_rupees = Decimal("758")
     vobiz = Vobiz(reader=short, writer=short, app_id="mock-app")
     status = await with_db(world, lambda db: number_buy.process(db, vobiz, price, tid, thin["ws"], alert, retry_held=True,
                                                                settle_s=0, attach_wait_s=0))
-    check("exactly cost + reserve: bought, leaving the ₹2,000", status == "assigned" and short.wallet_rupees == 2108,
+    check("exactly cost + floor: bought (the mock takes the fees before GST)", status == "assigned" and short.wallet_rupees == 158,
           (status, short.wallet_rupees))
+    # Our other numbers' renewals due in the next 3 days must stay covered too (₹500 + GST = ₹590).
+    soon = world.workspace()
+    renewing = MockVobiz(wallet_rupees=Decimal("1465.99"))
+    renewing.owned["+918047000001"] = {"app_id": "x", "status": "active", "fee": Decimal("500"),
+                                       "next_billing": number_buy.today() + timedelta(days=2)}
+    sid, status = await placed(soon, renewing, "+917947090007")  # 79-series: (100 + 600) x 1.18 = ₹826
+    check("a renewal due in 2 days must stay covered: ₹826 + ₹50 + ₹590 = ₹1,466 needed, ₹1,465.99 held",
+          status == "held" and "₹1466.00 is needed" in alerts[-1] and "₹640.00 kept" in alerts[-1], alerts[-1:])
+    renewing.owned["+918047000001"]["next_billing"] = number_buy.today() + timedelta(days=4)
+    vobiz = Vobiz(reader=renewing, writer=renewing, app_id="mock-app")
+    status = await with_db(world, lambda db: number_buy.process(db, vobiz, price, sid, soon["ws"], alert, retry_held=True,
+                                                               settle_s=0, attach_wait_s=0))
+    check("a renewal 4 days off doesn't count (3 days): the same wallet buys it", status == "assigned", status)
     nil = world.workspace()
     bare = MockVobiz(wallet_rupees=Decimal("826"))  # a 79-series number: (100 + 600) x 1.18
-    vobiz = Vobiz(reader=bare, writer=bare, app_id="mock-app", wallet_reserve=0)
+    vobiz = Vobiz(reader=bare, writer=bare, app_id="mock-app", wallet_rules=WalletRules(floor_rupees=0))
 
-    async def no_reserve(db):
+    async def no_floor(db):
         oid = await number_buy.place(db, vobiz, price, session_of(nil), "+917947090021", str(nil["employee"]), None)
         return await number_buy.process(db, vobiz, price, oid, nil["ws"], alert, settle_s=0, attach_wait_s=0)
-    check("the reserve is configurable: at 0, ₹826 buys a 79-series number", await with_db(world, no_reserve) == "assigned")
+    check("the floor is configurable: at 0, ₹826 buys a 79-series number", await with_db(world, no_floor) == "assigned")
     poor.wallet_rupees = Decimal("5000")
     vobiz = Vobiz(reader=poor, writer=poor, app_id="mock-app")
     status = await with_db(world, lambda db: number_buy.process(db, vobiz, price, oid, w["ws"], alert, retry_held=True,
@@ -295,7 +309,8 @@ async def steps(world: World) -> None:
     check("a 500 and not in our number list: refunded, the purchase not sent again", status == "refunded"
           and len([c for c in failed.calls if c[0] == "purchase"]) == 1 and world.balance(w["ws"]) == 100000)
     w = world.workspace()
-    dark = MockVobiz(fail={"purchase": Unclear("Vobiz did not answer"), "owned": VobizError("Vobiz did not answer")})
+    # The first read of our number list is the wallet check's (renewals due); the second, after the purchase.
+    dark = MockVobiz(fail={"purchase": Unclear("Vobiz did not answer"), "owned": [None, VobizError("Vobiz did not answer")]})
     oid, status = await placed(w, dark, mock_number(11))
     check("no answer, and our number list unreadable: held (unclear), credits kept, alerted",
           status == "held" and world.order(oid)["held_reason"] == "unclear" and world.balance(w["ws"]) == 100000 - 74900
@@ -405,8 +420,9 @@ def overdue_and_admin(world: World) -> None:
     try:
         m = MockVobiz(wallet_rupees=Decimal("2500"))
         code, text = run("list", vobiz=Vobiz(reader=m, writer=m, app_id="mock-app"))
-        check("list: the wallet, LOW under ₹3,000, and what is free above the reserve", code == 0 and "₹2500" in text
-              and "LOW: under ₹3000" in text and "leave ₹2000 in it for calls: ₹500 is free" in text, text[:400])
+        check("list: the wallet and what a purchase must leave in it (the ₹50 floor + renewals due)", code == 0
+              and "₹2500" in text and "UNDER THE FLOOR" not in text and "a purchase must leave ₹" in text
+              and "(₹50 floor + renewals due in 3 days)" in text, text[:400])
         check("list: every number with its workspace and rent; overdue ones up for release",
               "+918047099999" in text and f"Shop {w['phone']}" in text and "UP FOR RELEASE" in text
               and "+918047090000" in text, text)

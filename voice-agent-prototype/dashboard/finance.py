@@ -13,6 +13,17 @@ socket.
     losses [days]  the charged calls of the last `days` (30) that cost us more than they were
                 charged, with why; and, while calls go uncharged (CREDITS off), the ones that would
                 have lost money at their list price
+    wallets     only the report's first two sections: our wallets at Vobiz, Sarvam and Cartesia
+                (how long each lasts, what to top up by when: dashboard/wallets.py), and every
+                number in our Vobiz account with its owner, next renewal and whether the wallet
+                covers it
+    balance sarvam <rupees>                    what our Sarvam wallet holds now (seen on its dashboard)
+    balance cartesia <credits> <YYYY-MM-DD>    our Cartesia credits left now, and when the plan renews
+                Neither has a balance API: the wallet check takes the newest entry, less the usage
+                measured since. Entries are kept (provider_balances).
+
+The report reads Vobiz (GET only: the balance and our number list) with the dashboard's settings,
+which ./deploy.sh finance passes in; without them Vobiz shows as not readable.
 """
 
 from __future__ import annotations
@@ -24,9 +35,13 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
+import asyncio
+
 import psycopg
 from psycopg.rows import dict_row
 
+from dashboard import wallets
+from dashboard.wallets import DASHBOARD_KINDS, dashboard_model
 from voice_agent import call_cost, finance
 from voice_agent.pricing import call_charge, load_pricing
 
@@ -113,8 +128,6 @@ def print_losses(found: dict, days: int) -> None:
 INDIA = ZoneInfo("Asia/Kolkata")
 PERIODS = (("today", "Today", 1), ("7d", "7 days", 7), ("30d", "30 days", 30))
 DEFAULT_NUMBER_MONTHLY_RUPEES = 500  # Vobiz's fee for a number with no order (set up by hand), 12 Dec 2026
-# The dashboard's own paid requests (usage_log rows without a call), by kind: which part they price as.
-DASHBOARD_KINDS = {"facts": "llm", "draft": "llm", "rewrite": "llm", "greeting": "tts"}
 
 
 def period_start(key: str, now: datetime) -> datetime:
@@ -122,15 +135,6 @@ def period_start(key: str, now: datetime) -> datetime:
     days = dict((k, d) for k, _, d in PERIODS)[key]
     midnight = now.astimezone(INDIA).replace(hour=0, minute=0, second=0, microsecond=0)
     return midnight - timedelta(days=days - 1)
-
-
-def dashboard_model(model: str) -> str:
-    """The dashboard logs bare model names ("bulbul:v3", "qwen38-27b", "sonic-3.6"): with their provider."""
-    if model.split(":", 1)[0] in finance.PROVIDERS:
-        return model
-    if model.startswith("sonic"):
-        return f"cartesia:{model}"
-    return f"sarvam:{model}"  # Bulbul voices and the assistant's chat model are Sarvam's
 
 
 def _number_fee_paise(rates: dict) -> Decimal:
@@ -292,10 +296,139 @@ def print_report(r: dict) -> None:
         print("    none")
 
 
+# ---------------------------------------------------------------------------- wallets (step 5)
+
+def vobiz_and_rules():
+    """The Vobiz reader (None unless the dashboard's settings say VOBIZ_INVENTORY=live) and the wallet
+    rules, from the dashboard's settings when they load; and why Vobiz can't be read, if it can't."""
+    from dashboard.config import ConfigError, load_dashboard_settings
+    from dashboard.vobiz_api import make_vobiz
+    try:
+        settings = load_dashboard_settings()
+    except ConfigError as exc:
+        return None, wallets.WalletRules(), f"the dashboard's settings did not load ({exc})"
+    vobiz = make_vobiz(settings)
+    if vobiz.inventory_mode != "live":
+        return None, wallets.rules_of(settings), "VOBIZ_INVENTORY is mock"
+    return vobiz.reader, wallets.rules_of(settings), ""
+
+
+def wallet_report(conn, reader, rules: wallets.WalletRules, why_not: str = "", now: datetime | None = None) -> dict:
+    """Our wallets (wallets.gather) and every number in our Vobiz account: its owner in Callvilo, its
+    next renewal with GST, and whether the wallet covers it, counting the renewals due before it and
+    the calls' Vobiz spend a day until then."""
+    now = now or datetime.now(INDIA)
+    rates = call_cost.load_rates()
+    gst = 1 + finance.gst_percent(rates) / 100
+
+    async def rows(sql: str, params: dict) -> list[dict]:
+        return conn.execute(sql, params).fetchall()
+
+    found = asyncio.run(wallets.gather(rows, reader, rates, gst, rules, now))
+    vobiz = found["wallets"]["vobiz"]
+    if reader is None and why_not:
+        vobiz.error = f"Vobiz not read: {why_not}"
+        wallets.assess(vobiz, rules, now)
+    owners = {r["e164"]: r for r in conn.execute(
+        "SELECT p.e164, p.status, w.name AS workspace,"
+        " EXISTS (SELECT 1 FROM number_orders o WHERE o.phone_number_id = p.id) AS bought"
+        " FROM phone_numbers p JOIN workspaces w ON w.id = p.workspace_id WHERE p.status <> 'released'")}
+    calls_a_day = (vobiz.per_day or Decimal(0)) - sum((r.rupees for r in found["renewals"]), Decimal(0)) / 30
+    due_before, numbers = Decimal(0), []
+    for r in found["renewals"]:
+        o = owners.get(r.e164)
+        owner = ("ours, not in Callvilo" if o is None else f"{o['workspace']}" if o["bought"]
+                 else f"ours (on {o['workspace']})")
+        due_before += r.rupees
+        if vobiz.balance is None or r.due is None:
+            covered = None
+        else:
+            days = max(0, (r.due - found["today"]).days)
+            covered = vobiz.balance - calls_a_day * days - due_before
+        numbers.append({"e164": r.e164, "owner": owner, "due": r.due, "rupees": r.rupees, "status": r.status,
+                        "left_after": covered})
+    return {**found, "numbers": numbers, "rules": rules, "now": now}
+
+
+def print_wallets(r: dict) -> None:
+    rules = r["rules"]
+    print(f"  Provider wallets, {r['now'].astimezone(INDIA):%d %b %Y %H:%M} India time. Spend a day is the last "
+          f"{wallets.SPEND_DAYS} days' average. Warn under {rules.warn_days} days left; urgent under "
+          f"{rules.urgent_days} days or ₹{rules.floor_rupees}; top-ups aim at {rules.topup_days} days.")
+    for w in r["wallets"].values():
+        print(f"\n    {w.name:<9} {w.amount(w.balance)}" + (f"   [{w.level.upper()}]" if w.level != "ok" else "   [ok]"))
+        if w.source:
+            print(f"              {w.source}")
+        if w.per_day is not None and not w.error:
+            left = f": {w.days_left} days left" if w.days_left is not None else ": nothing used, so no end in sight"
+            print(f"              spends {w.amount(w.per_day)} a day ({w.detail}){left}")
+        if w.unit == "credits":
+            print(f"              floor ₹{rules.floor_rupees} = {w.floor:,} credits at ₹{w.rupees_per_unit} a credit")
+        if w.provider == "vobiz" and not w.error:
+            print(f"              number renewals due in the next {rules.renewal_days} days: {wallets.money(w.renewals)};"
+                  f" a number purchase must leave {wallets.money(rules.floor_rupees + w.renewals)} in it")
+        for reason in w.reasons:
+            print(f"              ! {reason}")
+        if w.topup is not None:
+            print(f"              -> {wallets.topup_line(w)}")
+        if w.provider in ("sarvam", "cartesia") and (w.balance is None or w.level == "stale"):
+            how = "sarvam <rupees>" if w.provider == "sarvam" else "cartesia <credits> <renewal YYYY-MM-DD>"
+            print(f"              enter it: ./deploy.sh provider-balance {how}")
+    print("\n  Number renewals (our Vobiz account, read now; amounts with GST; 'left after' counts the"
+          " renewals before it and the calls' Vobiz spend a day until then):")
+    if r["wallets"]["vobiz"].error:
+        print(f"    not known: {r['wallets']['vobiz'].error}")
+        return
+    if not r["numbers"]:
+        print("    none")
+    for n in r["numbers"]:
+        due = f"{n['due']:%d %b %Y}" if n["due"] else "not given"
+        if n["left_after"] is None:
+            cover = "unknown"
+        elif n["left_after"] >= 0:
+            cover = f"covered ({wallets.money(n['left_after'])} left after)"
+        else:
+            cover = f"NOT COVERED (short by {wallets.money(-n['left_after'])})"
+        print(f"    {n['e164']:<15} {n['owner'][:30]:<31} renews {due:<12} {wallets.money(n['rupees']):>10}   {cover}")
+
+
+def record_balance(conn, args: list[str]) -> str:
+    """balance sarvam <rupees> | balance cartesia <credits> <YYYY-MM-DD>: a new provider_balances row."""
+    from datetime import date
+    usage = "usage: balance sarvam <rupees> | balance cartesia <credits> <renewal YYYY-MM-DD>"
+    if not args or args[0] not in ("sarvam", "cartesia"):
+        raise ValueError(usage)
+    provider, rest = args[0], args[1:]
+    try:
+        amount = Decimal(rest[0]) if rest else None
+    except ArithmeticError:
+        amount = None
+    if amount is None or not amount.is_finite() or not 0 <= amount <= 100_000_000 or amount != round(amount, 2):
+        raise ValueError(usage)
+    renews = None
+    if provider == "sarvam":
+        if len(rest) != 1:
+            raise ValueError(usage)
+    else:
+        if len(rest) != 2 or amount != int(amount):
+            raise ValueError(usage)
+        try:
+            renews = date.fromisoformat(rest[1])
+        except ValueError:
+            raise ValueError(usage) from None
+        if renews < datetime.now(INDIA).date():
+            raise ValueError(f"the renewal date {renews} has passed: give the next one")
+    conn.execute("INSERT INTO provider_balances (provider, amount, unit, renews_on) VALUES (%s, %s, %s, %s)",
+                 (provider, amount, "rupees" if provider == "sarvam" else "credits", renews))
+    conn.commit()
+    shown = wallets.money(amount) if provider == "sarvam" else f"{int(amount):,} credits, renewing {renews:%d %b %Y}"
+    return f"  {wallets.NAMES[provider]}: {shown} saved as of now; the wallet check counts usage from here"
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     argv = argv or ["report"]
-    if argv[0] not in ("report", "backfill", "losses"):
+    if argv[0] not in ("report", "backfill", "losses", "wallets", "balance"):
         print(__doc__)
         return 2
     days = 30
@@ -305,8 +438,18 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         days = int(argv[1])
     with psycopg.connect(os.getenv("ADMIN_DATABASE_URL") or "postgresql:///callvilo", row_factory=dict_row) as conn:
-        if argv[0] == "report":
-            print_report(report(conn))
+        if argv[0] in ("report", "wallets"):
+            reader, rules, why_not = vobiz_and_rules()
+            print_wallets(wallet_report(conn, reader, rules, why_not))
+            if argv[0] == "report":
+                print("\n" + "-" * 100 + "\n")
+                print_report(report(conn))
+        elif argv[0] == "balance":
+            try:
+                print(record_balance(conn, argv[1:]))
+            except ValueError as exc:
+                print(f"  {exc}; nothing saved", file=sys.stderr)
+                return 2
         elif argv[0] == "backfill":
             done = backfill(conn)
             print(f"  backfilled {done['calls']} call(s)"

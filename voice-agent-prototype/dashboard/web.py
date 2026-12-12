@@ -40,7 +40,7 @@ from psycopg_pool import PoolTimeout
 from email.parser import BytesParser
 from email.policy import HTTP
 
-from dashboard import activity, auth, catalogue, credits, employees, gcal, google, knowledge, leads, number_buy, numbers, onboarding, performance, recording, schedule
+from dashboard import activity, auth, catalogue, credits, employees, gcal, google, knowledge, leads, number_buy, numbers, onboarding, performance, recording, schedule, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -48,7 +48,7 @@ from dashboard.db import Database
 from dashboard.mailer import make_mailer
 from dashboard.otp import OtpSender, make_sender
 from dashboard.usage import LimitReached, Meter
-from dashboard.vobiz_api import Vobiz, VobizError, clean_search, make_vobiz
+from dashboard.vobiz_api import Vobiz, clean_search, make_vobiz
 from voice_agent import call_cost, finance, pricing
 from voice_agent.booking import DAY_NAMES, MAX_AHEAD_DAYS, NOTICE_MINUTES, PER_SLOT_MAX, SLOT_MINUTES, Hours
 
@@ -76,6 +76,7 @@ OWNER_ONLY = {"/activity"}
 LATER: dict[str, tuple[str, str]] = {}
 ALERT_EVERY_S = 600  # how often the low-credit emails are looked for (dashboard/credits.py)
 LOSS_WATCH_S = 60  # how often the loss guard looks for charged calls that lost money (migrations/0018)
+WALLET_WATCH_S = 3600  # how often our provider wallets are checked (dashboard/wallets.py); each level alerted once a day
 LOSS_ALERTS_AT_ONCE = 20
 SECURITY_HEADERS = {
     "Content-Security-Policy": ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
@@ -108,7 +109,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                recorder: Recorder | None = None, mailer=None,
                calendar_api: gcal.GoogleCalendarApi | None = None, sync_calendars: bool = True,
                vobiz: Vobiz | None = None, watch_numbers: bool = True,
-               watch_losses: bool = True) -> FastAPI:
+               watch_losses: bool = True, watch_wallets: bool | None = None) -> FastAPI:
     db = db or Database(settings.database_url)
     vobiz = vobiz or make_vobiz(settings)
     assistant = assistant or make_assistant(settings.assistant, api_key=settings.sarvam_api_key,
@@ -174,7 +175,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return None
 
     async def admin_alert(kind: str, text: str) -> None:
-        """An alert for us (kind "numbers" or "finance"): always in the journal ("<kind> alert:"), and
+        """An alert for us (kind "numbers", "finance" or "wallet"): always in the journal ("<kind> alert:"), and
         emailed to ALERT_EMAIL when a sender is on. Never shown to a customer."""
         log.warning("%s alert: %s", kind, text)
         if mailer.enabled and settings.alert_email:
@@ -220,18 +221,40 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         buying.add(task)
         task.add_done_callback(buying.discard)
 
-    async def numbers_watch_forever() -> None:
-        """Hourly: our Vobiz wallet against VOBIZ_WALLET_LOW (alerted at most every 6 h); once a day, the
-        numbers whose rent is unpaid past the grace days (up for release: an admin confirms it)."""
-        wallet_alerted, overdue_day = 0.0, None
+    async def wallets_watch_forever() -> None:
+        """Hourly: our wallets at Vobiz, Sarvam and Cartesia (dashboard/wallets.py). Each provider's
+        level (stale, unknown, warn, urgent) is alerted at most once an India day (claim_wallet_alert,
+        migrations/0019), restarts included. Alerts only: nothing is bought or changed."""
+        async def rows(sql: str, params: dict) -> list[dict]:
+            async with db.identity() as q:
+                return await q.all(sql, **params)
+        reader = vobiz.reader if vobiz.inventory_mode == "live" else None
         while True:
             try:
-                wallet = await vobiz.reader.wallet()
-                if wallet.available < settings.vobiz_wallet_low and asyncio.get_running_loop().time() - wallet_alerted > 6 * 3600:
-                    await number_alert(f"our Vobiz wallet is down to ₹{wallet.available} (under ₹{settings.vobiz_wallet_low})")
-                    wallet_alerted = asyncio.get_running_loop().time()
-            except VobizError as exc:
-                log.warning("numbers: the Vobiz wallet could not be read: %s", exc)
+                rates = call_cost.load_rates()
+                gst = 1 + finance.gst_percent(rates) / 100
+                found = await wallets.gather(rows, reader, rates, gst, wallets.rules_of(settings),
+                                             datetime.now(wallets.INDIA))
+                for w in found["wallets"].values():
+                    if w.level == "ok":
+                        continue
+                    text = wallets.alert_text(w)
+                    async with db.identity() as q:
+                        fresh = await q.one("SELECT claim_wallet_alert(%(p)s, %(l)s, %(t)s) AS fresh",
+                                            p=w.provider, l=w.level, t=text)
+                    if fresh and fresh["fresh"]:
+                        await admin_alert("wallet", text)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - try again next time
+                log.warning("wallets: not checked this time: %s: %s", type(exc).__name__, str(exc)[:200])
+            await asyncio.sleep(WALLET_WATCH_S)
+
+    async def numbers_watch_forever() -> None:
+        """Once a day: the numbers whose rent is unpaid past the grace days (up for release: an admin
+        confirms it). Our Vobiz wallet is watched by wallets_watch_forever."""
+        overdue_day = None
+        while True:
             day = number_buy.today()
             price = number_price()
             if day != overdue_day and price is not None:
@@ -286,11 +309,16 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         resuming = (asyncio.create_task(number_buy.resume(db, vobiz, number_price, number_alert), name="numbers resume")
                     if watch_numbers and vobiz.can_buy else None)
         guarding = asyncio.create_task(losses_watch_forever(), name="loss guard") if watch_losses else None
+        on = settings.production if watch_wallets is None else watch_wallets
+        checking = asyncio.create_task(wallets_watch_forever(), name="wallet check") if on else None
+        log.info("wallets: %s", f"checked every {WALLET_WATCH_S // 60} min (Vobiz "
+                 f"{'read from its API' if vobiz.inventory_mode == 'live' else 'not readable: VOBIZ_INVENTORY is mock'};"
+                 " Sarvam and Cartesia as entered); each level alerted once a day" if on else "not checked here")
         log.info("finance: loss guard %s", f"on, every {LOSS_WATCH_S} s; alerts in this journal"
                  + (f" and emailed to {settings.alert_email}" if mailer.enabled and settings.alert_email
                     else " (not emailed: needs EMAIL_SENDER and ALERT_EMAIL)") if watch_losses else "off")
         yield
-        for task in (alerts, syncing, watching, resuming, guarding, *buying):
+        for task in (alerts, syncing, watching, resuming, guarding, checking, *buying):
             if task is not None:
                 task.cancel()
         for task in list(reading):

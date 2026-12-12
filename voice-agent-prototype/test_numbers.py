@@ -83,14 +83,16 @@ def config() -> None:
     both = load_dashboard_settings({**prod, **keys, "VOBIZ_API": "live", "VOBIZ_APP_ID": "90282933118426794"})
     check("both live with the Application", (both.vobiz_inventory, both.vobiz_api, both.vobiz_app_id)
           == ("live", "live", "90282933118426794"))
-    check("the wallet's low mark: ₹3,000 unless set", (both.vobiz_wallet_low,
-          load_dashboard_settings({**prod, "VOBIZ_WALLET_LOW": "5000"}).vobiz_wallet_low) == (3000, 5000))
-    kept = load_dashboard_settings({**prod, "VOBIZ_WALLET_RESERVE": "3500"})
-    check("the wallet reserve for calls: ₹2,000 unless set, and it reaches the buyer",
-          (both.vobiz_wallet_reserve, kept.vobiz_wallet_reserve, make_vobiz(kept).wallet_reserve,
-           make_vobiz(both).wallet_reserve) == (2000, 3500, 3500, 2000))
-    check("a reserve that isn't whole rupees is refused",
-          "VOBIZ_WALLET_RESERVE" in refused(lambda: load_dashboard_settings({**prod, "VOBIZ_WALLET_RESERVE": "-5"})))
+    check("the wallet rules: ₹50 floor, warn 7 days, urgent 3, top up to 30, stale 30, renewals 3 days",
+          (both.wallet_floor_rupees, both.wallet_warn_days, both.wallet_urgent_days, both.wallet_topup_days,
+           both.wallet_stale_days, both.wallet_renewal_days) == (50, 7, 3, 30, 30, 3))
+    kept = load_dashboard_settings({**prod, "WALLET_FLOOR_RUPEES": "75", "WALLET_RENEWAL_DAYS": "5"})
+    check("they can be set, and they reach the buyer", (make_vobiz(kept).wallet_rules.floor_rupees,
+          make_vobiz(kept).wallet_rules.renewal_days, make_vobiz(both).wallet_rules.floor_rupees) == (75, 5, 50))
+    check("a floor that isn't whole rupees is refused",
+          "WALLET_FLOOR_RUPEES" in refused(lambda: load_dashboard_settings({**prod, "WALLET_FLOOR_RUPEES": "-5"})))
+    check("a warning window of 0 days is refused",
+          "WALLET_WARN_DAYS" in refused(lambda: load_dashboard_settings({**prod, "WALLET_WARN_DAYS": "0"})))
     check("a numbers alert address must be one", bool(refused(lambda: load_dashboard_settings({**prod, "NUMBER_ALERT_EMAIL": "x"}))))
     check("ALERT_EMAIL is the admin alerts' address; NUMBER_ALERT_EMAIL, its older name, still works",
           (load_dashboard_settings({**prod, "ALERT_EMAIL": "a@b.in"}).alert_email,

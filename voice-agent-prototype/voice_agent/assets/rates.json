@@ -11,6 +11,13 @@
   "usd_to_inr": 94,
   "gst_percent": 18,
   "_gst": "Rates here are before GST. We are not GST-registered (12 Dec 2026), so the GST on every provider's bill is a cost: call_finance and the finance report add gst_percent to each part (voice_agent/finance.py). The dashboard pages that price usage (/ops) show it before GST.",
+  "wallets": {
+    "cartesia": {
+      "rupees_per_credit": 0.0045,
+      "credits_per_character": 1,
+      "checked": "play.cartesia.ai subscription page, 9 Dec 2026: Pro $5/month for 100,000 credits, text to speech 1 credit per character: $0.00005 a credit, about Rs 0.0045 at Rs 90 to the dollar (before GST). For the wallet check's Rs 50 floor in credits (dashboard/wallets.py)"
+    }
+  },
   "numbers": {
     "vobiz": {
       "rupees_per_month": 500,

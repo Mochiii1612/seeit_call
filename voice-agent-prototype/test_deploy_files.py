@@ -235,10 +235,17 @@ def arguments() -> None:
                         (("assistant", "on", "now"), "takes one argument"),
                         (("max-call", "0"), "usage: ./deploy.sh max-call <1-120 minutes>|default|off"),
                         (("max-call", "121"), "usage: ./deploy.sh max-call <1-120 minutes>|default|off"),
-                        (("vobiz-wallet", "reserve", "x"), "usage: ./deploy.sh vobiz-wallet reserve <whole rupees>"),
-                        (("vobiz-wallet", "reserve", "500", "now"), "takes two arguments"),
+                        (("wallets", "floor", "x"), "usage: ./deploy.sh wallets floor <whole number from 0 to 1000000>"),
+                        (("wallets", "warn", "0"), "usage: ./deploy.sh wallets warn <whole number from 1 to 365>"),
+                        (("wallets", "reserve", "500"), "usage: ./deploy.sh wallets floor|warn|urgent"),
+                        (("wallets", "floor", "50", "now"), "takes two arguments"),
+                        (("provider-balance", "sarvam", "12.345"), "usage: ./deploy.sh provider-balance sarvam <rupees>"),
+                        (("provider-balance", "sarvam", "100", "2027-01-01"), "usage: ./deploy.sh provider-balance sarvam <rupees>"),
+                        (("provider-balance", "cartesia", "80000"), "usage: ./deploy.sh provider-balance cartesia <credits>"),
+                        (("provider-balance", "groq", "5"), "usage: ./deploy.sh provider-balance sarvam <rupees> | cartesia"),
+                        (("provider-balance", "cartesia", "1", "2027-01-01", "x"), "takes three arguments at most"),
                         (("finance", "losses", "x"), "usage: ./deploy.sh finance losses [days]"),
-                        (("finance", "maybe"), "usage: ./deploy.sh finance [report|backfill|losses [days]]"),
+                        (("finance", "maybe"), "usage: ./deploy.sh finance [report|wallets|backfill|losses [days]]"),
                         (("push", "--soon"), "unknown option --soon")]:
         r = deploy(HERE, *args)
         check(f"./deploy.sh {' '.join(args)}: {usage}", r.returncode != 0 and usage in r.stderr, r.stderr[-200:])

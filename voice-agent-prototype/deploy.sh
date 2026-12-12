@@ -55,18 +55,24 @@
 #                        from Vobiz itself (GET only) or sample ones; dashboard only
 #   ./deploy.sh vobiz-api live|mock  the Vobiz writer: live buys numbers from our Vobiz wallet, attaches
 #                        and releases them (needs vobiz-inventory live and vobiz-app); dashboard only
-#   ./deploy.sh vobiz-wallet reserve|low <rupees>  reserve: what a purchase must leave in our Vobiz
-#                        wallet for calls (VOBIZ_WALLET_RESERVE, 2000 if unset; an order is held below
-#                        cost + reserve); low: the balance we are alerted under (VOBIZ_WALLET_LOW, 3000);
-#                        dashboard only
+#   ./deploy.sh wallets floor|warn|urgent|topup|stale|renewal <n>  the provider wallet check
+#                        (dashboard/wallets.py): floor ₹50 (urgent under it; a number purchase must leave
+#                        it plus the renewals due), warn under 7 days left, urgent under 3, top-ups aimed
+#                        at 30 days, a hand-entered balance stale after 30 days, Vobiz renewals due within
+#                        3 days must be covered. Sets WALLET_* in dashboard.env; dashboard only
+#   ./deploy.sh provider-balance sarvam <rupees> | cartesia <credits> <YYYY-MM-DD>  what our Sarvam
+#                        wallet holds, or our Cartesia credits and the plan's renewal date, as seen on
+#                        their own dashboards now (neither has a balance API); restarts nothing
 #   ./deploy.sh numbers on|off  owners and managers see the Get a number page (/numbers) and can buy a
 #                        number with credits once buying is on; dashboard only
 #   ./deploy.sh numbers-admin [list|recheck|refund|release]  every number and its workspace, the Vobiz
 #                        wallet, orders that need us; recheck/refund an order, release a number (asks)
-#   ./deploy.sh finance [report|backfill|losses [days]]  admin only: what calls earned and cost us
-#                        (call_finance). report (the default): revenue, cost by provider, margin for
-#                        today, 7 and 30 days, losses, profit per workspace; backfill works out the rows
-#                        of calls from before it; losses lists calls that lost money, and why; restarts nothing
+#   ./deploy.sh finance [report|wallets|backfill|losses [days]]  admin only: what calls earned and cost
+#                        us (call_finance). report (the default): our provider wallets and number
+#                        renewals (Vobiz read, GET only), then revenue, cost by provider, margin for
+#                        today, 7 and 30 days, losses, profit per workspace; wallets: only the first part;
+#                        backfill works out the rows of calls from before it; losses lists calls that
+#                        lost money, and why; restarts nothing
 #   ./deploy.sh vobiz-numbers [digits]  the numbers for sale, as the dashboard sees them, in this
 #                        terminal (mock or live, whichever is set); read-only
 #   ./deploy.sh calls-to-pg on|off  write each call to Postgres for the dashboard (and the summary,
@@ -148,7 +154,7 @@ OFFLINE_TESTS=(test_exit_intent test_language test_resample test_sanitize test_c
 LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashboard_google test_dashboard_leads test_dashboard_hire
              test_dashboard_performance
              test_employee_import test_call_records test_routing test_two_calls test_assign_number test_credits
-             test_dashboard_calendar test_numbers test_number_buy test_finance)
+             test_dashboard_calendar test_numbers test_number_buy test_finance test_wallets)
 DRAIN_MAX_S=900   # how long push and env wait for live calls to end
 
 # What push copies: the files git tracks in this directory, as they are on disk (the files
@@ -169,9 +175,12 @@ case "${1:-}" in
   # Take an argument of their own (on|off, a number, an employee id); each checks it itself.
   calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|max-call|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|vobiz-numbers|numbers-admin)
      [ -z "${3:-}" ] || { echo "unexpected ${3}: ./deploy.sh $1 takes one argument" >&2; exit 1; } ;;
-  # Take two of their own (vobiz-wallet reserve 2000, finance losses 7).
-  vobiz-wallet|finance)
+  # Take two of their own (wallets floor 50, finance losses 7).
+  wallets|finance)
      [ -z "${4:-}" ] || { echo "unexpected ${4}: ./deploy.sh $1 takes two arguments" >&2; exit 1; } ;;
+  # Three (provider-balance cartesia 80000 2027-01-09).
+  provider-balance)
+     [ -z "${5:-}" ] || { echo "unexpected ${5}: ./deploy.sh $1 takes three arguments at most" >&2; exit 1; } ;;
   *) if [ "${2:-}" = "--force" ]; then
        FORCE=1
      elif [ -n "${2:-}" ]; then
@@ -682,13 +691,19 @@ case "${1:-status}" in
     restart_dashboard
     echo "  $key=$value $([ "$result" = SAME ] && echo "(it already was)" || echo "saved"); the dashboard restarted (the agent did not)"
     ;;
-  vobiz-wallet)
+  wallets)
+    # name, lowest, highest: the same as dashboard/config.py's WALLET_SETTINGS
     case "${2:-}" in
-      reserve) key=VOBIZ_WALLET_RESERVE ;;
-      low) key=VOBIZ_WALLET_LOW ;;
-      *) echo "  usage: ./deploy.sh vobiz-wallet reserve|low <rupees>" >&2; exit 1 ;;
+      floor) key=WALLET_FLOOR_RUPEES; lo=0; hi=1000000 ;;
+      warn) key=WALLET_WARN_DAYS; lo=1; hi=365 ;;
+      urgent) key=WALLET_URGENT_DAYS; lo=0; hi=365 ;;
+      topup) key=WALLET_TOPUP_DAYS; lo=1; hi=365 ;;
+      stale) key=WALLET_STALE_DAYS; lo=1; hi=365 ;;
+      renewal) key=WALLET_RENEWAL_DAYS; lo=0; hi=60 ;;
+      *) echo "  usage: ./deploy.sh wallets floor|warn|urgent|topup|stale|renewal <whole number>" >&2; exit 1 ;;
     esac
-    [[ "${3:-}" =~ ^[0-9]{1,7}$ ]] || { echo "  usage: ./deploy.sh vobiz-wallet $2 <whole rupees>; nothing changed" >&2; exit 1; }
+    [[ "${3:-}" =~ ^[0-9]{1,7}$ ]] && [ "$((10#$3))" -ge "$lo" ] && [ "$((10#$3))" -le "$hi" ] \
+      || { echo "  usage: ./deploy.sh wallets $2 <whole number from $lo to $hi>; nothing changed" >&2; exit 1; }
     value="$((10#$3))"
     result="$(printf '%s\n' "$value" | set_dashboard_env "$key")" \
       || { echo "  could not change $DASHBOARD_ENV; nothing changed" >&2; exit 1; }
@@ -729,17 +744,30 @@ case "${1:-status}" in
       -p EnvironmentFile=$DASHBOARD_ENV -p WorkingDirectory=$APP -E PYTHONDONTWRITEBYTECODE=1 \
       $APP/venv/bin/python -m dashboard.numbers_admin $sub"
     ;;
-  finance)
-    sub="${2:-report}"
-    case "$sub" in
-      report|backfill) ;;
-      losses) [[ "${3:-30}" =~ ^[0-9]{1,3}$ ]] || { echo "  usage: ./deploy.sh finance losses [days]" >&2; exit 1; }
-              sub="losses ${3:-30}" ;;
-      *) echo "  usage: ./deploy.sh finance [report|backfill|losses [days]]" >&2; exit 1 ;;
-    esac
-    # As postgres: call_finance is closed to the dashboard and the agent may only add to it.
+  finance|provider-balance)
+    if [ "$1" = provider-balance ]; then
+      case "${2:-}" in
+        sarvam) [[ "${3:-}" =~ ^[0-9]{1,8}(\.[0-9]{1,2})?$ ]] && [ -z "${4:-}" ] \
+                  || { echo "  usage: ./deploy.sh provider-balance sarvam <rupees>; nothing saved" >&2; exit 1; } ;;
+        cartesia) [[ "${3:-}" =~ ^[0-9]{1,9}$ && "${4:-}" =~ ^20[0-9]{2}-[01][0-9]-[0-3][0-9]$ ]] \
+                  || { echo "  usage: ./deploy.sh provider-balance cartesia <credits> <renewal YYYY-MM-DD>; nothing saved" >&2; exit 1; } ;;
+        *) echo "  usage: ./deploy.sh provider-balance sarvam <rupees> | cartesia <credits> <YYYY-MM-DD>" >&2; exit 1 ;;
+      esac
+      sub="balance $2 $3 ${4:-}"
+    else
+      sub="${2:-report}"
+      case "$sub" in
+        report|wallets|backfill) ;;
+        losses) [[ "${3:-30}" =~ ^[0-9]{1,3}$ ]] || { echo "  usage: ./deploy.sh finance losses [days]" >&2; exit 1; }
+                sub="losses ${3:-30}" ;;
+        *) echo "  usage: ./deploy.sh finance [report|wallets|backfill|losses [days]]" >&2; exit 1 ;;
+      esac
+    fi
+    # As postgres: call_finance is closed to the dashboard and the agent may only add to it. With the
+    # dashboard's settings, for Vobiz (GET only: our balance and our numbers) and the wallet rules.
     ssh "$HOST" "systemd-run --quiet --pipe --wait --collect --uid=postgres --gid=postgres \
-      -p WorkingDirectory=$APP -E PYTHONDONTWRITEBYTECODE=1 $APP/venv/bin/python -m dashboard.finance $sub"
+      -p EnvironmentFile=$DASHBOARD_ENV -p WorkingDirectory=$APP -E PYTHONDONTWRITEBYTECODE=1 \
+      $APP/venv/bin/python -m dashboard.finance $sub"
     ;;
   vobiz-numbers)
     [[ "${2:-}" =~ ^[0-9]{0,12}$ ]] || { echo "  usage: ./deploy.sh vobiz-numbers [digits]" >&2; exit 1; }

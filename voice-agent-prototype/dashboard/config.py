@@ -61,10 +61,13 @@ dev/run_dashboard.sh sets them.
                      live (spends our Vobiz wallet; needs VOBIZ_INVENTORY=live and VOBIZ_APP_ID:
                      ./deploy.sh vobiz-api live|mock). Buying is offered only when both are live, or
                      both mock off production.
-    VOBIZ_WALLET_LOW the Vobiz wallet balance, in rupees, under which we are warned (3000 if unset)
-    VOBIZ_WALLET_RESERVE  rupees a purchase must leave in our Vobiz wallet, because live calls draw on
-                     the same balance (2000 if unset): an order is held unless the wallet holds Vobiz's
-                     setup + monthly fee + GST + this. ./deploy.sh vobiz-wallet reserve|low <rupees>
+    WALLET_FLOOR_RUPEES, WALLET_WARN_DAYS, WALLET_URGENT_DAYS, WALLET_TOPUP_DAYS, WALLET_STALE_DAYS,
+    WALLET_RENEWAL_DAYS
+                     the provider wallet check (dashboard/wallets.py): urgent under the floor (₹50) or
+                     under 3 days left, warned under 7, top-ups aimed at 30 days, a hand-entered balance
+                     stale after 30 days; Vobiz must cover the number renewals due in the next 3 days. A
+                     number purchase must leave the floor plus those renewals in the Vobiz wallet.
+                     ./deploy.sh wallets <floor|warn|urgent|topup|stale|renewal> <n>
     VOBIZ_AUTH_ID, VOBIZ_AUTH_TOKEN
                      the Vobiz master account's Auth ID (MA_…) and Auth Token, for VOBIZ_INVENTORY=live:
                      in /opt/callvilo/dashboard.env only (./deploy.sh vobiz-key asks for them, hidden)
@@ -86,7 +89,7 @@ from pathlib import Path
 
 from dashboard.mailer import SENDERS as EMAIL_SENDERS
 from dashboard.phones import normalize_phone
-from dashboard.vobiz_api import APP_ID_RE, AUTH_ID_RE, DEFAULT_WALLET_RESERVE, TOKEN_RE
+from dashboard.vobiz_api import APP_ID_RE, AUTH_ID_RE, TOKEN_RE
 
 log = logging.getLogger(__name__)
 
@@ -96,7 +99,10 @@ ASSISTANTS = ("off", "fake", "sarvam")
 CLIP_MAKERS = ("off", "fake", "sarvam")
 VOBIZ_INVENTORIES = ("mock", "live")
 VOBIZ_APIS = ("mock", "live")
-DEFAULT_WALLET_LOW = 3000
+# The wallet check's settings: env name -> (default, lowest, highest).
+WALLET_SETTINGS = {"WALLET_FLOOR_RUPEES": (50, 0, 1_000_000), "WALLET_WARN_DAYS": (7, 1, 365),
+                   "WALLET_URGENT_DAYS": (3, 0, 365), "WALLET_TOPUP_DAYS": (30, 1, 365),
+                   "WALLET_STALE_DAYS": (30, 1, 365), "WALLET_RENEWAL_DAYS": (3, 0, 60)}
 DEFAULT_DAILY_LIMIT = 50
 DEFAULT_UNPAID_LIMIT = 15
 MIN_SECRET_CHARS = 32
@@ -145,8 +151,12 @@ class DashboardSettings:
     vobiz_auth_id: str = ""
     vobiz_auth_token: str = field(default="", repr=False)
     vobiz_app_id: str = ""
-    vobiz_wallet_low: int = DEFAULT_WALLET_LOW  # rupees
-    vobiz_wallet_reserve: int = DEFAULT_WALLET_RESERVE  # rupees
+    wallet_floor_rupees: int = 50
+    wallet_warn_days: int = 7
+    wallet_urgent_days: int = 3
+    wallet_topup_days: int = 30
+    wallet_stale_days: int = 30
+    wallet_renewal_days: int = 3
     alert_email: str = ""  # ALERT_EMAIL (or NUMBER_ALERT_EMAIL)
 
     @property
@@ -261,12 +271,12 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
         raise ConfigError("VOBIZ_API=live needs VOBIZ_INVENTORY=live: numbers bought must be real ones")
     if vobiz_api == "live" and not app_id:
         raise ConfigError("VOBIZ_API=live needs VOBIZ_APP_ID (./deploy.sh vobiz-app)")
-    wallet_low = (e.get("VOBIZ_WALLET_LOW") or str(DEFAULT_WALLET_LOW)).strip()
-    if not wallet_low.isdigit() or not 0 <= int(wallet_low) <= 10_000_000:
-        raise ConfigError("VOBIZ_WALLET_LOW must be a whole number of rupees")
-    reserve = (e.get("VOBIZ_WALLET_RESERVE") or str(DEFAULT_WALLET_RESERVE)).strip()
-    if not reserve.isdigit() or not 0 <= int(reserve) <= 10_000_000:
-        raise ConfigError("VOBIZ_WALLET_RESERVE must be a whole number of rupees")
+    wallet = {}
+    for name, (default, low, high) in WALLET_SETTINGS.items():
+        value = (e.get(name) or str(default)).strip()
+        if not value.isdigit() or not low <= int(value) <= high:
+            raise ConfigError(f"{name} must be a whole number from {low} to {high}")
+        wallet[name.lower()] = int(value)
     alert_email = (e.get("ALERT_EMAIL") or e.get("NUMBER_ALERT_EMAIL") or "").strip()
     if alert_email and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", alert_email):
         raise ConfigError("ALERT_EMAIL is not an email address")
@@ -284,5 +294,5 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
                              credits_on=(e.get("CREDITS") or "").strip() == "1",
                              numbers_on=numbers == "1", vobiz_inventory=inventory, vobiz_api=vobiz_api,
                              vobiz_auth_id=auth_id, vobiz_auth_token=auth_token, vobiz_app_id=app_id,
-                             vobiz_wallet_low=int(wallet_low), vobiz_wallet_reserve=int(reserve),
+                             **wallet,
                              alert_email=alert_email)

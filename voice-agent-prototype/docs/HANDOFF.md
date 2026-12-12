@@ -2,6 +2,26 @@
 
 Short notes for whoever works on the other part. Newest first.
 
+## 13 Dec 2026: provider wallets (finance step 5) → Phase 5b admin area
+
+- **Wallet check** (`dashboard/wallets.py`, `migrations/0019_provider_wallets.sql`). Every hour the
+  dashboard looks at our wallets: Vobiz from its API (read-only), Sarvam and Cartesia from balances
+  an admin enters (`./deploy.sh provider-balance`; neither has a balance API), less the usage
+  measured since.
+  - Each level (warn, urgent, stale, unknown) goes to the journal as `wallet alert: ...` at most
+    once a day per provider and level. Email works as for the other alerts.
+  - Alerts only: nothing is bought or changed.
+- **It replaces the ₹2,000 reserve and the ₹3,000 low mark** (`VOBIZ_WALLET_RESERVE` and
+  `VOBIZ_WALLET_LOW` are gone, and so is `./deploy.sh vobiz-wallet`). A number purchase must now
+  leave the floor (₹50) plus the renewals of our numbers due in the next 3 days (with GST) in the
+  Vobiz wallet. Change the rules with `./deploy.sh wallets floor|warn|urgent|topup|stale|renewal <n>`.
+- **The tables** `provider_balances` and `wallet_alerts` are closed to the dashboard role. It
+  reaches them only through `wallet_usage()`, `latest_provider_balances()` and
+  `claim_wallet_alert()`.
+- **For your admin area:** `./deploy.sh finance` now opens with the wallets and a "Number renewals"
+  list. That list shows each number in our Vobiz account, its owner, its next renewal and whether
+  the wallet covers it. A page can call `finance.wallet_report()`.
+
 ## 12 Dec 2026 (night): finance → payments and the Phase 5b admin area
 
 - **Minimum top-up: ₹100.** It is `min_topup_paise` (10000) in `voice_agent/assets/pricing.json`,
@@ -52,13 +72,12 @@ where it mentions them.
     carry `number_order_id`.
 - **Order states** (`number_orders.status`): `paid` → `buying` → `bought` → `assigned`, or
   `refunded`. `held` means it needs us, and `held_reason` is `wallet` or `unclear`.
-- **Wallet reserve.** Before buying, our Vobiz wallet must hold Vobiz's setup + monthly fee + 18% GST
-  plus `VOBIZ_WALLET_RESERVE` (₹2,000 unless set), because live calls draw on the same wallet.
-  Below that the order is held (`wallet`). Set it with `./deploy.sh vobiz-wallet reserve <rupees>`.
+- **Wallet reserve** (replaced on 13 Dec, see above). Before buying, our Vobiz wallet must hold Vobiz's
+  setup + monthly fee + 18% GST, plus the ₹50 floor and our numbers' renewals due in the next 3 days.
+  Below that the order is held (`wallet`).
 - **The admin views for your area** are in `dashboard/numbers_admin.py list`, available today as
   `./deploy.sh numbers-admin`. It shows:
-  - the Vobiz wallet, marked LOW under `VOBIZ_WALLET_LOW` (₹3,000), and how much of it is free
-    above the reserve;
+  - the Vobiz wallet, and how much of it is free above what a purchase must leave;
   - every number with its workspace, employee and rent, plus Vobiz's own view of it (including its
     release fee: ₹0 on our existing number, ₹700 on every number in Vobiz's inventory on 12 Dec);
   - numbers on Vobiz that Callvilo doesn't have;

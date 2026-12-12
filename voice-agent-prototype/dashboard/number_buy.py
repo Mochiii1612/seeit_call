@@ -12,8 +12,10 @@ each recorded on the order (number_orders, migrations/0016) before the next one 
               worked out again (dashboard/numbers.py, with the safety rule); then, in one
               transaction, the credits (setup + first month) are taken: place_number_order().
               Activity: "number.ordered". Status 'paid'.
-  2. wallet   our Vobiz wallet must hold Vobiz's setup + monthly fee plus GST. If not, or if it
-              can't be read: 'held' (held_reason 'wallet'), and we are alerted. Credits stay taken.
+  2. wallet   our Vobiz wallet must hold Vobiz's setup + monthly fee plus GST, and still keep the
+              wallet floor (₹50) plus the renewals of our numbers due in the next 3 days (with GST;
+              dashboard/wallets.py). If not, or if it or our number list can't be read: 'held'
+              (held_reason 'wallet'), and we are alerted. Credits stay taken.
   3. buy      status 'buying' is written FIRST, then the purchase is sent, once. Vobiz says 404:
               not for sale any more, refunded. Any other failure: after SETTLE_S, our number list
               on Vobiz says whether it is ours. Ours: on to 4. Not ours: refunded. List unreadable:
@@ -40,7 +42,7 @@ from zoneinfo import ZoneInfo
 
 import psycopg
 
-from dashboard import numbers
+from dashboard import numbers, wallets
 from dashboard.auth import Session
 from dashboard.db import Database
 from dashboard.vobiz_api import NotInInventory, Unclear, Vobiz, VobizError, E164_RE
@@ -208,9 +210,10 @@ def purchase_cost(price: numbers.NumberPrice, order: dict) -> Decimal:
     return (fees * (1 + price.gst_percent / 100)).quantize(Decimal("0.01"))
 
 
-def wallet_needed(price: numbers.NumberPrice, order: dict, reserve: int) -> Decimal:
-    """Rupees our Vobiz wallet must hold before a purchase: its cost, plus the reserve live calls need."""
-    return purchase_cost(price, order) + Decimal(reserve)
+def wallet_needed(price: numbers.NumberPrice, order: dict, keep: Decimal) -> Decimal:
+    """Rupees our Vobiz wallet must hold before a purchase: its cost, plus what must stay in it
+    (wallets.purchase_floor: the floor and the renewals due soon)."""
+    return purchase_cost(price, order) + keep
 
 
 async def process(db: Database, vobiz: Vobiz, price: numbers.NumberPrice, order_id, ws, alert, *,
@@ -228,13 +231,17 @@ async def process(db: Database, vobiz: Vobiz, price: numbers.NumberPrice, order_
     if order["status"] == "paid":
         try:
             wallet = await vobiz.reader.wallet()
+            due = wallets.renewals_of(await vobiz.reader.owned_numbers(), 1 + price.gst_percent / 100)
         except VobizError as exc:
-            return await _hold(db, ws, order, "wallet", f"our Vobiz wallet could not be read: {exc}", alert)
-        need = wallet_needed(price, order, vobiz.wallet_reserve)
+            return await _hold(db, ws, order, "wallet", f"our Vobiz wallet or number list could not be read: {exc}", alert)
+        rules = vobiz.wallet_rules
+        keep = wallets.purchase_floor(rules, due, datetime.now(wallets.INDIA).date())
+        need = wallet_needed(price, order, keep)
         if wallet.currency not in ("INR", "") or wallet.available < need:
             return await _hold(db, ws, order, "wallet", f"our Vobiz wallet has ₹{wallet.available}, ₹{need} is needed "
-                               f"(₹{purchase_cost(price, order)} setup + month + GST, and ₹{vobiz.wallet_reserve} kept "
-                               "for calls): top it up, then ./deploy.sh numbers-admin recheck", alert)
+                               f"(₹{purchase_cost(price, order)} setup + month + GST, and ₹{keep} kept: the "
+                               f"₹{rules.floor_rupees} floor and our numbers' renewals due in {rules.renewal_days} days): "
+                               "top it up, then ./deploy.sh numbers-admin recheck", alert)
         await _set(db, ws, order_id, status="buying", held_reason="", error="")  # before the request: never resent
         try:
             await vobiz.writer.purchase(e164)

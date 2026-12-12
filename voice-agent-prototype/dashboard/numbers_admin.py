@@ -2,8 +2,8 @@
 Run on the server by ./deploy.sh numbers-admin, as the postgres user (it reads every workspace), with
 the dashboard's settings (its Vobiz keys), what it needs on stdin:
 
-    list                    our Vobiz wallet (LOW under VOBIZ_WALLET_LOW; what is free above the
-                            VOBIZ_WALLET_RESERVE kept for calls), every number and its workspace,
+    list                    our Vobiz wallet (and what a purchase must leave in it: the floor plus our
+                            numbers' renewals due soon, dashboard/wallets.py), every number and its workspace,
                             employee, rent and Vobiz's view of it (Application, release fee, next billing date: saved
                             on the number), numbers on Vobiz that Callvilo doesn't have, and orders that
                             are not finished (or refunded in the last 7 days)
@@ -24,9 +24,9 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
-from datetime import timedelta
+from datetime import datetime, timedelta
 
-from dashboard import number_buy, numbers
+from dashboard import number_buy, numbers, wallets
 from dashboard.config import ConfigError, load_dashboard_settings
 from dashboard.db import Database
 from dashboard.vobiz_api import E164_RE, VobizError, make_vobiz
@@ -57,12 +57,15 @@ async def _find_order(db: Database, ref: str) -> dict:
 async def list_all(db: Database, vobiz, settings, price) -> None:
     try:
         wallet = await vobiz.reader.wallet()
-        low = wallet.available < settings.vobiz_wallet_low
+        rules = vobiz.wallet_rules
         print(f"  Vobiz wallet ({vobiz.inventory_mode}): ₹{wallet.available} {wallet.currency}"
-              f"{'   LOW: under ₹' + str(settings.vobiz_wallet_low) if low else ''}")
-        spare = max(wallet.available - vobiz.wallet_reserve, 0)
-        print(f"  a purchase must leave ₹{vobiz.wallet_reserve} in it for calls: ₹{spare} is free for numbers"
-              " (a number itself takes Vobiz's setup + month + GST)")
+              f"{'   UNDER THE FLOOR (₹' + str(rules.floor_rupees) + ')' if wallet.available < rules.floor_rupees else ''}")
+        due = wallets.renewals_of(await vobiz.reader.owned_numbers(), 1 + (price.gst_percent if price else 18) / 100)
+        keep = wallets.purchase_floor(rules, due, datetime.now(wallets.INDIA).date())
+        spare = max(wallet.available - keep, 0)
+        print(f"  a purchase must leave ₹{keep} in it (₹{rules.floor_rupees} floor + renewals due in"
+              f" {rules.renewal_days} days): ₹{spare} is free for numbers (a number itself takes Vobiz's setup +"
+              " month + GST). How long each wallet lasts: ./deploy.sh finance")
     except VobizError as exc:
         print(f"  Vobiz wallet: could not be read ({exc})")
     print(f"  buying: {'on' if vobiz.can_buy else 'off'} (reader {vobiz.inventory_mode}, writer {vobiz.writes_mode},"

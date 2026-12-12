@@ -45,6 +45,8 @@ from urllib.parse import quote
 
 import httpx
 
+from dashboard.wallets import WalletRules, rules_of
+
 log = logging.getLogger(__name__)
 BASE_URL = "https://api.vobiz.ai/api/v1"
 TIMEOUT_S = 10.0
@@ -52,7 +54,6 @@ WRITE_TIMEOUT_S = 30.0
 CACHE_S = 60.0
 MAX_PER_PAGE = 100
 MAX_OWNED_PAGES = 20
-DEFAULT_WALLET_RESERVE = 2000  # rupees (VOBIZ_WALLET_RESERVE)
 AUTH_ID_RE = re.compile(r"MA_[A-Za-z0-9]{4,64}")
 TOKEN_RE = re.compile(r"[A-Za-z0-9_.\-]{16,200}")
 APP_ID_RE = re.compile(r"[A-Za-z0-9_\-]{4,80}")
@@ -208,7 +209,7 @@ class MockVobiz:
     """Vobiz in memory: reader and writer at once. No request, no money.
 
     fail: {"purchase" | "attach" | "release" | "wallet" | "owned": exception} raises it once, before
-    the step; after: {"purchase": exception} raises it once AFTER the purchase went through (an
+    the step (a list: one entry per call, None to answer that call); after: {"purchase": exception} raises it once AFTER the purchase went through (an
     answer lost on the way back), for the tests.
     """
     numbers: list[InventoryNumber] = field(default_factory=lambda: list(mock_inventory_numbers()))
@@ -221,6 +222,10 @@ class MockVobiz:
 
     def _maybe_fail(self, step: str) -> None:
         exc = self.fail.pop(step, None)
+        if isinstance(exc, list):
+            if len(exc) > 1:
+                self.fail[step] = exc[1:]
+            exc = exc[0] if exc else None
         if exc is not None:
             raise exc
 
@@ -449,8 +454,9 @@ class Vobiz:
     writer: MockVobiz | LiveWriter
     app_id: str = ""
     production: bool = False
-    # Rupees a purchase must leave in our wallet: live calls draw on the same balance.
-    wallet_reserve: int = DEFAULT_WALLET_RESERVE
+    # What a purchase must leave in our wallet (the floor plus the renewals due soon): live calls and
+    # our other numbers' renewals draw on the same balance (dashboard/wallets.py).
+    wallet_rules: WalletRules = field(default_factory=WalletRules)
 
     @property
     def inventory_mode(self) -> str:
@@ -477,4 +483,4 @@ def make_vobiz(settings, *, transport: httpx.AsyncBaseTransport | None = None) -
     reader = LiveReader(*keys, transport=transport) if settings.vobiz_inventory == "live" else mock
     writer = LiveWriter(*keys, transport=transport) if settings.vobiz_api == "live" else mock
     return Vobiz(reader=reader, writer=writer, app_id=settings.vobiz_app_id or ("mock-app" if writer is mock else ""),
-                 production=settings.production, wallet_reserve=settings.vobiz_wallet_reserve)
+                 production=settings.production, wallet_rules=rules_of(settings))
