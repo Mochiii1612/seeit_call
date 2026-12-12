@@ -649,7 +649,7 @@ def flow(urls, clips_dir: Path) -> None:
         check("a suggestion picked", picked == "Meera", picked)
         check("a suggested name left as it was follows the voice (a man's voice: Arjun)", followed == "Arjun", followed)
         check("a name of the owner's own stays, whatever the voice", own == "Sunita", own)
-        check("not ready without the business's city", "Before it can go live, it needs the city the business is in" in text
+        check("not ready without the business's city", "Before you can finish hiring, it needs the city the business is in" in text
               and re.search(r'value="live"\s+disabled', text) is not None)
         r = post(client, f"/employees/{eid}/save/review", {"action": "live", "name": "Priya", "opening_line": "Hi"})
         check("Go live before it is ready: refused, saying why", "error=" in r.headers["location"] and "city" in r.headers["location"])
@@ -705,12 +705,14 @@ def flow(urls, clips_dir: Path) -> None:
         print("\nits page")
         page = f"/employees/{eid}"
         text = client.get(page + "?tab=script&live=1").text
-        check("live, with no number yet", "Asha is live as version 1" in text and "No phone number yet" in text
-              and "Kavya voice" in text)
+        check("ready, with no number yet: never shown as live", "Asha is ready, as version 1" in text
+              and "Ready: needs a phone number" in text and "No phone number yet" in text and "Kavya voice" in text
+              and "chip-live" not in text and "is live" not in text)
         check("the script: opening line, steps, never-say, how closely",
               "నమస్తే అండి" in text and "Greet and listen" in text and "Discounts on old panels" in text and "Word for word" in text)
-        check("Test call and Chat are there, and off", re.search(r'<button class="btn btn-primary" type="button" disabled[^>]*>Test call my phone', text)
-              is not None and re.search(r"disabled[^>]*>Chat with Asha", text) is not None)
+        check("Chat is there, and off; no phone test call (test calls are in the browser) and no Pause with no number",
+              "Test call my phone" not in text and re.search(r"disabled[^>]*>Chat with Asha", text) is not None
+              and ">Pause<" not in text)
         for tab, words in [("knowledge", "From: price-list.docx"), ("details", "Roof type"), ("voice", "Opens in"),
                            ("rules", "Never asks for Aadhaar"), ("settings", "Version 1")]:
             r = client.get(f"{page}?tab={tab}")
@@ -746,7 +748,8 @@ def flow(urls, clips_dir: Path) -> None:
         r = post(client, f"{page}/publish", {"tab": "script"})
         check("Publish changes: version 2", r.status_code == 303 and "published=2" in r.headers["location"])
         text = client.get(r.headers["location"]).text
-        check("published, nothing waiting", "version 2 is now live" in text and "Publish changes" not in text)
+        check("published, nothing waiting", "Published: version 2 is saved. Asha uses it once it has a phone number"
+              in text and "Publish changes" not in text and "is now live" not in text)
         with psycopg.connect(urls.admin, autocommit=True) as admin:
             v2 = admin.execute("SELECT settings FROM employee_versions WHERE employee_id = %s AND n = 2", (eid,)).fetchone()[0]
             v1 = admin.execute("SELECT settings FROM employee_versions WHERE employee_id = %s AND n = 1", (eid,)).fetchone()[0]
@@ -834,7 +837,8 @@ def flow(urls, clips_dir: Path) -> None:
         check("paused", ">Paused<" in client.get(page).text and ">Resume<" in client.get(page).text)
         post(client, f"{page}/status", {"status": "live"})
         text = client.get("/").text
-        check("Home lists it: live, no number yet", "Asha" in text and "chip-live" in text and "No phone number yet" in text)
+        check("Home lists it: ready, no number yet", "Asha" in text and "chip-ready" in text
+              and "Ready: needs a phone number" in text and "No phone number yet" in text)
         check("Home once someone is hired: today's numbers, the credit and the live employee first",
               all(w in text for w in ("Calls today", "New leads", "Missed callers", "Credit balance", "Your employee"))
               and text.index("Calls today") < text.index("Call back next")

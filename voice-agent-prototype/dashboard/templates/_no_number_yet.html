@@ -1,0 +1,4 @@
+{# Beside a hire's last button when the employee has no phone number: it finishes as "Ready:
+   needs a phone number", never live. Getting a number comes with the Numbers page (NUMBERS). #}
+{% if numbers_on %}<span class="hire-foot-note">Next: a phone number for {{ employee.name }} to answer.</span>
+{% else %}<button class="btn btn-quiet" type="button" disabled>Get a number (coming soon)</button>{% endif %}

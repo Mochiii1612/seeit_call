@@ -310,7 +310,7 @@ def run() -> None:
                   and fake.events.get("cv" + second.hex, {}).get("calendar") == cal, (fake.made, cal))
 
             print("\nthe booking hours")
-            check("on the employee's Settings tab", 'id="booking"' in owner.get(f"/employees/{employee_id}?tab=settings").text)
+            check("on the employee's Behaviour tab", 'id="booking"' in owner.get(f"/employees/{employee_id}?tab=behaviour").text)
             form = {"on": "1", "day_0": "1", "day_2": "1", "day_4": "1", "start": "09:00", "end": "13:00", "slot": "60",
                     "ahead": "3", "notice": "120", "per_slot": "4"}
             with psycopg.connect(urls.admin) as admin:

@@ -22,34 +22,7 @@
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <button class="sr-only" type="submit" name="action" value="save" tabindex="-1">Save</button>
 
-  {% if gaps %}
-  <section class="panel needs" id="needs" aria-labelledby="needs-heading">
-    <div class="panel-head">
-      <h2 id="needs-heading" class="panel-title">Needs your answer</h2>
-      <span class="facts-hint">Callers will ask these. Answer them, or {{ employee.name }} takes a message instead.</span>
-    </div>
-    <ul class="gaps">
-      {% for g in gaps %}
-      <li class="gap gap-{{ g.status }}">
-        <label class="gap-question" for="answer-{{ g.id }}">{{ g.question }}</label>
-        {% if g.status == "answered" %}
-        <span class="gap-done">Answered: it's now a fact under {{ drafting.TOPICS.get(g.topic, "Other") }}.</span>
-        {% elif g.status == "skipped" %}
-        <span class="gap-done">{{ employee.name }} will take a message for this.</span>
-        {% if editable %}<button class="btn-link" type="submit" name="unskip" value="{{ g.id }}">Answer it after all</button>{% endif %}
-        {% else %}
-        <div class="gap-answer">
-          <input id="answer-{{ g.id }}" name="answer_{{ g.id }}" class="field field-small" maxlength="460"
-                 placeholder="Your answer, as callers should hear it" {% if not editable %}disabled{% endif %}>
-          {% if editable %}<button class="btn btn-quiet btn-small" type="submit" name="skip" value="{{ g.id }}">Skip: take a message</button>{% endif %}
-        </div>
-        {% endif %}
-      </li>
-      {% endfor %}
-    </ul>
-    {% if editable and open_gaps %}<div class="form-foot"><button class="btn btn-quiet btn-small" type="submit" name="action" value="save">Save answers</button></div>{% endif %}
-  </section>
-  {% endif %}
+  {% include "_gaps.html" %}
 
   <section class="panel" id="who" aria-labelledby="who-heading">
     <h2 id="who-heading" class="panel-title">Who it is</h2>
@@ -178,12 +151,15 @@
   </div>
 
   {% if missing %}
-  <div class="alert alert-notice" role="status">Before it can go live, it needs {{ missing | join(", ") }}.</div>
+  <div class="alert alert-notice" role="status">{{ "Before it can go live" if number else "Before you can finish hiring" }}, it needs {{ missing | join(", ") }}.</div>
   {% endif %}
   <div class="hire-foot">
     {% if editable %}
     <button class="btn btn-quiet" type="submit" name="action" value="save">Save</button>
-    <button class="btn btn-teal" type="submit" name="action" value="live" {% if missing %}disabled{% endif %}>Go live</button>
+    <span class="hire-foot-end">
+      {% if not number %}{% include "_no_number_yet.html" %}{% endif %}
+      <button class="btn btn-teal" type="submit" name="action" value="live" {% if missing %}disabled{% endif %}>{{ "Go live" if number else "Finish hiring" }}</button>
+    </span>
     {% endif %}
   </div>
 </form>

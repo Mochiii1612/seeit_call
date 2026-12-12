@@ -66,7 +66,8 @@
           <label class="sr-only" for="text-{{ f.id }}">Fact {{ loop.index }}</label>
           <textarea class="fact-text" name="text_{{ f.id }}" id="text-{{ f.id }}" rows="2" maxlength="500"
                     {% if not editable %}readonly{% endif %}>{{ f.text }}</textarea>
-          <span class="fact-source">{{ f.source_note or "Added by you" }}{% if f.flagged %} · <span class="fact-why">{{ f.flag_reason }}</span>{% endif %}</span>
+          <span class="fact-source">{{ f.source_note or "Added by you" }}{% if f.edited %} · changed by you{% endif %}{% if f.flagged %} · <span class="fact-why">{{ f.flag_reason }}</span>{% endif %}</span>
+          {% if f.source_quote and f.source_kind not in ("answer", "manual") %}<q class="fact-quote fact-quote-small">{{ f.source_quote | mark_numbers }}</q>{% endif %}
         </span>
         {% if f.flagged %}<span class="flag">Check this</span>{% endif %}
       </li>

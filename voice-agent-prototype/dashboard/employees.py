@@ -92,6 +92,20 @@ def _editable(session: Session, employee_id: str) -> uuid.UUID:
 
 # ------------------------------------------------------------------ reading
 
+# What an employee is shown as. "live" is kept for one that answers a phone number: published,
+# not paused, with an active number. Published with no number it is "ready" (its stored status
+# is still 'live', which routing and ./deploy.sh assign-number need), never shown as live.
+STATE_NAMES = {"live": "Live", "ready": "Ready: needs a phone number", "paused": "Paused", "draft": "Draft"}
+
+
+def shown_state(status: str, hire_step: str, number: str | None) -> str:
+    if hire_step != "done":
+        return "draft"
+    if status == "paused":
+        return "paused"
+    return "live" if number else "ready"
+
+
 
 async def employee_list(db: Database, session: Session) -> list[dict]:
     async with db.workspace(session.workspace_id, session.user_id) as q:
@@ -113,7 +127,7 @@ async def employee_list(db: Database, session: Session) -> list[dict]:
             " WHERE e.workspace_id = %(ws)s ORDER BY e.created_at")
     for row in rows:
         row["job"] = catalogue.job(row["job_type"])
-        row["state"] = "draft" if row["hire_step"] != "done" else ("live" if row["status"] == "live" else "paused")
+        row["state"] = shown_state(row["status"], row["hire_step"], row["number"])
         speaker = (row["voice"] or {}).get("speaker", "")
         row["voice_name"] = next((v.name for v in catalogue.VOICES if v.key == speaker), "")
         row["voice_key"] = speaker
@@ -161,6 +175,7 @@ async def load(db: Database, session: Session, employee_id: str) -> dict | None:
         "employee": employee, "fields": fields, "facts": facts, "sources": sources, "versions": versions,
         "gaps": gaps, "open_gaps": sum(1 for g in gaps if g["status"] == "open"),
         "live": live, "number": number["e164"] if number else None, "job": catalogue.job(employee["job_type"]),
+        "state": shown_state(employee["status"], employee["hire_step"], number["e164"] if number else None),
         "voice": catalogue.voice((employee["voice"] or {}).get("speaker", "")),
         "enabled_facts": enabled, "flagged_facts": sum(1 for f in facts if f["flagged"] and f["enabled"]),
         "reading": any(s["status"] == "pending" for s in sources),
@@ -951,28 +966,32 @@ async def deletion(db: Database, session: Session, employee_id: str) -> dict | N
         employee = await _employee(q, eid)
         if employee is None:
             return None
-        number = await q.one("SELECT e164 FROM phone_numbers WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
-                             " ORDER BY created_at LIMIT 1", id=eid)
+        number = await q.one("SELECT e164, status FROM phone_numbers WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
+                             " ORDER BY status <> 'active', created_at LIMIT 1", id=eid)
         kept = await q.one("SELECT (SELECT count(*) FROM calls WHERE workspace_id = %(ws)s AND employee_id = %(id)s) AS calls,"
                            " (SELECT count(*) FROM leads WHERE workspace_id = %(ws)s AND employee_id = %(id)s) AS leads",
                            id=eid)
         facts = await q.one("SELECT count(*) AS n FROM facts WHERE workspace_id = %(ws)s AND employee_id = %(id)s", id=eid)
-    live = employee["status"] == "live" and employee["live_version_id"] is not None
+    # Answering calls: published, not paused, on an active number. A ready one (no number) can go.
+    live = (employee["status"] == "live" and employee["live_version_id"] is not None
+            and number is not None and number["status"] == "active")
     return {"employee": employee, "live": live, "draft": employee["live_version_id"] is None,
             "number": number["e164"] if number else "", "calls": kept["calls"], "leads": kept["leads"],
             "facts": facts["n"]}
 
 
 async def delete(db: Database, session: Session, employee_id: str, ip: str | None) -> str:
-    """Deletes an employee that is not answering calls (a draft, or one that is paused), with its
-    versions, knowledge and facts. Its calls and leads stay, without its name; its phone
-    number, if it had one, is freed. Logged. Returns its name ("" if it was already gone)."""
+    """Deletes an employee that is not answering calls (a draft, a paused one, or one with no
+    active phone number), with its versions, knowledge and facts. Its calls and leads stay,
+    without its name; its phone number, if it had one, is freed. Logged. Returns its name ("" if it was already gone)."""
     eid = _editable(session, employee_id)
     async with db.workspace(session.workspace_id, session.user_id) as q:
         employee = await _employee(q, eid, lock=True)
         if employee is None:
             return ""
-        if employee["status"] == "live" and employee["live_version_id"] is not None:
+        answering = await q.one("SELECT 1 AS yes FROM phone_numbers WHERE workspace_id = %(ws)s"
+                                " AND employee_id = %(id)s AND status = 'active' LIMIT 1", id=eid)
+        if employee["status"] == "live" and employee["live_version_id"] is not None and answering:
             raise Refused(f"{employee['name']} is answering calls. Pause {employee['name']} first, then delete.")
         await q.execute("DELETE FROM employees WHERE workspace_id = %(ws)s AND id = %(id)s", id=eid)
         await activity.add(q, session, "employee.deleted" if employee["live_version_id"] is None

@@ -108,6 +108,9 @@ def due_text(at: datetime | None, tz: ZoneInfo, now: datetime | None = None) -> 
     return f"{schedule.day_name(at, (now or datetime.now(tz)).astimezone(tz).date())}, {schedule.clock(at)}"
 
 
+# The employee page's Calls & leads tab: its latest calls and leads, the rest on Conversations and Leads.
+EMPLOYEE_PAGE_ROWS = 20
+
 # Hire flow v2's example descriptions: made-up businesses. A click fills the box (/hire?example=<key>).
 EXAMPLES = {
     "clinic": ("A clinic", "Example Dental Clinic, open 10 am to 8 pm, Monday to Saturday. Cleaning is ₹800 and a "
@@ -716,9 +719,10 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         stats = await leads.today(db, session, context["tz"]) if path == "/" else None
         failing = await leads.failing(db, session) if path == "/" else None
         staff = await employees.employee_list(db, session) if path == "/" else []
-        # Home is the day's work once someone is hired, led by the live employee (a paused one
-        # if none is live); until then it is the hiring steps, templates first.
-        hired = sorted((e for e in staff if e["state"] != "draft"), key=lambda e: e["state"] != "live")
+        # Home is the day's work once someone is hired, led by the live employee (else a ready one,
+        # else a paused one); until then it is the hiring steps, templates first.
+        hired = sorted((e for e in staff if e["state"] != "draft"), key=lambda e: ("live", "ready").index(e["state"])
+                       if e["state"] in ("live", "ready") else 2)
         working = path == "/" and bool(hired)
         return render(request, "home.html", {
             **context, "stats": stats, "failing": failing, "when": leads.when, "industry": catalogue.industry(chosen), "jobs": catalogue.jobs_for(chosen),
@@ -1282,7 +1286,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             if action == "live":
                 await employees.publish(db, session, employee_id, client_ip(request), recorder=recorder,
                                         meter=meter(session))
-                return RedirectResponse(f"/employees/{employee_id}?tab=script&live=1", status_code=303)
+                return RedirectResponse(went_live(employee_id), status_code=303)
         except employees.Refused as exc:
             return with_error(back, str(exc))
         anchor = ("#needs" if "skip" in fields or "unskip" in fields or any(k.startswith("answer_") and v.strip()
@@ -1337,22 +1341,60 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             extra = {"spoken": catalogue.languages(catalogue.job(employee["job_type"]))} if step == "review" else {}
             return render(request, "hire_drafting.html" if step == "drafting" else "hire_review2.html",
                           {**context, **extra, "step": step, "topics": fact_topics(context["facts"]),
-                           "ai_left": await ai_left(session)})
+                           "numbers_on": settings.numbers_on, "ai_left": await ai_left(session)})
         if step == "drafting":
             return refused("Not found", 404)
-        return render(request, f"hire_{step}.html", {**context, "step": step, "ai_left": await ai_left(session)})
+        return render(request, f"hire_{step}.html", {**context, "step": step, "numbers_on": settings.numbers_on,
+                                                     "ai_left": await ai_left(session)})
+
+    # The employee page's tabs. With HIRE_V2 on (hire flow v2, part 7b): Overview, Knowledge,
+    # Behaviour, Voice & language, Phone number, Calls & leads; off, the tabs as they were.
+    EMPLOYEE_TABS = {"script": "Call script", "knowledge": "Knowledge", "details": "Details to collect",
+                     "voice": "Voice & language", "rules": "Calling rules", "settings": "Settings"}
+    EMPLOYEE_TABS_V2 = {"overview": "Overview", "knowledge": "Knowledge", "behaviour": "Behaviour",
+                        "voice": "Voice & language", "phone": "Phone number", "calls": "Calls & leads"}
+    # Where each part of the page is, as (tab, anchor), with the old tabs and with the new: so a
+    # form's "tab", an old link or a new one each land where that part now is.
+    TAB_PLACES = {
+        "script": (("script", ""), ("behaviour", "")),
+        "behaviour": (("script", ""), ("behaviour", "")),
+        "details": (("details", ""), ("behaviour", "details")),
+        "rules": (("rules", ""), ("behaviour", "never")),
+        "booking": (("settings", "booking"), ("behaviour", "booking")),
+        "settings": (("settings", ""), ("overview", "")),
+        "overview": (("settings", ""), ("overview", "")),
+        "phone": (("settings", "phone-number"), ("phone", "")),
+        "knowledge": (("knowledge", ""), ("knowledge", "")),
+        "voice": (("voice", ""), ("voice", "")),
+        "calls": (("script", ""), ("calls", "")),
+        "gaps": (("knowledge", ""), ("knowledge", "needs")),
+    }
+
+    def employee_tabs() -> dict[str, str]:
+        return EMPLOYEE_TABS_V2 if settings.hire_v2 else EMPLOYEE_TABS
+
+    def tab_place(tab: str) -> tuple[str, str]:
+        old, new = TAB_PLACES.get(tab, TAB_PLACES["overview" if settings.hire_v2 else "script"])
+        return new if settings.hire_v2 else old
 
     def back_to(employee_id: str, where: str, tab: str = "", **query: str) -> str:
-        """Where a form goes back to: its hire step, or a tab of the employee's page."""
+        """Where a form goes back to: its hire step, or a tab of the employee's page (and the part
+        of it the form is in)."""
         params = "&".join(f"{k}={v}" for k, v in query.items() if v)
         if where in ("business", "review"):
             return f"/hire/{employee_id}/{where}" + (f"?{params}" if params else "")
-        tab = tab if tab in EMPLOYEE_TABS else "script"
-        return f"/employees/{employee_id}?tab={tab}" + (f"&{params}" if params else "")
+        tab, anchor = tab_place(tab)
+        return f"/employees/{employee_id}?tab={tab}" + (f"&{params}" if params else "") + (f"#{anchor}" if anchor else "")
+
+    def went_live(employee_id: str) -> str:
+        """After the review's last button: Overview says whether it is live or needs a number."""
+        return back_to(employee_id, "", "overview" if settings.hire_v2 else "script", live="1")
 
     def with_error(url: str, message: str) -> RedirectResponse:
         from urllib.parse import quote
-        return RedirectResponse(url + ("&" if "?" in url else "?") + "error=" + quote(message[:300]), status_code=303)
+        url, hash_, anchor = url.partition("#")
+        return RedirectResponse(url + ("&" if "?" in url else "?") + "error=" + quote(message[:300]) + hash_ + anchor,
+                                status_code=303)
 
     @app.post("/hire/{employee_id}/business/about")
     async def hire_about(request: Request, employee_id: str) -> Response:
@@ -1457,6 +1499,21 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return with_error(back, str(exc))
         return RedirectResponse(back, status_code=303)
 
+    @app.post("/employees/{employee_id}/gaps")
+    async def employee_gaps(request: Request, employee_id: str) -> Response:
+        """Knowledge's "Needs your answer" (HIRE_V2): an answer becomes a fact, to publish."""
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await editor(request)
+        if isinstance(session, Response):
+            return session
+        try:
+            await employees.answer_gaps(db, session, employee_id, fields)
+        except employees.Refused as exc:
+            return with_error(back_to(employee_id, "", "gaps"), str(exc))
+        return RedirectResponse(back_to(employee_id, "", "gaps"), status_code=303)
+
     @app.post("/employees/{employee_id}/save/{section}")
     async def employee_save(request: Request, employee_id: str, section: str) -> Response:
         fields = await form(request, BIG_FORM_BYTES)
@@ -1476,7 +1533,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             if section == "review" and fields.get("action") == "live":
                 await employees.publish(db, session, employee_id, client_ip(request), recorder=recorder,
                                         meter=meter(session))
-                return RedirectResponse(f"/employees/{employee_id}?tab=script&live=1", status_code=303)
+                return RedirectResponse(went_live(employee_id), status_code=303)
         except employees.Refused as exc:
             return with_error(back_to(employee_id, where, tab), str(exc))
         anchor = fields.get("action") in ("add_step",) or "remove_step" in fields or "remove_rule" in fields
@@ -1493,11 +1550,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         try:
             await employees.save_booking(db, session, employee_id, fields)
         except employees.Refused as exc:
-            return with_error(back_to(employee_id, "", "settings"), str(exc))
-        return RedirectResponse(back_to(employee_id, "", "settings", saved="1") + "#booking", status_code=303)
-
-    EMPLOYEE_TABS = {"script": "Call script", "knowledge": "Knowledge", "details": "Details to collect",
-                     "voice": "Voice & language", "rules": "Calling rules", "settings": "Settings"}
+            return with_error(back_to(employee_id, "", "booking"), str(exc))
+        return RedirectResponse(back_to(employee_id, "", "booking", saved="1"), status_code=303)
 
     @app.get("/employees")
     async def employees_page(request: Request) -> Response:
@@ -1506,8 +1560,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return RedirectResponse("/login", status_code=303)
         everyone = await employees.employee_list(db, session)
         show = request.query_params.get("show", "")
-        show = show if show in ("live", "paused", "draft") else ""
-        counts = {"all": len(everyone), **{s: sum(e["state"] == s for e in everyone) for s in ("live", "paused", "draft")}}
+        show = show if show in employees.STATE_NAMES else ""
+        counts = {"all": len(everyone), **{s: sum(e["state"] == s for e in everyone) for s in employees.STATE_NAMES}}
         return render(request, "employees.html", {
             **await shell(request, session, "/employees"), "when": leads.when, "show": show, "counts": counts,
             "employees": [e for e in everyone if not show or e["state"] == show],
@@ -1523,9 +1577,26 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return refused("No such employee in this workspace.", 404)
         if context["employee"]["hire_step"] != "done":
             return RedirectResponse(f"/hire/{employee_id}/{context['employee']['hire_step']}", status_code=303)
-        tab = request.query_params.get("tab", "script")
-        tab = tab if tab in EMPLOYEE_TABS else "script"
-        return render(request, "employee.html", {**context, "tab": tab, "tabs": EMPLOYEE_TABS,
+        tabs = employee_tabs()
+        tab = request.query_params.get("tab", "") or tab_place("")[0]
+        if tab not in tabs:  # an old tab's link: the tab (and part) it is on now
+            tab, anchor = tab_place(tab)
+            rest = [(k, v) for k, v in request.query_params.multi_items() if k != "tab"]
+            return RedirectResponse(f"/employees/{employee_id}?" + urlencode([("tab", tab), *rest])
+                                    + (f"#{anchor}" if anchor else ""), status_code=303)
+        extra: dict = {}
+        if settings.hire_v2 and tab == "overview":
+            extra["week"] = next((e for e in await employees.employee_list(db, session) if str(e["id"]) == employee_id),
+                                 None)
+        if settings.hire_v2 and tab == "calls":
+            mine = {"employee": str(context["employee"]["id"])}
+            extra["calls"] = await leads.calls_list(db, session, mine, tz=context["tz"], limit=EMPLOYEE_PAGE_ROWS)
+            extra["leads"] = (await leads.lead_list(db, session, mine, tz=context["tz"],
+                                                    limit=EMPLOYEE_PAGE_ROWS))["leads"]
+        return render(request, "employee.html", {**context, **extra, "tab": tab, "tabs": tabs,
+                                                 "hire_v2": settings.hire_v2, "numbers_on": settings.numbers_on,
+                                                 "can_buy": credits.can_see_money(session),
+                                                 "state_names": employees.STATE_NAMES,
                                                  "went_live": request.query_params.get("live") == "1", "when": leads.when,
                                                  "published": request.query_params.get("published", "")})
 

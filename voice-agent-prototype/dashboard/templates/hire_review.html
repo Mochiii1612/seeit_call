@@ -61,12 +61,15 @@
   </div>
 
   {% if missing %}
-  <div class="alert alert-notice" role="status">Before it can go live, it needs {{ missing | join(", ") }}.</div>
+  <div class="alert alert-notice" role="status">{{ "Before it can go live" if number else "Before you can finish hiring" }}, it needs {{ missing | join(", ") }}.</div>
   {% endif %}
   <div class="hire-foot">
     <button class="btn btn-quiet" type="submit" name="action" value="back">Back</button>
     {% if editable %}
-    <button class="btn btn-teal" type="submit" name="action" value="live" {% if missing %}disabled{% endif %}>Go live</button>
+    <span class="hire-foot-end">
+      {% if not number %}{% include "_no_number_yet.html" %}{% endif %}
+      <button class="btn btn-teal" type="submit" name="action" value="live" {% if missing %}disabled{% endif %}>{{ "Go live" if number else "Finish hiring" }}</button>
+    </span>
     {% endif %}
   </div>
 </form>

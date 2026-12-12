@@ -11,7 +11,7 @@
 {% if deleted %}<div class="alert alert-notice" role="status">{{ deleted }} was deleted. Their calls and leads are still on your Leads and Conversations pages.</div>{% endif %}
 {% if counts.all %}
 <nav class="segments" aria-label="Show employees">
-  {% for key, label in (("", "All"), ("live", "Live"), ("paused", "Paused"), ("draft", "Draft")) %}
+  {% for key, label in (("", "All"), ("live", "Live"), ("ready", "Ready"), ("paused", "Paused"), ("draft", "Draft")) %}
   <a href="/employees{% if key %}?show={{ key }}{% endif %}"{% if show == key %} aria-current="page"{% endif %}>{{ label }} <span class="seg-count">{{ counts[key or "all"] }}</span></a>
   {% endfor %}
 </nav>

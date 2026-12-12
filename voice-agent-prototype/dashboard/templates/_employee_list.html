@@ -1,4 +1,4 @@
-{% set state_names = {"live": "Live", "paused": "Paused", "draft": "Draft"} %}
+{% set state_names = {"live": "Live", "ready": "Ready: needs a phone number", "paused": "Paused", "draft": "Draft"} %}
 {% if employees or hire_card %}
 <ul class="employee-cards">
   {% for e in employees %}

@@ -1,0 +1,31 @@
+{# "Needs your answer": the questions callers will ask that nothing the owner gave answers
+   (fact_gaps). Inside a form: hire_review2.html's, or the employee page's Knowledge tab's,
+   which posts to /employees/{id}/gaps. An answer becomes a fact; "Skip" leaves it to a message. #}
+{% if gaps %}
+<section class="panel needs" id="needs" aria-labelledby="needs-heading">
+  <div class="panel-head">
+    <h2 id="needs-heading" class="panel-title">Needs your answer</h2>
+    <span class="facts-hint">Callers will ask these. Answer them, or {{ employee.name }} takes a message instead.</span>
+  </div>
+  <ul class="gaps">
+    {% for g in gaps %}
+    <li class="gap gap-{{ g.status }}">
+      <label class="gap-question" for="answer-{{ g.id }}">{{ g.question }}</label>
+      {% if g.status == "answered" %}
+      <span class="gap-done">Answered: it's now a fact under {{ drafting.TOPICS.get(g.topic, "Other") }}.</span>
+      {% elif g.status == "skipped" %}
+      <span class="gap-done">{{ employee.name }} will take a message for this.</span>
+      {% if editable %}<button class="btn-link" type="submit" name="unskip" value="{{ g.id }}">Answer it after all</button>{% endif %}
+      {% else %}
+      <div class="gap-answer">
+        <input id="answer-{{ g.id }}" name="answer_{{ g.id }}" class="field field-small" maxlength="460"
+               placeholder="Your answer, as callers should hear it" {% if not editable %}disabled{% endif %}>
+        {% if editable %}<button class="btn btn-quiet btn-small" type="submit" name="skip" value="{{ g.id }}">Skip: take a message</button>{% endif %}
+      </div>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% if editable and open_gaps %}<div class="form-foot"><button class="btn btn-quiet btn-small" type="submit" name="action" value="save">Save answers</button></div>{% endif %}
+</section>
+{% endif %}

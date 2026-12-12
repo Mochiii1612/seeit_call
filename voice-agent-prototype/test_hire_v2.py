@@ -177,7 +177,7 @@ def flow(urls, clips_dir: Path) -> None:
         check("the city saved", db(urls, "SELECT city FROM workspaces w JOIN employees e ON e.workspace_id = w.id"
                                          " WHERE e.id = %s", eid)[0][0] == "Sampletown")
         text = client.get(f"/hire/{eid}/review").text
-        missing = re.search(r"Before it can go live, it needs ([^<]*)", text)
+        missing = re.search(r"Before (?:it can go live|you can finish hiring), it needs ([^<]*)", text)
         check("the review: answered, skipped, nothing missing", "it's now a fact under Location" in text
               and (not others or "will take a message for this" in text) and missing is None,
               (text[missing.start():missing.start() + 300] if missing else "", "now a fact" in text,
@@ -218,7 +218,7 @@ def flow(urls, clips_dir: Path) -> None:
         print("\ngo live")
         r = post(client, f"/hire/{eid}/review", {**form, f"answer_{location[0]}": "", "skip": "", "action": "live"})
         check("Go live: version 1, to its page", r.status_code == 303
-              and r.headers["location"] == f"/employees/{eid}?tab=script&live=1", r.headers.get("location"))
+              and r.headers["location"] == f"/employees/{eid}?tab=overview&live=1", r.headers.get("location"))
         settings_, prompt, fact_ids_ = db(urls, "SELECT settings, system_prompt, fact_ids FROM employee_versions"
                                                 " WHERE employee_id = %s", eid)[0]
         enabled = db(urls, "SELECT count(*) FROM facts WHERE employee_id = %s AND enabled", eid)[0][0]

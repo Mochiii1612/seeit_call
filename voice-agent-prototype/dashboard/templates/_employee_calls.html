@@ -1,0 +1,56 @@
+{# The employee page's Calls & leads tab (HIRE_V2): its latest calls and leads (web.py
+   EMPLOYEE_PAGE_ROWS each), the rest on Conversations and Leads, filtered to it. #}
+<div class="desk desk-employee">
+  <section class="panel" aria-labelledby="calls-heading">
+    <div class="panel-head">
+      <h2 id="calls-heading" class="section-title">Latest calls</h2>
+      <a class="btn-link" href="/conversations?employee={{ employee.id }}">All its conversations {{ icon("arrow", 15) }}</a>
+    </div>
+    {% if calls %}
+    <ul class="rows">
+      {% for c in calls %}{% set name = c.name or (c.from_number | mask) or "Unknown number" %}
+      <li class="row">
+        <a href="/conversations/{{ c.id }}">
+          <span class="row-main">
+            <strong>{{ name }}</strong>
+            <span class="row-summary">{{ c.summary or ((c.duration_s | length) ~ " call") }}</span>
+          </span>
+          <span class="row-side">
+            {% if c.outcome %}<span class="chip chip-{{ c.outcome }}">{{ c.outcome | outcome }}</span>{% endif %}
+            <span class="row-time">{{ when(c.started_at, tz) }}</span>
+          </span>
+        </a>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="panel-empty">No calls yet. {% if state == "live" %}Calls to {{ number | pretty }} show here.{% else %}They show here once {{ employee.name }} answers a phone number.{% endif %}</p>
+    {% endif %}
+  </section>
+  <section class="panel" aria-labelledby="leads-heading">
+    <div class="panel-head">
+      <h2 id="leads-heading" class="section-title">Latest leads</h2>
+      <a class="btn-link" href="/leads?employee={{ employee.id }}">All its leads {{ icon("arrow", 15) }}</a>
+    </div>
+    {% if leads %}
+    <ul class="rows">
+      {% for l in leads %}{% set name = l.fields.get("name") or (l.caller_number | mask) or "Unknown number" %}
+      <li class="row{% if l.done %} is-done{% endif %}">
+        <a href="{{ '/conversations/' ~ l.call_id ~ '?from=leads' if l.call_id else '/leads?employee=' ~ employee.id }}">
+          <span class="row-main">
+            <strong>{{ name }}</strong>
+            <span class="row-summary">{{ l.summary or "" }}</span>
+          </span>
+          <span class="row-side">
+            {% if l.outcome %}<span class="chip chip-{{ l.outcome }}">{{ l.outcome | outcome }}</span>{% endif %}
+            <span class="row-time">{{ when(l.started_at or l.created_at, tz) }}</span>
+          </span>
+        </a>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="panel-empty">No leads yet. The callers {{ employee.name }} takes details from show here.</p>
+    {% endif %}
+  </section>
+</div>

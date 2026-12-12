@@ -1533,3 +1533,25 @@ a:hover { color: var(--teal-dark); }
   .fact-sourced .fact-from { grid-column: 2; }
   .start-card { padding: 16px; }
 }
+
+/* Hire flow v2, part 7b: shown states (an employee is "live" only with a phone number), the
+   employee page's Overview and Calls & leads, and a hire's last button with no number yet. */
+.chip-ready { background: #E8F0FB; color: #2D4F7C; }
+.avatar-ready { background: #E8F0FB; color: #2D4F7C; }
+.avatar-ready .status-dot { background: #5B8BD0; }
+.hire-foot-end { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
+.hire-foot-note { font-size: 13px; color: var(--muted); }
+.status-panel .card-sub { margin: 12px 0; }
+.number-actions { display: flex; align-items: center; gap: 10px; margin: 0 0 14px; }
+.week-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 12px; margin: 4px 0 12px; }
+.week-stats div { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+.week-stats dt { font-size: 12px; color: var(--muted); }
+.week-stats dd { margin: 2px 0 0; font-size: 22px; font-weight: 700; }
+.week-stats dd.week-when { font-size: 14px; font-weight: 600; }
+.side-quote { font-style: italic; margin: 8px 0; }
+.danger-line { margin: 4px 0 0; }
+.danger-line .card-menu-danger { color: var(--danger); }
+.desk-employee { margin-top: 0; }
+.rows .is-done strong { color: var(--muted); }
+.fact-quote-small { display: block; font-size: 12.5px; color: var(--muted); margin-top: 4px; }
+.gaps-form { margin-bottom: 18px; }
