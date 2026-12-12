@@ -62,6 +62,9 @@ dev/run_dashboard.sh sets them.
                      ./deploy.sh vobiz-api live|mock). Buying is offered only when both are live, or
                      both mock off production.
     VOBIZ_WALLET_LOW the Vobiz wallet balance, in rupees, under which we are warned (3000 if unset)
+    VOBIZ_WALLET_RESERVE  rupees a purchase must leave in our Vobiz wallet, because live calls draw on
+                     the same balance (2000 if unset): an order is held unless the wallet holds Vobiz's
+                     setup + monthly fee + GST + this. ./deploy.sh vobiz-wallet reserve|low <rupees>
     VOBIZ_AUTH_ID, VOBIZ_AUTH_TOKEN
                      the Vobiz master account's Auth ID (MA_…) and Auth Token, for VOBIZ_INVENTORY=live:
                      in /opt/callvilo/dashboard.env only (./deploy.sh vobiz-key asks for them, hidden)
@@ -81,7 +84,7 @@ from pathlib import Path
 
 from dashboard.mailer import SENDERS as EMAIL_SENDERS
 from dashboard.phones import normalize_phone
-from dashboard.vobiz_api import APP_ID_RE, AUTH_ID_RE, TOKEN_RE
+from dashboard.vobiz_api import APP_ID_RE, AUTH_ID_RE, DEFAULT_WALLET_RESERVE, TOKEN_RE
 
 log = logging.getLogger(__name__)
 
@@ -141,6 +144,7 @@ class DashboardSettings:
     vobiz_auth_token: str = field(default="", repr=False)
     vobiz_app_id: str = ""
     vobiz_wallet_low: int = DEFAULT_WALLET_LOW  # rupees
+    vobiz_wallet_reserve: int = DEFAULT_WALLET_RESERVE  # rupees
     number_alert_email: str = ""
 
     @property
@@ -258,6 +262,9 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
     wallet_low = (e.get("VOBIZ_WALLET_LOW") or str(DEFAULT_WALLET_LOW)).strip()
     if not wallet_low.isdigit() or not 0 <= int(wallet_low) <= 10_000_000:
         raise ConfigError("VOBIZ_WALLET_LOW must be a whole number of rupees")
+    reserve = (e.get("VOBIZ_WALLET_RESERVE") or str(DEFAULT_WALLET_RESERVE)).strip()
+    if not reserve.isdigit() or not 0 <= int(reserve) <= 10_000_000:
+        raise ConfigError("VOBIZ_WALLET_RESERVE must be a whole number of rupees")
     alert_email = (e.get("NUMBER_ALERT_EMAIL") or "").strip()
     if alert_email and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", alert_email):
         raise ConfigError("NUMBER_ALERT_EMAIL is not an email address")
@@ -275,4 +282,5 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
                              credits_on=(e.get("CREDITS") or "").strip() == "1",
                              numbers_on=numbers == "1", vobiz_inventory=inventory, vobiz_api=vobiz_api,
                              vobiz_auth_id=auth_id, vobiz_auth_token=auth_token, vobiz_app_id=app_id,
-                             vobiz_wallet_low=int(wallet_low), number_alert_email=alert_email)
+                             vobiz_wallet_low=int(wallet_low), vobiz_wallet_reserve=int(reserve),
+                             number_alert_email=alert_email)

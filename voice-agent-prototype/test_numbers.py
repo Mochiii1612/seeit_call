@@ -85,6 +85,12 @@ def config() -> None:
           == ("live", "live", "90282933118426794"))
     check("the wallet's low mark: ₹3,000 unless set", (both.vobiz_wallet_low,
           load_dashboard_settings({**prod, "VOBIZ_WALLET_LOW": "5000"}).vobiz_wallet_low) == (3000, 5000))
+    kept = load_dashboard_settings({**prod, "VOBIZ_WALLET_RESERVE": "3500"})
+    check("the wallet reserve for calls: ₹2,000 unless set, and it reaches the buyer",
+          (both.vobiz_wallet_reserve, kept.vobiz_wallet_reserve, make_vobiz(kept).wallet_reserve,
+           make_vobiz(both).wallet_reserve) == (2000, 3500, 3500, 2000))
+    check("a reserve that isn't whole rupees is refused",
+          "VOBIZ_WALLET_RESERVE" in refused(lambda: load_dashboard_settings({**prod, "VOBIZ_WALLET_RESERVE": "-5"})))
     check("a numbers alert address must be one", bool(refused(lambda: load_dashboard_settings({**prod, "NUMBER_ALERT_EMAIL": "x"}))))
     check("a sub-account's Auth ID (SA_) is refused as the master one",
           "MA_" in refused(lambda: load_dashboard_settings({**prod, "VOBIZ_AUTH_ID": "SA_TEST1234"})))
@@ -380,11 +386,12 @@ async def live_writes() -> None:
           and wallet.available == Decimal("3400.25") and wallet.currency == "INR")
     replies[("GET", base + "/numbers")] = (200, {"items": [
         {"e164": "+918064265528", "status": "active", "application_id": "90282933118426794",
-         "next_billing_date": "2027-01-02T15:40:38.510826Z", "monthly_fee": 500, "currency": "INR"}], "total": 1})
+         "next_billing_date": "2027-01-02T15:40:38.510826Z", "monthly_fee": 500, "currency": "INR",
+         "release_fee": 0}], "total": 1})
     mine = await r.owned_one("+918064265528")
-    check("our number: GET numbers?search=+…, its Application and next billing date",
+    check("our number: GET numbers?search=+…, its Application, next billing date and release fee",
           seen[-1].url.params.get("search") == "+918064265528" and mine.application_id == "90282933118426794"
-          and mine.next_billing == date(2027, 1, 2))
+          and mine.next_billing == date(2027, 1, 2) and mine.release_fee == 0)
     check("a number not in our list: None", await r.owned_one("+918000000000") is None)
     check("the reader sent only GETs", {x.method for x in seen if x.url.path.endswith(("/balance/INR", "/numbers"))
                                          and x.method != "POST"} == {"GET"})

@@ -55,6 +55,10 @@
 #                        from Vobiz itself (GET only) or sample ones; dashboard only
 #   ./deploy.sh vobiz-api live|mock  the Vobiz writer: live buys numbers from our Vobiz wallet, attaches
 #                        and releases them (needs vobiz-inventory live and vobiz-app); dashboard only
+#   ./deploy.sh vobiz-wallet reserve|low <rupees>  reserve: what a purchase must leave in our Vobiz
+#                        wallet for calls (VOBIZ_WALLET_RESERVE, 2000 if unset; an order is held below
+#                        cost + reserve); low: the balance we are alerted under (VOBIZ_WALLET_LOW, 3000);
+#                        dashboard only
 #   ./deploy.sh numbers on|off  owners and managers see the Get a number page (/numbers) and can buy a
 #                        number with credits once buying is on; dashboard only
 #   ./deploy.sh numbers-admin [list|recheck|refund|release]  every number and its workspace, the Vobiz
@@ -155,7 +159,7 @@ FORCE=0
 case "${1:-}" in
   owners|fingerprints) ;;  # take paths, for the tests
   # Take an argument of their own (on|off, a number, an employee id); each checks it itself.
-  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|vobiz-numbers|numbers-admin)
+  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|vobiz-wallet|numbers|vobiz-numbers|numbers-admin)
      [ -z "${3:-}" ] || { echo "unexpected ${3}: ./deploy.sh $1 takes one argument" >&2; exit 1; } ;;
   *) if [ "${2:-}" = "--force" ]; then
        FORCE=1
@@ -666,6 +670,23 @@ case "${1:-status}" in
       || { echo "  could not change $DASHBOARD_ENV; nothing changed" >&2; exit 1; }
     restart_dashboard
     echo "  $key=$value $([ "$result" = SAME ] && echo "(it already was)" || echo "saved"); the dashboard restarted (the agent did not)"
+    ;;
+  vobiz-wallet)
+    case "${2:-}" in
+      reserve) key=VOBIZ_WALLET_RESERVE ;;
+      low) key=VOBIZ_WALLET_LOW ;;
+      *) echo "  usage: ./deploy.sh vobiz-wallet reserve|low <rupees>" >&2; exit 1 ;;
+    esac
+    [[ "${3:-}" =~ ^[0-9]{1,7}$ ]] || { echo "  usage: ./deploy.sh vobiz-wallet $2 <whole rupees>; nothing changed" >&2; exit 1; }
+    value="$((10#$3))"
+    result="$(printf '%s\n' "$value" | set_dashboard_env "$key")" \
+      || { echo "  could not change $DASHBOARD_ENV; nothing changed" >&2; exit 1; }
+    if [ "$result" = SAME ]; then
+      echo "  $key=$value already; nothing restarted"
+    else
+      restart_dashboard
+      echo "  $key=$value saved; the dashboard restarted (the agent did not)"
+    fi
     ;;
   numbers-admin)
     sub="${2:-list}"

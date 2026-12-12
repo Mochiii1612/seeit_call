@@ -2,8 +2,9 @@
 Run on the server by ./deploy.sh numbers-admin, as the postgres user (it reads every workspace), with
 the dashboard's settings (its Vobiz keys), what it needs on stdin:
 
-    list                    our Vobiz wallet (LOW under VOBIZ_WALLET_LOW), every number and its workspace,
-                            employee, rent and Vobiz's view of it (Application, next billing date: saved
+    list                    our Vobiz wallet (LOW under VOBIZ_WALLET_LOW; what is free above the
+                            VOBIZ_WALLET_RESERVE kept for calls), every number and its workspace,
+                            employee, rent and Vobiz's view of it (Application, release fee, next billing date: saved
                             on the number), numbers on Vobiz that Callvilo doesn't have, and orders that
                             are not finished (or refunded in the last 7 days)
     recheck   <order>       carries an order on: a 'held' one goes back to the wallet check (wallet) or is
@@ -59,6 +60,9 @@ async def list_all(db: Database, vobiz, settings, price) -> None:
         low = wallet.available < settings.vobiz_wallet_low
         print(f"  Vobiz wallet ({vobiz.inventory_mode}): ₹{wallet.available} {wallet.currency}"
               f"{'   LOW: under ₹' + str(settings.vobiz_wallet_low) if low else ''}")
+        spare = max(wallet.available - vobiz.wallet_reserve, 0)
+        print(f"  a purchase must leave ₹{vobiz.wallet_reserve} in it for calls: ₹{spare} is free for numbers"
+              " (a number itself takes Vobiz's setup + month + GST)")
     except VobizError as exc:
         print(f"  Vobiz wallet: could not be read ({exc})")
     print(f"  buying: {'on' if vobiz.can_buy else 'off'} (reader {vobiz.inventory_mode}, writer {vobiz.writes_mode},"
@@ -94,7 +98,8 @@ async def list_all(db: Database, vobiz, settings, price) -> None:
         vb = ("not on Vobiz!" if theirs is not None and mine is None and r["status"] != "released"
               else f"Vobiz {mine.status}, app {mine.application_id or '-'}"
                    f"{'' if mine.application_id in ('', vobiz.app_id) or not vobiz.app_id else ' (NOT ours)'},"
-                   f" bills {mine.next_billing or '?'}" if mine else "")
+                   f" bills {mine.next_billing or '?'}, release fee ₹{'?' if mine.release_fee is None else mine.release_fee}"
+              if mine else "")
         print(f"    {r['e164']:<14} {r['status']:<8} {r['workspace'][:24]:<24} {(r['employee'] or '-')[:16]:<16}"
               f" {rent}/mo, paid to {r['rent_paid_until'] or '-'}{due}   {vb}")
     if theirs is not None:

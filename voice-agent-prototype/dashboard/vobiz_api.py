@@ -52,6 +52,7 @@ WRITE_TIMEOUT_S = 30.0
 CACHE_S = 60.0
 MAX_PER_PAGE = 100
 MAX_OWNED_PAGES = 20
+DEFAULT_WALLET_RESERVE = 2000  # rupees (VOBIZ_WALLET_RESERVE)
 AUTH_ID_RE = re.compile(r"MA_[A-Za-z0-9]{4,64}")
 TOKEN_RE = re.compile(r"[A-Za-z0-9_.\-]{16,200}")
 APP_ID_RE = re.compile(r"[A-Za-z0-9_\-]{4,80}")
@@ -104,6 +105,7 @@ class OwnedNumber:
     next_billing: date | None
     monthly_fee: Decimal | None
     currency: str
+    release_fee: Decimal | None = None  # what Vobiz charges to give it back (₹700 on new numbers, 12 Dec)
 
 
 @dataclass(frozen=True)
@@ -171,7 +173,8 @@ def parse_owned(body: object) -> list[OwnedNumber]:
                                    application_id=str(raw.get("application_id") or "")[:80],
                                    next_billing=_day(raw.get("next_billing_date")),
                                    monthly_fee=_fee(raw.get("monthly_fee")),
-                                   currency=str(raw.get("currency") or "").upper()[:3]))
+                                   currency=str(raw.get("currency") or "").upper()[:3],
+                                   release_fee=_fee(raw.get("release_fee"))))
     return out
 
 
@@ -245,7 +248,8 @@ class MockVobiz:
         self.calls.append(("owned",))
         self._maybe_fail("owned")
         return [OwnedNumber(e164=k, status=v["status"], application_id=v["app_id"], next_billing=v["next_billing"],
-                            monthly_fee=v["fee"], currency="INR") for k, v in self.owned.items()]
+                            monthly_fee=v["fee"], currency="INR", release_fee=Decimal("700"))
+                for k, v in self.owned.items()]
 
     async def owned_one(self, e164: str) -> OwnedNumber | None:
         return next((o for o in await self.owned_numbers() if o.e164 == e164), None)
@@ -445,6 +449,8 @@ class Vobiz:
     writer: MockVobiz | LiveWriter
     app_id: str = ""
     production: bool = False
+    # Rupees a purchase must leave in our wallet: live calls draw on the same balance.
+    wallet_reserve: int = DEFAULT_WALLET_RESERVE
 
     @property
     def inventory_mode(self) -> str:
@@ -471,4 +477,4 @@ def make_vobiz(settings, *, transport: httpx.AsyncBaseTransport | None = None) -
     reader = LiveReader(*keys, transport=transport) if settings.vobiz_inventory == "live" else mock
     writer = LiveWriter(*keys, transport=transport) if settings.vobiz_api == "live" else mock
     return Vobiz(reader=reader, writer=writer, app_id=settings.vobiz_app_id or ("mock-app" if writer is mock else ""),
-                 production=settings.production)
+                 production=settings.production, wallet_reserve=settings.vobiz_wallet_reserve)

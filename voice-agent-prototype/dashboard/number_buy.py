@@ -202,10 +202,15 @@ async def _hold(db: Database, ws, order: dict, reason: str, text: str, alert) ->
     return "held"
 
 
-def wallet_needed(price: numbers.NumberPrice, order: dict) -> Decimal:
-    """Rupees our Vobiz wallet must hold: Vobiz's setup + monthly fee, plus GST."""
+def purchase_cost(price: numbers.NumberPrice, order: dict) -> Decimal:
+    """Rupees Vobiz takes from our wallet for the number: its setup + monthly fee, plus GST."""
     fees = Decimal((order["vobiz_setup_fee_paise"] or 0) + (order["vobiz_monthly_fee_paise"] or 0)) / 100
     return (fees * (1 + price.gst_percent / 100)).quantize(Decimal("0.01"))
+
+
+def wallet_needed(price: numbers.NumberPrice, order: dict, reserve: int) -> Decimal:
+    """Rupees our Vobiz wallet must hold before a purchase: its cost, plus the reserve live calls need."""
+    return purchase_cost(price, order) + Decimal(reserve)
 
 
 async def process(db: Database, vobiz: Vobiz, price: numbers.NumberPrice, order_id, ws, alert, *,
@@ -225,10 +230,11 @@ async def process(db: Database, vobiz: Vobiz, price: numbers.NumberPrice, order_
             wallet = await vobiz.reader.wallet()
         except VobizError as exc:
             return await _hold(db, ws, order, "wallet", f"our Vobiz wallet could not be read: {exc}", alert)
-        need = wallet_needed(price, order)
+        need = wallet_needed(price, order, vobiz.wallet_reserve)
         if wallet.currency not in ("INR", "") or wallet.available < need:
             return await _hold(db, ws, order, "wallet", f"our Vobiz wallet has ₹{wallet.available}, ₹{need} is needed "
-                               "(setup + month + GST): top it up, then ./deploy.sh numbers-admin recheck", alert)
+                               f"(₹{purchase_cost(price, order)} setup + month + GST, and ₹{vobiz.wallet_reserve} kept "
+                               "for calls): top it up, then ./deploy.sh numbers-admin recheck", alert)
         await _set(db, ws, order_id, status="buying", held_reason="", error="")  # before the request: never resent
         try:
             await vobiz.writer.purchase(e164)

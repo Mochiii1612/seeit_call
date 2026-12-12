@@ -20,10 +20,15 @@ where it mentions them.
     carry `number_order_id`.
 - **Order states** (`number_orders.status`): `paid` → `buying` → `bought` → `assigned`, or
   `refunded`. `held` means it needs us, and `held_reason` is `wallet` or `unclear`.
+- **Wallet reserve.** Before buying, our Vobiz wallet must hold Vobiz's setup + monthly fee + 18% GST
+  plus `VOBIZ_WALLET_RESERVE` (₹2,000 unless set), because live calls draw on the same wallet.
+  Below that the order is held (`wallet`). Set it with `./deploy.sh vobiz-wallet reserve <rupees>`.
 - **The admin views for your area** are in `dashboard/numbers_admin.py list`, available today as
   `./deploy.sh numbers-admin`. It shows:
-  - the Vobiz wallet, marked LOW under `VOBIZ_WALLET_LOW` (₹3,000);
-  - every number with its workspace, employee and rent, plus Vobiz's own view of it;
+  - the Vobiz wallet, marked LOW under `VOBIZ_WALLET_LOW` (₹3,000), and how much of it is free
+    above the reserve;
+  - every number with its workspace, employee and rent, plus Vobiz's own view of it (including its
+    release fee: ₹0 on our existing number, ₹700 on every number in Vobiz's inventory on 12 Dec);
   - numbers on Vobiz that Callvilo doesn't have;
   - orders that need attention.
 
