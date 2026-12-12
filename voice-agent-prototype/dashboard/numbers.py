@@ -10,14 +10,24 @@ sample list, or Vobiz's own with VOBIZ_INVENTORY=live) at what the workspace wou
 can be bought yet: the next steps add the sub-account, KYC and purchase, each approved on its own.
 
 pricing.json "number_price" (amounts in paise; voice_agent/assets/pricing.json):
-    mode               "flat" or "vobiz_plus_margin"
-    flat               {"monthly_paise", "setup_paise"}: every number at one price (₹649 a month,
-                       ₹0 to set up). A number Vobiz charges us more than that a month is not offered.
+    mode               "series", "flat" or "vobiz_plus_margin"
+    series             by the two digits after +91: {"80": {"name", "monthly_paise", "setup_paise"},
+                       "92": {"hidden": true}, ...}. A series not listed, or hidden, is not offered.
+                       Since 12 Dec 2026: 80 (Karnataka) ₹749 a month, 79 (Gujarat) ₹849, ₹0 setup;
+                       92 (mobile) hidden. Final prices: no GST is added on top.
+    flat               {"monthly_paise", "setup_paise"}: every number at one price.
     vobiz_plus_margin  {"monthly_margin_paise", "monthly_margin_percent", "setup_margin_paise",
                        "setup_margin_percent"}: Vobiz's fee, plus the percent, plus the amount,
                        rounded up to a whole rupee. Only fees in INR are priced; others not offered.
-    vobiz_fee_unit     how to read Vobiz's monthly_fee and setup_fee: "rupees" (500.0 is ₹500) or
-                       "paise" (50000 is ₹500). Not documented yet; asked of Vobiz.
+    vobiz_fee_unit     how to read Vobiz's monthly_fee and setup_fee: "rupees" (500 is ₹500) or
+                       "paise" (50000 is ₹500). Rupees: the live inventory on 12 Dec 2026 had 500 and
+                       600 a month, 100 to set up, in INR.
+    vobiz_gst_percent  the GST we pay on Vobiz's fees (18), for the safety rule below.
+
+The safety rule, in every mode: a number is never offered when Vobiz's monthly fee plus GST is
+more than our monthly price, or its setup and first month plus GST are more than our first month
+(our setup and monthly price). A number whose fees aren't known can't be checked, so it isn't
+offered either.
 """
 
 from __future__ import annotations
@@ -35,11 +45,19 @@ from dashboard.vobiz_api import InventoryNumber, VobizError
 from voice_agent import pricing
 from voice_agent.pricing import PricingError, rupees
 
-MODES = ("flat", "vobiz_plus_margin")
+MODES = ("series", "flat", "vobiz_plus_margin")
 FEE_UNITS = ("rupees", "paise")
 PER_PAGE = 25
 MAX_PERCENT = Decimal(500)
 _cache: dict[Path, tuple[float, "NumberPrice"]] = {}
+
+
+@dataclass(frozen=True)
+class Series:
+    name: str
+    monthly: int  # paise
+    setup: int
+    hidden: bool = False
 
 
 @dataclass(frozen=True)
@@ -52,6 +70,11 @@ class NumberPrice:
     setup_margin: int
     setup_percent: Decimal
     fee_unit: str
+    series: dict = None  # "80" -> Series
+    gst_percent: Decimal = Decimal(18)
+
+    def series_of(self, e164: str) -> Series | None:
+        return (self.series or {}).get(e164[3:5]) if e164.startswith("+91") else None
 
 
 @dataclass(frozen=True)
@@ -60,6 +83,11 @@ class Quote:
     setup: int  # paise: once, when the number is bought
     vobiz_monthly: int | None  # paise: what Vobiz charges us, when known
     vobiz_setup: int | None
+    name: str = ""  # the series' name, when priced by series
+
+    @property
+    def first_month(self) -> int:
+        return self.setup + self.monthly
 
 
 def _paise(value, what: str) -> int:
@@ -103,7 +131,27 @@ def parse_number_price(raw: dict) -> NumberPrice:
         fee_unit=unit)
     if mode == "flat" and price.flat_monthly == 0:
         raise PricingError("pricing: number_price.flat.monthly_paise must be above 0")
-    return price
+    raw_series = section.get("series") or {}
+    if not isinstance(raw_series, dict):
+        raise PricingError("pricing: number_price.series must be an object, by the digits after +91")
+    series = {}
+    for key, rule in raw_series.items():
+        if not (isinstance(key, str) and len(key) == 2 and key.isdigit()) or not isinstance(rule, dict):
+            raise PricingError(f"pricing: number_price.series.{key} must be two digits with an object")
+        hidden = rule.get("hidden", False)
+        if not isinstance(hidden, bool):
+            raise PricingError(f"pricing: number_price.series.{key}.hidden must be true or false")
+        if not hidden and "monthly_paise" not in rule:
+            raise PricingError(f"pricing: number_price.series.{key} needs monthly_paise, or hidden")
+        monthly = _paise(rule.get("monthly_paise", 0), f"series.{key}.monthly_paise")
+        if not hidden and monthly == 0:
+            raise PricingError(f"pricing: number_price.series.{key}.monthly_paise must be above 0")
+        series[key] = Series(name=str(rule.get("name") or "")[:40], monthly=monthly,
+                             setup=_paise(rule.get("setup_paise", 0), f"series.{key}.setup_paise"), hidden=hidden)
+    if mode == "series" and not any(not x.hidden for x in series.values()):
+        raise PricingError("pricing: number_price.mode is series, but no series has a price")
+    gst = _percent(section.get("vobiz_gst_percent", 18), "vobiz_gst_percent")
+    return NumberPrice(**{**price.__dict__, "series": series, "gst_percent": gst})
 
 
 def load_number_price(path: Path | str | None = None) -> NumberPrice:
@@ -133,25 +181,40 @@ def _with_margin(fee: int, percent: Decimal, amount: int) -> int:
     return int(math.ceil(total / 100)) * 100
 
 
+def safe(price: NumberPrice, q: Quote) -> bool:
+    """The safety rule: Vobiz's fees plus GST never more than what the workspace pays, for a month
+    or for the first month (setup included). Unknown fees can't be checked: not safe."""
+    if q.vobiz_monthly is None or q.vobiz_setup is None:
+        return False
+    with_gst = 1 + price.gst_percent / 100
+    return (Decimal(q.vobiz_monthly) * with_gst <= q.monthly
+            and Decimal(q.vobiz_setup + q.vobiz_monthly) * with_gst <= q.first_month)
+
+
 def quote(price: NumberPrice, number: InventoryNumber) -> Quote | None:
     """What the workspace would pay for this number, or None when it is not offered."""
     vm = fee_paise(number.monthly_fee, number.currency, price.fee_unit)
     vs = fee_paise(number.setup_fee, number.currency, price.fee_unit)
-    if price.mode == "flat":
-        if vm is not None and vm > price.flat_monthly:
-            return None  # it would cost us more than it brings in
-        return Quote(monthly=price.flat_monthly, setup=price.flat_setup, vobiz_monthly=vm, vobiz_setup=vs)
-    if vm is None:
+    if price.mode == "series":
+        rule = price.series_of(number.e164)
+        if rule is None or rule.hidden:
+            return None
+        q = Quote(monthly=rule.monthly, setup=rule.setup, vobiz_monthly=vm, vobiz_setup=vs, name=rule.name)
+    elif price.mode == "flat":
+        q = Quote(monthly=price.flat_monthly, setup=price.flat_setup, vobiz_monthly=vm, vobiz_setup=vs)
+    elif vm is None:
         return None
-    return Quote(monthly=_with_margin(vm, price.monthly_percent, price.monthly_margin),
-                 setup=_with_margin(vs or 0, price.setup_percent, price.setup_margin),
-                 vobiz_monthly=vm, vobiz_setup=vs)
+    else:
+        q = Quote(monthly=_with_margin(vm, price.monthly_percent, price.monthly_margin),
+                  setup=_with_margin(vs or 0, price.setup_percent, price.setup_margin),
+                  vobiz_monthly=vm, vobiz_setup=vs)
+    return q if safe(price, q) else None
 
 
 async def available(vobiz: vobiz_api.Vobiz, price: NumberPrice | None, *, search: str = "", page: int = 1) -> dict:
     """What /numbers shows: {"numbers": [{e164, region, quote}], "page", "pages", "total", "source", "error"}."""
     out = {"numbers": [], "page": page, "pages": 1, "total": 0, "source": vobiz.inventory_mode, "error": "",
-           "hidden": 0}
+           "not_offered": 0}
     if price is None:
         out["error"] = "Prices can’t be worked out right now, so no numbers are shown."
         return out
@@ -163,9 +226,9 @@ async def available(vobiz: vobiz_api.Vobiz, price: NumberPrice | None, *, search
     for n in result.items:
         q = quote(price, n)
         if q is None:
-            out["hidden"] += 1
+            out["not_offered"] += 1
             continue
-        out["numbers"].append({"e164": n.e164, "region": n.region, "quote": q})
+        out["numbers"].append({"e164": n.e164, "region": q.name or n.region, "quote": q})
     out.update(page=result.page, pages=result.pages, total=result.total, source=result.source)
     return out
 
@@ -187,7 +250,8 @@ async def _print_inventory(search: str) -> int:
         price = None
     print(f"  inventory: {vobiz.inventory_mode}{' (sample numbers, not real)' if vobiz.inventory_mode == 'mock' else ' (Vobiz, read-only)'}"
           f"; sub-accounts, KYC and purchases: {vobiz.writes_mode}"
-          + (f"; price: {price.mode}, Vobiz fees read as {price.fee_unit}" if price else ""))
+          + (f"; price: {price.mode}, Vobiz fees read as {price.fee_unit}, safety rule with {price.gst_percent}% GST"
+             if price else ""))
     try:
         result = await vobiz.inventory(country="IN", search=search, page=1, per_page=PER_PAGE)
     except VobizError as exc:

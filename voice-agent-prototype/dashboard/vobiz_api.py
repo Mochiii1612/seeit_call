@@ -102,7 +102,11 @@ def parse_inventory(body: object, *, page: int, per_page: int, source: str) -> I
         e164 = str(raw.get("e164") or "").strip()
         if not re.fullmatch(r"\+[1-9][0-9]{7,14}", e164):
             continue
-        if raw.get("is_blocked") is True or raw.get("voice_enabled") is False:
+        if raw.get("is_blocked") is True or raw.get("is_spam") is True or raw.get("voice_enabled") is False:
+            continue
+        # A minimum rental period (the 92 series: 6 months on 12 Dec 2026) is a cost we can't pass on.
+        months = raw.get("minimum_commitment_months")
+        if isinstance(months, int) and not isinstance(months, bool) and months > 0:
             continue
         caps = raw.get("capabilities") if isinstance(raw.get("capabilities"), dict) else {}
         items.append(InventoryNumber(
@@ -116,20 +120,16 @@ def parse_inventory(body: object, *, page: int, per_page: int, source: str) -> I
 
 # ---------------------------------------------------------------------- the mock
 
-# Sample numbers: not real ones, and the page says so whenever they are shown.
-_MOCK_REGIONS = (("Bengaluru", "8047"), ("Hyderabad", "4071"), ("Mumbai", "2271"), ("Delhi", "1171"),
-                 ("Chennai", "4471"), ("Pune", "2071"))
+# Sample numbers: not real ones, and the page says so whenever they are shown. The series, regions
+# and fees are as Vobiz's live inventory had them on 12 Dec 2026 (fees in rupees, INR).
+_MOCK_SERIES = (("80", "Karnataka", "500", "100", 20), ("79", "Gujarat", "600", "100", 20),
+                ("92", "92 Series", "1000", "100", 5))
 
 
 def mock_inventory_numbers() -> tuple[InventoryNumber, ...]:
-    numbers = []
-    for r, (region, prefix) in enumerate(_MOCK_REGIONS):
-        for i in range(7):
-            fee = Decimal("500.00") if i % 3 else Decimal("400.00")
-            setup = Decimal("0.00") if i % 2 == 0 else Decimal("100.00")
-            numbers.append(InventoryNumber(e164=f"+91{prefix}{90000 + r * 100 + i * 7:06d}", region=region,
-                                           monthly_fee=fee, setup_fee=setup, currency="INR"))
-    return tuple(numbers)
+    return tuple(InventoryNumber(e164=f"+91{series}{47090000 + i * 7:08d}", region=region, monthly_fee=Decimal(fee),
+                                 setup_fee=Decimal(setup), currency="INR")
+                 for series, region, fee, setup, count in _MOCK_SERIES for i in range(count))
 
 
 @dataclass

@@ -85,7 +85,7 @@ def config() -> None:
 
 
 def n(fee, setup="0", currency="INR", e164="+918047090000") -> InventoryNumber:
-    return InventoryNumber(e164=e164, region="Bengaluru", monthly_fee=None if fee is None else Decimal(fee),
+    return InventoryNumber(e164=e164, region="Karnataka", monthly_fee=None if fee is None else Decimal(fee),
                            setup_fee=None if setup is None else Decimal(setup), currency=currency)
 
 
@@ -93,15 +93,37 @@ def prices() -> None:
     print("\nnumber prices (pricing.json number_price)")
     real = json.loads(pricing.PRICING_FILE.read_text(encoding="utf-8"))
     price = numbers.parse_number_price(real)
-    check("pricing.json: flat, ₹649 a month, ₹0 setup, Vobiz fees read as rupees",
-          (price.mode, price.flat_monthly, price.flat_setup, price.fee_unit) == ("flat", 64900, 0, "rupees"), price)
+    check("pricing.json: by series, Vobiz fees read as rupees, 18% GST in the safety rule",
+          (price.mode, price.fee_unit, price.gst_percent) == ("series", "rupees", 18), price)
     check("the agent's own reading of pricing.json is unchanged", pricing.parse(real).number_rent == 64900)
-    q = numbers.quote(price, n("500.0", "100"))
-    check("flat: ₹649 a month and no setup, whatever Vobiz charges us",
-          (q.monthly, q.setup, q.vobiz_monthly, q.vobiz_setup) == (64900, 0, 50000, 10000), q)
-    check("flat: a number that costs us more than ₹649 a month is not offered", numbers.quote(price, n("700")) is None)
-    check("flat: a number whose fee isn't known is still offered at the flat price",
-          numbers.quote(price, n(None)).monthly == 64900)
+    q = numbers.quote(price, n("500", "100"))
+    check("80 series (Karnataka), at Vobiz's ₹500 + ₹100 setup: ₹749 a month, ₹0 setup",
+          (q.monthly, q.setup, q.name, q.vobiz_monthly, q.vobiz_setup) == (74900, 0, "Karnataka", 50000, 10000), q)
+    q = numbers.quote(price, n("600", "100", e164="+917947090000"))
+    check("79 series (Gujarat), at Vobiz's ₹600 + ₹100 setup: ₹849 a month, ₹0 setup",
+          (q.monthly, q.setup, q.name) == (84900, 0, "Gujarat"), q)
+    check("92 series (mobile): hidden", numbers.quote(price, n("1000", "100", e164="+919247090000")) is None)
+    check("a series not listed (22, Mumbai): not offered", numbers.quote(price, n("500", "100", e164="+912247090000")) is None)
+
+    print("\nthe safety rule: Vobiz's fees + 18% never more than ours")
+    check("monthly: ₹634 + 18% = ₹748.12 ≤ ₹749: offered", numbers.quote(price, n("634", "0")) is not None)
+    check("monthly: ₹635 + 18% = ₹749.30 > ₹749: not offered", numbers.quote(price, n("635", "0")) is None)
+    check("first month: (₹134 setup + ₹500) + 18% = ₹748.12 ≤ ₹749 + ₹0: offered",
+          numbers.quote(price, n("500", "134")) is not None)
+    check("first month: (₹135 setup + ₹500) + 18% = ₹749.30 > ₹749: not offered", numbers.quote(price, n("500", "135")) is None)
+    check("79: (₹100 + ₹600) + 18% = ₹826 ≤ ₹849: offered; at ₹620 + ₹100 (₹849.60): not",
+          numbers.quote(price, n("600", "100", e164="+917947090001")) is not None
+          and numbers.quote(price, n("620", "100", e164="+917947090001")) is None)
+    check("a fee that isn't known can't be checked: not offered",
+          numbers.quote(price, n(None, "0")) is None and numbers.quote(price, n("500", None)) is None)
+    check("a fee in USD can't be checked: not offered", numbers.quote(price, n("5", currency="USD")) is None)
+    no_gst = numbers.parse_number_price({"number_price": {**real["number_price"], "vobiz_gst_percent": 0}})
+    check("vobiz_gst_percent 0: ₹749 at Vobiz's ₹749 is offered", numbers.quote(no_gst, n("749", "0")) is not None)
+
+    flat = numbers.parse_number_price({"number_price": {"mode": "flat", "flat": {"monthly_paise": 64900, "setup_paise": 0}}})
+    q = numbers.quote(flat, n("500", "0", e164="+912247090000"))
+    check("flat: every series at one price", (q.monthly, q.setup) == (64900, 0), q)
+    check("flat: the safety rule too ((₹100 + ₹500) + 18% = ₹708 > ₹649)", numbers.quote(flat, n("500", "100")) is None)
 
     margin = numbers.parse_number_price({"number_price": {
         "mode": "vobiz_plus_margin", "vobiz_plus_margin": {"monthly_margin_paise": 2000, "monthly_margin_percent": 30,
@@ -111,10 +133,13 @@ def prices() -> None:
           (q.monthly, q.setup) == (67000, 10900), q)
     check("margin: rounds up to a whole rupee", numbers.quote(margin, n("333.33", "0")).monthly == 45400)
     check("margin: no setup fee stays ₹0", numbers.quote(margin, n("500", "0")).setup == 0)
-    check("margin: a fee in USD is not offered", numbers.quote(margin, n("5", currency="USD")) is None)
     check("margin: no fee, not offered", numbers.quote(margin, n(None)) is None)
-    paise = numbers.parse_number_price({"number_price": {"mode": "vobiz_plus_margin", "vobiz_fee_unit": "paise"}})
-    check("fees read as paise: 50000 is ₹500", numbers.quote(paise, n("50000")).monthly == 50000)
+    thin = numbers.parse_number_price({"number_price": {"mode": "vobiz_plus_margin",
+                                                         "vobiz_plus_margin": {"monthly_margin_percent": 10}}})
+    check("margin under 18%: the safety rule hides it", numbers.quote(thin, n("500", "0")) is None)
+    paise = numbers.parse_number_price({"number_price": {"mode": "flat", "flat": {"monthly_paise": 64900},
+                                                         "vobiz_fee_unit": "paise"}})
+    check("fees read as paise: 50000 is ₹500", numbers.quote(paise, n("50000")).vobiz_monthly == 50000)
 
     for label, raw in [("no number_price", {}),
                        ("an unknown mode", {"number_price": {"mode": "free"}}),
@@ -124,27 +149,41 @@ def prices() -> None:
                        ("a negative margin", {"number_price": {"mode": "vobiz_plus_margin",
                                                                "vobiz_plus_margin": {"monthly_margin_percent": -5}}}),
                        ("an unknown fee unit", {"number_price": {"mode": "flat", "flat": {"monthly_paise": 1},
-                                                                 "vobiz_fee_unit": "dollars"}})]:
+                                                                 "vobiz_fee_unit": "dollars"}}),
+                       ("a series of one digit", {"number_price": {"mode": "series", "series": {"8": {"monthly_paise": 1}}}}),
+                       ("a series without a price", {"number_price": {"mode": "series", "series": {"80": {"name": "x"}}}}),
+                       ("a series at ₹0", {"number_price": {"mode": "series", "series": {"80": {"monthly_paise": 0}}}}),
+                       ("series mode with every series hidden",
+                        {"number_price": {"mode": "series", "series": {"92": {"hidden": True}}}}),
+                       ("hidden as a word", {"number_price": {"mode": "series", "series": {"80": {"monthly_paise": 1,
+                                                                                                  "hidden": "no"}}}}),
+                       ("GST over 500%", {"number_price": {**real["number_price"], "vobiz_gst_percent": 900}})]:
         check(f"refused: {label}", bool(refused(lambda raw=raw: numbers.parse_number_price(raw))))
     with tempfile.TemporaryDirectory() as d:
         path = Path(d) / "pricing.json"
-        path.write_text(json.dumps({**real, "number_price": {**real["number_price"], "flat": {"monthly_paise": 50000}}}))
-        first = numbers.load_number_price(path).flat_monthly
+        cheaper = {**real["number_price"], "series": {**real["number_price"]["series"],
+                                                      "80": {"name": "Karnataka", "monthly_paise": 69900}}}
+        path.write_text(json.dumps({**real, "number_price": cheaper}))
+        first = numbers.load_number_price(path).series["80"].monthly
         path.write_text(json.dumps(real))
         os.utime(path, (1, 1))
-        check("read again when the file changes", (first, numbers.load_number_price(path).flat_monthly) == (50000, 64900))
+        check("read again when the file changes",
+              (first, numbers.load_number_price(path).series["80"].monthly) == (69900, 74900))
 
 
 async def mock() -> None:
     print("\nthe mock Vobiz")
     m = MockVobiz()
     page = await m.inventory(per_page=10)
-    check("sample numbers, a page at a time", len(page.items) == 10 and page.total == 42 and page.pages == 5
+    check("sample numbers, a page at a time", len(page.items) == 10 and page.total == 45 and page.pages == 5
           and page.source == "mock", (len(page.items), page.total))
-    found = await m.inventory(search="8047")
-    check("search: digits in the number", found.total == 7 and all("8047" in x.e164 for x in found.items))
+    found = await m.inventory(search="9179")
+    check("search: digits in the number", found.total == 20 and all(x.e164.startswith("+9179") for x in found.items))
+    check("the series as Vobiz has them: 80 Karnataka ₹500 + ₹100, 79 Gujarat ₹600 + ₹100, 92",
+          {(x.e164[3:5], x.region, x.monthly_fee, x.setup_fee) for x in m.numbers}
+          == {("80", "Karnataka", 500, 100), ("79", "Gujarat", 600, 100), ("92", "92 Series", 1000, 100)})
     check("only India", (await m.inventory(country="US")).total == 0)
-    check("the last page is short", len((await m.inventory(page=5, per_page=10)).items) == 2)
+    check("the last page is short", len((await m.inventory(page=5, per_page=10)).items) == 5)
     sub = await m.create_subaccount(name="Example Solar", email="owner@example.com")
     check("a customer_use sub-account: its SA_ id, and no token anywhere",
           sub.startswith("SA_") and "token" not in json.dumps(m.subaccounts).lower())
@@ -157,14 +196,14 @@ async def mock() -> None:
     await m.purchase(e164, sub_auth_id=sub)
     await m.assign_application(e164, "app-123")
     check("bought and put on the Application", m.owned[e164] == {"sub_auth_id": sub, "app_id": "app-123"})
-    check("a bought number leaves the inventory", (await m.inventory()).total == 41)
+    check("a bought number leaves the inventory", (await m.inventory()).total == 44)
     try:
         await m.purchase(e164, sub_auth_id=sub)
         check("it can't be bought twice", False)
     except VobizError:
         check("it can't be bought twice", True)
     await m.release(e164)
-    check("released, it is for sale again", (await m.inventory()).total == 42)
+    check("released, it is for sale again", (await m.inventory()).total == 45)
 
 
 def vobiz_page(items: list[dict], total: int | None = None) -> dict:
@@ -181,7 +220,10 @@ async def live() -> None:
          "currency": "INR"},
         {"id": "n3", "e164": "+911171033333", "region": "Delhi", "monthly_fee": 500, "currency": "INR", "is_blocked": True},
         {"id": "n4", "e164": "not a number", "region": "x"},
-        {"id": "n5", "e164": "+912271044444", "region": "Mumbai", "monthly_fee": 500, "voice_enabled": False}], total=60)}
+        {"id": "n5", "e164": "+912271044444", "region": "Mumbai", "monthly_fee": 500, "voice_enabled": False},
+        {"id": "n6", "e164": "+918047066666", "region": "Karnataka", "monthly_fee": 500, "is_spam": True},
+        {"id": "n7", "e164": "+919247077777", "region": "92 Series", "monthly_fee": 1000, "setup_fee": 100,
+         "currency": "INR", "minimum_commitment_months": 6}], total=60)}
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
@@ -199,7 +241,7 @@ async def live() -> None:
     check("country IN, the digits, at most 100 a page", dict(r.url.params) == {"country": "IN", "page": "1",
                                                                               "per_page": "100", "search": "80"},
           dict(r.url.params))
-    check("keeps usable numbers only: no blocked, no voice-less, no malformed",
+    check("keeps usable numbers only: no blocked, spam, voice-less, minimum-commitment or malformed ones",
           [x.e164 for x in page.items] == ["+918047011111", "+914071022222"], [x.e164 for x in page.items])
     check("fees as Decimals, currency kept", (page.items[1].monthly_fee, page.items[1].setup_fee, page.items[1].currency)
           == (Decimal("450"), Decimal("100"), "INR"))
@@ -268,7 +310,8 @@ def cli() -> None:
         os.environ.update(saved)
     text = out.getvalue()
     check("mock: says so, and lists the sample numbers at our price", code == 0 and "inventory: mock (sample numbers" in text
-          and "7 number(s) for sale with 8047" in text and "₹649/mo + ₹0" in text and "500.00 INR" in text, text)
+          and "20 number(s) for sale with 8047" in text and "₹749/mo + ₹0" in text and "500 INR" in text
+          and "18% GST" in text, text)
     check("a wrong command: usage", numbers.main(["buy", "+918047090000"]) == 2)
 
 
@@ -296,13 +339,18 @@ def pages(urls) -> None:
         check("sample numbers say they aren't real", "Sample numbers" in text and "aren’t real" in text)
         check("nothing can be bought yet", "Buying opens soon" in text and "/numbers/buy" not in text
               and ">Buy<" not in text and 'action="/numbers"' in text)
-        check("the numbers, with region and our price", "+91 80470 90000" in text and "Bengaluru" in text
-              and "<strong>₹649</strong> a month" in text and "No setup fee" in text)
+        check("the numbers, with the series' name and our price", "+91 80470 90000" in text and "Karnataka" in text
+              and "<strong>₹749</strong> a month" in text and "No setup fee" in text and "<strong>₹849</strong>" in text)
+        check("says no GST is added", "no GST is added" in text)
         check("25 a page, and a way to the next", text.count('class="number-row"') == 25 and "page=2" in text
               and "Page 1 of 2" in text)
-        found = client.get("/numbers", params={"q": "+91 4071"}).text
-        check("search by digits (the rest is dropped)", found.count('class="number-row"') == 7
-              and 'value="914071"' in found, found.count('class="number-row"'))
+        second = client.get("/numbers", params={"page": "2"}).text
+        check("page 2: the rest of Gujarat, and no 92-series mobile numbers",
+              second.count('class="number-row"') == 15 and "+91 92" not in second, second.count('class="number-row"'))
+        found = client.get("/numbers", params={"q": "+91 79"}).text
+        check("search by digits (the rest is dropped)", found.count('class="number-row"') == 20
+              and 'value="9179"' in found and "Gujarat" in found and "Karnataka" not in found,
+              found.count('class="number-row"'))
         check("sidebar: under Numbers & credits", 'aria-current="page"' in text and "/billing" in text)
         none = client.get("/numbers", params={"q": "000000000000"}).text
         check("no match says so", "No numbers with 000000000000 in them" in none)

@@ -64,6 +64,7 @@
     </li>
     {% endfor %}
   </ul>
+  <p class="showing-inline">Final prices: no GST is added on top.</p>
   {% if pages > 1 %}
   <nav class="tools-row" aria-label="Pages">
     {% if page > 1 %}<a class="btn btn-quiet btn-small" href="/numbers?{% if search %}q={{ search }}&amp;{% endif %}page={{ page - 1 }}">Previous</a>{% endif %}
