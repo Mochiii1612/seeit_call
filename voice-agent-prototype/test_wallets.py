@@ -119,6 +119,12 @@ def units() -> None:
     check("due within 3 days counts, a date not given doesn't",
           wallets.renewals_due(r, date(2026, 12, 13), 3) == Decimal("590.00")
           and wallets.renewals_due(r, date(2026, 12, 13), 1) == 0)
+    from dashboard.vobiz_api import parse_owned
+    got = parse_owned({"items": [{"e164": "+918064265528", "status": "active", "next_billing_date": "2027-01-02T15:40:38.510826Z"},
+                                 {"e164": "+918064265529", "status": "active", "next_billing_date": "2027-01-02T20:00:00Z"},
+                                 {"e164": "+918064265530", "status": "active", "next_billing_date": "2027-01-02"}]})
+    check("Vobiz's billing time (UTC) read as an India date: 15:40Z is 2 Jan, 20:00Z is 3 Jan",
+          [o.next_billing for o in got] == [date(2027, 1, 2), date(2027, 1, 3), date(2027, 1, 2)], got)
     check("a purchase must leave the floor plus the renewals due", wallets.purchase_floor(rules, r, date(2026, 12, 13))
           == Decimal("640.00"))
 
@@ -188,7 +194,8 @@ def gathered(urls) -> None:
     check("printed: each wallet, its source, days left, the floor in credits, the renewals and the purchase rule",
           all(x in text for x in ("Vobiz", "Sarvam", "Cartesia", "read from Vobiz now", "entered 3 days ago",
                                   "days left", "floor ₹50 = 10,000 credits", "Number renewals",
-                                  "NOT COVERED (short by ₹716.00)", "a number purchase must leave ₹640.00")), text)
+                                  "NOT COVERED (short by ₹716.00)", "a number purchase must leave ₹640.00"))
+          and "no end in sight" not in text, text)
 
     with psycopg.connect(urls.admin, row_factory=dict_row) as conn:
         broke = finance_tool.wallet_report(conn, mock_vobiz("580"), WalletRules())

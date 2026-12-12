@@ -360,7 +360,8 @@ def print_wallets(r: dict) -> None:
         if w.source:
             print(f"              {w.source}")
         if w.per_day is not None and not w.error:
-            left = f": {w.days_left} days left" if w.days_left is not None else ": nothing used, so no end in sight"
+            left = (f": {w.days_left} days left" if w.days_left is not None
+                    else "" if w.balance is None else ": nothing used, so no end in sight")
             print(f"              spends {w.amount(w.per_day)} a day ({w.detail}){left}")
         if w.unit == "credits":
             print(f"              floor ₹{rules.floor_rupees} = {w.floor:,} credits at ₹{w.rupees_per_unit} a credit")

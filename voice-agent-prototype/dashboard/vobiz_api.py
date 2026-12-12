@@ -39,7 +39,8 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 from decimal import Decimal, InvalidOperation
 from urllib.parse import quote
 
@@ -49,6 +50,7 @@ from dashboard.wallets import WalletRules, rules_of
 
 log = logging.getLogger(__name__)
 BASE_URL = "https://api.vobiz.ai/api/v1"
+INDIA = ZoneInfo("Asia/Kolkata")
 TIMEOUT_S = 10.0
 WRITE_TIMEOUT_S = 30.0
 CACHE_S = 60.0
@@ -158,8 +160,18 @@ def parse_inventory(body: object, *, page: int, per_page: int, source: str) -> I
 
 
 def _day(value) -> date | None:
+    """The India date of a Vobiz timestamp. next_billing_date is a UTC time (purchase time + 30 days,
+    e.g. 2027-01-02T15:40:38Z, seen 13 Dec 2026), so its UTC date can be a day early for India."""
+    if not value:
+        return None
+    text = str(value).strip()
     try:
-        return date.fromisoformat(str(value)[:10]) if value else None
+        if len(text) > 10:
+            moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            if moment.tzinfo is not None:
+                return moment.astimezone(INDIA).date()
+            return moment.date()
+        return date.fromisoformat(text)
     except ValueError:
         return None
 
