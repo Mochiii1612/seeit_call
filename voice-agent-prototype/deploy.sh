@@ -51,9 +51,14 @@
 #                        the server's /opt/callvilo/dashboard.env, restarts the dashboard only
 #   ./deploy.sh vobiz-app  the Vobiz Application ID bought numbers will be put on: asks here, sets only
 #                        VOBIZ_APP_ID in /opt/callvilo/dashboard.env, restarts the dashboard only
-#   ./deploy.sh vobiz-inventory live|mock  the numbers for sale from Vobiz itself (read-only: it cannot
-#                        buy, make sub-accounts or start KYC) or sample ones; dashboard only
-#   ./deploy.sh numbers on|off  show owners and managers the Get a number page (/numbers); dashboard only
+#   ./deploy.sh vobiz-inventory live|mock  the Vobiz reader: numbers for sale, our numbers and our wallet
+#                        from Vobiz itself (GET only) or sample ones; dashboard only
+#   ./deploy.sh vobiz-api live|mock  the Vobiz writer: live buys numbers from our Vobiz wallet, attaches
+#                        and releases them (needs vobiz-inventory live and vobiz-app); dashboard only
+#   ./deploy.sh numbers on|off  owners and managers see the Get a number page (/numbers) and can buy a
+#                        number with credits once buying is on; dashboard only
+#   ./deploy.sh numbers-admin [list|recheck|refund|release]  every number and its workspace, the Vobiz
+#                        wallet, orders that need us; recheck/refund an order, release a number (asks)
 #   ./deploy.sh vobiz-numbers [digits]  the numbers for sale, as the dashboard sees them, in this
 #                        terminal (mock or live, whichever is set); read-only
 #   ./deploy.sh calls-to-pg on|off  write each call to Postgres for the dashboard (and the summary,
@@ -131,7 +136,7 @@ OFFLINE_TESTS=(test_exit_intent test_language test_resample test_sanitize test_c
 LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashboard_google test_dashboard_leads test_dashboard_hire
              test_dashboard_performance
              test_employee_import test_call_records test_routing test_two_calls test_assign_number test_credits
-             test_dashboard_calendar test_numbers)
+             test_dashboard_calendar test_numbers test_number_buy)
 DRAIN_MAX_S=900   # how long push and env wait for live calls to end
 
 # What push copies: the files git tracks in this directory, as they are on disk (the files
@@ -150,7 +155,7 @@ FORCE=0
 case "${1:-}" in
   owners|fingerprints) ;;  # take paths, for the tests
   # Take an argument of their own (on|off, a number, an employee id); each checks it itself.
-  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|numbers|vobiz-numbers)
+  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|vobiz-numbers|numbers-admin)
      [ -z "${3:-}" ] || { echo "unexpected ${3}: ./deploy.sh $1 takes one argument" >&2; exit 1; } ;;
   *) if [ "${2:-}" = "--force" ]; then
        FORCE=1
@@ -636,10 +641,19 @@ case "${1:-status}" in
       echo "  VOBIZ_APP_ID saved in $DASHBOARD_ENV; the dashboard restarted (the agent did not). Not used until purchases are built"
     fi
     ;;
-  vobiz-inventory|numbers)
+  vobiz-inventory|vobiz-api|numbers)
     if [ "$1" = numbers ]; then
       case "${2:-}" in on|off) ;; *) echo "  usage: ./deploy.sh numbers on|off" >&2; exit 1 ;; esac
       key=NUMBERS; value="$([ "$2" = on ] && echo 1 || echo 0)"
+    elif [ "$1" = vobiz-api ]; then
+      case "${2:-}" in live|mock) ;; *) echo "  usage: ./deploy.sh vobiz-api live|mock" >&2; exit 1 ;; esac
+      key=VOBIZ_API; value="$2"
+      if [ "$2" = live ]; then
+        ssh "$HOST" "grep -q '^VOBIZ_INVENTORY=live' $DASHBOARD_ENV && grep -q '^VOBIZ_APP_ID=.' $DASHBOARD_ENV" \
+          || { echo "  needs ./deploy.sh vobiz-inventory live and ./deploy.sh vobiz-app first; nothing changed" >&2; exit 1; }
+        read -r -p "  Live: numbers are then bought from our Vobiz wallet when a customer buys one. Switch on? [y/N] " sure
+        [[ "$sure" =~ ^[Yy]$ ]] || { echo "  nothing changed"; exit 0; }
+      fi
     else
       case "${2:-}" in live|mock) ;; *) echo "  usage: ./deploy.sh vobiz-inventory live|mock" >&2; exit 1 ;; esac
       key=VOBIZ_INVENTORY; value="$2"
@@ -652,6 +666,36 @@ case "${1:-status}" in
       || { echo "  could not change $DASHBOARD_ENV; nothing changed" >&2; exit 1; }
     restart_dashboard
     echo "  $key=$value $([ "$result" = SAME ] && echo "(it already was)" || echo "saved"); the dashboard restarted (the agent did not)"
+    ;;
+  numbers-admin)
+    sub="${2:-list}"
+    lines=""
+    case "$sub" in
+      list) ;;
+      recheck|refund)
+        "$0" numbers-admin list
+        read -r -p "  Order to $sub (the start of its id, 8+ characters): " ref
+        [[ "$ref" =~ ^[0-9a-fA-F-]{8,36}$ ]] || { echo "  not an order id; nothing changed" >&2; exit 1; }
+        if [ "$sub" = refund ]; then
+          read -r -p "  Refund order $ref's credits (only if the number is not in our Vobiz account)? [y/N] " sure
+          [[ "$sure" =~ ^[Yy]$ ]] || { echo "  nothing changed"; exit 0; }
+        fi
+        lines="$ref" ;;
+      release)
+        "$0" numbers-admin list
+        read -r -p "  Number to release (e.g. +91 80470 90000): " number
+        [[ "$number" =~ ^[+0-9\ -]{8,20}$ ]] || { echo "  not a phone number; nothing changed" >&2; exit 1; }
+        echo "  Releasing gives it back to Vobiz: its workspace loses it, and Vobiz charges a release fee"
+        echo "  (it stays cancellable at Vobiz for 24 h)."
+        read -r -p "  Type RELEASE to release $number: " sure
+        [ "$sure" = RELEASE ] || { echo "  nothing changed"; exit 0; }
+        lines="$(printf '%s\nyes' "$number")" ;;
+      *) echo "  usage: ./deploy.sh numbers-admin [list|recheck|refund|release]" >&2; exit 1 ;;
+    esac
+    # As postgres (it reads every workspace), with the dashboard's settings; the order or number on stdin.
+    printf '%s\n' "$lines" | ssh "$HOST" "systemd-run --quiet --pipe --wait --collect --uid=postgres --gid=postgres \
+      -p EnvironmentFile=$DASHBOARD_ENV -p WorkingDirectory=$APP -E PYTHONDONTWRITEBYTECODE=1 \
+      $APP/venv/bin/python -m dashboard.numbers_admin $sub"
     ;;
   vobiz-numbers)
     [[ "${2:-}" =~ ^[0-9]{0,12}$ ]] || { echo "  usage: ./deploy.sh vobiz-numbers [digits]" >&2; exit 1; }

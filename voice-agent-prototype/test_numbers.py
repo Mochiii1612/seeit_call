@@ -15,6 +15,7 @@ import sys
 import tempfile
 import warnings
 from contextlib import redirect_stdout
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
@@ -30,7 +31,8 @@ from dashboard import numbers, onboarding, vobiz_api  # noqa: E402
 from dashboard.config import ConfigError, load_dashboard_settings  # noqa: E402
 from dashboard.otp import FakeSender  # noqa: E402
 from dashboard.testdb import throwaway_database  # noqa: E402
-from dashboard.vobiz_api import (InventoryNumber, LiveInventory, MockVobiz, Vobiz, VobizError,  # noqa: E402
+from dashboard.vobiz_api import (InventoryNumber, LiveReader, LiveWriter, MockVobiz, NotInInventory, Unclear,  # noqa: E402
+                                 Vobiz, VobizError,
                                  make_vobiz)
 from dashboard.web import create_app  # noqa: E402
 from test_dashboard_auth import SECRET, settings, sign_in  # noqa: E402
@@ -73,8 +75,17 @@ def config() -> None:
     check("live inventory with the keys", (live.vobiz_inventory, live.vobiz_auth_id, live.vobiz_app_id)
           == ("live", AUTH_ID, "app-123"))
     check("the token is never in the settings' repr", TOKEN not in repr(live) and "database_url" not in repr(live))
-    check("VOBIZ_API=live is refused: no live writer yet",
-          "mock" in refused(lambda: load_dashboard_settings({**prod, "VOBIZ_API": "live"})))
+    check("VOBIZ_API=live without live inventory is refused",
+          "VOBIZ_INVENTORY=live" in refused(lambda: load_dashboard_settings({**prod, "VOBIZ_API": "live"})))
+    keys = {"VOBIZ_INVENTORY": "live", "VOBIZ_AUTH_ID": AUTH_ID, "VOBIZ_AUTH_TOKEN": TOKEN}
+    check("VOBIZ_API=live without the Application ID is refused",
+          "VOBIZ_APP_ID" in refused(lambda: load_dashboard_settings({**prod, **keys, "VOBIZ_API": "live"})))
+    both = load_dashboard_settings({**prod, **keys, "VOBIZ_API": "live", "VOBIZ_APP_ID": "90282933118426794"})
+    check("both live with the Application", (both.vobiz_inventory, both.vobiz_api, both.vobiz_app_id)
+          == ("live", "live", "90282933118426794"))
+    check("the wallet's low mark: ₹3,000 unless set", (both.vobiz_wallet_low,
+          load_dashboard_settings({**prod, "VOBIZ_WALLET_LOW": "5000"}).vobiz_wallet_low) == (3000, 5000))
+    check("a numbers alert address must be one", bool(refused(lambda: load_dashboard_settings({**prod, "NUMBER_ALERT_EMAIL": "x"}))))
     check("a sub-account's Auth ID (SA_) is refused as the master one",
           "MA_" in refused(lambda: load_dashboard_settings({**prod, "VOBIZ_AUTH_ID": "SA_TEST1234"})))
     check("a token with spaces is refused", refused(lambda: load_dashboard_settings({**prod, "VOBIZ_AUTH_TOKEN": "a b" * 9})))
@@ -184,26 +195,28 @@ async def mock() -> None:
           == {("80", "Karnataka", 500, 100), ("79", "Gujarat", 600, 100), ("92", "92 Series", 1000, 100)})
     check("only India", (await m.inventory(country="US")).total == 0)
     check("the last page is short", len((await m.inventory(page=5, per_page=10)).items) == 5)
-    sub = await m.create_subaccount(name="Example Solar", email="owner@example.com")
-    check("a customer_use sub-account: its SA_ id, and no token anywhere",
-          sub.startswith("SA_") and "token" not in json.dumps(m.subaccounts).lower())
-    try:
-        await m.create_subaccount(name="x", email="")
-        check("a sub-account needs an email address", False)
-    except VobizError:
-        check("a sub-account needs an email address", True)
     e164 = page.items[0].e164
-    await m.purchase(e164, sub_auth_id=sub)
-    await m.assign_application(e164, "app-123")
-    check("bought and put on the Application", m.owned[e164] == {"sub_auth_id": sub, "app_id": "app-123"})
-    check("a bought number leaves the inventory", (await m.inventory()).total == 44)
+    check("find: a number for sale", (await m.find(e164)).e164 == e164)
+    await m.purchase(e164)
+    check("bought: ours, the wallet down by setup + month (₹600)",
+          (await m.owned_one(e164)) is not None and m.wallet_rupees == 9400)
+    await m.attach(e164, "app-123")
+    check("put on the Application", (await m.owned_one(e164)).application_id == "app-123")
+    check("a bought number leaves the inventory", (await m.inventory()).total == 44 and await m.find(e164) is None)
     try:
-        await m.purchase(e164, sub_auth_id=sub)
-        check("it can't be bought twice", False)
-    except VobizError:
-        check("it can't be bought twice", True)
+        await m.purchase(e164)
+        check("it can't be bought twice: not in inventory", False)
+    except NotInInventory:
+        check("it can't be bought twice: not in inventory", True)
+    m.wallet_rupees = Decimal("50")
+    try:
+        await m.purchase(page.items[1].e164)
+        check("an empty wallet: unclear (Vobiz's 500), and not bought", False)
+    except Unclear:
+        check("an empty wallet: unclear (Vobiz's 500), and not bought", await m.owned_one(page.items[1].e164) is None)
     await m.release(e164)
-    check("released, it is for sale again", (await m.inventory()).total == 45)
+    check("released: pending release at Vobiz", (await m.owned_one(e164)).status == "pending_release")
+    check("the inventory leaves out excluded series", (await m.inventory(exclude=("9192", "9179"))).total == 19)
 
 
 def vobiz_page(items: list[dict], total: int | None = None) -> dict:
@@ -232,7 +245,7 @@ async def live() -> None:
         return httpx.Response(answer["status"], json=answer["body"])
 
     clock = [1000.0]
-    inv = LiveInventory(AUTH_ID, TOKEN, transport=httpx.MockTransport(handler), clock=lambda: clock[0])
+    inv = LiveReader(AUTH_ID, TOKEN, transport=httpx.MockTransport(handler), clock=lambda: clock[0])
     page = await inv.inventory(search="80", per_page=500)
     r = seen[-1]
     check("GET /api/v1/Account/{auth_id}/inventory/numbers", r.method == "GET"
@@ -255,7 +268,8 @@ async def live() -> None:
     check("after that, asked again", len(seen) == before + 1)
     check("only GETs were ever sent", {x.method for x in seen} == {"GET"})
     public = {name for name in dir(inv) if not name.startswith("_")}
-    check("it has no method that changes anything: only inventory()", public == {"inventory", "mode"}, public)
+    check("the reader's methods only read", public == {"inventory", "find", "wallet", "owned_numbers", "owned_one", "mode"},
+          public)
 
     logs = io.StringIO()
     handler_ = logging.StreamHandler(logs)
@@ -285,15 +299,95 @@ async def live() -> None:
         check("a search that isn't digits is refused before any request", True)
     check("the search box keeps digits only", vobiz_api.clean_search("+91 80-47 abc") == "918047")
     check("its repr never shows the token", TOKEN not in repr(inv))
-    check("a master Auth ID is required", bool(refused(lambda: LiveInventory("SA_TEST1234", TOKEN))))
+    check("a master Auth ID is required", bool(refused(lambda: LiveReader("SA_TEST1234", TOKEN))))
 
     s = load_dashboard_settings({"CALLVILO_ENV": "development", "DATABASE_URL": "postgresql://x@h/db",
                                  "VOBIZ_INVENTORY": "live", "VOBIZ_AUTH_ID": AUTH_ID, "VOBIZ_AUTH_TOKEN": TOKEN})
     v = make_vobiz(s, transport=httpx.MockTransport(handler))
-    check("VOBIZ_INVENTORY=live: the inventory is live, the writes stay mock",
-          (v.inventory_mode, v.writes_mode) == ("live", "mock") and isinstance(v.writes, MockVobiz))
+    check("VOBIZ_INVENTORY=live: the reader is live, the writer mock: buying off",
+          (v.inventory_mode, v.writes_mode, v.can_buy) == ("live", "mock", False) and isinstance(v.writer, MockVobiz))
     m = make_vobiz(load_dashboard_settings({"CALLVILO_ENV": "development", "DATABASE_URL": "postgresql://x@h/db"}))
-    check("by default both are mock", (m.inventory_mode, m.writes_mode) == ("mock", "mock"))
+    check("by default both are mock: buying on, on a laptop", (m.inventory_mode, m.writes_mode, m.can_buy)
+          == ("mock", "mock", True))
+    p = make_vobiz(load_dashboard_settings({"CALLVILO_ENV": "production", "DATABASE_URL": "postgresql://x@h/db",
+                                            "CALLVILO_SECRET": SECRET, "DASHBOARD_URL": "https://app.callvilo.tech"}))
+    check("both mock in production: buying off (sample numbers aren't for sale)", not p.can_buy)
+    lw = make_vobiz(load_dashboard_settings({"CALLVILO_ENV": "development",
+                                             "DATABASE_URL": "postgresql://x@h/db", "VOBIZ_INVENTORY": "live",
+                                             "VOBIZ_API": "live", "VOBIZ_AUTH_ID": AUTH_ID, "VOBIZ_AUTH_TOKEN": TOKEN,
+                                             "VOBIZ_APP_ID": "90282933118426794"}), transport=httpx.MockTransport(handler))
+    check("both live with an Application: buying on", lw.can_buy and isinstance(lw.writer, LiveWriter)
+          and lw.app_id == "90282933118426794")
+
+
+async def live_writes() -> None:
+    print("\nthe live writer and reader: the requests Vobiz documents (a fake transport)")
+    seen: list[httpx.Request] = []
+    replies = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        status, body = replies.get((request.method, request.url.path), (200, {}))
+        return httpx.Response(status, json=body)
+
+    t = httpx.MockTransport(handler)
+    w = LiveWriter(AUTH_ID, TOKEN, transport=t)
+    r = LiveReader(AUTH_ID, TOKEN, transport=t)
+    base = f"/api/v1/Account/{AUTH_ID}"
+    replies[("POST", base + "/numbers/purchase-from-inventory")] = (200, {"message": "Number purchased successfully",
+                                                                         "number": {"e164": "+918047011111"}})
+    await w.purchase("+918047011111")
+    req = seen[-1]
+    check("purchase: POST purchase-from-inventory, {e164, currency INR}, with the keys",
+          req.method == "POST" and req.url.path == base + "/numbers/purchase-from-inventory"
+          and json.loads(req.content) == {"e164": "+918047011111", "currency": "INR"}
+          and req.headers["x-auth-token"] == TOKEN)
+    replies[("POST", base + "/numbers/purchase-from-inventory")] = (404, {"error": "not_found"})
+    try:
+        await w.purchase("+918047011111")
+        check("purchase 404: not in inventory", False)
+    except NotInInventory:
+        check("purchase 404: not in inventory", True)
+    for status in (500, 502):
+        replies[("POST", base + "/numbers/purchase-from-inventory")] = (status, {"error": "internal_server_error"})
+        try:
+            await w.purchase("+918047011111")
+            check(f"purchase {status}: unclear", False)
+        except Unclear:
+            check(f"purchase {status}: unclear (check our list, never resend)", True)
+    replies[("POST", base + "/numbers/purchase-from-inventory")] = (200, {"number": {"e164": "+910000000000"}})
+    try:
+        await w.purchase("+918047011111")
+        check("purchase answered with another number: unclear", False)
+    except Unclear:
+        check("purchase answered with another number: unclear", True)
+    purchases = [x for x in seen if x.url.path.endswith("purchase-from-inventory")]
+    check("each purchase call sent exactly one request (no retries inside)", len(purchases) == 5, len(purchases))
+    await w.attach("+918047011111", "90282933118426794")
+    req = seen[-1]
+    check("attach: POST numbers/%2B…/application {application_id}", req.method == "POST"
+          and req.url.raw_path.decode() == base + "/numbers/%2B918047011111/application"
+          and json.loads(req.content) == {"application_id": "90282933118426794"}, req.url.raw_path)
+    replies[("DELETE", base + "/numbers/+918047011111")] = (200, {"status": "pending_release", "release_fee": 700})
+    done = await w.release("+918047011111")
+    req = seen[-1]
+    check("release: DELETE numbers/%2B… (standard, not immediate), its fee read", req.method == "DELETE"
+          and req.url.raw_path.decode() == base + "/numbers/%2B918047011111" and "immediate" not in str(req.url)
+          and done == {"status": "pending_release", "release_fee": 700}, (req.url.raw_path, done))
+    replies[("GET", base + "/balance/INR")] = (200, {"currency": "INR", "balance": 3500.5, "available_balance": 3400.25})
+    wallet = await r.wallet()
+    check("wallet: GET balance/INR, the available balance", seen[-1].url.path == base + "/balance/INR"
+          and wallet.available == Decimal("3400.25") and wallet.currency == "INR")
+    replies[("GET", base + "/numbers")] = (200, {"items": [
+        {"e164": "+918064265528", "status": "active", "application_id": "90282933118426794",
+         "next_billing_date": "2027-01-02T15:40:38.510826Z", "monthly_fee": 500, "currency": "INR"}], "total": 1})
+    mine = await r.owned_one("+918064265528")
+    check("our number: GET numbers?search=+…, its Application and next billing date",
+          seen[-1].url.params.get("search") == "+918064265528" and mine.application_id == "90282933118426794"
+          and mine.next_billing == date(2027, 1, 2))
+    check("a number not in our list: None", await r.owned_one("+918000000000") is None)
+    check("the reader sent only GETs", {x.method for x in seen if x.url.path.endswith(("/balance/INR", "/numbers"))
+                                         and x.method != "POST"} == {"GET"})
 
 
 def cli() -> None:
@@ -331,19 +425,26 @@ def pages(urls) -> None:
 
     sample = MockVobiz()
     with TestClient(create_app(settings(urls.dashboard, NUMBERS="1"), sender=sender,
-                               vobiz=Vobiz(reader=sample, writes=sample)), follow_redirects=False) as client:
+                               vobiz=Vobiz(reader=sample, writer=sample)), follow_redirects=False) as client:
         check("signed out: to the sign-in page", client.get("/numbers").headers.get("location") == "/login")
         sign_in(client, sender, "9800000001")
         check("Numbers & credits links to it", 'href="/numbers"' in client.get("/billing").text)
         text = client.get("/numbers").text
         check("sample numbers say they aren't real", "Sample numbers" in text and "aren’t real" in text)
-        check("nothing can be bought yet", "Buying opens soon" in text and "/numbers/buy" not in text
+        check("no live employee: no Buy buttons, and it says why", "Put an employee live first" in text
               and ">Buy<" not in text and 'action="/numbers"' in text)
+        check("Landline and Mobile tabs", 'href="/numbers?type=mobile"' in text and 'aria-current="page">Landline' in text)
+        asked = len(sample.calls)
+        mobile = client.get("/numbers", params={"type": "mobile"}).text
+        check("Mobile: none offered for now (92 hidden), without asking Vobiz", "No mobile numbers for now" in mobile
+              and "number-row" not in mobile and len(sample.calls) == asked)
+        check("Landline: Vobiz is asked to leave the 92 series out", sample.calls[asked - 1][-1] == ("9192",),
+              sample.calls[asked - 1])
         check("the numbers, with the series' name and our price", "+91 80470 90000" in text and "Karnataka" in text
               and "<strong>₹749</strong> a month" in text and "No setup fee" in text and "<strong>₹849</strong>" in text)
         check("says no GST is added", "no GST is added" in text)
         check("25 a page, and a way to the next", text.count('class="number-row"') == 25 and "page=2" in text
-              and "Page 1 of 2" in text)
+              and "Page 1 of 2" in text and "type=landline" in text)
         second = client.get("/numbers", params={"page": "2"}).text
         check("page 2: the rest of Gujarat, and no 92-series mobile numbers",
               second.count('class="number-row"') == 15 and "+91 92" not in second, second.count('class="number-row"'))
@@ -363,7 +464,7 @@ def pages(urls) -> None:
             raise VobizError("Vobiz did not answer")
 
     with TestClient(create_app(settings(urls.dashboard, NUMBERS="1"), sender=sender,
-                               vobiz=Vobiz(reader=Broken(), writes=MockVobiz())), follow_redirects=False) as client:
+                               vobiz=Vobiz(reader=Broken(), writer=MockVobiz())), follow_redirects=False) as client:
         sign_in(client, sender, "9800000004")
         text = client.get("/numbers").text
         check("Vobiz down: says so, no sample banner", "Couldn’t load" in text
@@ -428,6 +529,7 @@ def main() -> None:
     prices()
     asyncio.run(mock())
     asyncio.run(live())
+    asyncio.run(live_writes())
     cli()
     with throwaway_database() as urls:
         pages(urls)

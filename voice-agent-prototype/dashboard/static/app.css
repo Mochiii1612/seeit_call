@@ -1089,6 +1089,9 @@ body { background: radial-gradient(1100px 700px at 0% 0%, #D3EEDF 0%, transparen
 .number-price { font-size: 14px; color: var(--muted); }
 .number-price strong { font-size: 16px; color: var(--ink); font-variant-numeric: tabular-nums; }
 .showing-inline { font-size: 13px; color: var(--muted); }
+.buy-panel { max-width: 560px; display: flex; flex-direction: column; gap: 12px; }
+.buy-form { display: flex; flex-direction: column; gap: 12px; }
+.number-side .btn { margin-top: 4px; }
 .eyebrow a { color: inherit; }
 .chip-rent-live { background: var(--teal-tint); color: var(--teal-dark); }
 .chip-rent-due { background: var(--saffron-tint); color: var(--saffron-ink); }
@@ -1111,7 +1114,7 @@ body { background: radial-gradient(1100px 700px at 0% 0%, #D3EEDF 0%, transparen
 .amount.is-debit { color: var(--ink); }
 .chip-ledger-topup { background: var(--teal-tint); color: var(--teal-dark); }
 .chip-ledger-call_charge { background: #EDF2EF; color: #43504B; }
-.chip-ledger-number_rent { background: #EBF1F7; color: #33475C; }
+.chip-ledger-number_rent, .chip-ledger-number_purchase { background: #EBF1F7; color: #33475C; }
 .chip-ledger-adjustment, .chip-ledger-refund { background: var(--saffron-tint); color: var(--saffron-ink); }
 .chip-no_credit { background: var(--danger-tint); color: var(--danger); }
 @media (max-width: 900px) {

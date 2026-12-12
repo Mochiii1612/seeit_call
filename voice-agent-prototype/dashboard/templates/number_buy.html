@@ -1,0 +1,51 @@
+{% extends "app.html" %}
+{% block title %}Callvilo · Buy {{ e164 | pretty_phone }}{% endblock %}
+{% block main %}
+<div class="page-head">
+  <div class="head-main">
+    <span class="head-icon">{{ icon("phone", 22) }}</span>
+    <div>
+      <span class="eyebrow"><a href="/numbers">Get a number</a></span>
+      <h1>{{ e164 | pretty_phone }}</h1>
+      <p class="page-sub">{{ region or "India" }} · for incoming calls</p>
+    </div>
+  </div>
+</div>
+
+<section class="panel buy-panel" aria-labelledby="cost-title">
+  <h2 class="panel-title" id="cost-title">What it costs</h2>
+  <dl class="rates">
+    <div><dt>Every month</dt><dd>{{ quote.monthly | rupees }}</dd></div>
+    <div><dt>Setup</dt><dd>{% if quote.setup %}{{ quote.setup | rupees }}{% else %}None{% endif %}</dd></div>
+    <div><dt>Taken from your credits now</dt><dd id="pay-now">{{ quote.first_month | rupees }}</dd></div>
+    <div><dt>Your balance</dt><dd>{{ view.balance | rupees }}</dd></div>
+  </dl>
+  <p class="panel-note">Final prices: no GST is added on top. The monthly rent is then taken from your credits each month.</p>
+
+  {% if short %}
+  <div class="credit-banner" role="status">
+    <strong>Add {{ short | rupees }} of credits first</strong>
+    <span>Your balance doesn’t cover the first month yet.</span>
+  </div>
+  {% else %}
+  <form method="post" action="/numbers/buy" class="buy-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="e164" value="{{ e164 }}">
+    {% if view.employees | count == 1 %}
+    <input type="hidden" name="employee" value="{{ view.employees[0].id }}">
+    <p>Calls to this number will reach <strong>{{ view.employees[0].name }}</strong>.</p>
+    {% else %}
+    <label class="field-label">Who answers it
+      <select class="field" name="employee" required>
+        {% for e in view.employees %}<option value="{{ e.id }}">{{ e.name }}</option>{% endfor %}
+      </select>
+    </label>
+    {% endif %}
+    <div class="tools-row">
+      <button class="btn" type="submit">Buy for {{ quote.first_month | rupees }}</button>
+      <a class="btn-link" href="/numbers">Back to the list</a>
+    </div>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

@@ -26,24 +26,47 @@
   <span>These aren’t real numbers. They only show how this page will look.</span>
 </div>
 {% endif %}
+{% if notice %}
+<div class="credit-banner" role="alert" id="notice"><span>{{ notice }}</span></div>
+{% endif %}
+{% if view.number %}
 <div class="credit-banner is-free" role="status">
-  <strong>Buying opens soon</strong>
-  <span>You can look through the numbers now. Buying one, and the KYC check it needs, come next.</span>
+  <strong>Your number: {{ view.number.e164 | pretty_phone }}</strong>
+  <span>{% if view.number.employee %}Answered by {{ view.number.employee }}. {% endif %}For now each workspace has one number, for incoming calls.</span>
 </div>
+{% elif view.order %}
+<div class="credit-banner is-free" role="status">
+  <strong>{{ view.order.e164 | pretty_phone }} is being set up</strong>
+  <span><a href="/numbers/orders/{{ view.order.id }}">See how it’s going</a></span>
+</div>
+{% elif cant_buy %}
+<div class="credit-banner is-free" role="status"><span>{{ cant_buy }}</span></div>
+{% endif %}
 
 <section class="ledger" aria-labelledby="for-sale-title">
   <div class="panel-head"><h2 class="panel-title" id="for-sale-title">Numbers for sale</h2></div>
+  <nav class="tabs" aria-label="Kind of number">
+    <a class="tab{% if kind == 'landline' %} is-on{% endif %}" href="/numbers?type=landline"{% if kind == 'landline' %} aria-current="page"{% endif %}>Landline</a>
+    <a class="tab{% if kind == 'mobile' %} is-on{% endif %}" href="/numbers?type=mobile"{% if kind == 'mobile' %} aria-current="page"{% endif %}>Mobile</a>
+  </nav>
   <form class="list-tools" method="get" action="/numbers" role="search">
+    <input type="hidden" name="type" value="{{ kind }}">
     <div class="tools-row">
       <label class="search"><span class="sr-only">Digits in the number</span>
         <input class="field" type="search" name="q" value="{{ search }}" inputmode="numeric" maxlength="16"
                placeholder="Digits you’d like in it, e.g. 80 or 4444"></label>
       <button class="btn btn-quiet btn-small" type="submit">Search</button>
-      {% if search %}<a class="btn-link tools-clear" href="/numbers">Clear</a>{% endif %}
+      {% if search %}<a class="btn-link tools-clear" href="/numbers?type={{ kind }}">Clear</a>{% endif %}
     </div>
   </form>
 
-  {% if error %}
+  {% if none_of_kind %}
+  <div class="empty empty-center">
+    <span class="empty-icon">{{ icon("phone", 22) }}</span>
+    <h2>No {{ kind }} numbers for now</h2>
+    <p>{% if kind == "mobile" %}Mobile numbers aren’t offered yet. Landline numbers work the same way for incoming calls.{% else %}Check again later.{% endif %}</p>
+  </div>
+  {% elif error %}
   <div class="empty empty-center">
     <span class="empty-icon">{{ icon("phone", 22) }}</span>
     <h2>Numbers can’t be shown right now</h2>
@@ -60,6 +83,7 @@
       <div class="number-side">
         <span class="number-price"><strong>{{ n.quote.monthly | rupees }}</strong> a month</span>
         <span class="number-rent">{% if n.quote.setup %}{{ n.quote.setup | rupees }} to set up{% else %}No setup fee{% endif %}</span>
+        {% if not cant_buy %}<a class="btn btn-small" href="/numbers/buy?e164={{ n.e164 | urlencode }}">Buy</a>{% endif %}
       </div>
     </li>
     {% endfor %}
@@ -67,9 +91,9 @@
   <p class="showing-inline">Final prices: no GST is added on top.</p>
   {% if pages > 1 %}
   <nav class="tools-row" aria-label="Pages">
-    {% if page > 1 %}<a class="btn btn-quiet btn-small" href="/numbers?{% if search %}q={{ search }}&amp;{% endif %}page={{ page - 1 }}">Previous</a>{% endif %}
+    {% if page > 1 %}<a class="btn btn-quiet btn-small" href="/numbers?type={{ kind }}&amp;{% if search %}q={{ search }}&amp;{% endif %}page={{ page - 1 }}">Previous</a>{% endif %}
     <span class="showing-inline">Page {{ page }} of {{ pages }}</span>
-    {% if page < pages %}<a class="btn btn-quiet btn-small" href="/numbers?{% if search %}q={{ search }}&amp;{% endif %}page={{ page + 1 }}">Next</a>{% endif %}
+    {% if page < pages %}<a class="btn btn-quiet btn-small" href="/numbers?type={{ kind }}&amp;{% if search %}q={{ search }}&amp;{% endif %}page={{ page + 1 }}">Next</a>{% endif %}
   </nav>
   {% endif %}
   {% else %}

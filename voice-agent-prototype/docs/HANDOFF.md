@@ -2,6 +2,37 @@
 
 Short notes for whoever works on the other part. Newest first.
 
+## 12 Dec 2026 (later): numbers, the final flow → Phase 5b (admin area) and payments
+
+The plan changed: **our Vobiz master account owns every number**. There are no sub-accounts and no
+customer KYC for now. `vobiz_subaccounts` (0015) stays empty, and the note below is out of date
+where it mentions them.
+
+- **Buying** is in `dashboard/number_buy.py` and `migrations/0016_number_purchase.sql`.
+  - A workspace buys one number, for incoming calls, with its credits. Credits come from top-ups
+    (Razorpay is the payments track: please keep `credit_ledger` as the only source of the
+    balance).
+  - The purchase is taken with `place_number_order()`, given back with `refund_number_order()`,
+    and the number is put on the employee with `complete_number_order()`. All three run under
+    the same per-workspace balance lock as the rent run (`pg_advisory_xact_lock(hashtext('balance:' || ws))`).
+    If a top-up writes the ledger, please take the same lock.
+  - New ledger kind: `number_purchase` (setup plus first month). Refunds are `refund` rows that
+    carry `number_order_id`.
+- **Order states** (`number_orders.status`): `paid` → `buying` → `bought` → `assigned`, or
+  `refunded`. `held` means it needs us, and `held_reason` is `wallet` or `unclear`.
+- **The admin views for your area** are in `dashboard/numbers_admin.py list`, available today as
+  `./deploy.sh numbers-admin`. It shows:
+  - the Vobiz wallet, marked LOW under `VOBIZ_WALLET_LOW` (₹3,000);
+  - every number with its workspace, employee and rent, plus Vobiz's own view of it;
+  - numbers on Vobiz that Callvilo doesn't have;
+  - orders that need attention.
+
+  Re-checking, refunding and releasing are there too. A page in your SSH-tunnel area can call
+  the same functions.
+- **Alerts** go to the dashboard's journal as `numbers alert: ...`, and also by email to
+  `NUMBER_ALERT_EMAIL` once an email sender is on. They cover a low wallet, a held order, a number
+  that is bought but not on the Application, and rent unpaid past `grace_days`.
+
 ## 12 Dec 2026: Phase 5c (numbers and KYC) → Phase 5b (admin area)
 
 **There are no admin pages on app.callvilo.tech.** We are not adding an `ADMIN_EMAILS` list or any

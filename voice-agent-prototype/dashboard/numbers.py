@@ -1,18 +1,19 @@
-"""Getting a phone number (Phase 5c), step 1: the numbers for sale, at our price, read-only.
+"""Getting a phone number (Phase 5c): the numbers for sale, at our price (buying: number_buy.py).
 
     price = load_number_price()                      # pricing.json "number_price"
-    page = await available(vobiz, price, search="80", page=1)
+    page = await available(vobiz, price, search="80", page=1, kind="landline")
 
     python -m dashboard.numbers inventory [digits]   # the same list in a terminal: ./deploy.sh vobiz-numbers
 
 The page (/numbers, behind NUMBERS=1) lists what Vobiz has for sale (dashboard/vobiz_api.py: a
-sample list, or Vobiz's own with VOBIZ_INVENTORY=live) at what the workspace would pay. Nothing
-can be bought yet: the next steps add the sub-account, KYC and purchase, each approved on its own.
+sample list, or Vobiz's own with VOBIZ_INVENTORY=live) at what the workspace would pay, in two
+tabs, Landline and Mobile (each series' "type").
 
 pricing.json "number_price" (amounts in paise; voice_agent/assets/pricing.json):
     mode               "series", "flat" or "vobiz_plus_margin"
-    series             by the two digits after +91: {"80": {"name", "monthly_paise", "setup_paise"},
-                       "92": {"hidden": true}, ...}. A series not listed, or hidden, is not offered.
+    series             by the two digits after +91: {"80": {"name", "type", "monthly_paise", "setup_paise"},
+                       "92": {"type": "mobile", "hidden": true}, ...}; type "landline" (the default) or
+                       "mobile". A series not listed, or hidden, is not offered.
                        Since 12 Dec 2026: 80 (Karnataka) ₹749 a month, 79 (Gujarat) ₹849, ₹0 setup;
                        92 (mobile) hidden. Final prices: no GST is added on top.
     flat               {"monthly_paise", "setup_paise"}: every number at one price.
@@ -23,6 +24,7 @@ pricing.json "number_price" (amounts in paise; voice_agent/assets/pricing.json):
                        "paise" (50000 is ₹500). Rupees: the live inventory on 12 Dec 2026 had 500 and
                        600 a month, 100 to set up, in INR.
     vobiz_gst_percent  the GST we pay on Vobiz's fees (18), for the safety rule below.
+    grace_days         how long a number's rent may stay unpaid before it is up for release (7)
 
 The safety rule, in every mode: a number is never offered when Vobiz's monthly fee plus GST is
 more than our monthly price, or its setup and first month plus GST are more than our first month
@@ -46,6 +48,7 @@ from voice_agent import pricing
 from voice_agent.pricing import PricingError, rupees
 
 MODES = ("series", "flat", "vobiz_plus_margin")
+KINDS = ("landline", "mobile")
 FEE_UNITS = ("rupees", "paise")
 PER_PAGE = 25
 MAX_PERCENT = Decimal(500)
@@ -58,6 +61,7 @@ class Series:
     monthly: int  # paise
     setup: int
     hidden: bool = False
+    kind: str = "landline"
 
 
 @dataclass(frozen=True)
@@ -72,6 +76,7 @@ class NumberPrice:
     fee_unit: str
     series: dict = None  # "80" -> Series
     gst_percent: Decimal = Decimal(18)
+    grace_days: int = 7
 
     def series_of(self, e164: str) -> Series | None:
         return (self.series or {}).get(e164[3:5]) if e164.startswith("+91") else None
@@ -146,12 +151,19 @@ def parse_number_price(raw: dict) -> NumberPrice:
         monthly = _paise(rule.get("monthly_paise", 0), f"series.{key}.monthly_paise")
         if not hidden and monthly == 0:
             raise PricingError(f"pricing: number_price.series.{key}.monthly_paise must be above 0")
+        kind = rule.get("type", "landline")
+        if kind not in KINDS:
+            raise PricingError(f"pricing: number_price.series.{key}.type must be one of {', '.join(KINDS)}")
         series[key] = Series(name=str(rule.get("name") or "")[:40], monthly=monthly,
-                             setup=_paise(rule.get("setup_paise", 0), f"series.{key}.setup_paise"), hidden=hidden)
+                             setup=_paise(rule.get("setup_paise", 0), f"series.{key}.setup_paise"), hidden=hidden,
+                             kind=kind)
     if mode == "series" and not any(not x.hidden for x in series.values()):
         raise PricingError("pricing: number_price.mode is series, but no series has a price")
     gst = _percent(section.get("vobiz_gst_percent", 18), "vobiz_gst_percent")
-    return NumberPrice(**{**price.__dict__, "series": series, "gst_percent": gst})
+    grace = section.get("grace_days", 7)
+    if isinstance(grace, bool) or not isinstance(grace, int) or not 0 <= grace <= 60:
+        raise PricingError("pricing: number_price.grace_days must be a whole number of days, 0 to 60")
+    return NumberPrice(**{**price.__dict__, "series": series, "gst_percent": gst, "grace_days": grace})
 
 
 def load_number_price(path: Path | str | None = None) -> NumberPrice:
@@ -211,21 +223,40 @@ def quote(price: NumberPrice, number: InventoryNumber) -> Quote | None:
     return q if safe(price, q) else None
 
 
-async def available(vobiz: vobiz_api.Vobiz, price: NumberPrice | None, *, search: str = "", page: int = 1) -> dict:
+def kind_of(price: NumberPrice, e164: str) -> str:
+    rule = price.series_of(e164)
+    return rule.kind if rule else ("mobile" if e164[3:4] in "6789" else "landline")
+
+
+def offered_kinds(price: NumberPrice) -> set[str]:
+    """The tabs with something in them: in series mode, the types of the series with a price."""
+    if price.mode != "series":
+        return set(KINDS)
+    return {r.kind for r in price.series.values() if not r.hidden}
+
+
+async def available(vobiz: vobiz_api.Vobiz, price: NumberPrice | None, *, search: str = "", page: int = 1,
+                    kind: str = "landline") -> dict:
     """What /numbers shows: {"numbers": [{e164, region, quote}], "page", "pages", "total", "source", "error"}."""
     out = {"numbers": [], "page": page, "pages": 1, "total": 0, "source": vobiz.inventory_mode, "error": "",
-           "not_offered": 0}
+           "not_offered": 0, "none_of_kind": False}
     if price is None:
         out["error"] = "Prices can’t be worked out right now, so no numbers are shown."
         return out
+    if kind not in offered_kinds(price):
+        out["none_of_kind"] = True
+        return out
+    # Vobiz leaves out the series that would not be shown here anyway, so its total is right.
+    exclude = tuple(sorted("91" + key for key, r in (price.series or {}).items()
+                           if price.mode == "series" and (r.hidden or r.kind != kind)))
     try:
-        result = await vobiz.inventory(country="IN", search=search, page=page, per_page=PER_PAGE)
+        result = await vobiz.inventory(country="IN", search=search, page=page, per_page=PER_PAGE, exclude=exclude)
     except VobizError as exc:
         out["error"] = f"Couldn’t load the numbers for sale: {exc}."
         return out
     for n in result.items:
         q = quote(price, n)
-        if q is None:
+        if q is None or kind_of(price, n.e164) != kind:
             out["not_offered"] += 1
             continue
         out["numbers"].append({"e164": n.e164, "region": q.name or n.region, "quote": q})

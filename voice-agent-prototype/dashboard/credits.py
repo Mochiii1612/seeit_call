@@ -40,7 +40,7 @@ MONEY_ROLES = ("owner", "manager")
 INDIA = ZoneInfo("Asia/Kolkata")
 LEDGER_LIMIT = 500
 KINDS = {"topup": "Top-up", "call_charge": "Call", "number_rent": "Number rent", "adjustment": "Adjustment",
-         "refund": "Refund"}
+         "refund": "Refund", "number_purchase": "New number"}
 KIND_FILTERS = {"": "Everything", "topup": "Top-ups", "call_charge": "Calls", "number_rent": "Number rent"}
 DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 

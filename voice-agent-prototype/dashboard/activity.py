@@ -32,6 +32,12 @@ ACTIONS = {
     "credits.added": "Credits added",
     "calendar.connected": "Connected Google Calendar",
     "calendar.disconnected": "Disconnected Google Calendar",
+    "number.assigned": "Number put on an employee",
+    "number.ordered": "Ordered a phone number",
+    "number.purchased": "Phone number bought",
+    "number.bought": "Phone number ready",
+    "number.refunded": "Number not bought: credits refunded",
+    "number.released": "Phone number released",
 }
 TEXT_CHARS = 200
 

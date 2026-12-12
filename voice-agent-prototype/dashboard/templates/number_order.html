@@ -1,0 +1,23 @@
+{% extends "app.html" %}
+{% block title %}Callvilo · {{ order.title }}{% endblock %}
+{% block head %}{% if order.working %}<meta http-equiv="refresh" content="5">{% endif %}{% endblock %}
+{% block main %}
+<div class="page-head">
+  <div class="head-main">
+    <span class="head-icon">{{ icon("phone", 22) }}</span>
+    <div>
+      <span class="eyebrow"><a href="/numbers">Get a number</a></span>
+      <h1>{{ order.title }}</h1>
+      <p class="page-sub">{{ order.e164 | pretty_phone }}{% if order.employee %} · answered by {{ order.employee }}{% endif %}</p>
+    </div>
+  </div>
+</div>
+<section class="panel buy-panel" id="order-status" data-status="{{ order.status }}">
+  <p>{{ order.text }}</p>
+  {% if order.working %}<p class="panel-note">This page updates by itself.</p>{% endif %}
+  <div class="tools-row">
+    {% if order.status == "assigned" %}<a class="btn" href="/billing">See it in Numbers &amp; credits</a>
+    {% elif order.status == "refunded" %}<a class="btn" href="/numbers">Pick another number</a>{% endif %}
+  </div>
+</section>
+{% endblock %}

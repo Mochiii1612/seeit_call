@@ -51,18 +51,23 @@ dev/run_dashboard.sh sets them.
                      puts it there) or a laptop's dev/.env: never in a tracked file.
                      The same client connects Google Calendar from Settings (dashboard/gcal.py): its
                      redirect URIs must also include DASHBOARD_URL/settings/calendar/callback.
-    NUMBERS          1: the Numbers page (/numbers) shows owners and managers the numbers for sale and
-                     their price, read-only (dashboard/numbers.py). Off (0) by default in production,
-                     on on a laptop. ./deploy.sh numbers on|off
-    VOBIZ_INVENTORY  where those numbers come from (dashboard/vobiz_api.py): mock (the default: sample
-                     numbers, no request) or live (Vobiz's inventory, read-only, with the master keys:
-                     ./deploy.sh vobiz-inventory live|mock). Live reads only: it cannot buy anything.
-    VOBIZ_API        who makes sub-accounts, KYC sessions and purchases: mock only, for now
+    NUMBERS          1: the Get a number page (/numbers): owners and managers see the numbers for sale
+                     and can buy one with credits (dashboard/numbers.py, number_buy.py). Off (0) by
+                     default in production, on on a laptop. ./deploy.sh numbers on|off
+    VOBIZ_INVENTORY  the Vobiz reader (dashboard/vobiz_api.py): mock (the default: sample numbers, no
+                     request) or live (GET only: inventory, our numbers, our wallet, with the master
+                     keys: ./deploy.sh vobiz-inventory live|mock)
+    VOBIZ_API        the Vobiz writer, which buys, attaches and releases numbers: mock (the default) or
+                     live (spends our Vobiz wallet; needs VOBIZ_INVENTORY=live and VOBIZ_APP_ID:
+                     ./deploy.sh vobiz-api live|mock). Buying is offered only when both are live, or
+                     both mock off production.
+    VOBIZ_WALLET_LOW the Vobiz wallet balance, in rupees, under which we are warned (3000 if unset)
     VOBIZ_AUTH_ID, VOBIZ_AUTH_TOKEN
                      the Vobiz master account's Auth ID (MA_…) and Auth Token, for VOBIZ_INVENTORY=live:
                      in /opt/callvilo/dashboard.env only (./deploy.sh vobiz-key asks for them, hidden)
-    VOBIZ_APP_ID     the Vobiz Application bought numbers will be put on (./deploy.sh vobiz-app); not
-                     used yet
+    VOBIZ_APP_ID     the Vobiz Application bought numbers are put on (./deploy.sh vobiz-app)
+    NUMBER_ALERT_EMAIL  who gets the numbers alerts (wallet low, an order held, rent unpaid past grace)
+                     by email, when EMAIL_SENDER sends; they are always in the dashboard's journal
 """
 
 from __future__ import annotations
@@ -85,7 +90,8 @@ OTP_SENDERS = ("dev", "allowlist", "disabled")
 ASSISTANTS = ("off", "fake", "sarvam")
 CLIP_MAKERS = ("off", "fake", "sarvam")
 VOBIZ_INVENTORIES = ("mock", "live")
-VOBIZ_APIS = ("mock",)  # a live writer comes in a later step of Phase 5c
+VOBIZ_APIS = ("mock", "live")
+DEFAULT_WALLET_LOW = 3000
 DEFAULT_DAILY_LIMIT = 50
 DEFAULT_UNPAID_LIMIT = 15
 MIN_SECRET_CHARS = 32
@@ -134,6 +140,8 @@ class DashboardSettings:
     vobiz_auth_id: str = ""
     vobiz_auth_token: str = field(default="", repr=False)
     vobiz_app_id: str = ""
+    vobiz_wallet_low: int = DEFAULT_WALLET_LOW  # rupees
+    number_alert_email: str = ""
 
     @property
     def production(self) -> bool:
@@ -231,7 +239,7 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
         raise ConfigError(f"VOBIZ_INVENTORY must be one of {VOBIZ_INVENTORIES}")
     vobiz_api = (e.get("VOBIZ_API") or "mock").strip()
     if vobiz_api not in VOBIZ_APIS:
-        raise ConfigError("VOBIZ_API must be mock: sub-accounts, KYC and purchases aren't built for live Vobiz yet")
+        raise ConfigError(f"VOBIZ_API must be one of {VOBIZ_APIS}")
     auth_id = (e.get("VOBIZ_AUTH_ID") or "").strip()
     auth_token = (e.get("VOBIZ_AUTH_TOKEN") or "").strip()
     if auth_id and not AUTH_ID_RE.fullmatch(auth_id):
@@ -243,6 +251,16 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
     app_id = (e.get("VOBIZ_APP_ID") or "").strip()
     if app_id and not APP_ID_RE.fullmatch(app_id):
         raise ConfigError("VOBIZ_APP_ID does not look like a Vobiz Application ID")
+    if vobiz_api == "live" and inventory != "live":
+        raise ConfigError("VOBIZ_API=live needs VOBIZ_INVENTORY=live: numbers bought must be real ones")
+    if vobiz_api == "live" and not app_id:
+        raise ConfigError("VOBIZ_API=live needs VOBIZ_APP_ID (./deploy.sh vobiz-app)")
+    wallet_low = (e.get("VOBIZ_WALLET_LOW") or str(DEFAULT_WALLET_LOW)).strip()
+    if not wallet_low.isdigit() or not 0 <= int(wallet_low) <= 10_000_000:
+        raise ConfigError("VOBIZ_WALLET_LOW must be a whole number of rupees")
+    alert_email = (e.get("NUMBER_ALERT_EMAIL") or "").strip()
+    if alert_email and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", alert_email):
+        raise ConfigError("NUMBER_ALERT_EMAIL is not an email address")
     return DashboardSettings(env=env, database_url=database_url, secret=secret.encode(),
                              otp_sender=sender, cookie_secure=secure, dashboard_url=url,
                              google_client_id=google_id, google_client_secret=google_secret,
@@ -256,4 +274,5 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
                              cartesia_api_key=(e.get("CARTESIA_API_KEY") or "").strip(), email_sender=email,
                              credits_on=(e.get("CREDITS") or "").strip() == "1",
                              numbers_on=numbers == "1", vobiz_inventory=inventory, vobiz_api=vobiz_api,
-                             vobiz_auth_id=auth_id, vobiz_auth_token=auth_token, vobiz_app_id=app_id)
+                             vobiz_auth_id=auth_id, vobiz_auth_token=auth_token, vobiz_app_id=app_id,
+                             vobiz_wallet_low=int(wallet_low), number_alert_email=alert_email)

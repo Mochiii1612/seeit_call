@@ -40,7 +40,7 @@ from psycopg_pool import PoolTimeout
 from email.parser import BytesParser
 from email.policy import HTTP
 
-from dashboard import activity, auth, catalogue, credits, employees, gcal, google, knowledge, leads, numbers, onboarding, performance, recording, schedule
+from dashboard import activity, auth, catalogue, credits, employees, gcal, google, knowledge, leads, number_buy, numbers, onboarding, performance, recording, schedule
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -48,7 +48,7 @@ from dashboard.db import Database
 from dashboard.mailer import make_mailer
 from dashboard.otp import OtpSender, make_sender
 from dashboard.usage import LimitReached, Meter
-from dashboard.vobiz_api import Vobiz, clean_search, make_vobiz
+from dashboard.vobiz_api import Vobiz, VobizError, clean_search, make_vobiz
 from voice_agent import call_cost, pricing
 from voice_agent.booking import DAY_NAMES, MAX_AHEAD_DAYS, NOTICE_MINUTES, PER_SLOT_MAX, SLOT_MINUTES, Hours
 
@@ -105,7 +105,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                google_exchange: google.TokenExchange | None = None, assistant=None, fetch=None,
                recorder: Recorder | None = None, mailer=None,
                calendar_api: gcal.GoogleCalendarApi | None = None, sync_calendars: bool = True,
-               vobiz: Vobiz | None = None) -> FastAPI:
+               vobiz: Vobiz | None = None, watch_numbers: bool = True) -> FastAPI:
     db = db or Database(settings.database_url)
     vobiz = vobiz or make_vobiz(settings)
     assistant = assistant or make_assistant(settings.assistant, api_key=settings.sarvam_api_key,
@@ -161,6 +161,66 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                 log.warning("calendar: not synced this time: %s: %s", type(exc).__name__, str(exc)[:200])
             await asyncio.sleep(gcal.SYNC_EVERY_S)
     reading: set[asyncio.Task] = set()  # websites being read, kept so they are not collected
+    buying: set[asyncio.Task] = set()  # number orders being processed (dashboard/number_buy.py)
+
+    def number_price() -> numbers.NumberPrice | None:
+        try:
+            return numbers.load_number_price()
+        except (pricing.PricingError, OSError, ValueError) as exc:
+            log.error("pricing.json number_price is unusable: %s", exc)
+            return None
+
+    async def number_alert(text: str) -> None:
+        """A numbers alert for us: always in the journal ("numbers alert:"), and emailed when a sender is on."""
+        log.warning("numbers alert: %s", text)
+        if mailer.enabled and settings.number_alert_email:
+            try:
+                await mailer.send(settings.number_alert_email, f"Callvilo numbers: {text[:90]}", text + "\n")
+            except Exception as exc:  # noqa: BLE001
+                log.warning("numbers alert not emailed: %s", type(exc).__name__)
+
+    def start_order(order_id, workspace_id) -> None:
+        price = number_price()
+
+        async def run() -> None:
+            try:
+                if price is None:
+                    await number_alert(f"order {str(order_id)[:8]} not processed: pricing.json is unusable")
+                    return
+                await number_buy.process(db, vobiz, price, order_id, workspace_id, number_alert)
+            except Exception as exc:  # noqa: BLE001
+                log.exception("numbers: order %s stopped", str(order_id)[:8])
+                await number_alert(f"order {str(order_id)[:8]} stopped on {type(exc).__name__}: check it")
+        task = asyncio.create_task(run(), name=f"number order {str(order_id)[:8]}")
+        buying.add(task)
+        task.add_done_callback(buying.discard)
+
+    async def numbers_watch_forever() -> None:
+        """Hourly: our Vobiz wallet against VOBIZ_WALLET_LOW (alerted at most every 6 h); once a day, the
+        numbers whose rent is unpaid past the grace days (up for release: an admin confirms it)."""
+        wallet_alerted, overdue_day = 0.0, None
+        while True:
+            try:
+                wallet = await vobiz.reader.wallet()
+                if wallet.available < settings.vobiz_wallet_low and asyncio.get_running_loop().time() - wallet_alerted > 6 * 3600:
+                    await number_alert(f"our Vobiz wallet is down to ₹{wallet.available} (under ₹{settings.vobiz_wallet_low})")
+                    wallet_alerted = asyncio.get_running_loop().time()
+            except VobizError as exc:
+                log.warning("numbers: the Vobiz wallet could not be read: %s", exc)
+            day = number_buy.today()
+            price = number_price()
+            if day != overdue_day and price is not None:
+                try:
+                    async with db.identity() as q:
+                        rows = await q.all("SELECT * FROM overdue_numbers(%(day)s, %(grace)s)", day=day, grace=price.grace_days)
+                    for r in rows:
+                        await number_alert(f"{r['e164']} ({r['workspace']}): rent unpaid since {r['rent_due_since']}, past "
+                                           f"{price.grace_days} days' grace; Vobiz bills it next on "
+                                           f"{r['vobiz_billing_date'] or 'unknown'}. Release: ./deploy.sh numbers-admin release")
+                    overdue_day = day
+                except (psycopg.Error, PoolTimeout) as exc:
+                    log.warning("numbers: overdue rent not checked: %s", type(exc).__name__)
+            await asyncio.sleep(3600)
     sender = sender or make_sender(settings)
     if settings.google_enabled and google_exchange is None:
         google_exchange = google.HttpTokenExchange(settings)
@@ -194,8 +254,14 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                  else "off (no Google client)")
         syncing = (asyncio.create_task(calendars_forever(), name="google calendar")
                    if settings.google_enabled and sync_calendars else None)
+        log.info("numbers: buying %s", "on" if vobiz.can_buy else "off (needs VOBIZ_INVENTORY and VOBIZ_API both live,"
+                 " or both mock off production)")
+        watching = (asyncio.create_task(numbers_watch_forever(), name="numbers watch")
+                    if watch_numbers and vobiz.inventory_mode == "live" else None)
+        resuming = (asyncio.create_task(number_buy.resume(db, vobiz, number_price, number_alert), name="numbers resume")
+                    if watch_numbers and vobiz.can_buy else None)
         yield
-        for task in (alerts, syncing):
+        for task in (alerts, syncing, watching, resuming, *buying):
             if task is not None:
                 task.cancel()
         for task in list(reading):
@@ -698,27 +764,81 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         return Response(credits.csv_text(overview["rows"], context["tz"]), media_type="text/csv; charset=utf-8",
                         headers={"Content-Disposition": f'attachment; filename="credits-{day:%Y-%m-%d}.csv"'})
 
-    @app.get("/numbers")
-    async def numbers_page(request: Request) -> Response:
-        """The numbers for sale and their price, read-only (dashboard/numbers.py). NUMBERS=1 only."""
+    async def numbers_session(request: Request):
+        """(session, shell context) for the numbers pages, or the Response to send instead."""
         if not settings.numbers_on:
-            return Response("Not found\n", status_code=404, media_type="text/plain")
+            return None, Response("Not found\n", status_code=404, media_type="text/plain")
         session = await app_session(request)
         if session is None:
-            return RedirectResponse("/login", status_code=303)
+            return None, RedirectResponse("/login", status_code=303)
         context = await shell(request, session, "/billing")
         if not credits.can_see_money(session):
-            return render(request, "numbers.html", {**context, "hidden": True}, 403)
+            return None, render(request, "numbers.html", {**context, "hidden": True}, 403)
+        return session, context
+
+    @app.get("/numbers")
+    async def numbers_page(request: Request) -> Response:
+        """The numbers for sale, by Landline and Mobile, at our price (dashboard/numbers.py). NUMBERS=1 only."""
+        session, context = await numbers_session(request)
+        if session is None:
+            return context
         search = clean_search(request.query_params.get("q", ""))
+        kind = request.query_params.get("type", "landline")
+        kind = kind if kind in numbers.KINDS else "landline"
         page_n = request.query_params.get("page", "1")
         page_n = int(page_n) if page_n.isdigit() and 1 <= int(page_n) <= 1000 else 1
+        price = number_price()
+        found = await numbers.available(vobiz, price, search=search, page=page_n, kind=kind)
+        view = await number_buy.standing(db, session)
+        return render(request, "numbers.html", {**context, **found, "search": search, "price": price, "kind": kind,
+                                                "view": view, "cant_buy": number_buy.why_not(vobiz, view),
+                                                "notice": request.query_params.get("notice", "")[:200]})
+
+    @app.get("/numbers/buy")
+    async def number_buy_page(request: Request) -> Response:
+        """Confirm: the number, what it costs now, who answers it, the balance."""
+        session, context = await numbers_session(request)
+        if session is None:
+            return context
+        e164 = (request.query_params.get("e164") or "").strip()
+        view = await number_buy.standing(db, session)
+        cant = number_buy.why_not(vobiz, view)
+        if cant:
+            return RedirectResponse("/numbers?" + urlencode({"notice": cant}), status_code=303)
         try:
-            price = numbers.load_number_price()
-        except (pricing.PricingError, OSError, ValueError) as exc:
-            log.error("pricing.json number_price is unusable: %s", exc)
-            price = None
-        found = await numbers.available(vobiz, price, search=search, page=page_n)
-        return render(request, "numbers.html", {**context, **found, "search": search, "price": price})
+            found, quote = await number_buy.prepare(vobiz, number_price(), e164)
+        except number_buy.BuyRefused as exc:
+            return RedirectResponse("/numbers?" + urlencode({"notice": str(exc)}), status_code=303)
+        return render(request, "number_buy.html", {**context, "e164": e164, "region": quote.name or found.region,
+                                                   "quote": quote, "view": view,
+                                                   "short": max(0, quote.first_month - view["balance"])})
+
+    @app.post("/numbers/buy")
+    async def number_buy_post(request: Request) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session, context = await numbers_session(request)
+        if session is None:
+            return context
+        e164 = (fields.get("e164") or "").strip()
+        try:
+            order_id = await number_buy.place(db, vobiz, number_price(), session, e164, fields.get("employee", ""),
+                                              client_ip(request))
+        except number_buy.BuyRefused as exc:
+            return RedirectResponse("/numbers?" + urlencode({"notice": str(exc)}), status_code=303)
+        start_order(order_id, session.workspace_id)
+        return RedirectResponse(f"/numbers/orders/{order_id}", status_code=303)
+
+    @app.get("/numbers/orders/{order_id}")
+    async def number_order_page(request: Request, order_id: str) -> Response:
+        session, context = await numbers_session(request)
+        if session is None:
+            return context
+        order = await number_buy.order_view(db, session, order_id)
+        if order is None:
+            return Response("Not found\n", status_code=404, media_type="text/plain")
+        return render(request, "number_order.html", {**context, "order": order})
 
     # ------------------------------------------------------------------ leads and conversations
 
