@@ -51,6 +51,11 @@ dev/run_dashboard.sh sets them.
                      puts it there) or a laptop's dev/.env: never in a tracked file.
                      The same client connects Google Calendar from Settings (dashboard/gcal.py): its
                      redirect URIs must also include DASHBOARD_URL/settings/calendar/callback.
+    HIRE_V2          1: hiring starts with the owner describing the business (and their website), the
+                     assistant (or, with it off, fixed rules) drafts the employee, and every fact is
+                     checked against the words it came from (dashboard/drafting.py); the template
+                     grid stays a link away. 0: the template grid first, as before. Off (0) by
+                     default in production, on on a laptop. ./deploy.sh hire-v2 on|off
     NUMBERS          1: the Get a number page (/numbers): owners and managers see the numbers for sale
                      and can buy one with credits (dashboard/numbers.py, number_buy.py). Off (0) by
                      default in production, on on a laptop. ./deploy.sh numbers on|off
@@ -146,6 +151,7 @@ class DashboardSettings:
     # not warn that callers hear a busy message, because they don't.
     credits_on: bool = False
     numbers_on: bool = False
+    hire_v2: bool = False
     vobiz_inventory: str = "mock"
     vobiz_api: str = "mock"
     vobiz_auth_id: str = ""
@@ -247,6 +253,9 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
         if not value.isdigit() or not 1 <= int(value) <= 10000:
             raise ConfigError(f"{name} must be a whole number from 1 to 10000")
         limits[name] = int(value)
+    hire_v2 = (e.get("HIRE_V2") or ("0" if production else "1")).strip()
+    if hire_v2 not in ("0", "1"):
+        raise ConfigError("HIRE_V2 must be 1 or 0")
     numbers = (e.get("NUMBERS") or ("0" if production else "1")).strip()
     if numbers not in ("0", "1"):
         raise ConfigError("NUMBERS must be 1 or 0")
@@ -292,7 +301,7 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
                              sarvam_api_key=sarvam_key,
                              cartesia_api_key=(e.get("CARTESIA_API_KEY") or "").strip(), email_sender=email,
                              credits_on=(e.get("CREDITS") or "").strip() == "1",
-                             numbers_on=numbers == "1", vobiz_inventory=inventory, vobiz_api=vobiz_api,
+                             numbers_on=numbers == "1", hire_v2=hire_v2 == "1", vobiz_inventory=inventory, vobiz_api=vobiz_api,
                              vobiz_auth_id=auth_id, vobiz_auth_token=auth_token, vobiz_app_id=app_id,
                              **wallet,
                              alert_email=alert_email)

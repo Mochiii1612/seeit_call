@@ -7,7 +7,7 @@
   <div>
     <span class="date">{{ today }}</span>
     <h1>Namaste, {{ first_name or workspace.name }}</h1>
-    {% if not working %}<p class="page-sub">Let’s hire your first AI employee. Pick your kind of business: it takes about five minutes.</p>{% endif %}
+    {% if not working %}<p class="page-sub">Let’s hire your first AI employee. {{ "Tell us about your business" if hire_v2 else "Pick your kind of business" }}: it takes about five minutes.</p>{% endif %}
   </div>
   {% if working and can_hire %}
   <a class="btn btn-quiet btn-small hire-another" href="/hire">{{ icon("plus", 16) }}Hire another employee</a>
@@ -127,6 +127,10 @@
 </section>
 
 {% if drafts %}{% include "_draft_strip.html" %}{% endif %}
+
+{% elif hire_v2 %}
+{% include "_hire_start.html" %}
+{% if path == "/" and drafts %}{% include "_draft_strip.html" %}{% endif %}
 
 {% else %}
 {# ------------------------------------------------ hiring: a template per kind of business, then the job in your own words #}

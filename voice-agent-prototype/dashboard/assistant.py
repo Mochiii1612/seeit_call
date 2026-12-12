@@ -5,6 +5,7 @@ owner's own words, and changing a call script as the owner asks.
     drafts = await assistant.facts(passages, meter)     # [FactDraft]: text, source, flag
     draft = await assistant.draft_job(words, business, city, start, meter)   # catalogue.Draft
     steps, note = await assistant.rewrite(steps, "ask if it's a home or a shop first", meter)
+    raw = await assistant.draft_employee(sources, topics, meter)   # hire flow v2 (dashboard/drafting.py)
 
 `meter` (dashboard/usage.py) counts each request against the workspace's daily limit and logs
 it; past the limit, facts fall back to the rules and drafting or rewriting raises LimitReached.
@@ -20,6 +21,10 @@ sarvam: Sarvam's chat API with the dashboard's SARVAM_API_KEY and the phone agen
   anything else is dropped; its facts are flagged by the rules as well as by it.
 
 Whatever it writes is shown to the owner to keep, change or drop before any caller hears it.
+Hire flow v2's draft (draft_employee) is checked by plain code before it is even shown: every
+fact must quote its source word for word and carry only numbers its quote has
+(dashboard/drafting.py, dashboard/grounding.py). Off and the stand-in draft nothing there
+(None): the rules draft instead, for free.
 """
 
 from __future__ import annotations
@@ -33,6 +38,7 @@ from dataclasses import dataclass
 from dashboard import catalogue
 from dashboard.compose import clean_line
 from dashboard.usage import LimitReached
+from voice_agent.style import LANGUAGE_NAMES
 
 log = logging.getLogger(__name__)
 
@@ -116,6 +122,10 @@ class RulesAssistant:
     async def rewrite(self, steps: list[dict], instruction: str, meter=None) -> tuple[list[dict], str]:
         raise NotAvailable("Changing the script in your own words needs the assistant, which is not turned on yet.")
 
+    async def draft_employee(self, sources: list, topics: list[str], meter=None, *, city: str = "") -> dict | None:
+        """None: the rules draft (dashboard/drafting.py rules_draft), with no request."""
+        return None
+
 
 class FakeAssistant(RulesAssistant):
     """ASSISTANT=fake: answers by fixed rules, so the screens work with no request anywhere."""
@@ -148,6 +158,11 @@ class FakeAssistant(RulesAssistant):
         steps.insert(1, {"title": "What this job is for", "body": words})
         return catalogue.Draft(steps=steps[:catalogue.LIMITS["steps"]], fields=[dict(f) for f in start.fields],
                                never_say=list(start.never_say))
+
+    async def draft_employee(self, sources: list, topics: list[str], meter=None, *, city: str = "") -> dict | None:
+        """Counted like the real request, then None: the rules draft it, as with the assistant off."""
+        await self._count(meter, "draft")
+        return None
 
     async def rewrite(self, steps: list[dict], instruction: str, meter=None) -> tuple[list[dict], str]:
         await self._count(meter, "rewrite")
@@ -190,6 +205,41 @@ Rules:
 - Never add facts, prices or promises the owner did not write.
 
 Answer with JSON only: {"steps": [{"title": "...", "body": "..."}], "note": "one sentence saying what changed"}"""
+
+
+DRAFT_EMPLOYEE_PROMPT = """You help a small business set up the AI assistant that answers its phone.
+You get numbered sources: [0] is the owner's own description of the business and of the job; the others, if any, are passages from the business's website. Draft the assistant from these sources and nothing else.
+
+Rules:
+- Use only what the sources say. Never add, guess, round, convert or generalise, and nothing from what you know about other businesses.
+- facts: what the assistant may tell callers about the business: services, prices, hours, location, contact, and anything else a caller would want to know. One idea per fact, one or two plain sentences, at most 40 words. Copy every number, price, time and phone number exactly as the source writes it.
+  For each fact, "quote" is the exact words of ONE source it comes from, copied character for character (at most 40 words), and "from" is that source's number.
+  Leave out instructions to the assistant (how to answer, what to ask), navigation, testimonials, forms and cookie notices.
+  "risk" says, in a few words, why a caller could hear the fact as a promise (a saving, a guarantee, a time, being the best or cheapest); otherwise "".
+- missing: what callers of this business will surely ask that the sources do not answer, such as opening hours, the address or prices. Each is a short question to the owner. Never answer one yourself.
+- topic of a fact or a missing item: one of TOPICS.
+- industry: one of INDUSTRIES.
+- business_name: the business's name exactly as a source writes it, or "".
+- languages: the languages the owner asks it to speak, from LANGUAGES, the one it starts in first; [] if the owner does not say.
+- greeting: what it says when it answers the phone: one or two short sentences, in the first of those languages (English if none), with {name} for its own name and {business} for the business's. No facts and no numbers in it.
+- job: what the owner wants the assistant to do, in one plain English sentence.
+- fields: 0 to 5 details to collect from callers beyond their name, what they need and a callback time, that the owner asks for or that this kind of business clearly needs: a short label, how to ask for it, and whether every call must get it.
+- never_say: 0 to 4 things the owner says it must never say or promise.
+
+Answer with JSON only: {"industry": "...", "business_name": "...", "languages": ["..."], "greeting": "...", "job": "...", "facts": [{"topic": "...", "text": "...", "quote": "...", "from": 0, "risk": ""}], "missing": [{"topic": "...", "question": "..."}], "fields": [{"label": "...", "ask": "...", "required": false}], "never_say": ["..."]}"""
+
+MORE_FACTS_PROMPT = """You help a small business set up the AI assistant that answers its phone.
+You get more numbered passages from the business's website. Turn them into facts the assistant may tell callers.
+
+Rules:
+- Use only what the passages say. Never add, guess, round, convert or generalise.
+- One idea per fact, one or two plain sentences, at most 40 words. Copy every number, price, time and phone number exactly as the passage writes it.
+- "quote" is the exact words of ONE passage the fact comes from, copied character for character (at most 40 words), and "from" is that passage's number.
+- Leave out navigation, testimonials, forms, cookie notices and anything that is not about the business.
+- "risk" says, in a few words, why a caller could hear the fact as a promise; otherwise "".
+- topic: one of TOPICS.
+
+Answer with JSON only: {"facts": [{"topic": "...", "text": "...", "quote": "...", "from": 1, "risk": ""}]}"""
 
 
 def json_object(text: str) -> dict | None:
@@ -281,6 +331,37 @@ class LlmAssistant:
         if not new:
             raise NotAvailable("The assistant could not make that change just now. Try again, or edit the steps yourself.")
         return new, clean_line(str(found.get("note", "")), 200)
+
+
+    async def draft_employee(self, sources: list, topics: list[str], meter=None, *, city: str = "") -> dict | None:
+        """The draft as the model wrote it (dashboard/drafting.py checks it): one request for the
+        owner's words and the first passages, one more for the rest. NotAvailable when the first
+        fails; a later one that fails only leaves its facts out."""
+        from dashboard.drafting import PASSAGES_PER_REQUEST  # noqa: PLC0415 - drafting imports this module
+
+        def numbered(batch) -> str:
+            return "\n".join(f"[{s.n}] ({'The owner' if s.n == 0 else s.label}) {s.text}" for s in batch)
+
+        names = ", ".join(f"{i.key} ({i.name})" for i in catalogue.INDUSTRIES if i.available)
+        codes = ", ".join(f"{code} ({name})" for code, name in LANGUAGE_NAMES.items())
+        system = (DRAFT_EMPLOYEE_PROMPT.replace("TOPICS", ", ".join(topics)).replace("INDUSTRIES", names)
+                  .replace("LANGUAGES", codes))
+        first = sources[:PASSAGES_PER_REQUEST + 1]
+        found = await self._ask(system, (f"The business is in {clean_line(city, 80)}.\n" if city else "")
+                                + numbered(first), 3500, "draft", meter)
+        if found is None:
+            raise NotAvailable("The assistant could not draft your employee just now. Try again, or start from a "
+                               "ready-made template.")
+        rest = sources[len(first):]
+        if rest:
+            try:
+                more = await self._ask(MORE_FACTS_PROMPT.replace("TOPICS", ", ".join(topics)), numbered(rest), 2500,
+                                       "facts", meter)
+            except LimitReached:
+                more = None
+            if more is not None and isinstance(found.get("facts"), list):
+                found["facts"] += [f for f in more.get("facts") or [] if isinstance(f, dict)]
+        return found
 
 
 def make_assistant(mode: str, *, api_key: str = "", model: str = ""):

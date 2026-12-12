@@ -490,8 +490,10 @@ def flow(urls, clips_dir: Path) -> None:
     sender = FakeSender()
 
     def app(mode: str = "fake", limit: int = 50, unpaid: int = 15, clips: str = "fake"):
+        # The template flow (hire flow v2, HIRE_V2, is test_hire_v2.py's).
         return create_app(settings(urls.dashboard, ASSISTANT=mode, CLIPS_DIR=str(clips_dir), GREETING_CLIPS=clips,
-                                   ASSISTANT_DAILY_LIMIT=str(limit), ASSISTANT_DAILY_LIMIT_UNPAID=str(unpaid)),
+                                   ASSISTANT_DAILY_LIMIT=str(limit), ASSISTANT_DAILY_LIMIT_UNPAID=str(unpaid),
+                                   HIRE_V2="0"),
                           sender=sender, fetch=fixture_fetch)
 
     with TestClient(app(), follow_redirects=False) as client:
@@ -947,7 +949,8 @@ def flow(urls, clips_dir: Path) -> None:
         check("the assistant and greeting clips both off: no count on a hire step", "AI action" not in client.get(
               f"/hire/{draft}/business").text)
     # Production refuses ASSISTANT=fake (above); were one ever let through, its note still stays hidden.
-    production = dataclasses.replace(settings(urls.dashboard, ASSISTANT="fake", CLIPS_DIR=str(clips_dir)), env="production")
+    production = dataclasses.replace(settings(urls.dashboard, ASSISTANT="fake", CLIPS_DIR=str(clips_dir), HIRE_V2="0"),
+                                     env="production")
     with TestClient(create_app(production, sender=sender, fetch=fixture_fetch), follow_redirects=False,
                     cookies=owner) as client:
         text = client.get("/hire").text

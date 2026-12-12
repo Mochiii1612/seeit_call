@@ -1,0 +1,54 @@
+{% extends "hire_base.html" %}
+{% set website = sources | selectattr("kind", "equalto", "website") | first %}
+{% set failed = employee.draft_error %}
+{% block head %}{% if not failed %}<meta http-equiv="refresh" content="2">{% endif %}{% endblock %}
+{% block hire %}
+<div class="hire-head">
+  <span class="eyebrow eyebrow-muted">Step 2 of 4</span>
+  <h1>{{ "The draft didn't work" if failed else "Drafting " ~ employee.name ~ "…" }}</h1>
+  <p class="page-sub">{% if failed %}{{ employee.draft_error }}{% else %}This takes under a minute. This page updates by itself.{% endif %}</p>
+</div>
+
+<section class="panel">
+  <ol class="draft-progress" aria-label="Progress">
+    {% if website %}
+    <li class="draft-stage {{ 'draft-stage-busy' if website.status == 'pending' else 'draft-stage-failed' if website.status == 'failed' else 'draft-stage-done' }}">
+      <span class="draft-mark" aria-hidden="true">{{ "…" if website.status == "pending" else "!" if website.status == "failed" else "✓" }}</span>
+      <span><strong>Reading your website</strong>
+        <small>{% if website.status == "pending" %}{{ website.url | replace("https://", "") | trim("/") }}{% elif website.status == "failed" %}{{ website.error }} We'll draft from your words alone.{% else %}{{ website.pages_read }} page{{ "" if website.pages_read == 1 else "s" }} read{% endif %}</small></span>
+    </li>
+    {% endif %}
+    {% set writing = not website or website.status != "pending" %}
+    <li class="draft-stage {{ 'draft-stage-failed' if failed else 'draft-stage-busy' if writing else '' }}">
+      <span class="draft-mark" aria-hidden="true">{{ "!" if failed else "…" if writing else "2" }}</span>
+      <span><strong>Writing {{ employee.name }}</strong>
+        <small>Its facts, what it asks callers, how it greets them</small></span>
+    </li>
+    <li class="draft-stage">
+      <span class="draft-mark" aria-hidden="true">✓</span>
+      <span><strong>Checking every fact</strong>
+        <small>Each fact must quote your words or your website. A number we can't find there becomes a question for you.</small></span>
+    </li>
+  </ol>
+</section>
+
+{% if failed and editable %}
+<div class="hire-foot">
+  <a class="btn btn-quiet" href="/hire?templates=1">Start from a template instead</a>
+  <form method="post" action="/hire/{{ employee.id }}/redraft">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button class="btn btn-primary" type="submit">Try again</button>
+  </form>
+</div>
+{% endif %}
+{% endblock %}
+{% block side %}
+<section class="side-card">
+  <h3 class="side-title">Your words</h3>
+  <p class="side-text">{{ employee.description }}</p>
+</section>
+<section class="side-card">
+  <h3 class="side-title">Nothing is made up</h3>
+  <p class="side-text">{{ employee.name }} only tells callers what you or your website say. Anything missing is left for you to answer on the next page, never filled in.</p>
+</section>
+{% endblock %}

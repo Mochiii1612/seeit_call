@@ -260,7 +260,7 @@ def arguments() -> None:
             allowed.update(line.split(")", 1)[0].split("|"))
     readers, command = set(), None
     for line in text.split('case "${1:-status}" in', 1)[1].splitlines():
-        head = re.match(r"  ([a-z][a-z|-]*)\)", line)
+        head = re.match(r"  ([a-z][a-z0-9|-]*)\)", line)  # hire-v2 has a digit
         if head:
             command = head.group(1).split("|")
         elif command and re.search(r"(?<!\\)\$\{?[2-9]", line):  # \$4 is the server's awk

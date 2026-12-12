@@ -17,6 +17,11 @@ set at hire step 2 and prefilled from the website's title when it is read), and 
 serves (service_areas, Sarvam keyterms on the line when STT_KEYTERMS is on). A new employee
 starts with the workspace's name, unless that is one sign-up made up ("Asha's workspace"):
 then its opening line says compose.BUSINESS_PLACEHOLDER until the owner names the business.
+
+Hire flow v2 (hire_flow 2, migration 0020): create_described() makes the draft from the owner's
+description (a knowledge source of kind 'owner'), apply_draft() puts the checked draft in
+(dashboard/drafting.py: facts with the words they came from, and "needs your answer"
+questions, fact_gaps), answer_gaps() turns the owner's answers into facts.
 """
 
 from __future__ import annotations
@@ -25,7 +30,7 @@ import json
 import re
 import uuid
 
-from dashboard import activity, catalogue, compose, onboarding
+from dashboard import activity, catalogue, compose, drafting, onboarding
 from dashboard.assistant import FactDraft, risk
 from dashboard.clips import ClipError, Recorder
 from dashboard.auth import Session
@@ -37,6 +42,7 @@ from voice_agent.booking import Hours
 EDITORS = ("owner", "manager")
 MANUAL_SOURCE = "Added by you"
 STALE_READ_MINUTES = 10  # a website read still "reading" after this was lost (a restart): failed
+STALE_DRAFT_MINUTES = 10  # likewise a draft still being written
 
 
 class Refused(Exception):
@@ -127,6 +133,10 @@ async def load(db: Database, session: Session, employee_id: str) -> dict | None:
                         " error = 'Reading stopped part-way. Try again.' WHERE workspace_id = %(ws)s"
                         " AND employee_id = %(id)s AND status = 'pending'"
                         " AND created_at < now() - make_interval(mins => %(stale)s)", id=eid, stale=STALE_READ_MINUTES)
+        await q.execute("UPDATE employees SET draft_error = 'Writing the draft stopped part-way. Try again.'"
+                        " WHERE workspace_id = %(ws)s AND id = %(id)s AND hire_step = 'drafting' AND draft_error = ''"
+                        " AND draft_started_at < now() - make_interval(mins => %(stale)s)", id=eid,
+                        stale=STALE_DRAFT_MINUTES)
         sources = await q.all("SELECT * FROM knowledge_sources WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
                               " ORDER BY created_at DESC", id=eid)
         employee = await _employee(q, eid)
@@ -136,6 +146,8 @@ async def load(db: Database, session: Session, employee_id: str) -> dict | None:
                              " ORDER BY position, key", id=eid)
         facts = await q.all("SELECT * FROM facts WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
                             " ORDER BY position, created_at", id=eid)
+        gaps = await q.all("SELECT * FROM fact_gaps WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
+                           " ORDER BY position, created_at", id=eid)
         versions = await q.all("SELECT v.id, v.n, v.published_at, v.greeting_clip, u.name AS by_name, u.email AS by_email"
                                " FROM employee_versions v LEFT JOIN users u ON u.id = v.published_by"
                                " WHERE v.workspace_id = %(ws)s AND v.employee_id = %(id)s ORDER BY v.n DESC", id=eid)
@@ -147,6 +159,7 @@ async def load(db: Database, session: Session, employee_id: str) -> dict | None:
     enabled = sum(1 for f in facts if f["enabled"])
     return {
         "employee": employee, "fields": fields, "facts": facts, "sources": sources, "versions": versions,
+        "gaps": gaps, "open_gaps": sum(1 for g in gaps if g["status"] == "open"),
         "live": live, "number": number["e164"] if number else None, "job": catalogue.job(employee["job_type"]),
         "voice": catalogue.voice((employee["voice"] or {}).get("speaker", "")),
         "enabled_facts": enabled, "flagged_facts": sum(1 for f in facts if f["flagged"] and f["enabled"]),
@@ -202,6 +215,250 @@ async def create(db: Database, session: Session, job_key: str, language: str, *,
                             required=bool(field.get("required")), n=n)
         await activity.add(q, session, "employee.started", target=name, after=job.title)
     return row["id"]
+
+
+MIN_DESCRIPTION_CHARS = 10
+
+
+async def create_described(db: Database, session: Session, words: str, *, site_url: str = "") -> uuid.UUID:
+    """Hire flow v2: a draft employee from the owner's description of the business and the job
+    (and their website, read next), at its 'drafting' step. The draft itself is apply_draft's."""
+    if not can_edit(session):
+        raise Refused("Only the workspace's owner or a manager can hire an employee.")
+    words = clean_line(words, catalogue.LIMITS["description"])
+    if len(words) < MIN_DESCRIPTION_CHARS:
+        raise Refused("Say in a sentence or two what your business does and what this employee should do.")
+    job = catalogue.enquiry_job(catalogue.match_industry(words))
+    spoken = catalogue.languages(job)
+    named = [code for code in drafting.languages_named(words) if code in spoken]
+    languages = named + [code for code in spoken if code not in named]
+    start = catalogue.starting_point(job)
+    voice = catalogue.VOICES[0]
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        workspace = await q.one("SELECT name, city FROM workspaces WHERE id = %(ws)s")
+        name = catalogue.name_suggestions(voice.key, await _names_taken(q))[0]
+        business = "" if onboarding.is_default_name(workspace["name"]) else clean_line(
+            workspace["name"], catalogue.LIMITS["business"])
+        row = await q.one(
+            "INSERT INTO employees (workspace_id, name, template_key, job_type, direction, languages, voice,"
+            " opening_line, steps, never_say, status, industry, description, hire_step, business_name, hire_flow,"
+            " draft_started_at, unknown_action)"
+            " VALUES (%(ws)s, %(name)s, %(template)s, %(job)s, 'inbound', %(languages)s, %(voice)s, %(opening)s,"
+            " %(steps)s, %(never)s, 'draft', %(industry)s, %(words)s, 'drafting', %(business)s, 2, now(), 'message')"
+            " RETURNING id",
+            name=name, template=job.template, job=job.key, business=business, languages=languages,
+            voice=json.dumps({"backend": voice.backend, "speaker": voice.key}),
+            opening=catalogue.opening_line(job, languages[0], business or compose.BUSINESS_PLACEHOLDER,
+                                           workspace["city"]),
+            steps=json.dumps(start.steps), never=start.never_say[:catalogue.LIMITS["rules"]],
+            industry=job.industry, words=words)
+        await _put_fields(q, row["id"], start.fields)
+        await q.execute("INSERT INTO knowledge_sources (workspace_id, employee_id, kind, status, fetched_at, passages)"
+                        " VALUES (%(ws)s, %(id)s, 'owner', 'ready', now(), %(passages)s)", id=row["id"],
+                        passages=json.dumps([{"text": words, "source": drafting.OWNER_LABEL}]))
+        if site_url:
+            await q.execute("INSERT INTO knowledge_sources (workspace_id, employee_id, kind, url)"
+                            " VALUES (%(ws)s, %(id)s, 'website', %(url)s)", id=row["id"], url=site_url[:300])
+        await activity.add(q, session, "employee.started", target=name, after="Described by the owner")
+    return row["id"]
+
+
+async def _put_fields(q: Scoped, eid: uuid.UUID, fields: list[dict]) -> None:
+    """The details to collect, in place of the ones it had."""
+    await q.execute("DELETE FROM employee_fields WHERE workspace_id = %(ws)s AND employee_id = %(id)s", id=eid)
+    taken: set[str] = set()
+    for n, field in enumerate(fields[:catalogue.LIMITS["fields"]]):
+        key = field.get("key") or field_key(field["label"], taken)
+        if key in taken:
+            key = field_key(field["label"], taken)
+        taken.add(key)
+        await q.execute("INSERT INTO employee_fields (workspace_id, employee_id, key, label, ask, required, position)"
+                        " VALUES (%(ws)s, %(id)s, %(key)s, %(label)s, %(ask)s, %(required)s, %(n)s)",
+                        id=eid, key=key, label=field["label"], ask=field.get("ask", ""),
+                        required=bool(field.get("required")), n=n)
+
+
+async def drafting_inputs(db: Database, session: Session, employee_id: str) -> dict | None:
+    """What a draft is made from: the owner's words, their website (its source row, and the
+    passages read before, for a draft that is redone), the city. None if it is not a v2 draft here."""
+    eid = _uuid(employee_id)
+    if eid is None:
+        return None
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        employee = await _employee(q, eid)
+        if employee is None or employee["hire_flow"] != 2 or employee["hire_step"] == "done":
+            return None
+        owner = await q.one("SELECT id FROM knowledge_sources WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
+                            " AND kind = 'owner' ORDER BY created_at DESC LIMIT 1", id=eid)
+        site = await q.one("SELECT id, url, status, passages, title FROM knowledge_sources WHERE workspace_id = %(ws)s"
+                           " AND employee_id = %(id)s AND kind = 'website' ORDER BY created_at DESC LIMIT 1", id=eid)
+        workspace = await q.one("SELECT city FROM workspaces WHERE id = %(ws)s")
+    return {"id": eid, "words": employee["description"], "owner_id": owner["id"] if owner else None, "site": site,
+            "city": workspace["city"]}
+
+
+async def site_read(db: Database, session: Session, source_id: uuid.UUID, passages: list[dict], pages: int,
+                    title: str = "") -> None:
+    """A website read for a draft: its passages kept, to check the draft's facts against, and the
+    business's name as the site gives it, for a draft made again later."""
+    kept, size = [], 0
+    for p in passages[:drafting.MAX_PASSAGES]:
+        item = {"text": str(p["text"])[:1200], "source": str(p["source"])[:120]}
+        size += len(json.dumps(item, ensure_ascii=False))
+        if size > 350_000:
+            break
+        kept.append(item)
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        await q.execute("UPDATE knowledge_sources SET status = 'ready', fetched_at = now(), pages_read = %(pages)s,"
+                        " passages = %(passages)s, title = %(title)s, error = '' WHERE workspace_id = %(ws)s"
+                        " AND id = %(id)s", pages=pages, passages=json.dumps(kept, ensure_ascii=False),
+                        title=clean_line(title, catalogue.LIMITS["business"]), id=source_id)
+
+
+async def apply_draft(db: Database, session: Session, employee_id: uuid.UUID, draft: drafting.EmployeeDraft, *,
+                      site_title: str = "") -> int:
+    """Puts a checked draft in and moves it to review; returns how many facts it kept. A draft
+    that is redone replaces the facts the last one drafted (not those the owner added, answered
+    or changed) and its open questions; the name, voice and business name the owner set stay."""
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        employee = await _employee(q, employee_id, lock=True)
+        if employee is None or employee["hire_flow"] != 2 or employee["hire_step"] == "done":
+            return 0
+        workspace = await q.one("SELECT name, city FROM workspaces WHERE id = %(ws)s")
+        job = draft.job
+        business = employee["business_name"]
+        if not business or business == workspace["name"] or onboarding.is_default_name(business):
+            business = draft.business_name or clean_line(site_title, catalogue.LIMITS["business"]) or business
+        name = employee["name"]
+        filled = (draft.greeting.replace("{name}", name).replace("{business}", business or compose.BUSINESS_PLACEHOLDER)
+                  if draft.greeting else "")
+        opening = clean_line(filled, catalogue.LIMITS["opening"]) if "{" not in filled else ""
+        opening = opening or catalogue.opening_line(job, draft.languages[0], business or compose.BUSINESS_PLACEHOLDER,
+                                                    workspace["city"])
+        steps = [{"title": t, "body": b} for t, b in job.steps]
+        if draft.job_line:
+            steps.insert(1, {"title": "What this job is for", "body": draft.job_line})
+        await q.execute(
+            "UPDATE employees SET job_type = %(job)s, template_key = %(template)s, industry = %(industry)s,"
+            " languages = %(languages)s, opening_line = %(opening)s, steps = %(steps)s, never_say = %(never)s,"
+            " business_name = %(business)s, hire_step = 'review', draft_error = '', updated_at = clock_timestamp()"
+            " WHERE workspace_id = %(ws)s AND id = %(id)s",
+            id=employee_id, job=job.key, template=job.template, industry=job.industry, languages=draft.languages,
+            opening=opening, steps=json.dumps(steps[:catalogue.LIMITS["steps"]]),
+            never=draft.never_say[:catalogue.LIMITS["rules"]], business=business)
+        await _put_fields(q, employee_id, draft.fields)
+        # The last draft's own facts and questions go; what the owner wrote, answered or changed stays.
+        await q.execute("DELETE FROM facts WHERE workspace_id = %(ws)s AND employee_id = %(id)s AND NOT edited"
+                        " AND source_kind IN ('owner', 'website', 'file')", id=employee_id)
+        await q.execute("DELETE FROM fact_gaps WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
+                        " AND status <> 'answered'", id=employee_id)
+        kept = await q.all("SELECT lower(text) AS t, coalesce(max(position), 0) AS last FROM facts"
+                           " WHERE workspace_id = %(ws)s AND employee_id = %(id)s GROUP BY 1", id=employee_id)
+        existing = {row["t"] for row in kept}
+        # A drafted fact the owner changed stands for the words it came from: drafting them again
+        # would put the old version back beside theirs.
+        changed = {row["q"] for row in await q.all(
+            "SELECT lower(source_quote) AS q FROM facts WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
+            " AND edited AND source_quote <> ''", id=employee_id)}
+        position = max((row["last"] for row in kept), default=0)
+        room = catalogue.LIMITS["facts"] - len(existing)
+        added: dict = {}
+        for fact in draft.facts:
+            if sum(added.values()) >= room or fact.text.lower() in existing or fact.quote.lower() in changed:
+                continue
+            existing.add(fact.text.lower())
+            position += 1
+            await q.execute(
+                "INSERT INTO facts (workspace_id, employee_id, source_id, topic, text, enabled, flagged, flag_reason,"
+                " source_note, source_kind, source_quote, position, created_by) VALUES (%(ws)s, %(id)s, %(source)s,"
+                " %(topic)s, %(text)s, %(on)s, %(flagged)s, %(why)s, %(note)s, %(kind)s, %(quote)s, %(position)s,"
+                " %(user)s)",
+                id=employee_id, source=fact.source.source_id, topic=fact.topic, text=fact.text, on=fact.enabled,
+                flagged=bool(fact.flag), why=fact.flag, note=fact.source.label, kind=fact.source.kind,
+                quote=fact.quote, position=position, user=session.user_id)
+            added[fact.source.source_id] = added.get(fact.source.source_id, 0) + 1
+        for source_id, n in added.items():
+            if source_id is not None:
+                await q.execute("UPDATE knowledge_sources SET facts_found = %(n)s WHERE workspace_id = %(ws)s"
+                                " AND id = %(id)s", n=n, id=source_id)
+        answered = {row["topic"] for row in await q.all(
+            "SELECT topic FROM fact_gaps WHERE workspace_id = %(ws)s AND employee_id = %(id)s AND status = 'answered'",
+            id=employee_id)}
+        for n, (topic, question) in enumerate(draft.gaps):
+            if topic in answered and topic in drafting.CORE_TOPICS:
+                continue  # answered before the draft was redone
+            await q.execute("INSERT INTO fact_gaps (workspace_id, employee_id, topic, question, position)"
+                            " VALUES (%(ws)s, %(id)s, %(topic)s, %(question)s, %(n)s)",
+                            id=employee_id, topic=topic, question=question, n=n)
+    return sum(added.values())
+
+
+async def fail_draft(db: Database, session: Session, employee_id: uuid.UUID, message: str) -> None:
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        await q.execute("UPDATE employees SET draft_error = %(error)s WHERE workspace_id = %(ws)s AND id = %(id)s"
+                        " AND hire_step = 'drafting'", error=clean_line(message, 300) or "The draft failed.",
+                        id=employee_id)
+
+
+async def redraft(db: Database, session: Session, employee_id: str, words: str | None = None) -> None:
+    """Back to 'drafting', with the owner's description as changed: the caller then drafts again."""
+    eid = _editable(session, employee_id)
+    if words is not None:
+        words = clean_line(words, catalogue.LIMITS["description"])
+        if len(words) < MIN_DESCRIPTION_CHARS:
+            raise Refused("Say in a sentence or two what your business does and what this employee should do.")
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        employee = await _employee(q, eid, lock=True)
+        if employee is None or employee["hire_flow"] != 2 or employee["hire_step"] == "done":
+            raise Refused("This draft can't be redone.")
+        if employee["hire_step"] == "drafting" and not employee["draft_error"]:
+            raise Refused("It is still drafting. Wait for it to finish.")
+        words = employee["description"] if words is None else words
+        await q.execute("UPDATE employees SET description = %(words)s, hire_step = 'drafting', draft_error = '',"
+                        " draft_started_at = now() WHERE workspace_id = %(ws)s AND id = %(id)s", words=words, id=eid)
+        await q.execute("UPDATE knowledge_sources SET passages = %(passages)s WHERE workspace_id = %(ws)s"
+                        " AND employee_id = %(id)s AND kind = 'owner'", id=eid,
+                        passages=json.dumps([{"text": words, "source": drafting.OWNER_LABEL}]))
+
+
+async def answer_gaps(db: Database, session: Session, employee_id: str, form: dict[str, str]) -> int:
+    """"Needs your answer": answer_<id> filled in becomes a fact (the gap answered); skip=<id>
+    leaves it to "take a message"; unskip=<id> asks again. Returns how many were answered."""
+    eid = _editable(session, employee_id)
+    answered = 0
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        employee = await _employee(q, eid, lock=True)
+        if employee is None:
+            raise Refused("No such employee in this workspace.")
+        gaps = await q.all("SELECT * FROM fact_gaps WHERE workspace_id = %(ws)s AND employee_id = %(id)s", id=eid)
+        for gap in gaps:
+            key = str(gap["id"])
+            answer = clean_line(form.get(f"answer_{key}", ""), catalogue.LIMITS["fact"] - 40)
+            if answer and gap["status"] != "answered":
+                text = drafting.answer_fact(gap["topic"], gap["question"], answer)
+                count = await q.one("SELECT count(*) AS n, coalesce(max(position), 0) AS last FROM facts"
+                                    " WHERE workspace_id = %(ws)s AND employee_id = %(id)s", id=eid)
+                if count["n"] >= catalogue.LIMITS["facts"]:
+                    raise Refused(f"An employee can have at most {catalogue.LIMITS['facts']} facts.")
+                why, _ = risk(text)
+                fact = await q.one(
+                    "INSERT INTO facts (workspace_id, employee_id, topic, text, enabled, flagged, flag_reason,"
+                    " source_note, source_kind, source_quote, position, created_by) VALUES (%(ws)s, %(id)s, %(topic)s,"
+                    " %(text)s, true, %(flagged)s, %(why)s, 'Your answer', 'answer', %(quote)s, %(position)s, %(user)s)"
+                    " RETURNING id", id=eid, topic=gap["topic"], text=text, flagged=bool(why), why=why, quote=answer,
+                    position=count["last"] + 1, user=session.user_id)
+                await q.execute("UPDATE fact_gaps SET status = 'answered', fact_id = %(fact)s"
+                                " WHERE workspace_id = %(ws)s AND id = %(gid)s", fact=fact["id"], gid=gap["id"])
+                answered += 1
+            elif form.get("skip") == key and gap["status"] == "open":
+                await q.execute("UPDATE fact_gaps SET status = 'skipped' WHERE workspace_id = %(ws)s AND id = %(gid)s",
+                                gid=gap["id"])
+            elif form.get("unskip") == key and gap["status"] == "skipped":
+                await q.execute("UPDATE fact_gaps SET status = 'open' WHERE workspace_id = %(ws)s AND id = %(gid)s",
+                                gid=gap["id"])
+        if answered:
+            await _touch(q, eid)
+    return answered
 
 
 async def _names_taken(q: Scoped, but=None) -> set[str]:
@@ -349,7 +606,8 @@ async def save_facts(db: Database, session: Session, employee_id: str, form: dic
             if text != fact["text"]:
                 why, _ = risk(text)
                 await q.execute("UPDATE facts SET text = %(text)s, enabled = %(on)s, flagged = %(flagged)s,"
-                                " flag_reason = %(why)s, updated_at = now() WHERE workspace_id = %(ws)s AND id = %(fid)s",
+                                " flag_reason = %(why)s, edited = true, updated_at = now()"
+                                " WHERE workspace_id = %(ws)s AND id = %(fid)s",
                                 text=text, on=on, flagged=bool(why), why=why, fid=fact["id"])
             else:
                 await q.execute("UPDATE facts SET enabled = %(on)s, updated_at = now()"
@@ -379,8 +637,9 @@ async def add_fact(db: Database, session: Session, employee_id: str, text: str, 
         if count["n"] >= catalogue.LIMITS["facts"]:
             raise Refused(f"An employee can have at most {catalogue.LIMITS['facts']} facts.")
         fact = await q.one("INSERT INTO facts (workspace_id, employee_id, text, enabled, flagged, flag_reason, source_note,"
-                           " position, created_by) VALUES (%(ws)s, %(id)s, %(text)s, true, %(flagged)s, %(why)s, %(note)s,"
-                           " %(position)s, %(user)s) RETURNING id", id=eid, text=text, flagged=bool(why), why=why,
+                           " source_kind, position, created_by) VALUES (%(ws)s, %(id)s, %(text)s, true, %(flagged)s, %(why)s,"
+                           " %(note)s, 'manual', %(position)s, %(user)s) RETURNING id", id=eid, text=text,
+                           flagged=bool(why), why=why,
                            note=MANUAL_SOURCE, position=count["last"] + 1, user=session.user_id)
         if answers:
             await q.execute("UPDATE unanswered_questions SET resolved_fact_id = %(fact)s WHERE workspace_id = %(ws)s"
@@ -466,7 +725,7 @@ async def _fields(q: Scoped, eid: uuid.UUID, form: dict[str, str]) -> bool:
     return changed
 
 
-SECTIONS = {"review": "review", "script": "call script", "rules": "calling rules", "details": "details to collect",
+SECTIONS = {"review": "review", "draft": "review", "script": "call script", "rules": "calling rules", "details": "details to collect",
             "voice": "voice and language", "settings": "settings", "business": "business name",
             "knowledge": "areas you serve"}
 
@@ -511,25 +770,27 @@ async def save(db: Database, session: Session, employee_id: str, section: str, f
             # man's name. A name they typed or picked is theirs, whatever the voice.
             old = catalogue.voice((employee["voice"] or {}).get("speaker", "")).gender
             new = catalogue.voice(form["voice"]).gender
-            if (section == "review" and new != old and not form.get("pick_name")
+            if (section in ("review", "draft") and new != old and not form.get("pick_name")
                     and updates.get("name", employee["name"]) == employee["name"]
                     and catalogue.suggested_name(employee["name"]) == old):
                 updates["name"] = catalogue.name_suggestions(form["voice"], await _names_taken(q, eid))[0]
-        if section in ("review", "script", "rules") and ("new_rule" in form or "remove_rule" in form
+        if form.get("unknown_action") in ("confirm", "message"):
+            updates["unknown_action"] = form["unknown_action"]
+        if section in ("review", "draft", "script", "rules") and ("new_rule" in form or "remove_rule" in form
                                                         or any(k.startswith("rule_") for k in form)):
             updates["never_say"] = _rules(form, list(employee["never_say"]))
         if section == "script" and (any(k.startswith("step_") for k in form) or form.get("action") == "add_step"):
             updates["steps"] = json.dumps(_steps(form, list(employee["steps"])))
         if form.get("strictness") in catalogue.STRICTNESS:
             updates["script_strictness"] = form["strictness"]
-        if section == "voice":
+        if section == "voice" or (section == "draft" and "primary" in form):
             spoken = catalogue.languages(catalogue.job(employee["job_type"])) or tuple(employee["languages"])
             chosen = [code for code in spoken if form.get(f"lang_{code}") == "1"]
             primary = form.get("primary") if form.get("primary") in chosen else (chosen[0] if chosen else "")
             if not chosen:
                 raise Refused("Choose at least one language.")
             updates["languages"] = [primary] + [code for code in chosen if code != primary]
-        fields_changed = await _fields(q, eid, form) if section in ("review", "details") else False
+        fields_changed = await _fields(q, eid, form) if section in ("review", "draft", "details") else False
         before = {key: employee[key] for key in updates}
         normal = {k: (json.loads(v) if isinstance(v, str) and k in ("voice", "steps") else v) for k, v in updates.items()}
         if any(normal[k] != before[k] for k in updates):

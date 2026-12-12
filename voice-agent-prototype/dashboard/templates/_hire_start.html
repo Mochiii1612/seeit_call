@@ -1,0 +1,41 @@
+{# Hire flow v2's start (HIRE_V2): the business and the job in the owner's words, and their website.
+   An example fills the box (a link: /hire?example=<key>); nothing is sent until they press Draft. #}
+<section class="hire start" id="hire" aria-labelledby="start-heading">
+  <form method="post" action="/hire/new" class="start-card" id="describe">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="start-head">
+      <h2 id="start-heading" class="section-title">Describe your business and what this employee should do</h2>
+      <p class="templates-note">Say what you sell, your prices and timings, which languages to speak and what to ask
+        callers. We draft the employee from your words and your website, and you check every fact before anyone hears it.</p>
+    </div>
+    {% if describe_error %}<div class="alert alert-error" role="alert" id="describe-error">{{ describe_error }}</div>{% endif %}
+    <label class="sr-only" for="describe-words">Your business and the job, in your own words</label>
+    <textarea id="describe-words" name="words" class="field start-words" rows="6" maxlength="1000" required
+              placeholder="For example: we are a dental clinic open 10 am to 8 pm. Answer calls in Telugu and English, tell callers our timings and fees, and take their name for a call back."
+              {% if describe_error %}aria-invalid="true" aria-describedby="describe-error"{% endif %}
+              {% if not can_hire %}disabled{% endif %}>{{ words or (example[1] if example else '') }}</textarea>
+    <div class="start-examples">
+      <span class="start-examples-label">Or start from an example:</span>
+      <ul>
+        {% for key, pair in examples.items() %}
+        <li><a class="start-example{% if example and example[0] == pair[0] %} start-example-on{% endif %}"
+               href="/hire?example={{ key }}#describe">{{ pair[0] }}</a></li>
+        {% endfor %}
+      </ul>
+    </div>
+    <label class="field-label start-site"><span class="label-line">Your website <span class="optional">optional</span></span>
+      <input name="website" class="field" maxlength="200" inputmode="url" autocomplete="url" placeholder="yourbusiness.in"
+             value="{{ website or '' }}" {% if not can_hire %}disabled{% endif %}></label>
+    <div class="describe-foot start-foot">
+      <span class="describe-note">
+        {% if not can_hire %}Only the owner or a manager can hire.
+        {% elif assistant_mode == "off" %}Your facts are taken from your words and website as written; nothing is made up.
+        {% else %}Drafting uses one AI action. Nothing is made up: anything you haven't told us is left for you to answer.{% endif %}
+        {% if dev_notes and assistant_mode == "fake" %}This laptop uses a stand-in assistant: its drafts follow fixed rules.{% endif %}
+        {% if ai_left is not none %}<span class="ai-left">{{ ai_left }} AI action{{ "" if ai_left == 1 else "s" }} left today</span>{% endif %}
+      </span>
+      <button class="btn btn-primary" type="submit" {% if not can_hire %}disabled{% endif %}>Draft my employee {{ icon("arrow", 16) }}</button>
+    </div>
+  </form>
+  <p class="start-alt"><a class="btn-link" href="/hire?templates=1">Or pick a ready-made template instead</a></p>
+</section>

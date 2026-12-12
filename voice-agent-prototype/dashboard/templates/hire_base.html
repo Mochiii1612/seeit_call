@@ -7,6 +7,30 @@
 </header>
 <div class="hire-layout">
   <nav class="hire-steps" aria-label="Hiring steps">
+    {% if employee.hire_flow == 2 %}
+    <ol>
+      <li class="hire-step hire-step-done">
+        <span class="hire-dot" aria-hidden="true">✓</span>
+        <span><span class="hire-step-name">Describe</span>
+          <span class="hire-step-sub">{{ employee.description | truncate(60, end="…") }}</span></span>
+      </li>
+      <li class="hire-step hire-step-now" aria-current="step">
+        <span class="hire-dot" aria-hidden="true">2</span>
+        <span><span class="hire-step-name">Check the draft</span>
+          <span class="hire-step-sub">{% if step == "drafting" %}Drafting {{ employee.name }}…{% else %}{{ enabled_facts }} fact{{ "" if enabled_facts == 1 else "s" }}{% if open_gaps %} · {{ open_gaps }} need{{ "s" if open_gaps == 1 else "" }} your answer{% endif %}{% endif %}</span></span>
+      </li>
+      <li class="hire-step">
+        <span class="hire-dot" aria-hidden="true">3</span>
+        <span><span class="hire-step-name">Try it</span>
+          <span class="hire-step-sub">Talk to {{ employee.name }} in your browser · coming soon</span></span>
+      </li>
+      <li class="hire-step">
+        <span class="hire-dot" aria-hidden="true">4</span>
+        <span><span class="hire-step-name">Go live</span>
+          <span class="hire-step-sub">On your phone number</span></span>
+      </li>
+    </ol>
+    {% else %}
     <ol>
       <li class="hire-step hire-step-done">
         <span class="hire-dot" aria-hidden="true">✓</span>
@@ -25,6 +49,7 @@
           <span class="hire-step-sub">Name, voice, details, rules</span></span>
       </li>
     </ol>
+    {% endif %}
     {% if ai_left is not none %}<p class="ai-left">{{ ai_left }} AI action{{ "" if ai_left == 1 else "s" }} left today</p>{% endif %}
     {% if editable %}
     <form method="post" action="/employees/{{ employee.id }}/delete" class="hire-discard">

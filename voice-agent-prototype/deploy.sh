@@ -65,6 +65,8 @@
 #                        their own dashboards now (neither has a balance API); restarts nothing
 #   ./deploy.sh numbers on|off  owners and managers see the Get a number page (/numbers) and can buy a
 #                        number with credits once buying is on; dashboard only
+#   ./deploy.sh hire-v2 on|off  hiring starts with "describe your business": the employee is drafted
+#                        and every fact checked against the owner's words and website; dashboard only
 #   ./deploy.sh numbers-admin [list|recheck|refund|release]  every number and its workspace, the Vobiz
 #                        wallet, orders that need us; recheck/refund an order, release a number (asks)
 #   ./deploy.sh finance [report|wallets|backfill|losses [days]]  admin only: what calls earned and cost
@@ -154,7 +156,8 @@ OFFLINE_TESTS=(test_exit_intent test_language test_resample test_sanitize test_c
 LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashboard_google test_dashboard_leads test_dashboard_hire
              test_dashboard_performance
              test_employee_import test_call_records test_routing test_two_calls test_assign_number test_credits
-             test_dashboard_calendar test_numbers test_number_buy test_finance test_wallets)
+             test_dashboard_calendar test_numbers test_number_buy test_finance test_wallets
+             test_grounding test_hire_v2)
 DRAIN_MAX_S=900   # how long push and env wait for live calls to end
 
 # What push copies: the files git tracks in this directory, as they are on disk (the files
@@ -173,7 +176,7 @@ FORCE=0
 case "${1:-}" in
   owners|fingerprints) ;;  # take paths, for the tests
   # Take an argument of their own (on|off, a number, an employee id); each checks it itself.
-  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|max-call|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|vobiz-numbers|numbers-admin)
+  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|max-call|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|hire-v2|vobiz-numbers|numbers-admin)
      [ -z "${3:-}" ] || { echo "unexpected ${3}: ./deploy.sh $1 takes one argument" >&2; exit 1; } ;;
   # Take two of their own (wallets floor 50, finance losses 7).
   wallets|finance)
@@ -665,10 +668,10 @@ case "${1:-status}" in
       echo "  VOBIZ_APP_ID saved in $DASHBOARD_ENV; the dashboard restarted (the agent did not). Not used until purchases are built"
     fi
     ;;
-  vobiz-inventory|vobiz-api|numbers)
-    if [ "$1" = numbers ]; then
-      case "${2:-}" in on|off) ;; *) echo "  usage: ./deploy.sh numbers on|off" >&2; exit 1 ;; esac
-      key=NUMBERS; value="$([ "$2" = on ] && echo 1 || echo 0)"
+  vobiz-inventory|vobiz-api|numbers|hire-v2)
+    if [ "$1" = numbers ] || [ "$1" = hire-v2 ]; then
+      case "${2:-}" in on|off) ;; *) echo "  usage: ./deploy.sh $1 on|off" >&2; exit 1 ;; esac
+      key="$([ "$1" = numbers ] && echo NUMBERS || echo HIRE_V2)"; value="$([ "$2" = on ] && echo 1 || echo 0)"
     elif [ "$1" = vobiz-api ]; then
       case "${2:-}" in live|mock) ;; *) echo "  usage: ./deploy.sh vobiz-api live|mock" >&2; exit 1 ;; esac
       key=VOBIZ_API; value="$2"

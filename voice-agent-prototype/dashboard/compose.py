@@ -12,7 +12,9 @@ owner's choices go around them:
 The business is the employee's own business name (employees.business_name, set at hire step 2),
 or the workspace's name for an employee that has none.
     # Style       the template's, as written
-    # Task        how closely to follow the steps, the owner's steps, the details to collect
+    # Task        how closely to follow the steps, the owner's steps, the details to collect,
+                  and (unknown_action 'message', hire flow v2's drafts) taking a message when
+                  the facts don't answer a question
     # Situations  the template's, as written, if it has one: what to do when the caller puts
                   a question off, corrects a check, cannot be made out
     # Guardrails  the template's, as written, then each thing the owner said never to say
@@ -33,6 +35,15 @@ from dashboard import catalogue, onboarding
 from voice_agent import templates
 
 SECTION = re.compile(r"^# (\w+)\s*$", re.M)
+# Asked something its facts don't answer: 'confirm' adds nothing (the template's own line, "our
+# team will confirm it on the callback", as every employee before hire flow v2); 'message' makes
+# sure the team can call back with the answer.
+UNKNOWN_LINES = {
+    "confirm": "",
+    "message": "When the caller asks something the FACTS don't answer, take a message: say the team will call back "
+               "with the answer, and make sure you have their name and a good time to call, even if they only "
+               "wanted information.",
+}
 STRICTNESS_LINES = {
     "flexible": "Use these steps as a guide: follow the caller's lead, and come back to them when it fits.",
     "balanced": "Keep to these steps, in order. Answer a question when it comes, then go back to the step you were on.",
@@ -67,7 +78,7 @@ def _sentence(text: str) -> str:
     return text if text[-1:] in ".?!" else text + "."
 
 
-def task(steps: list[dict], fields: list[dict], strictness: str) -> str:
+def task(steps: list[dict], fields: list[dict], strictness: str, unknown: str = "confirm") -> str:
     lines = [STRICTNESS_LINES.get(strictness, STRICTNESS_LINES["balanced"])]
     for n, step in enumerate(steps, 1):
         title = clean_line(step.get("title", ""), catalogue.LIMITS["title"]).rstrip(".:")
@@ -86,6 +97,8 @@ def task(steps: list[dict], fields: list[dict], strictness: str) -> str:
             line += "; ".join(clean_line(x, catalogue.LIMITS["ask"]) for x in optional)
         lines.append(_sentence(line))
     lines.append("If they only want information, answer and close without pushing for details.")
+    if UNKNOWN_LINES.get(unknown):
+        lines.append(UNKNOWN_LINES[unknown])
     return "\n".join(lines)
 
 
@@ -165,7 +178,7 @@ def compose(employee: dict, fields: list[dict], workspace: dict, facts: int = 1)
     prompt = "\n\n".join([
         f"# Identity\n{identity}",
         f"# Style\n{parts['Style']}",
-        f"# Task\n{task(employee.get('steps') or [], fields, employee.get('script_strictness', 'balanced'))}",
+        f"# Task\n{task(employee.get('steps') or [], fields, employee.get('script_strictness', 'balanced'), employee.get('unknown_action') or 'confirm')}",
         # What to do when the caller puts a question off, corrects a check, ... (10 Dec 2026)
         *([f"# Situations\n{parts['Situations']}"] if parts.get("Situations") else []),
         f"# Guardrails\n{guardrails}",
@@ -192,4 +205,6 @@ def compose(employee: dict, fields: list[dict], workspace: dict, facts: int = 1)
                    "body": clean_line(s.get("body", ""), catalogue.LIMITS["body"])} for s in employee.get("steps") or []],
         "never_say": rules,
     }
+    if (employee.get("unknown_action") or "confirm") != "confirm":  # employees before v2: settings as they were
+        settings["unknown_action"] = employee["unknown_action"]
     return settings, prompt

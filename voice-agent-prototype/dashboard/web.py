@@ -12,7 +12,9 @@ nothing: the first sign-in makes the user's own workspace (onboarding.py) and go
 Settings renames it. Phase 2: Leads, Conversations (leads.py, with the recording mixed on
 demand by recording.py) and, for the owner, Activity (activity.py). Phase 3: hiring an
 employee (Home, then "your business" and "review") and its page with tabs (employees.py,
-knowledge.py, assistant.py, compose.py). Phase 4: Performance (performance.py). The other
+knowledge.py, assistant.py, compose.py). Hire flow v2 (HIRE_V2): the owner describes the
+business, the employee is drafted ("drafting") and every fact checked against its source
+("review": drafting.py, grounding.py). Phase 4: Performance (performance.py). The other
 sections behind the sidebar links say which phase builds them.
 """
 
@@ -40,7 +42,9 @@ from psycopg_pool import PoolTimeout
 from email.parser import BytesParser
 from email.policy import HTTP
 
-from dashboard import activity, auth, catalogue, credits, employees, gcal, google, knowledge, leads, number_buy, numbers, onboarding, performance, recording, schedule, wallets
+from markupsafe import Markup, escape
+
+from dashboard import activity, auth, catalogue, credits, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, numbers, onboarding, performance, recording, schedule, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -102,6 +106,38 @@ def due_text(at: datetime | None, tz: ZoneInfo, now: datetime | None = None) -> 
         return ""
     at = at.astimezone(tz)
     return f"{schedule.day_name(at, (now or datetime.now(tz)).astimezone(tz).date())}, {schedule.clock(at)}"
+
+
+# Hire flow v2's example descriptions: made-up businesses. A click fills the box (/hire?example=<key>).
+EXAMPLES = {
+    "clinic": ("A clinic", "Example Dental Clinic, open 10 am to 8 pm, Monday to Saturday. Cleaning is ₹800 and a "
+                           "root canal starts at ₹4,500. Answer calls in Telugu and English, tell callers our timings "
+                           "and fees, and take their name and a good time for the doctor's team to call back."),
+    "coaching": ("A coaching centre", "Example Academy coaches Class 10 and Intermediate students. Evening batches run "
+                                      "5 pm to 7 pm and the fee is ₹12,000 a year. Answer parents' calls in Telugu and "
+                                      "English, explain batches and fees, and take the student's name, class and a "
+                                      "callback time."),
+    "restaurant": ("A restaurant", "Example Kitchen is a family restaurant, open 11 am to 11 pm every day. Answer calls "
+                                   "in Hindi and English and take table bookings: the name, how many people, the day "
+                                   "and the time."),
+    "solar": ("A solar installer", "We install rooftop solar for homes and shops. A free site survey gives the exact "
+                                   "system size and price. Answer enquiry calls in Telugu, find out whether it is for a "
+                                   "home or a shop, and take their name, area and monthly electricity bill."),
+}
+
+
+def mark_numbers(text: str) -> Markup:
+    """`text`, escaped, with each number in a <mark>: a fact's source words on the review page."""
+    return Markup("").join(Markup("<mark>{}</mark>").format(piece) if number else escape(piece)
+                           for piece, number in grounding.segments(text or ""))
+
+
+def fact_topics(facts: list[dict]) -> list[tuple[str, str, list[dict]]]:
+    """The facts by topic, in drafting.TOPICS's order: (key, label, facts), topics with none left out."""
+    groups = {key: [] for key in drafting.TOPICS}
+    for fact in facts:
+        groups[fact["topic"] if fact["topic"] in groups else "other"].append(fact)
+    return [(key, drafting.TOPICS[key], found) for key, found in groups.items() if found]
 
 
 def create_app(settings: DashboardSettings, *, db: Database | None = None, sender: OtpSender | None = None,
@@ -332,6 +368,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     templates.env.filters["pretty_phone"] = auth.pretty_phone
     templates.env.globals["google_enabled"] = settings.google_enabled
     templates.env.globals["catalogue"] = catalogue
+    templates.env.globals["drafting"] = drafting
     templates.env.globals["assistant_mode"] = assistant.mode
     # Notes meant for whoever runs a laptop copy ("a stand-in assistant") never show in production,
     # even if a stand-in were ever let through there.
@@ -340,6 +377,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     templates.env.globals["previews"] = {v.key: f"/static/voices/{v.key}.wav" for v in catalogue.VOICES
                                          if (HERE / "static" / "voices" / f"{v.key}.wav").is_file()}
     templates.env.filters["language_name"] = catalogue.language_name
+    templates.env.filters["mark_numbers"] = mark_numbers
     # The stylesheet and script by their content: a deploy changes the URL, so no browser keeps
     # an old copy (10 Dec 2026: new buttons showed unstyled until a hard reload).
     templates.env.globals["asset"] = {
@@ -690,6 +728,9 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             "latest": await leads.calls_list(db, session, tz=context["tz"], limit=6) if working else [],
             "job_languages": catalogue.languages(catalogue.enquiry_job(chosen)),
             "language": request.query_params.get("language", ""),
+            # Hire flow v2: "describe your business" first, the templates a link away (?templates=1).
+            "hire_v2": settings.hire_v2 and request.query_params.get("templates") != "1",
+            "examples": EXAMPLES, "example": EXAMPLES.get(request.query_params.get("example", "")),
             "ai_left": await ai_left(session, clips=False), **(extra or {})}, status)
 
     def later(path: str, title: str, phase: str):
@@ -1155,6 +1196,117 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return await home_page(request, "/hire", {"describe_error": str(exc), "words": words[:1000]}, 400)
         return RedirectResponse(f"/hire/{employee_id}/business", status_code=303)
 
+    @app.post("/hire/new")
+    async def hire_new(request: Request) -> Response:
+        """Hire flow v2: the owner's description (and website) in; the drafting page out."""
+        fields = await form(request, BIG_FORM_BYTES)
+        if fields is None:
+            return forbidden()
+        session = await editor(request)
+        if isinstance(session, Response):
+            return session
+        words, site = fields.get("words", "").strip(), fields.get("website", "").strip()
+        try:
+            url = knowledge.site_url(site) if site else ""
+            employee_id = await employees.create_described(db, session, words, site_url=url)
+        except (knowledge.ReadError, employees.Refused) as exc:
+            return await home_page(request, "/hire", {"describe_error": str(exc), "words": words[:1000],
+                                                      "website": site[:200]}, 400)
+        start_draft(session, employee_id)
+        return RedirectResponse(f"/hire/{employee_id}/drafting", status_code=303)
+
+    async def write_draft(session: auth.Session, employee_id) -> None:
+        """Reads the website (if it is not read yet), drafts the employee and checks it
+        (drafting.make_draft), then puts it in for review. Failing, the drafting page says why."""
+        try:
+            inputs = await employees.drafting_inputs(db, session, str(employee_id))
+            if inputs is None:
+                return
+            site, passages, title = inputs["site"], [], ""
+            if site and site["status"] == "pending":
+                try:
+                    pages = await asyncio.to_thread(knowledge.read_site, site["url"], fetch)
+                    passages = await asyncio.to_thread(knowledge.site_passages, pages)
+                    title = knowledge.site_title(pages, knowledge.site_url(site["url"]))
+                    await employees.site_read(db, session, site["id"], passages, len(pages), title)
+                except knowledge.ReadError as exc:  # drafted from their words alone; review says why
+                    await employees.fail_source(db, session, site["id"], str(exc))
+            elif site and site["status"] == "ready":
+                passages, title = list(site["passages"] or []), site["title"]
+            sources = drafting.sources_from(inputs["words"], passages, owner_id=inputs["owner_id"],
+                                            site_id=site["id"] if site else None)
+            draft = await drafting.make_draft(assistant, inputs["words"], sources, meter(session), city=inputs["city"])
+            await employees.apply_draft(db, session, inputs["id"], draft, site_title=title)
+        except (NotAvailable, LimitReached) as exc:
+            await employees.fail_draft(db, session, employee_id, str(exc))
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - the owner sees a message; the log has the reason
+            log.exception("drafting an employee failed")
+            await employees.fail_draft(db, session, employee_id, "Something went wrong writing the draft. Try again.")
+
+    def start_draft(session: auth.Session, employee_id) -> None:
+        task = asyncio.create_task(write_draft(session, employee_id))
+        reading.add(task)
+        task.add_done_callback(reading.discard)
+
+    @app.post("/hire/{employee_id}/review")
+    async def hire_review_save(request: Request, employee_id: str) -> Response:
+        """Hire flow v2's review, one form: facts ticked and changed, questions answered or
+        skipped, a fact added, who it is and what it asks; then save, go live or redo the draft."""
+        fields = await form(request, BIG_FORM_BYTES)
+        if fields is None:
+            return forbidden()
+        session = await editor(request)
+        if isinstance(session, Response):
+            return session
+        back = f"/hire/{employee_id}/review"
+        action = fields.get("action", "save")
+        # Left empty, the business's name and city are still to answer (Go live says so): saving
+        # the rest of the page must not wait for them.
+        for key in ("business_name", "city"):
+            if key in fields and not fields[key].strip():
+                del fields[key]
+        try:
+            await employees.save_facts(db, session, employee_id, fields)
+            await employees.answer_gaps(db, session, employee_id, fields)
+            if fields.get("new_fact", "").strip():
+                await employees.add_fact(db, session, employee_id, fields["new_fact"])
+            await employees.save(db, session, employee_id, "draft", fields)
+            if "city" in fields and session.can("owner"):
+                await employees.save_city(db, session, fields["city"], client_ip(request))
+            if action == "redo":
+                await employees.redraft(db, session, employee_id, fields.get("words"))
+                start_draft(session, employee_id)
+                return RedirectResponse(f"/hire/{employee_id}/drafting", status_code=303)
+            if action == "live":
+                await employees.publish(db, session, employee_id, client_ip(request), recorder=recorder,
+                                        meter=meter(session))
+                return RedirectResponse(f"/employees/{employee_id}?tab=script&live=1", status_code=303)
+        except employees.Refused as exc:
+            return with_error(back, str(exc))
+        anchor = ("#needs" if "skip" in fields or "unskip" in fields or any(k.startswith("answer_") and v.strip()
+                                                                              for k, v in fields.items())
+                  else "#never" if "remove_rule" in fields or fields.get("new_rule", "").strip()
+                  else "#who" if fields.get("pick_name") else "#knowledge" if fields.get("new_fact", "").strip() else "")
+        return RedirectResponse(back + "?saved=1" + anchor, status_code=303)
+
+    @app.post("/hire/{employee_id}/redraft")
+    async def hire_redraft(request: Request, employee_id: str) -> Response:
+        """The drafting page's "Try again", after a draft failed."""
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await editor(request)
+        if isinstance(session, Response):
+            return session
+        try:
+            await employees.redraft(db, session, employee_id)
+        except employees.Refused as exc:
+            return with_error(f"/hire/{employee_id}/drafting", str(exc))
+        start_draft(session, employee_id)
+        return RedirectResponse(f"/hire/{employee_id}/drafting", status_code=303)
+
     async def employee_context(request: Request, session: auth.Session, employee_id: str, path: str) -> dict | None:
         found = await employees.load(db, session, employee_id)
         if found is None:
@@ -1171,13 +1323,23 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         session = await app_session(request)
         if session is None:
             return RedirectResponse("/login", status_code=303)
-        if step not in ("business", "review"):
+        if step not in ("business", "review", "drafting"):
             return refused("Not found", 404)
         context = await employee_context(request, session, employee_id, "/hire")
         if context is None:
             return refused("No such employee in this workspace.", 404)
-        if context["employee"]["hire_step"] == "done":
+        employee = context["employee"]
+        if employee["hire_step"] == "done":
             return RedirectResponse(f"/employees/{employee_id}", status_code=303)
+        if employee["hire_flow"] == 2:
+            if step != employee["hire_step"]:  # describe, drafting, review: no going back to a step
+                return RedirectResponse(f"/hire/{employee_id}/{employee['hire_step']}", status_code=303)
+            extra = {"spoken": catalogue.languages(catalogue.job(employee["job_type"]))} if step == "review" else {}
+            return render(request, "hire_drafting.html" if step == "drafting" else "hire_review2.html",
+                          {**context, **extra, "step": step, "topics": fact_topics(context["facts"]),
+                           "ai_left": await ai_left(session)})
+        if step == "drafting":
+            return refused("Not found", 404)
         return render(request, f"hire_{step}.html", {**context, "step": step, "ai_left": await ai_left(session)})
 
     def back_to(employee_id: str, where: str, tab: str = "", **query: str) -> str:

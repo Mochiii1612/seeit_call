@@ -1,0 +1,211 @@
+{% extends "hire_base.html" %}
+{# Hire flow v2's review: one form (/hire/<id>/review), so nothing typed is lost whichever button is pressed. #}
+{% set website = sources | selectattr("kind", "equalto", "website") | first %}
+{% set answered = gaps | selectattr("status", "equalto", "answered") | list %}
+{% block hire %}
+<div class="hire-head">
+  <span class="eyebrow eyebrow-muted">Step 2 of 4</span>
+  <h1>Check {{ employee.name }} before it starts</h1>
+  <p class="page-sub">Every fact below shows the words it came from. Nothing you didn't give us is filled in.</p>
+  <ul class="draft-counts" aria-label="Summary">
+    <li><strong>{{ enabled_facts }}</strong> fact{{ "" if enabled_facts == 1 else "s" }}</li>
+    {% if open_gaps %}<li class="draft-count-needs"><a href="#needs"><strong>{{ open_gaps }}</strong> need{{ "s" if open_gaps == 1 else "" }} your answer</a></li>{% endif %}
+    {% if flagged_facts %}<li class="draft-count-check"><strong>{{ flagged_facts }}</strong> to check</li>{% endif %}
+  </ul>
+</div>
+{% if saved %}<div class="alert alert-notice" role="status">Saved.</div>{% endif %}
+{% if website and website.status == "failed" %}
+<div class="alert alert-error" role="status">Your website couldn't be read: {{ website.error }} This draft is from your words alone.</div>
+{% endif %}
+
+<form method="post" action="/hire/{{ employee.id }}/review" class="review-form" id="review-form">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <button class="sr-only" type="submit" name="action" value="save" tabindex="-1">Save</button>
+
+  {% if gaps %}
+  <section class="panel needs" id="needs" aria-labelledby="needs-heading">
+    <div class="panel-head">
+      <h2 id="needs-heading" class="panel-title">Needs your answer</h2>
+      <span class="facts-hint">Callers will ask these. Answer them, or {{ employee.name }} takes a message instead.</span>
+    </div>
+    <ul class="gaps">
+      {% for g in gaps %}
+      <li class="gap gap-{{ g.status }}">
+        <label class="gap-question" for="answer-{{ g.id }}">{{ g.question }}</label>
+        {% if g.status == "answered" %}
+        <span class="gap-done">Answered: it's now a fact under {{ drafting.TOPICS.get(g.topic, "Other") }}.</span>
+        {% elif g.status == "skipped" %}
+        <span class="gap-done">{{ employee.name }} will take a message for this.</span>
+        {% if editable %}<button class="btn-link" type="submit" name="unskip" value="{{ g.id }}">Answer it after all</button>{% endif %}
+        {% else %}
+        <div class="gap-answer">
+          <input id="answer-{{ g.id }}" name="answer_{{ g.id }}" class="field field-small" maxlength="460"
+                 placeholder="Your answer, as callers should hear it" {% if not editable %}disabled{% endif %}>
+          {% if editable %}<button class="btn btn-quiet btn-small" type="submit" name="skip" value="{{ g.id }}">Skip: take a message</button>{% endif %}
+        </div>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% if editable and open_gaps %}<div class="form-foot"><button class="btn btn-quiet btn-small" type="submit" name="action" value="save">Save answers</button></div>{% endif %}
+  </section>
+  {% endif %}
+
+  <section class="panel" id="who" aria-labelledby="who-heading">
+    <h2 id="who-heading" class="panel-title">Who it is</h2>
+    <div class="who-grid">
+      <div class="name-pick">
+        <label class="field-label">Its name
+          <input name="name" id="employee-name" class="field" maxlength="40" required value="{{ employee.name }}" {% if not editable %}disabled{% endif %}></label>
+        {% if editable %}
+        <div class="name-suggestions" role="group" aria-label="Suggested names">
+          {% for gender, names in name_options.items() %}
+          <span class="name-set" data-gender="{{ gender }}"{% if gender != voice.gender %} hidden{% endif %}>
+            {% for n in names %}<button class="name-chip{% if n == employee.name %} name-chip-on{% endif %}" type="submit"
+              name="pick_name" value="{{ n }}">{{ n }}</button>{% endfor %}
+          </span>
+          {% endfor %}
+        </div>
+        {% endif %}
+      </div>
+      <label class="field-label"><span class="label-line">Business name{% if not employee.business_name %} <span class="needs-chip">Needs your answer</span>{% endif %}</span>
+        <input name="business_name" class="field" maxlength="80" value="{{ employee.business_name }}" autocomplete="organization"
+               placeholder="What callers hear it called" {% if not editable %}disabled{% endif %}></label>
+      {% if session.can("owner") %}
+      <label class="field-label"><span class="label-line">City{% if not workspace_city %} <span class="needs-chip">Needs your answer</span>{% endif %}</span>
+        <input name="city" class="field" maxlength="60" value="{{ workspace_city }}" placeholder="Where the business is"></label>
+      {% else %}
+      <p class="field-label">City <span class="read-only">{{ workspace_city or "Not set: ask the owner" }}</span></p>
+      {% endif %}
+      <p class="field-label">Its job <span class="read-only">{{ catalogue.industry(employee.industry).name if catalogue.industry(employee.industry) else "" }} · {{ job.title if job else "" }}</span></p>
+    </div>
+
+    <fieldset class="languages-pick" {% if not editable %}disabled{% endif %}>
+      <legend class="field-label">Languages it speaks</legend>
+      <div class="languages">
+        {% for code in spoken %}
+        <label class="language"><input type="checkbox" name="lang_{{ code }}" value="1" {% if code in employee.languages %}checked{% endif %}> {{ code | language_name }}</label>
+        {% endfor %}
+      </div>
+      <label class="field-label field-inline">Starts in
+        <select name="primary" class="mode">
+          {% for code in spoken %}<option value="{{ code }}"{% if code == employee.languages[0] %} selected{% endif %}>{{ code | language_name }}</option>{% endfor %}
+        </select></label>
+    </fieldset>
+
+    <div class="field-label">Voice</div>
+    {% include "_voices.html" %}
+
+    <label class="field-label">Greeting · said word for word when it answers
+      <textarea name="opening_line" class="field opening" rows="2" maxlength="300" required {% if not editable %}disabled{% endif %}>{{ employee.opening_line }}</textarea></label>
+
+    <fieldset class="strictness unknown" {% if not editable %}disabled{% endif %}>
+      <legend class="field-label">When a caller asks something it doesn't know</legend>
+      <label class="strict"><input type="radio" name="unknown_action" value="message" {% if employee.unknown_action == "message" %}checked{% endif %}>
+        <span><span class="strict-name">Take a message</span>
+          <span class="strict-desc">It says your team will call back with the answer, and makes sure it has their name and a time to call. The question is noted for you.</span></span></label>
+      <label class="strict"><input type="radio" name="unknown_action" value="confirm" {% if employee.unknown_action == "confirm" %}checked{% endif %}>
+        <span><span class="strict-name">Say the team will confirm</span>
+          <span class="strict-desc">It says your team will confirm on the callback, and takes details only if the caller wants a call back.</span></span></label>
+    </fieldset>
+  </section>
+
+  <section class="panel" id="knowledge" aria-labelledby="knowledge-heading">
+    <div class="panel-head">
+      <h2 id="knowledge-heading" class="panel-title">What it knows</h2>
+      <span class="facts-hint">Untick anything wrong or that you don't want said. Numbers are marked in the source.</span>
+    </div>
+    {% for key, label, found in topics %}
+    <h3 class="topic-title">{{ label }}</h3>
+    <ul class="facts facts-sourced">
+      {% for f in found %}
+      <li class="fact fact-sourced{% if not f.enabled %} fact-off{% endif %}">
+        <input type="checkbox" class="fact-on" name="on_{{ f.id }}" value="1" id="on-{{ f.id }}" {% if f.enabled %}checked{% endif %}
+               {% if not editable %}disabled{% endif %} aria-label="Use this fact">
+        <span class="fact-body">
+          <label class="sr-only" for="text-{{ f.id }}">Fact</label>
+          <textarea class="fact-text" name="text_{{ f.id }}" id="text-{{ f.id }}" rows="2" maxlength="500"
+                    {% if not editable %}readonly{% endif %}>{{ f.text }}</textarea>
+          {% if f.flagged %}<span class="fact-source"><span class="flag">Check this</span> <span class="fact-why">{{ f.flag_reason }}</span></span>{% endif %}
+        </span>
+        <span class="fact-from">
+          <span class="fact-from-label">{{ f.source_note or "Added by you" }}{% if f.edited %} · changed by you{% endif %}</span>
+          {% if f.source_quote and f.source_kind != "answer" %}<q class="fact-quote">{{ f.source_quote | mark_numbers }}</q>{% endif %}
+        </span>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="facts-empty">No facts yet. Answer the questions above, or add a fact in your own words.</p>
+    {% endfor %}
+    {% if editable %}
+    <div class="add-fact">
+      <label class="sr-only" for="new-fact">A fact in your words</label>
+      <input id="new-fact" name="new_fact" class="field" maxlength="500" placeholder="e.g. Free parking in front of the shop">
+      <button class="btn btn-quiet" type="submit" name="action" value="save">+ Add a fact</button>
+    </div>
+    {% endif %}
+  </section>
+
+  <div class="panel-pair">
+    <section class="panel" aria-labelledby="collect-heading">
+      <h2 id="collect-heading" class="panel-title">What it asks callers</h2>
+      <ul class="collect">
+        {% for f in fields %}
+        <li class="collect-row">
+          <label for="mode-{{ f.key }}">{{ f.label }}{% if f.ask %}<small class="collect-ask">{{ f.ask }}</small>{% endif %}</label>
+          <select id="mode-{{ f.key }}" name="mode_{{ f.key }}" class="mode" {% if not editable %}disabled{% endif %}>
+            <option value="required"{% if f.required %} selected{% endif %}>Required</option>
+            <option value="optional"{% if not f.required %} selected{% endif %}>If they share</option>
+            <option value="off">Don't ask</option>
+          </select>
+        </li>
+        {% endfor %}
+      </ul>
+      {% if editable %}
+      <div class="add-rule">
+        <label class="sr-only" for="new-label">Another detail to ask for</label>
+        <input id="new-label" name="new_label" class="field field-small" maxlength="60" placeholder="Another detail, e.g. Number of guests">
+        <input type="hidden" name="new_mode" value="optional">
+        <button class="btn btn-quiet btn-small" type="submit" name="action" value="save">+ Add</button>
+      </div>
+      {% endif %}
+    </section>
+    <section class="panel" id="never" aria-labelledby="never-heading">
+      <h2 id="never-heading" class="panel-title">It never says or promises</h2>
+      {% include "_rules.html" %}
+    </section>
+  </div>
+
+  {% if missing %}
+  <div class="alert alert-notice" role="status">Before it can go live, it needs {{ missing | join(", ") }}.</div>
+  {% endif %}
+  <div class="hire-foot">
+    {% if editable %}
+    <button class="btn btn-quiet" type="submit" name="action" value="save">Save</button>
+    <button class="btn btn-teal" type="submit" name="action" value="live" {% if missing %}disabled{% endif %}>Go live</button>
+    {% endif %}
+  </div>
+</form>
+{% endblock %}
+{% block side %}
+<section class="side-card redo-card">
+  <h3 class="side-title">Your words</h3>
+  <label class="sr-only" for="redo-words">Your business and the job, in your own words</label>
+  <textarea id="redo-words" name="words" form="review-form" class="field" rows="6" maxlength="1000"
+            {% if not editable %}readonly{% endif %}>{{ employee.description }}</textarea>
+  {% if editable %}
+  <button class="btn btn-quiet btn-small" type="submit" form="review-form" name="action" value="redo">Redo the draft</button>
+  <p class="side-text">Redoing replaces the drafted facts and questions{% if assistant_mode != "off" %} and uses one AI action{% endif %}. Facts you added, answered or changed stay.</p>
+  {% endif %}
+</section>
+<section class="try-card" aria-labelledby="try-heading">
+  <span class="side-eyebrow">Try it · coming soon</span>
+  <h3 id="try-heading">Talk to {{ employee.name }} in your browser</h3>
+  <p class="try-note">Before going live you'll be able to call {{ employee.name }} from this page and hear how it answers.</p>
+</section>
+<section class="side-card">
+  <h3 class="side-title">Always on</h3>
+  <p class="side-text">{{ employee.name }} never makes up prices or promises, and says it is an AI when asked.</p>
+</section>
+{% endblock %}
