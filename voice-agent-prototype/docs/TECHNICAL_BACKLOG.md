@@ -125,6 +125,15 @@ Effort: tiny (<1 h) · small (<1 day) · medium (days) · large (weeks+).
     ("don't cut the call") matches the strong phrase `call cut`.
   - Needs negation handling, not more phrases.
 
+- [ ] **test_vobiz_call.py crashes when the agent hangs up first** — *not started · Low · tiny*
+  - Seen 12 Dec 2026 against the live agent: the caller audio is the goodbye clip, so the agent
+    plays its goodbye and closes the socket (code 1000) after ~13 s, while the script is still
+    sending its trailing quiet noise. `ws.send` raises ConnectionClosedOK, the script exits with
+    a traceback and its second run (the stop-event ending) never happens.
+  - The agent side was right. Fix in the script: treat a server close during the trailing noise
+    as the call ending, check it, and go on to the second run.
+  - The script spends Sarvam credit: ask before every run, even to check the fix.
+
 ## Also noticed, not yet tracked as work
 
 - Groq throttling is invisible: the SDK retries quietly, so the agent appears to freeze for
