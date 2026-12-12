@@ -151,6 +151,7 @@ def restarts() -> None:
         "data/facts.json": "agent", "something_new.py": "agent",
         "dashboard_app.py": "dashboard", "dashboard/web.py": "dashboard",
         "dashboard/migrations/0002_next.sql": "dashboard", "deploy/callvilo-dashboard.service": "dashboard",
+        "voice_agent/assets/pricing.json": "none", "voice_agent/assets/rates.json": "none",
         "voice_agent/llm.py": "agent dashboard", "deploy/requirements-server.txt": "agent dashboard",
         "deploy/Caddyfile": "caddy",
         "README.md": "none", "docs/STATUS.md": "none", "test_vobiz.py": "none", "dev/compose.yaml": "none",

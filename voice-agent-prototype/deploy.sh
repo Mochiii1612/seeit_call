@@ -46,6 +46,16 @@
 #   ./deploy.sh credits on|off  charge calls to credits, play the busy line when a workspace has none,
 #                        take number rent daily (CREDITS=1; needs calls-to-pg and routing on);
 #                        restarts the agent when quiet
+#   ./deploy.sh vobiz-key  the Vobiz master account's Auth ID (MA_…) and Auth Token, for the numbers
+#                        page's live inventory: asks here (both hidden), sets only those two lines of
+#                        the server's /opt/callvilo/dashboard.env, restarts the dashboard only
+#   ./deploy.sh vobiz-app  the Vobiz Application ID bought numbers will be put on: asks here, sets only
+#                        VOBIZ_APP_ID in /opt/callvilo/dashboard.env, restarts the dashboard only
+#   ./deploy.sh vobiz-inventory live|mock  the numbers for sale from Vobiz itself (read-only: it cannot
+#                        buy, make sub-accounts or start KYC) or sample ones; dashboard only
+#   ./deploy.sh numbers on|off  show owners and managers the Get a number page (/numbers); dashboard only
+#   ./deploy.sh vobiz-numbers [digits]  the numbers for sale, as the dashboard sees them, in this
+#                        terminal (mock or live, whichever is set); read-only
 #   ./deploy.sh calls-to-pg on|off  write each call to Postgres for the dashboard (and the summary,
 #                        outcome and 90-day retention that go with it); restarts the agent when quiet
 #   ./deploy.sh routing on|off  pick who answers by the dialled number, EMPLOYEE as the fallback;
@@ -121,7 +131,7 @@ OFFLINE_TESTS=(test_exit_intent test_language test_resample test_sanitize test_c
 LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashboard_google test_dashboard_leads test_dashboard_hire
              test_dashboard_performance
              test_employee_import test_call_records test_routing test_two_calls test_assign_number test_credits
-             test_dashboard_calendar)
+             test_dashboard_calendar test_numbers)
 DRAIN_MAX_S=900   # how long push and env wait for live calls to end
 
 # What push copies: the files git tracks in this directory, as they are on disk (the files
@@ -140,7 +150,7 @@ FORCE=0
 case "${1:-}" in
   owners|fingerprints) ;;  # take paths, for the tests
   # Take an argument of their own (on|off, a number, an employee id); each checks it itself.
-  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits)
+  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|numbers|vobiz-numbers)
      [ -z "${3:-}" ] || { echo "unexpected ${3}: ./deploy.sh $1 takes one argument" >&2; exit 1; } ;;
   *) if [ "${2:-}" = "--force" ]; then
        FORCE=1
@@ -220,7 +230,7 @@ owners() {
   # Anything not named is the agent's: an unknown file restarts it rather than being missed.
   case "$1" in
     dashboard_app.py|dashboard/*|deploy/callvilo-dashboard.service) echo dashboard ;;
-    voice_agent/assets/rates.json) echo none ;;  # both services read it again when it changes
+    voice_agent/assets/rates.json|voice_agent/assets/pricing.json) echo none ;;  # both services read them again when they change
     voice_agent/*|deploy/requirements-server.txt) echo "agent dashboard" ;;
     deploy/Caddyfile) echo caddy ;;
     test_*.py|call_fakes.py|*.md|docs/*|dev/*|deploy.sh|deploy/server_setup.sh|deploy/dashboard_setup.sh \
@@ -350,6 +360,20 @@ if [ $same = 1 ]; then rm -f "$f.new"; echo SAME; exit 0; fi
 chown --reference="$f" "$f.new" 2>/dev/null || true; chmod --reference="$f" "$f.new"; mv "$f.new" "$f"
 echo CHANGED
 EOF
+}
+
+DASHBOARD_ENV=/opt/callvilo/dashboard.env
+
+set_dashboard_env() {
+  # Sets one line, $1=<stdin>, of the server's dashboard.env (env_line_script): every other line stays.
+  # Prints SAME or CHANGED.
+  ssh "$HOST" "$(env_line_script "$DASHBOARD_ENV" "$1")"
+}
+
+restart_dashboard() {
+  # Restarts the dashboard only (never a call), then shows its numbers line.
+  ssh "$HOST" "systemctl restart callvilo-dashboard; sleep 3; \
+    journalctl -u callvilo-dashboard --since '-10s' -o cat | grep -E 'numbers: |ConfigError|Error' | tail -2"
 }
 
 case "${1:-status}" in
@@ -572,6 +596,69 @@ case "${1:-status}" in
       systemctl restart callvilo-dashboard; sleep 3; \
       journalctl -u callvilo-dashboard --since '-10s' -o cat | grep -F 'dashboard: ' | tail -1"
     echo "  $key=$value saved; the dashboard restarted (the agent did not)"
+    ;;
+  vobiz-key)
+    # Phase 5c: the master keys, for VOBIZ_INVENTORY=live (and, in later steps, sub-accounts and
+    # purchases). Typed here, hidden, sent over SSH on stdin: never on a command line (ps), in this
+    # machine's .env, in shell history or in any file but the server's dashboard.env.
+    ssh "$HOST" "[ -f $DASHBOARD_ENV ]" || { echo "  set the dashboard up first (./deploy.sh setup-dashboard)" >&2; exit 1; }
+    read -r -s -p "  Vobiz Auth ID (MA_..., hidden): " vobiz_id; echo
+    read -r -s -p "  Vobiz Auth Token (hidden): " vobiz_token; echo
+    [[ "$vobiz_id" =~ ^MA_[A-Za-z0-9]{4,64}$ ]] \
+      || { echo "  that is not a Vobiz master Auth ID (MA_ and letters or digits); nothing changed" >&2; exit 1; }
+    [[ "$vobiz_token" =~ ^[A-Za-z0-9_.-]{16,200}$ ]] \
+      || { echo "  that does not look like a Vobiz Auth Token; nothing changed" >&2; exit 1; }
+    id_result="$(printf '%s\n' "$vobiz_id" | set_dashboard_env VOBIZ_AUTH_ID)" \
+      || { echo "  could not change $DASHBOARD_ENV; nothing changed" >&2; exit 1; }
+    token_result="$(printf '%s\n' "$vobiz_token" | set_dashboard_env VOBIZ_AUTH_TOKEN)" \
+      || { echo "  the Auth ID was saved but the token could not be: run this again" >&2; exit 1; }
+    unset vobiz_token
+    echo "  $DASHBOARD_ENV: Auth ID ${vobiz_id:0:5}...${vobiz_id: -3} $([ "$id_result" = SAME ] && echo "(already there)" || echo "saved"),"\
+         "token $([ "$token_result" = SAME ] && echo "(already there)" || echo "saved"); no other line was touched"
+    if [ "$id_result" = SAME ] && [ "$token_result" = SAME ]; then
+      echo "  nothing changed, so the dashboard was not restarted"
+    else
+      restart_dashboard
+      echo "  the dashboard restarted (the agent did not). The keys are used only once ./deploy.sh vobiz-inventory live"
+    fi
+    ;;
+  vobiz-app)
+    ssh "$HOST" "[ -f $DASHBOARD_ENV ]" || { echo "  set the dashboard up first (./deploy.sh setup-dashboard)" >&2; exit 1; }
+    read -r -p "  Vobiz Application ID: " app_id
+    [[ "$app_id" =~ ^[A-Za-z0-9_-]{4,80}$ ]] \
+      || { echo "  that does not look like a Vobiz Application ID (letters, digits, _ and -); nothing changed" >&2; exit 1; }
+    result="$(printf '%s\n' "$app_id" | set_dashboard_env VOBIZ_APP_ID)" \
+      || { echo "  could not change $DASHBOARD_ENV; nothing changed" >&2; exit 1; }
+    if [ "$result" = SAME ]; then
+      echo "  VOBIZ_APP_ID already had this value; nothing restarted"
+    else
+      restart_dashboard
+      echo "  VOBIZ_APP_ID saved in $DASHBOARD_ENV; the dashboard restarted (the agent did not). Not used until purchases are built"
+    fi
+    ;;
+  vobiz-inventory|numbers)
+    if [ "$1" = numbers ]; then
+      case "${2:-}" in on|off) ;; *) echo "  usage: ./deploy.sh numbers on|off" >&2; exit 1 ;; esac
+      key=NUMBERS; value="$([ "$2" = on ] && echo 1 || echo 0)"
+    else
+      case "${2:-}" in live|mock) ;; *) echo "  usage: ./deploy.sh vobiz-inventory live|mock" >&2; exit 1 ;; esac
+      key=VOBIZ_INVENTORY; value="$2"
+      if [ "$2" = live ]; then
+        ssh "$HOST" "grep -q '^VOBIZ_AUTH_ID=MA_' $DASHBOARD_ENV && grep -q '^VOBIZ_AUTH_TOKEN=.' $DASHBOARD_ENV" \
+          || { echo "  the dashboard has no Vobiz keys: run ./deploy.sh vobiz-key first; nothing changed" >&2; exit 1; }
+      fi
+    fi
+    result="$(printf '%s\n' "$value" | set_dashboard_env "$key")" \
+      || { echo "  could not change $DASHBOARD_ENV; nothing changed" >&2; exit 1; }
+    restart_dashboard
+    echo "  $key=$value $([ "$result" = SAME ] && echo "(it already was)" || echo "saved"); the dashboard restarted (the agent did not)"
+    ;;
+  vobiz-numbers)
+    [[ "${2:-}" =~ ^[0-9]{0,12}$ ]] || { echo "  usage: ./deploy.sh vobiz-numbers [digits]" >&2; exit 1; }
+    # As the dashboard's own user, with its settings: the same list the page would show. Read-only.
+    ssh "$HOST" "systemd-run --quiet --pipe --wait --collect --uid=callvilo --gid=callvilo \
+      -p EnvironmentFile=$DASHBOARD_ENV -p WorkingDirectory=$APP -E PYTHONDONTWRITEBYTECODE=1 \
+      $APP/venv/bin/python -m dashboard.numbers inventory '${2:-}'"
     ;;
   setup-calls)
     ssh "$HOST" "[ -f $APP/deploy/calls_setup.sh ]" \

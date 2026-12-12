@@ -1,0 +1,83 @@
+{% extends "app.html" %}
+{% block title %}Callvilo · Get a number{% endblock %}
+{% block main %}
+<div class="page-head page-head-row">
+  <div class="head-main">
+    <span class="head-icon">{{ icon("phone", 22) }}</span>
+    <div>
+      <span class="eyebrow"><a href="/billing">Numbers &amp; credits</a></span>
+      <h1>Get a number</h1>
+      <p class="page-sub">Phone numbers your AI employee can answer, and what each costs.</p>
+    </div>
+  </div>
+</div>
+
+{% if hidden %}
+<div class="empty empty-center">
+  <span class="empty-icon">{{ icon("rupee", 22) }}</span>
+  <h2>Only owners and managers can get numbers</h2>
+  <p>Ask your workspace's owner if you need a new phone number.</p>
+</div>
+{% else %}
+
+{% if source == "mock" %}
+<div class="credit-banner" role="status" id="sample-numbers">
+  <strong>Sample numbers</strong>
+  <span>These aren’t real numbers. They only show how this page will look.</span>
+</div>
+{% endif %}
+<div class="credit-banner is-free" role="status">
+  <strong>Buying opens soon</strong>
+  <span>You can look through the numbers now. Buying one, and the KYC check it needs, come next.</span>
+</div>
+
+<section class="ledger" aria-labelledby="for-sale-title">
+  <div class="panel-head"><h2 class="panel-title" id="for-sale-title">Numbers for sale</h2></div>
+  <form class="list-tools" method="get" action="/numbers" role="search">
+    <div class="tools-row">
+      <label class="search"><span class="sr-only">Digits in the number</span>
+        <input class="field" type="search" name="q" value="{{ search }}" inputmode="numeric" maxlength="16"
+               placeholder="Digits you’d like in it, e.g. 80 or 4444"></label>
+      <button class="btn btn-quiet btn-small" type="submit">Search</button>
+      {% if search %}<a class="btn-link tools-clear" href="/numbers">Clear</a>{% endif %}
+    </div>
+  </form>
+
+  {% if error %}
+  <div class="empty empty-center">
+    <span class="empty-icon">{{ icon("phone", 22) }}</span>
+    <h2>Numbers can’t be shown right now</h2>
+    <p>{{ error }} Try again in a minute.</p>
+  </div>
+  {% elif numbers %}
+  <ul class="number-list panel" id="for-sale">
+    {% for n in numbers %}
+    <li class="number-row">
+      <div class="number-main">
+        <span class="number-e164">{{ n.e164 | pretty_phone }}</span>
+        <span class="number-who">{{ n.region or "India" }}</span>
+      </div>
+      <div class="number-side">
+        <span class="number-price"><strong>{{ n.quote.monthly | rupees }}</strong> a month</span>
+        <span class="number-rent">{% if n.quote.setup %}{{ n.quote.setup | rupees }} to set up{% else %}No setup fee{% endif %}</span>
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% if pages > 1 %}
+  <nav class="tools-row" aria-label="Pages">
+    {% if page > 1 %}<a class="btn btn-quiet btn-small" href="/numbers?{% if search %}q={{ search }}&amp;{% endif %}page={{ page - 1 }}">Previous</a>{% endif %}
+    <span class="showing-inline">Page {{ page }} of {{ pages }}</span>
+    {% if page < pages %}<a class="btn btn-quiet btn-small" href="/numbers?{% if search %}q={{ search }}&amp;{% endif %}page={{ page + 1 }}">Next</a>{% endif %}
+  </nav>
+  {% endif %}
+  {% else %}
+  <div class="empty empty-center">
+    <span class="empty-icon">{{ icon("phone", 22) }}</span>
+    <h2>{% if search %}No numbers with {{ search }} in them{% else %}No numbers for sale right now{% endif %}</h2>
+    <p>{% if search %}Try fewer digits.{% else %}Check again later.{% endif %}</p>
+  </div>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

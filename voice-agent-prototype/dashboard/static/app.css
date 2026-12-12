@@ -1086,6 +1086,10 @@ body { background: radial-gradient(1100px 700px at 0% 0%, #D3EEDF 0%, transparen
 .number-e164 { font-weight: 600; font-variant-numeric: tabular-nums; }
 .number-who, .number-rent { font-size: 13px; color: var(--muted); }
 .number-who a { color: var(--teal-dark); font-weight: 600; }
+.number-price { font-size: 14px; color: var(--muted); }
+.number-price strong { font-size: 16px; color: var(--ink); font-variant-numeric: tabular-nums; }
+.showing-inline { font-size: 13px; color: var(--muted); }
+.eyebrow a { color: inherit; }
 .chip-rent-live { background: var(--teal-tint); color: var(--teal-dark); }
 .chip-rent-due { background: var(--saffron-tint); color: var(--saffron-ink); }
 .chip-rent-quiet { background: #EDF2EF; color: #43504B; }

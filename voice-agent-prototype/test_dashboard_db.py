@@ -78,6 +78,9 @@ def make_workspace(conn, name: str, phone: str) -> dict:
                  (ws, f"{name.lower()}@example.com", b"sealed"))
     conn.execute("INSERT INTO calendar_busy (workspace_id, starts_at, ends_at) VALUES (%s, now(), now() + interval '1 hour')",
                  (ws,))
+    conn.execute("INSERT INTO vobiz_subaccounts (workspace_id, sub_auth_id) VALUES (%s, %s)", (ws, "SA_" + phone[-8:]))
+    conn.execute("INSERT INTO number_orders (workspace_id, e164, price_mode, monthly_price_paise) VALUES (%s, %s, 'flat', 64900)",
+                 (ws, "+9140" + phone[-8:]))
     return ids
 
 

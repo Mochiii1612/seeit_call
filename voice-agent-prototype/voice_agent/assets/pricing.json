@@ -4,5 +4,13 @@
   "premium_voice_backends": ["cartesia"],
   "number_rent_per_month_paise": 64900,
   "trial_credit_paise": 0,
-  "low_credit_paise": [10000, 2500]
+  "low_credit_paise": [10000, 2500],
+  "number_price": {
+    "_about": "What a workspace pays for a number it gets from the Numbers page (dashboard/numbers.py). mode: flat (every number at flat's price) or vobiz_plus_margin (Vobiz's fee plus the margin, rounded up to a rupee). vobiz_fee_unit: how Vobiz's fees read, rupees or paise (to be confirmed by Vobiz). number_rent_per_month_paise above stays the rent of numbers set up by hand.",
+    "mode": "flat",
+    "flat": {"monthly_paise": 64900, "setup_paise": 0},
+    "vobiz_plus_margin": {"monthly_margin_paise": 0, "monthly_margin_percent": 30,
+                          "setup_margin_paise": 0, "setup_margin_percent": 0},
+    "vobiz_fee_unit": "rupees"
+  }
 }

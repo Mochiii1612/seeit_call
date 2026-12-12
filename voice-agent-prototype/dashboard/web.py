@@ -40,7 +40,7 @@ from psycopg_pool import PoolTimeout
 from email.parser import BytesParser
 from email.policy import HTTP
 
-from dashboard import activity, auth, catalogue, credits, employees, gcal, google, knowledge, leads, onboarding, performance, recording, schedule
+from dashboard import activity, auth, catalogue, credits, employees, gcal, google, knowledge, leads, numbers, onboarding, performance, recording, schedule
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -48,6 +48,7 @@ from dashboard.db import Database
 from dashboard.mailer import make_mailer
 from dashboard.otp import OtpSender, make_sender
 from dashboard.usage import LimitReached, Meter
+from dashboard.vobiz_api import Vobiz, clean_search, make_vobiz
 from voice_agent import call_cost, pricing
 from voice_agent.booking import DAY_NAMES, MAX_AHEAD_DAYS, NOTICE_MINUTES, PER_SLOT_MAX, SLOT_MINUTES, Hours
 
@@ -103,8 +104,10 @@ def due_text(at: datetime | None, tz: ZoneInfo, now: datetime | None = None) -> 
 def create_app(settings: DashboardSettings, *, db: Database | None = None, sender: OtpSender | None = None,
                google_exchange: google.TokenExchange | None = None, assistant=None, fetch=None,
                recorder: Recorder | None = None, mailer=None,
-               calendar_api: gcal.GoogleCalendarApi | None = None, sync_calendars: bool = True) -> FastAPI:
+               calendar_api: gcal.GoogleCalendarApi | None = None, sync_calendars: bool = True,
+               vobiz: Vobiz | None = None) -> FastAPI:
     db = db or Database(settings.database_url)
+    vobiz = vobiz or make_vobiz(settings)
     assistant = assistant or make_assistant(settings.assistant, api_key=settings.sarvam_api_key,
                                             model=settings.assistant_model)
     recorder = recorder or Recorder(make_speaker(settings.greeting_clips, settings.sarvam_api_key), settings.clips_dir,
@@ -184,6 +187,9 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                  else "off: calls are not charged, so no low-credit warnings")
         alerts = (asyncio.create_task(alert_forever(), name="low-credit emails")
                   if mailer.enabled and settings.credits_on else None)
+        log.info("numbers: page %s; inventory %s; sub-accounts, KYC and purchases %s",
+                 "on (NUMBERS=1)" if settings.numbers_on else "off", vobiz.inventory_mode
+                 + (" (Vobiz, read-only)" if vobiz.inventory_mode == "live" else " (sample numbers)"), vobiz.writes_mode)
         log.info("Google Calendar: %s", f"on, read every {gcal.SYNC_EVERY_S} s" if settings.google_enabled
                  else "off (no Google client)")
         syncing = (asyncio.create_task(calendars_forever(), name="google calendar")
@@ -673,6 +679,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         numbers = [{**n, **credits.number_state(n, current, today)} for n in overview["numbers"]]
         return render(request, "billing.html", {
             **context, **overview, "numbers": numbers, "filters": filters, "prices": current,
+            "numbers_on": settings.numbers_on,
             "KIND_FILTERS": credits.KIND_FILTERS, "query": credits.query_of(filters),
             "is_filtered": any(filters.values()), "today_iso": today.isoformat()})
 
@@ -690,6 +697,28 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         day = datetime.now(context["tz"])
         return Response(credits.csv_text(overview["rows"], context["tz"]), media_type="text/csv; charset=utf-8",
                         headers={"Content-Disposition": f'attachment; filename="credits-{day:%Y-%m-%d}.csv"'})
+
+    @app.get("/numbers")
+    async def numbers_page(request: Request) -> Response:
+        """The numbers for sale and their price, read-only (dashboard/numbers.py). NUMBERS=1 only."""
+        if not settings.numbers_on:
+            return Response("Not found\n", status_code=404, media_type="text/plain")
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        context = await shell(request, session, "/billing")
+        if not credits.can_see_money(session):
+            return render(request, "numbers.html", {**context, "hidden": True}, 403)
+        search = clean_search(request.query_params.get("q", ""))
+        page_n = request.query_params.get("page", "1")
+        page_n = int(page_n) if page_n.isdigit() and 1 <= int(page_n) <= 1000 else 1
+        try:
+            price = numbers.load_number_price()
+        except (pricing.PricingError, OSError, ValueError) as exc:
+            log.error("pricing.json number_price is unusable: %s", exc)
+            price = None
+        found = await numbers.available(vobiz, price, search=search, page=page_n)
+        return render(request, "numbers.html", {**context, **found, "search": search, "price": price})
 
     # ------------------------------------------------------------------ leads and conversations
 

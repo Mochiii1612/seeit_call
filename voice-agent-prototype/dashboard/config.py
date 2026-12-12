@@ -51,6 +51,18 @@ dev/run_dashboard.sh sets them.
                      puts it there) or a laptop's dev/.env: never in a tracked file.
                      The same client connects Google Calendar from Settings (dashboard/gcal.py): its
                      redirect URIs must also include DASHBOARD_URL/settings/calendar/callback.
+    NUMBERS          1: the Numbers page (/numbers) shows owners and managers the numbers for sale and
+                     their price, read-only (dashboard/numbers.py). Off (0) by default in production,
+                     on on a laptop. ./deploy.sh numbers on|off
+    VOBIZ_INVENTORY  where those numbers come from (dashboard/vobiz_api.py): mock (the default: sample
+                     numbers, no request) or live (Vobiz's inventory, read-only, with the master keys:
+                     ./deploy.sh vobiz-inventory live|mock). Live reads only: it cannot buy anything.
+    VOBIZ_API        who makes sub-accounts, KYC sessions and purchases: mock only, for now
+    VOBIZ_AUTH_ID, VOBIZ_AUTH_TOKEN
+                     the Vobiz master account's Auth ID (MA_…) and Auth Token, for VOBIZ_INVENTORY=live:
+                     in /opt/callvilo/dashboard.env only (./deploy.sh vobiz-key asks for them, hidden)
+    VOBIZ_APP_ID     the Vobiz Application bought numbers will be put on (./deploy.sh vobiz-app); not
+                     used yet
 """
 
 from __future__ import annotations
@@ -64,6 +76,7 @@ from pathlib import Path
 
 from dashboard.mailer import SENDERS as EMAIL_SENDERS
 from dashboard.phones import normalize_phone
+from dashboard.vobiz_api import APP_ID_RE, AUTH_ID_RE, TOKEN_RE
 
 log = logging.getLogger(__name__)
 
@@ -71,6 +84,8 @@ ENVIRONMENTS = ("production", "development")
 OTP_SENDERS = ("dev", "allowlist", "disabled")
 ASSISTANTS = ("off", "fake", "sarvam")
 CLIP_MAKERS = ("off", "fake", "sarvam")
+VOBIZ_INVENTORIES = ("mock", "live")
+VOBIZ_APIS = ("mock",)  # a live writer comes in a later step of Phase 5c
 DEFAULT_DAILY_LIMIT = 50
 DEFAULT_UNPAID_LIMIT = 15
 MIN_SECRET_CHARS = 32
@@ -113,6 +128,12 @@ class DashboardSettings:
     # calls are charged and a business with no credit gets the busy line. Off, the dashboard does
     # not warn that callers hear a busy message, because they don't.
     credits_on: bool = False
+    numbers_on: bool = False
+    vobiz_inventory: str = "mock"
+    vobiz_api: str = "mock"
+    vobiz_auth_id: str = ""
+    vobiz_auth_token: str = field(default="", repr=False)
+    vobiz_app_id: str = ""
 
     @property
     def production(self) -> bool:
@@ -202,6 +223,26 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
         if not value.isdigit() or not 1 <= int(value) <= 10000:
             raise ConfigError(f"{name} must be a whole number from 1 to 10000")
         limits[name] = int(value)
+    numbers = (e.get("NUMBERS") or ("0" if production else "1")).strip()
+    if numbers not in ("0", "1"):
+        raise ConfigError("NUMBERS must be 1 or 0")
+    inventory = (e.get("VOBIZ_INVENTORY") or "mock").strip()
+    if inventory not in VOBIZ_INVENTORIES:
+        raise ConfigError(f"VOBIZ_INVENTORY must be one of {VOBIZ_INVENTORIES}")
+    vobiz_api = (e.get("VOBIZ_API") or "mock").strip()
+    if vobiz_api not in VOBIZ_APIS:
+        raise ConfigError("VOBIZ_API must be mock: sub-accounts, KYC and purchases aren't built for live Vobiz yet")
+    auth_id = (e.get("VOBIZ_AUTH_ID") or "").strip()
+    auth_token = (e.get("VOBIZ_AUTH_TOKEN") or "").strip()
+    if auth_id and not AUTH_ID_RE.fullmatch(auth_id):
+        raise ConfigError("VOBIZ_AUTH_ID is not a Vobiz master Auth ID (MA_…)")
+    if auth_token and not TOKEN_RE.fullmatch(auth_token):
+        raise ConfigError("VOBIZ_AUTH_TOKEN does not look like a Vobiz Auth Token")
+    if inventory == "live" and not (auth_id and auth_token):
+        raise ConfigError("VOBIZ_INVENTORY=live needs VOBIZ_AUTH_ID and VOBIZ_AUTH_TOKEN (./deploy.sh vobiz-key)")
+    app_id = (e.get("VOBIZ_APP_ID") or "").strip()
+    if app_id and not APP_ID_RE.fullmatch(app_id):
+        raise ConfigError("VOBIZ_APP_ID does not look like a Vobiz Application ID")
     return DashboardSettings(env=env, database_url=database_url, secret=secret.encode(),
                              otp_sender=sender, cookie_secure=secure, dashboard_url=url,
                              google_client_id=google_id, google_client_secret=google_secret,
@@ -213,4 +254,6 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
                              clips_dir=Path((e.get("CLIPS_DIR") or "").strip() or DEFAULT_CLIPS[env]),
                              sarvam_api_key=sarvam_key,
                              cartesia_api_key=(e.get("CARTESIA_API_KEY") or "").strip(), email_sender=email,
-                             credits_on=(e.get("CREDITS") or "").strip() == "1")
+                             credits_on=(e.get("CREDITS") or "").strip() == "1",
+                             numbers_on=numbers == "1", vobiz_inventory=inventory, vobiz_api=vobiz_api,
+                             vobiz_auth_id=auth_id, vobiz_auth_token=auth_token, vobiz_app_id=app_id)

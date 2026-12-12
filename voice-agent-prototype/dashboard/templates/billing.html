@@ -58,7 +58,8 @@
 
 <div class="billing-grid">
   <section class="panel" aria-labelledby="numbers-title">
-    <div class="panel-head"><h2 class="panel-title" id="numbers-title">Your numbers</h2></div>
+    <div class="panel-head"><h2 class="panel-title" id="numbers-title">Your numbers</h2>
+      {% if numbers_on %}<a class="btn btn-quiet btn-small" href="/numbers">{{ icon("phone", 17) }}Get a number</a>{% endif %}</div>
     {% if numbers %}
     <ul class="number-list">
       {% for n in numbers %}

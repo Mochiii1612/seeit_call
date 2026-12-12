@@ -1,0 +1,214 @@
+"""Getting a phone number (Phase 5c), step 1: the numbers for sale, at our price, read-only.
+
+    price = load_number_price()                      # pricing.json "number_price"
+    page = await available(vobiz, price, search="80", page=1)
+
+    python -m dashboard.numbers inventory [digits]   # the same list in a terminal: ./deploy.sh vobiz-numbers
+
+The page (/numbers, behind NUMBERS=1) lists what Vobiz has for sale (dashboard/vobiz_api.py: a
+sample list, or Vobiz's own with VOBIZ_INVENTORY=live) at what the workspace would pay. Nothing
+can be bought yet: the next steps add the sub-account, KYC and purchase, each approved on its own.
+
+pricing.json "number_price" (amounts in paise; voice_agent/assets/pricing.json):
+    mode               "flat" or "vobiz_plus_margin"
+    flat               {"monthly_paise", "setup_paise"}: every number at one price (₹649 a month,
+                       ₹0 to set up). A number Vobiz charges us more than that a month is not offered.
+    vobiz_plus_margin  {"monthly_margin_paise", "monthly_margin_percent", "setup_margin_paise",
+                       "setup_margin_percent"}: Vobiz's fee, plus the percent, plus the amount,
+                       rounded up to a whole rupee. Only fees in INR are priced; others not offered.
+    vobiz_fee_unit     how to read Vobiz's monthly_fee and setup_fee: "rupees" (500.0 is ₹500) or
+                       "paise" (50000 is ₹500). Not documented yet; asked of Vobiz.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import math
+import sys
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+
+from dashboard import vobiz_api
+from dashboard.vobiz_api import InventoryNumber, VobizError
+from voice_agent import pricing
+from voice_agent.pricing import PricingError, rupees
+
+MODES = ("flat", "vobiz_plus_margin")
+FEE_UNITS = ("rupees", "paise")
+PER_PAGE = 25
+MAX_PERCENT = Decimal(500)
+_cache: dict[Path, tuple[float, "NumberPrice"]] = {}
+
+
+@dataclass(frozen=True)
+class NumberPrice:
+    mode: str
+    flat_monthly: int
+    flat_setup: int
+    monthly_margin: int
+    monthly_percent: Decimal
+    setup_margin: int
+    setup_percent: Decimal
+    fee_unit: str
+
+
+@dataclass(frozen=True)
+class Quote:
+    monthly: int  # paise: what the workspace pays a month
+    setup: int  # paise: once, when the number is bought
+    vobiz_monthly: int | None  # paise: what Vobiz charges us, when known
+    vobiz_setup: int | None
+
+
+def _paise(value, what: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise PricingError(f"pricing: number_price.{what} must be a whole number of paise")
+    return value
+
+
+def _percent(value, what: str) -> Decimal:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise PricingError(f"pricing: number_price.{what} must be a number")
+    percent = Decimal(str(value))
+    if not 0 <= percent <= MAX_PERCENT:
+        raise PricingError(f"pricing: number_price.{what} must be from 0 to {MAX_PERCENT}")
+    return percent
+
+
+def parse_number_price(raw: dict) -> NumberPrice:
+    section = raw.get("number_price")
+    if not isinstance(section, dict):
+        raise PricingError("pricing: number_price is missing")
+    mode = section.get("mode")
+    if mode not in MODES:
+        raise PricingError(f"pricing: number_price.mode must be one of {', '.join(MODES)}")
+    unit = section.get("vobiz_fee_unit", "rupees")
+    if unit not in FEE_UNITS:
+        raise PricingError(f"pricing: number_price.vobiz_fee_unit must be one of {', '.join(FEE_UNITS)}")
+    flat = section.get("flat") or {}
+    margin = section.get("vobiz_plus_margin") or {}
+    if not isinstance(flat, dict) or not isinstance(margin, dict):
+        raise PricingError("pricing: number_price.flat and vobiz_plus_margin must be objects")
+    if mode == "flat" and "monthly_paise" not in flat:
+        raise PricingError("pricing: number_price.flat needs monthly_paise")
+    price = NumberPrice(
+        mode=mode, flat_monthly=_paise(flat.get("monthly_paise", 0), "flat.monthly_paise"),
+        flat_setup=_paise(flat.get("setup_paise", 0), "flat.setup_paise"),
+        monthly_margin=_paise(margin.get("monthly_margin_paise", 0), "vobiz_plus_margin.monthly_margin_paise"),
+        monthly_percent=_percent(margin.get("monthly_margin_percent", 0), "vobiz_plus_margin.monthly_margin_percent"),
+        setup_margin=_paise(margin.get("setup_margin_paise", 0), "vobiz_plus_margin.setup_margin_paise"),
+        setup_percent=_percent(margin.get("setup_margin_percent", 0), "vobiz_plus_margin.setup_margin_percent"),
+        fee_unit=unit)
+    if mode == "flat" and price.flat_monthly == 0:
+        raise PricingError("pricing: number_price.flat.monthly_paise must be above 0")
+    return price
+
+
+def load_number_price(path: Path | str | None = None) -> NumberPrice:
+    """pricing.json's number_price, read again when the file changes. Raises PricingError or OSError."""
+    path = Path(path or pricing.PRICING_FILE)
+    mtime = path.stat().st_mtime
+    hit = _cache.get(path)
+    if hit is None or hit[0] != mtime:
+        hit = _cache[path] = (mtime, parse_number_price(json.loads(path.read_text(encoding="utf-8"))))
+    return hit[1]
+
+
+def fee_paise(fee: Decimal | None, currency: str, unit: str) -> int | None:
+    """One of Vobiz's fees in paise, or None when it can't be read as rupees."""
+    if fee is None or currency != "INR":
+        return None
+    try:
+        value = fee * 100 if unit == "rupees" else fee
+        return int(value.to_integral_value(rounding="ROUND_CEILING"))
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def _with_margin(fee: int, percent: Decimal, amount: int) -> int:
+    """fee + percent + amount, rounded up to a whole rupee (in paise)."""
+    total = Decimal(fee) * (1 + percent / 100) + amount
+    return int(math.ceil(total / 100)) * 100
+
+
+def quote(price: NumberPrice, number: InventoryNumber) -> Quote | None:
+    """What the workspace would pay for this number, or None when it is not offered."""
+    vm = fee_paise(number.monthly_fee, number.currency, price.fee_unit)
+    vs = fee_paise(number.setup_fee, number.currency, price.fee_unit)
+    if price.mode == "flat":
+        if vm is not None and vm > price.flat_monthly:
+            return None  # it would cost us more than it brings in
+        return Quote(monthly=price.flat_monthly, setup=price.flat_setup, vobiz_monthly=vm, vobiz_setup=vs)
+    if vm is None:
+        return None
+    return Quote(monthly=_with_margin(vm, price.monthly_percent, price.monthly_margin),
+                 setup=_with_margin(vs or 0, price.setup_percent, price.setup_margin),
+                 vobiz_monthly=vm, vobiz_setup=vs)
+
+
+async def available(vobiz: vobiz_api.Vobiz, price: NumberPrice | None, *, search: str = "", page: int = 1) -> dict:
+    """What /numbers shows: {"numbers": [{e164, region, quote}], "page", "pages", "total", "source", "error"}."""
+    out = {"numbers": [], "page": page, "pages": 1, "total": 0, "source": vobiz.inventory_mode, "error": "",
+           "hidden": 0}
+    if price is None:
+        out["error"] = "Prices can’t be worked out right now, so no numbers are shown."
+        return out
+    try:
+        result = await vobiz.inventory(country="IN", search=search, page=page, per_page=PER_PAGE)
+    except VobizError as exc:
+        out["error"] = f"Couldn’t load the numbers for sale: {exc}."
+        return out
+    for n in result.items:
+        q = quote(price, n)
+        if q is None:
+            out["hidden"] += 1
+            continue
+        out["numbers"].append({"e164": n.e164, "region": n.region, "quote": q})
+    out.update(page=result.page, pages=result.pages, total=result.total, source=result.source)
+    return out
+
+
+# ---------------------------------------------------------------------- the terminal listing
+
+async def _print_inventory(search: str) -> int:
+    from dashboard.config import ConfigError, load_dashboard_settings
+    try:
+        settings = load_dashboard_settings()
+    except ConfigError as exc:
+        print(f"  the dashboard's settings: {exc}", file=sys.stderr)
+        return 1
+    vobiz = vobiz_api.make_vobiz(settings)
+    try:
+        price = load_number_price()
+    except (PricingError, OSError, ValueError) as exc:
+        print(f"  pricing.json: {exc}", file=sys.stderr)
+        price = None
+    print(f"  inventory: {vobiz.inventory_mode}{' (sample numbers, not real)' if vobiz.inventory_mode == 'mock' else ' (Vobiz, read-only)'}"
+          f"; sub-accounts, KYC and purchases: {vobiz.writes_mode}"
+          + (f"; price: {price.mode}, Vobiz fees read as {price.fee_unit}" if price else ""))
+    try:
+        result = await vobiz.inventory(country="IN", search=search, page=1, per_page=PER_PAGE)
+    except VobizError as exc:
+        print(f"  {exc}", file=sys.stderr)
+        return 1
+    print(f"  {result.total} number(s) for sale{f' with {search} in them' if search else ''}; the first {len(result.items)}:")
+    print(f"    {'number':<16} {'region':<16} {'Vobiz a month':>14} {'Vobiz setup':>12}   {'we charge':>18}")
+    for n in result.items:
+        q = quote(price, n) if price else None
+        ours = f"{rupees(q.monthly)}/mo + {rupees(q.setup)}" if q else "not offered"
+        fee = lambda v: "-" if v is None else f"{v} {n.currency}"
+        print(f"    {n.e164:<16} {n.region[:16]:<16} {fee(n.monthly_fee):>14} {fee(n.setup_fee):>12}   {ours:>18}")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) < 1 or argv[0] != "inventory" or len(argv) > 2:
+        print("usage: python -m dashboard.numbers inventory [digits]", file=sys.stderr)
+        return 2
+    return asyncio.run(_print_inventory(vobiz_api.clean_search(argv[1] if len(argv) == 2 else "")))
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
