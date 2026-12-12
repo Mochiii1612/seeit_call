@@ -280,7 +280,7 @@ async def _print_inventory(search: str) -> int:
         print(f"  pricing.json: {exc}", file=sys.stderr)
         price = None
     print(f"  inventory: {vobiz.inventory_mode}{' (sample numbers, not real)' if vobiz.inventory_mode == 'mock' else ' (Vobiz, read-only)'}"
-          f"; sub-accounts, KYC and purchases: {vobiz.writes_mode}"
+          f"; writer (buys, attaches, releases): {vobiz.writes_mode}"
           + (f"; price: {price.mode}, Vobiz fees read as {price.fee_unit}, safety rule with {price.gst_percent}% GST"
              if price else ""))
     try:

@@ -247,7 +247,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                  else "off: calls are not charged, so no low-credit warnings")
         alerts = (asyncio.create_task(alert_forever(), name="low-credit emails")
                   if mailer.enabled and settings.credits_on else None)
-        log.info("numbers: page %s; inventory %s; sub-accounts, KYC and purchases %s",
+        log.info("numbers: page %s; Vobiz reader %s; writer (buys, attaches, releases) %s",
                  "on (NUMBERS=1)" if settings.numbers_on else "off", vobiz.inventory_mode
                  + (" (Vobiz, read-only)" if vobiz.inventory_mode == "live" else " (sample numbers)"), vobiz.writes_mode)
         log.info("Google Calendar: %s", f"on, read every {gcal.SYNC_EVERY_S} s" if settings.google_enabled
