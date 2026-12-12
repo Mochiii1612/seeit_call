@@ -233,6 +233,8 @@ def arguments() -> None:
                         (("import-employee", "a b"), "usage: ./deploy.sh import-employee"),
                         (("call-costs", "maybe"), "usage: ./deploy.sh call-costs [write]"),
                         (("assistant", "on", "now"), "takes one argument"),
+                        (("max-call", "0"), "usage: ./deploy.sh max-call <1-120 minutes>|default|off"),
+                        (("max-call", "121"), "usage: ./deploy.sh max-call <1-120 minutes>|default|off"),
                         (("vobiz-wallet", "reserve", "x"), "usage: ./deploy.sh vobiz-wallet reserve <whole rupees>"),
                         (("vobiz-wallet", "reserve", "500", "now"), "takes two arguments"),
                         (("finance", "losses", "x"), "usage: ./deploy.sh finance losses [days]"),

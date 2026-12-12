@@ -119,6 +119,16 @@ REFUSALS = ("not able to do that", "नहीं कर सकत", "చేయ�
 NO_FACT = ("don't have that information", "do not have that information", "जानकारी नहीं है",
            "సమాచారం లేదు", "தகவல் இல்லை", "information இல்ல", "ನನ್ನ ಹತ್ರ ಇಲ್ಲ", "എന്റെ കയ്യിൽ ഇല്ല")
 NUDGES_BEFORE_GOODBYE = 2
+# MAX_CALL_MINUTES (max_call_s): a call this long is wrapped up politely. WRAP_UP_BEFORE_S before
+# the limit, each reply is told to wrap up, and the call ends once it has played; at the limit, a
+# caller who is not talking hears the goodbye clip; WRAP_UP_GRACE_S after it, the call ends anyway.
+MAX_CALL_DEFAULT_MINUTES = 10
+MAX_CALL_RANGE = (1, 120)
+WRAP_UP_BEFORE_S = 60.0
+WRAP_UP_GRACE_S = 45.0
+WRAP_UP_NOTE = ("This call has reached its time limit. In this reply, wrap up politely in one or two short "
+                "sentences: say our team will follow up on anything left, thank the caller and say goodbye. "
+                "Do not ask a question.")
 
 # Same end-of-speech wait as the local pipeline (main.py), so the phone result is comparable.
 # STT_SILENCE_MS changes it for the phone line (silence_ms()); unset, it is this.
@@ -346,6 +356,17 @@ def read_back_on() -> bool:
     every request, voice_agent/details.read_back_note). On unless READ_BACK=off; off, the
     requests are exactly what they were before 9 Dec 2026."""
     return (os.getenv("READ_BACK") or "on").strip().lower() not in ("off", "0", "no", "false")
+
+
+def max_call_s() -> float | None:
+    """MAX_CALL_MINUTES: the longest a call may run, in seconds, kept within MAX_CALL_RANGE minutes;
+    10 minutes when unset or not a whole number; None (no limit) for 0 or off."""
+    raw = (os.getenv("MAX_CALL_MINUTES") or "").strip().lower()
+    if raw in ("0", "off"):
+        return None
+    minutes = int(raw) if raw.isdigit() else MAX_CALL_DEFAULT_MINUTES
+    low, high = MAX_CALL_RANGE
+    return 60.0 * min(max(minutes, low), high)
 
 
 def silence_ms() -> int:
@@ -688,6 +709,7 @@ class LoopbackCall:
         self._turn_count = 0
         self._last_speech_end: float | None = None
         self._hang_up_after: str | None = None
+        self._wrap_up = False  # MAX_CALL_MINUTES: the call is near its limit, so replies wrap up
         self.exit_checks: list[str] = []
         self.speech_spans: list[tuple[float, float]] = []
         self._speech_started: float | None = None
@@ -796,6 +818,8 @@ class LoopbackCall:
                        + ("" if self.asked.cut else " Say the rest only if it still matters.")
                        if cut else "")
         diary = self.diary.note(india_now()) if self.diary is not None else ""
+        if self._wrap_up:  # MAX_CALL_MINUTES: no question rules, the reply ends the call
+            return "\n\n".join(note for note in (time_note(), interrupted, WRAP_UP_NOTE) if note)
         return "\n\n".join(note for note in (time_note(), self.location.prompt(), self.search.note(), diary,
                                              interrupted, self.checklist.note() if self.checklist else "",
                                              self.told.note(), *self.asked.notes(acknowledged))
@@ -946,7 +970,9 @@ class LoopbackCall:
                      + (f", noisy-line handling {'on' if self.noisy_line else 'off'} (NOISY_LINE)" if self.barge_in else "")
                      + (f"; read-back: {', '.join(d.key for d in caller_details.read_back(self.employee.details))}"
                         f" ({'on' if read_back_on() else 'off'}, READ_BACK)"
-                        if caller_details.read_back(self.employee.details) else ""))
+                        if caller_details.read_back(self.employee.details) else "")
+                     + (f"; longest call {limit / 60:g} min (MAX_CALL_MINUTES)" if (limit := max_call_s())
+                        else "; no limit on call length (MAX_CALL_MINUTES=0)"))
 
         # Converted once per clip and kept, off the event loop (voice_agent/resample.py): at
         # start-up for EMPLOYEE's greeting, by the router for a routed employee's.
@@ -954,6 +980,8 @@ class LoopbackCall:
         self.play("prompt", prompt)
         if self.mode == "agent" and self._nudge_24k:
             self.spawn(self.watch_silence(), "silence watchdog")
+        if self.mode == "agent" and (limit := max_call_s()) is not None:
+            self.spawn(self.watch_length(limit), "call length")
 
     async def recall(self, caller: str) -> None:
         """CALLER_MEMORY: this number's earlier calls with the workspace, while the greeting plays.
@@ -1127,6 +1155,39 @@ class LoopbackCall:
                 self._hang_up_after = "goodbye"
                 self.play("goodbye", clip)
             return
+
+    def busy(self) -> bool:
+        """The agent is talking or working on a reply, or the caller is talking."""
+        return (self.state != "listening" or self._speech_started is not None
+                or (self._turn_task is not None and not self._turn_task.done()))
+
+    async def watch_length(self, limit_s: float) -> None:
+        """MAX_CALL_MINUTES: wrap the call up politely once it nears `limit_s`, and end it."""
+        wrap_at = max(limit_s - WRAP_UP_BEFORE_S, limit_s / 2)
+        await asyncio.sleep(max(0.0, wrap_at - self.now()))
+        if self.failure is not None or self._hang_up_after is not None:
+            return  # already ending
+        self._wrap_up = True
+        self.say(f"call length: {limit_s / 60:g} min is the limit (MAX_CALL_MINUTES), {limit_s - self.now():.0f} s "
+                 "left -> the next reply wraps up, and the call ends after it")
+        await asyncio.sleep(max(0.0, limit_s - self.now()))
+        while self.now() < limit_s + WRAP_UP_GRACE_S:
+            if self.failure is not None:
+                return
+            if self._hang_up_after is None and not self.busy():
+                voice = self.employee.clips
+                clip = (goodbye_at(self.languages.language, self.rate, voice)
+                        or goodbye_at(FALLBACK_LANGUAGE, self.rate, voice))
+                self.say("call length: the limit is reached and the line is quiet -> "
+                         + ("saying goodbye and ending the call" if clip else "ending the call"))
+                if clip is None:
+                    await self.close_stream()
+                    return
+                self._hang_up_after = "goodbye"
+                self.play("goodbye", clip)
+            await asyncio.sleep(0.5)
+        self.say(f"call length: still not ended {WRAP_UP_GRACE_S:g} s after the limit; ending the call")
+        await self.close_stream()
 
     def on_mark(self, marker: str) -> None:
         """Exotel echoed a mark, or Vobiz reported a checkpoint played (playedStream).
@@ -1973,6 +2034,10 @@ class LoopbackCall:
             bus.turn_update(self.call_id, n, reply="(cached goodbye clip)", no_llm=True)
             await self.hang_up(transcript, match, language)
             return
+        if self._wrap_up and self._hang_up_after in (None, *(f"reply-{i}" for i in range(n))):
+            # MAX_CALL_MINUTES: this reply wraps up (WRAP_UP_NOTE), and the call ends once it has played.
+            self._hang_up_after = name
+            self.say(f"call length: {name} wraps up; the call ends after it")
 
         # What the agent is allowed to state as fact for this question, and the rule that it
         # must admit a gap rather than invent one (voice_agent/facts.py).

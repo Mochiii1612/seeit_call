@@ -93,6 +93,9 @@
 #                        These five restart the agent when quiet.
 #   ./deploy.sh silence <ms>|default  how long a caller must be quiet before their turn ends
 #                        (STT_SILENCE_MS, 300-1500; default 700); restarts the agent when quiet
+#   ./deploy.sh max-call <minutes>|default|off  the longest a call may run (MAX_CALL_MINUTES, 1-120;
+#                        default 10): a minute before, replies wrap up politely and the call ends;
+#                        restarts the agent when quiet
 #   ./deploy.sh latency [since]  how long callers waited for replies, stage by stage, from the
 #                        agent's log (default the last 7 days; e.g. "2026-12-09 14:00" or -2h);
 #                        read-only, prints no transcripts
@@ -138,7 +141,8 @@ OFFLINE_TESTS=(test_exit_intent test_language test_resample test_sanitize test_c
                test_no_trana_homes test_playback test_groq_429 test_barge_in test_barge_in_stuck
                test_prompt_cache test_templates test_retrieval test_ingest test_details
                test_reply_end test_llm_provider test_call_cost test_latency test_questions test_failures
-               test_cartesia_voice test_no_credit_call test_booking test_caller_memory test_general_job)
+               test_cartesia_voice test_no_credit_call test_booking test_caller_memory test_general_job
+               test_max_call)
 # Run here only, before copying: they need this git checkout, which the server does not have.
 # The dashboard's need the laptop's Postgres (docker compose -f dev/compose.yaml up -d --wait).
 LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashboard_google test_dashboard_leads test_dashboard_hire
@@ -163,7 +167,7 @@ FORCE=0
 case "${1:-}" in
   owners|fingerprints) ;;  # take paths, for the tests
   # Take an argument of their own (on|off, a number, an employee id); each checks it itself.
-  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|vobiz-numbers|numbers-admin)
+  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|max-call|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|vobiz-numbers|numbers-admin)
      [ -z "${3:-}" ] || { echo "unexpected ${3}: ./deploy.sh $1 takes one argument" >&2; exit 1; } ;;
   # Take two of their own (vobiz-wallet reserve 2000, finance losses 7).
   vobiz-wallet|finance)
@@ -811,15 +815,21 @@ case "${1:-status}" in
     fi
     ssh "$HOST" "systemctl restart trana-agent && sleep 3 && journalctl -u trana-agent --since '-10s' -o cat | grep -E 'credits:|postgres:' | tail -2"
     ;;
-  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence)
+  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|max-call)
     if [ "$1" = silence ]; then
       if [ "${2:-}" != default ] && ! { [[ "${2:-}" =~ ^[0-9]+$ ]] && [ "$2" -ge 300 ] && [ "$2" -le 1500 ]; }; then
         echo "  usage: ./deploy.sh silence <300-1500 ms>|default" >&2; exit 1
+      fi
+    elif [ "$1" = max-call ]; then
+      if [ "${2:-}" != default ] && [ "${2:-}" != off ] && ! { [[ "${2:-}" =~ ^[0-9]{1,3}$ ]] && [ "$((10#$2))" -ge 1 ] && [ "$((10#$2))" -le 120 ]; }; then
+        echo "  usage: ./deploy.sh max-call <1-120 minutes>|default|off" >&2; exit 1
       fi
     else
       case "${2:-}" in on|off) ;; *) echo "  usage: ./deploy.sh $1 on|off" >&2; exit 1 ;; esac
     fi
     if [ "$1" = silence ]; then key=STT_SILENCE_MS; line="$([ "$2" = default ] || echo "STT_SILENCE_MS=$2")"
+    elif [ "$1" = max-call ]; then key=MAX_CALL_MINUTES
+      line="$([ "$2" = default ] || echo "MAX_CALL_MINUTES=$([ "$2" = off ] && echo 0 || echo "$((10#$2))")")"
     elif [ "$1" = calls-to-pg ]; then line="CALLS_TO_PG=$([ "$2" = on ] && echo 1 || echo 0)"; key=CALLS_TO_PG
     elif [ "$1" = keyterms ]; then line="STT_KEYTERMS=$([ "$2" = on ] && echo 1 || echo 0)"; key=STT_KEYTERMS
     elif [ "$1" = noisy-line ]; then line="NOISY_LINE=$([ "$2" = on ] && echo on || echo off)"; key=NOISY_LINE
@@ -836,7 +846,7 @@ case "${1:-status}" in
       || { echo "  run ./deploy.sh setup-calls first" >&2; exit 1; }
     ssh "$HOST" "set -e; f=/opt/trana/data/agent-db.env; umask 077; \
       { grep -v '^$key=' \$f || true; [ -z '$line' ] || echo '$line'; } > \$f.new; chown root:trana \$f.new; chmod 640 \$f.new; mv \$f.new \$f"
-    echo "  ${line:-$key removed (700 ms)} saved; the agent picks it up when it restarts"
+    echo "  ${line:-$key removed (the default)} saved; the agent picks it up when it restarts"
     if ! wait_for_quiet; then
       echo "  Not restarted yet: run the same command again when the line is quiet."; exit 1
     fi
