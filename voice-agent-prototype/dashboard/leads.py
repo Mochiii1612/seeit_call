@@ -23,7 +23,6 @@ from zoneinfo import ZoneInfo
 from dashboard import activity
 from dashboard.auth import Session
 from dashboard.db import Database
-from voice_agent import call_cost
 from voice_agent.style import LANGUAGE_NAMES
 
 OUTCOMES = {"booked": "Booked", "call_back": "Call back", "just_asking": "Just asking",
@@ -233,9 +232,8 @@ async def conversation(db: Database, session: Session, call_id: str) -> dict | N
         asked = await q.all("SELECT turn_n FROM unanswered_questions WHERE workspace_id = %(ws)s AND call_id = %(id)s",
                             id=call_uuid)
         fields = await fields_of(q)
-        used = await q.all("SELECT kind, model, input_tokens, cached_tokens, output_tokens, characters, audio_seconds,"
-                           " billed_minutes, estimated FROM usage_log WHERE workspace_id = %(ws)s AND call_id = %(id)s"
-                           " ORDER BY id", id=call_uuid)
+        charged = await q.one("SELECT -amount_paise AS paise, note FROM credit_ledger WHERE workspace_id = %(ws)s"
+                              " AND call_id = %(id)s AND kind = 'call_charge'", id=call_uuid)
     unanswered = {row["turn_n"] for row in asked}
     for turn in turns:
         turn["clock"] = clock(turn["at_ms"])
@@ -246,17 +244,16 @@ async def conversation(db: Database, session: Session, call_id: str) -> dict | N
             turn["note"] = "It had no fact for this, so it said it didn't know"
         else:
             turn["note"] = ""
-    return {"call": call, "turns": turns, "lead": lead, "fields": fields, "cost": cost_of(used)}
+    return {"call": call, "turns": turns, "lead": lead, "fields": fields, "charge": charge_of(charged)}
 
 
-def cost_of(rows: list[dict]) -> call_cost.Cost | None:
-    """A call's cost from its usage_log rows, at today's rates; None for a call with none
-    (one from before usage was recorded)."""
-    if not rows:
+def charge_of(row: dict | None) -> dict | None:
+    """What the workspace was charged for a call (its call_charge row): rupees and what for, e.g.
+    "1 min 35 s, standard voice at ₹5 a minute". None if it was not charged. Customers see what
+    they paid, never what a call cost us (that is admin only: call_finance)."""
+    if row is None:
         return None
-    return call_cost.price([call_cost.Use(
-        r["kind"].removeprefix("call_"), r["model"], r["input_tokens"], r["cached_tokens"], r["output_tokens"],
-        r["characters"], float(r["audio_seconds"]), float(r["billed_minutes"]), r["estimated"]) for r in rows])
+    return {"rupees": row["paise"] / 100, "what": (row["note"] or "").removeprefix("Call, ")}
 
 
 async def set_done(db: Database, session: Session, call_id: str, done: bool, ip: str | None) -> bool:
@@ -310,23 +307,18 @@ async def calls_list(db: Database, session: Session, filters: dict | None = None
 
 async def calls_summary(db: Database, session: Session, calls: list[dict]) -> dict:
     """The Conversations page's cards for the calls listed: how many, how many became leads,
-    their average length, and (owners and managers) what they cost at today's rates."""
+    their average length, and (owners and managers) what they were charged."""
     lengths = [c["duration_s"] for c in calls if c["duration_s"] is not None]
     out = {"calls": len(calls), "leads": sum(1 for c in calls if c["lead"]),
            "average_s": round(sum(lengths) / len(lengths)) if lengths else None,
-           "talk_s": sum(lengths), "cost": None}
+           "talk_s": sum(lengths), "charged": None}
     out["conversion"] = round(100 * out["leads"] / out["calls"]) if out["calls"] else None
     if session.can("owner", "manager") and calls:
         async with db.workspace(session.workspace_id, session.user_id) as q:
-            used = await q.all("SELECT call_id, kind, model, input_tokens, cached_tokens, output_tokens, characters,"
-                               " audio_seconds, billed_minutes, estimated FROM usage_log WHERE workspace_id = %(ws)s"
-                               " AND call_id = ANY(%(ids)s) ORDER BY id", ids=[c["id"] for c in calls])
-        by_call: dict = {}
-        for row in used:
-            by_call.setdefault(row["call_id"], []).append(row)
-        priced = [p for p in (cost_of(rows) for rows in by_call.values()) if p is not None]
-        out["cost"] = {"total": sum(p.total for p in priced), "calls": len(priced),
-                       "estimated": any(p.estimated for p in priced) or not all(p.complete for p in priced)}
+            row = await q.one("SELECT count(*) AS calls, coalesce(-sum(amount_paise), 0) AS paise FROM credit_ledger"
+                              " WHERE workspace_id = %(ws)s AND kind = 'call_charge' AND call_id = ANY(%(ids)s)",
+                              ids=[c["id"] for c in calls])
+        out["charged"] = {"total": row["paise"] / 100, "calls": row["calls"]}
     return out
 
 

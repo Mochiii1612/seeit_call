@@ -4,6 +4,7 @@
   "premium_voice_backends": ["cartesia"],
   "number_rent_per_month_paise": 64900,
   "trial_credit_paise": 0,
+  "min_topup_paise": 10000,
   "low_credit_paise": [10000, 2500],
   "number_price": {
     "_about": "What a workspace pays for a number it gets from the Numbers page (dashboard/numbers.py). Final prices: no GST is added on top. mode: series (by the two digits after +91; a series not listed or hidden is not offered), flat, or vobiz_plus_margin. Never offered, in any mode: Vobiz monthly x (1 + vobiz_gst_percent/100) above our monthly price, or (Vobiz setup + monthly) x the same above our setup + monthly. number_rent_per_month_paise above stays the rent of numbers set up by hand.",

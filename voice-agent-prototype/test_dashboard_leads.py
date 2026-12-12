@@ -17,6 +17,8 @@ import tempfile
 import time
 import warnings
 import wave
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 import numpy as np
@@ -40,6 +42,7 @@ NUMBER = "+918000000001"
 RATE = 8000
 
 
+CALLBACKS: dict = {}  # call id -> the callback time main() gave it
 RATES = {"as_of": "2026-12-01", "usd_to_inr": 90,  # the Conversation page's cost, with round numbers
          "line": {"vobiz": {"rupees_per_minute": 0.5, "increment_s": 60}},
          "stt": {"sarvam:saaras:v4": {"rupees_per_minute": 0.6}},
@@ -152,6 +155,10 @@ def pages(urls, root: Path, ids: dict) -> None:
             " (%(ws)s, %(c)s, 'call_llm', 'sarvam:qwen38-27b', 12000, 4000, 300, 0, 0, 0, true, true),"
             " (%(ws)s, %(c)s, 'call_details', 'sarvam:qwen38-27b', 600, 0, 80, 0, 0, 0, false, true)",
             {"ws": ids["workspace_id"], "c": call_ids["CALL-ANIL"]})
+        # And what it was charged, as the agent writes it with CREDITS on.
+        admin.execute("INSERT INTO credit_ledger (workspace_id, kind, amount_paise, call_id, note, actor)"
+                      " VALUES (%s, 'call_charge', -792, %s, 'Call, 1 min 35 s, standard voice at ₹5 a minute', 'agent')",
+                      (ids["workspace_id"], call_ids["CALL-ANIL"]))
     rates = root / "rates.json"
     rates.write_text(json.dumps(RATES))
     call_cost.RATES_FILE = rates
@@ -230,9 +237,11 @@ def pages(urls, root: Path, ids: dict) -> None:
 
         print("\nConversations")
         text = client.get("/conversations").text
-        check("the cards: 5 calls, 3 became leads, and what they cost (owner)",
+        charged = text[text.index('id="calls-charged"'):][:700]
+        check("the cards: 5 calls, 3 became leads, and what they were charged (owner), never our cost",
               [s.split("</span>")[0] for s in text.split('class="stat-value">')[1:]][:2] == ["5", "3"]
-              and 'id="calls-cost"' in text, text[:0])
+              and "Charged for calls" in charged and "₹7.92" in charged and "1 call charged" in charged
+              and "calls-cost" not in text and "Spent on calls" not in text, charged)
         check("filters: outcome", client.get("/conversations", params={"outcome": "booked"}).text.count(
             'class="cell-name"') == 1)
         check("search in what was said", "Anil Rao" in client.get("/conversations", params={"q": "survey"}).text)
@@ -261,16 +270,15 @@ def pages(urls, root: Path, ids: dict) -> None:
         check("the summary, the outcome and the details",
               "agreed to a site survey" in text and 'chip chip-booked' in text and "1,900 rupees" in text)
         check("call back: a tel: link with the full number", 'href="tel:+919800000567"' in text)
-        cost = text[text.index('id="call-cost"'):]
-        cost = cost[:cost.index("</section>")]
-        check("the cost of the call: the total, partly estimated, with the rates' date",
-              "Cost of this call" in cost and "₹4.01" in cost and "partly estimated" in cost
-              and "as of 2026-12-01" in cost, cost)
-        check("by part: line, speech recognition, voice, AI replies (estimated), after-call notes",
-              all(part in cost for part in ("Phone line", "₹1.00", "2 min billed", "Speech recognition", "₹0.95",
-                                            "1 min 35 s of audio", "Voice", "₹1.80", "600 characters", "AI replies",
-                                            "₹0.23*", "12,000 tokens in (4,000 cached), 300 out", "After-call notes",
-                                            "₹0.03")), cost)
+        charge = text[text.index('id="call-charge"'):]
+        charge = charge[:charge.index("</section>")]
+        check("what the call was charged, and what for", "Charged for this call" in charge and "₹7.92" in charge
+              and "1 min 35 s, standard voice at ₹5 a minute." in charge, charge)
+        check("never what it cost us: no cost, parts, rates or GST on the page",
+              not any(word in text for word in ("Cost of this call", "₹4.01", "Phone line", "Speech recognition",
+                                                "After-call notes", "as of 2026-12-01", "Before GST", "call-cost")))
+        other = client.get(f"/conversations/{call_ids['CALL-MEENA']}").text
+        check("a call that was not charged says so", "Not charged." in other[other.index('id="call-charge"'):][:400])
         check("its details, confirmed: no Check this", 'class="check-flag"' not in text)
         page = client.get(f"/conversations/{call_ids['CALL-MEENA']}").text
         details = page[page.index("Details collected"):]
@@ -285,8 +293,6 @@ def pages(urls, root: Path, ids: dict) -> None:
               nope.status_code == 200 and 'id="not-a-lead"' in details and "Not given" not in details
               and "Said they were not interested." in nope.text, details)
         check("and in the Conversations list", "Said they were not interested." in client.get("/conversations").text)
-        check("a call from before costing says so", "Not recorded: this call was made before calls were costed."
-              in client.get(f"/conversations/{call_ids['CALL-MEENA']}").text)
         check("the player, from this app (the Content-Security-Policy allows it)",
               f'src="/conversations/{anil}/recording.wav"' in text)
         wav = client.get(f"/conversations/{anil}/recording.wav")
@@ -361,7 +367,7 @@ def pages(urls, root: Path, ids: dict) -> None:
         print("\na viewer")
         check("sees the leads and conversations", "Anil Rao" in viewer_client.get("/leads").text
               and viewer_client.get(f"/conversations/{anil}").status_code == 200)
-        check("does not see the call's cost", 'id="call-cost"' not in viewer_client.get(f"/conversations/{anil}").text)
+        check("does not see what the call was charged", 'id="call-charge"' not in viewer_client.get(f"/conversations/{anil}").text)
         check("cannot mark a lead done (no button, and the POST is refused)",
               "Mark as done" not in viewer_client.get(f"/conversations/{anil}").text
               and post(viewer_client, f"/conversations/{anil}/done", {"done": "1"}).status_code == 403)
@@ -399,13 +405,17 @@ def calendar_page(app, cookies: dict) -> None:
               "No callbacks this week" in outsider.get("/calendar").text)
     with signed_in("owner") as client:
         text = client.get("/calendar").text
-        grid = text[text.index('<table class="cal"'):text.index("</table>")]
         check("in the menu, and the page opens", 'href="/calendar"' in text and "<h1>Calendar</h1>" in text)
+        # Her callback is 26 h away: next week's, late on a Saturday or on a Sunday. Open its week.
+        meena_day = datetime.fromtimestamp(CALLBACKS["CALL-MEENA"], ZoneInfo("Asia/Kolkata")).date()
+        week = client.get("/calendar", params={"from": meena_day.isoformat()}).text
+        grid = week[week.index('<table class="cal"'):week.index("</table>")]
         check("Meena's callback tomorrow-ish is a block in the grid, opening her call",
               "Meena" in grid and 'class="cal-block cal-call_back"' in grid
               and "/conversations/" in grid and "?from=leads" in grid, grid[:0])
-        check("today's column is marked", 'class="cal-day is-today"' in grid or 'is-weekend is-today' in grid)
-        check("the employee's row", "Example" in grid or 'class="cal-who-name"' in grid)
+        today_grid = text[text.index('<table class="cal"'):text.index("</table>")]
+        check("today's column is marked", 'class="cal-day is-today"' in today_grid or 'is-weekend is-today' in today_grid)
+        check("the employee's row", "Example" in today_grid or 'class="cal-who-name"' in today_grid)
         upcoming = text[text.index('class="cal-upcoming"'):]
         check("Coming up: Anil's missed one first, as overdue, then Meena's",
               upcoming.index("Anil Rao") < upcoming.index("Meena") and "Overdue" in upcoming, upcoming[:0])
@@ -483,6 +493,7 @@ def main() -> None:
                                    number=NUMBER)
         # The callbacks the agent worked out after the calls (voice_agent/details.py, CALLBACK).
         callbacks = {"CALL-MEENA": time.time() + 26 * 3600, "CALL-ANIL": time.time() - 3 * 3600}
+        CALLBACKS.update(callbacks)
         for c, summary, outcome, stem in CALLS:
             asyncio.run(call_records.write(urls.agent, record_from(
                 c, provider="vobiz", greeting="Hello, this is Example Solar.", language="en", end_reason="hung up",

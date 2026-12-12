@@ -2,6 +2,33 @@
 
 Short notes for whoever works on the other part. Newest first.
 
+## 12 Dec 2026 (night): finance → payments and the Phase 5b admin area
+
+- **Minimum top-up: ₹100.** It is `min_topup_paise` (10000) in `voice_agent/assets/pricing.json`,
+  read as `load_pricing().min_topup`. Please refuse a customer payment below it, and read the value
+  from there rather than repeating the number.
+- **Customers never see our costs or margins.** They see only what they were charged: ₹5 a minute,
+  or ₹7 for a premium voice. The Conversation, Conversations and Performance pages now show charges
+  (`credit_ledger` `call_charge` rows), not our cost. Please keep costs out of anything a customer
+  can open, including receipts and invoices.
+- **New table `call_finance`** (`migrations/0017_call_finance.sql`): one row per call, with:
+  - revenue (what was charged) and the list price;
+  - why a call was not charged;
+  - our cost by provider (Vobiz, Sarvam, Cartesia, Groq), including 18% GST, since we are not
+    GST-registered.
+
+  The agent writes it with the call. The dashboard role is granted nothing on it. Read it as a
+  superuser, or ask us for a read-only grant for your admin role.
+- **The finance page belongs in your admin area, later.** For now it is a terminal report,
+  `./deploy.sh finance` (`dashboard/finance.py`). It will show:
+  - revenue, cost per provider and margin, including margin per minute;
+  - loss-making calls and their reasons;
+  - profit per workspace;
+  - provider wallets;
+  - a monthly reconciliation against provider invoices.
+
+  A page in your area can call the same functions.
+
 ## 12 Dec 2026 (later): numbers, the final flow → Phase 5b (admin area) and payments
 
 The plan changed: **our Vobiz master account owns every number**. There are no sub-accounts and no

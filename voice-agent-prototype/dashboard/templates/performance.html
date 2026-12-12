@@ -100,9 +100,9 @@
     <span class="stat-value">{% if average_s is none %}—{% else %}{{ average_s | length }}{% endif %}</span>
     <span class="stat-sub">{{ delta(compared.average_s) }}{% if not compared.average_s %}From answer to hang-up{% endif %}</span></div>
   {% if see_costs %}
-  <div class="stat stat-saffron" id="cost-per-call"><span class="stat-top"><span class="stat-label">Average cost per call</span><span class="stat-icon">{{ icon("rupee", 17) }}</span></span>
+  <div class="stat stat-saffron" id="charge-per-call"><span class="stat-top"><span class="stat-label">Average charge per call</span><span class="stat-icon">{{ icon("rupee", 17) }}</span></span>
     <span class="stat-value">{% if cost.average is none %}—{% else %}{{ cost.average | money }}{% endif %}</span>
-    <span class="stat-sub">{% if cost.calls %}{{ cost.total | money }} for {{ cost.calls }} call{{ "" if cost.calls == 1 else "s" }}{% if cost.estimated or not cost.complete %}, partly estimated{% endif %}{% if cost.unpriced %}; {{ cost.unpriced }} without cost data{% endif %}{% else %}No cost data for these calls{% endif %}</span></div>
+    <span class="stat-sub">{% if cost.calls %}{{ cost.total | money }} for {{ cost.calls }} call{{ "" if cost.calls == 1 else "s" }}{% if cost.uncharged %}; {{ cost.uncharged }} not charged{% endif %}{% else %}None of these calls was charged{% endif %}</span></div>
   {% endif %}
   <div class="stat"><span class="stat-top"><span class="stat-label">Reply speed</span><span class="stat-icon">{{ icon("activity", 17) }}</span></span>
     <span class="stat-value">{{ seconds_text(reply_ms) }}</span>
@@ -202,7 +202,7 @@
   </div>
   <div class="table-wrap board-wrap"><table class="table board">
     <thead><tr><th scope="col">Employee</th><th scope="col" class="num">Calls</th><th scope="col" class="num">Leads</th>
-      <th scope="col" class="num">Conversion</th><th scope="col" class="num">Average call</th>{% if see_costs %}<th scope="col" class="num">Cost</th>{% endif %}</tr></thead>
+      <th scope="col" class="num">Conversion</th><th scope="col" class="num">Average call</th>{% if see_costs %}<th scope="col" class="num">Charged</th>{% endif %}</tr></thead>
     <tbody>
     {% for row in board %}
     <tr>

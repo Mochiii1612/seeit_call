@@ -63,6 +63,8 @@
 #                        number with credits once buying is on; dashboard only
 #   ./deploy.sh numbers-admin [list|recheck|refund|release]  every number and its workspace, the Vobiz
 #                        wallet, orders that need us; recheck/refund an order, release a number (asks)
+#   ./deploy.sh finance [backfill]  admin only: what calls earned and cost us (call_finance). backfill
+#                        works out the rows of calls from before it, at today's rates; restarts nothing
 #   ./deploy.sh vobiz-numbers [digits]  the numbers for sale, as the dashboard sees them, in this
 #                        terminal (mock or live, whichever is set); read-only
 #   ./deploy.sh calls-to-pg on|off  write each call to Postgres for the dashboard (and the summary,
@@ -140,7 +142,7 @@ OFFLINE_TESTS=(test_exit_intent test_language test_resample test_sanitize test_c
 LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashboard_google test_dashboard_leads test_dashboard_hire
              test_dashboard_performance
              test_employee_import test_call_records test_routing test_two_calls test_assign_number test_credits
-             test_dashboard_calendar test_numbers test_number_buy)
+             test_dashboard_calendar test_numbers test_number_buy test_finance)
 DRAIN_MAX_S=900   # how long push and env wait for live calls to end
 
 # What push copies: the files git tracks in this directory, as they are on disk (the files
@@ -159,7 +161,7 @@ FORCE=0
 case "${1:-}" in
   owners|fingerprints) ;;  # take paths, for the tests
   # Take an argument of their own (on|off, a number, an employee id); each checks it itself.
-  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|vobiz-wallet|numbers|vobiz-numbers|numbers-admin)
+  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|vobiz-wallet|numbers|vobiz-numbers|numbers-admin|finance)
      [ -z "${3:-}" ] || { echo "unexpected ${3}: ./deploy.sh $1 takes one argument" >&2; exit 1; } ;;
   *) if [ "${2:-}" = "--force" ]; then
        FORCE=1
@@ -717,6 +719,16 @@ case "${1:-status}" in
     printf '%s\n' "$lines" | ssh "$HOST" "systemd-run --quiet --pipe --wait --collect --uid=postgres --gid=postgres \
       -p EnvironmentFile=$DASHBOARD_ENV -p WorkingDirectory=$APP -E PYTHONDONTWRITEBYTECODE=1 \
       $APP/venv/bin/python -m dashboard.numbers_admin $sub"
+    ;;
+  finance)
+    sub="${2:-}"
+    case "$sub" in
+      backfill) ;;
+      *) echo "  usage: ./deploy.sh finance backfill" >&2; exit 1 ;;
+    esac
+    # As postgres: call_finance is closed to the dashboard and the agent may only add to it.
+    ssh "$HOST" "systemd-run --quiet --pipe --wait --collect --uid=postgres --gid=postgres \
+      -p WorkingDirectory=$APP -E PYTHONDONTWRITEBYTECODE=1 $APP/venv/bin/python -m dashboard.finance $sub"
     ;;
   vobiz-numbers)
     [[ "${2:-}" =~ ^[0-9]{0,12}$ ]] || { echo "  usage: ./deploy.sh vobiz-numbers [digits]" >&2; exit 1; }

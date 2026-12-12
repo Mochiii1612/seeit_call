@@ -33,10 +33,10 @@
     <span class="stat-sub">{{ (summary.talk_s / 60) | round | int }} min of talk in all</span>
   </div>
   {% if see_costs %}
-  <div class="stat stat-saffron" id="calls-cost">
-    <span class="stat-top"><span class="stat-label">Spent on calls</span><span class="stat-icon">{{ icon("rupee", 17) }}</span></span>
-    <span class="stat-value">{% if summary.cost and summary.cost.calls %}{{ summary.cost.total | money }}{% else %}—{% endif %}</span>
-    <span class="stat-sub">{% if summary.cost and summary.cost.calls %}{{ summary.cost.calls }} call{{ "" if summary.cost.calls == 1 else "s" }} priced{% if summary.cost.estimated %}, partly estimated{% endif %}{% else %}No cost data for these calls{% endif %}</span>
+  <div class="stat stat-saffron" id="calls-charged">
+    <span class="stat-top"><span class="stat-label">Charged for calls</span><span class="stat-icon">{{ icon("rupee", 17) }}</span></span>
+    <span class="stat-value">{% if summary.charged and summary.charged.calls %}{{ summary.charged.total | money }}{% else %}—{% endif %}</span>
+    <span class="stat-sub">{% if summary.charged and summary.charged.calls %}{{ summary.charged.calls }} call{{ "" if summary.charged.calls == 1 else "s" }} charged{% else %}None of these calls was charged{% endif %}</span>
   </div>
   {% endif %}
 </section>

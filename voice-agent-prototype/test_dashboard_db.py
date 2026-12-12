@@ -31,6 +31,7 @@ from dashboard.testdb import throwaway_database
 failures = 0
 # Tables that hold no workspace's data and so have no row-level security. Anything else
 # without it is a mistake (checked against the catalogue below).
+CLOSED_TO_DASHBOARD = {"credit_alerts", "call_finance"}  # the dashboard role has no grant on these
 IDENTITY_TABLES = {"users", "otp_challenges", "sessions", "schema_migrations"}
 
 
@@ -146,7 +147,9 @@ def main() -> None:
         conn = as_dashboard(urls.dashboard, a["ws"], a["user"])
         # credit_alerts (0012) is the low-credit emails' own record: only claim_credit_alerts() touches it.
         check("credit_alerts: the dashboard cannot read it at all", refused(conn, "SELECT * FROM credit_alerts"))
-        for table in [t for t in with_ws if t != "credit_alerts"]:
+        # call_finance (0017) is our costs and margins: admin only, customers never see it.
+        check("call_finance: the dashboard cannot read it at all", refused(conn, "SELECT * FROM call_finance"))
+        for table in [t for t in with_ws if t not in CLOSED_TO_DASHBOARD]:
             rows = conn.execute(f"SELECT workspace_id FROM {table}").fetchall()
             seen = {r["workspace_id"] for r in rows}
             check(f"{table}: a query with no WHERE sees A's rows only ({len(rows)})", seen == {a["ws"]}, seen)
@@ -181,7 +184,7 @@ def main() -> None:
 
         print("\nthe dashboard role with no workspace set")
         conn = as_dashboard(urls.dashboard)
-        empty = [t for t in with_ws + ["workspaces"] if t != "credit_alerts" and conn.execute(f"SELECT count(*) AS n FROM {t}").fetchone()["n"]]
+        empty = [t for t in with_ws + ["workspaces"] if t not in CLOSED_TO_DASHBOARD and conn.execute(f"SELECT count(*) AS n FROM {t}").fetchone()["n"]]
         check("every workspace table looks empty", not empty, empty)
         conn.close()
         conn = as_dashboard(urls.dashboard, None, b["user"])

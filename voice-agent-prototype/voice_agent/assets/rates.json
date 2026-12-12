@@ -9,6 +9,8 @@
   ],
   "as_of": "2026-12-09",
   "usd_to_inr": 94,
+  "gst_percent": 18,
+  "_gst": "Rates here are before GST. We are not GST-registered (12 Dec 2026), so the GST on every provider's bill is a cost: call_finance and the finance report add gst_percent to each part (voice_agent/finance.py). The dashboard pages that price usage (/ops) show it before GST.",
   "line": {
     "vobiz": {
       "rupees_per_minute": 0.58,

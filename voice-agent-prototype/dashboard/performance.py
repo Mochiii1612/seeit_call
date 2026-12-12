@@ -6,9 +6,9 @@ call (voice_agent/call_records.py); nothing here is stored.
     calls answered      calls in the period (each call in Postgres is one the employee answered)
     leads created       those calls that made a lead (Leads); conversion = leads / calls
     average call        calls.duration_s, the calls that have one
-    cost per call       the calls' usage_log rows priced at today's rates (rates.json), as the
-                        Conversation page does; owners and managers only. Calls from before usage
-                        was recorded have none and are left out of the average.
+    charge per call     what the charged calls were charged (credit_ledger call_charge rows);
+                        owners and managers only. Never what a call cost us: customers do not see
+                        our costs or margins (admin only, call_finance).
     reply speed         the median gap between a caller's turn and the reply after it in the
                         transcript. The agent writes a reply's at_ms as the caller turn's plus the
                         turn's measured total (end of speech, as the speech recognition reports
@@ -26,7 +26,7 @@ call (voice_agent/call_records.py); nothing here is stored.
                         length just before it ("+3 vs the 7 days before")
     funnel              calls → talked 30 s or more → became leads → booked, each as a share of calls
     languages           calls.language, the language each call mostly ran in
-    leaderboard         per hired employee: calls, leads, conversion, average call, cost
+    leaderboard         per hired employee: calls, leads, conversion, average call, charged
     live                calls in the last hour and the last 24 hours, whatever the period
 
 The period: today, the last 7, 30 or 90 days (today included), or custom dates, at most MAX_DAYS
@@ -47,7 +47,7 @@ from zoneinfo import ZoneInfo
 
 from dashboard.auth import Session
 from dashboard.db import Database
-from dashboard.leads import OUTCOMES, cost_of
+from dashboard.leads import OUTCOMES
 
 PERIODS = {"today": "Today", "7d": "Last 7 days", "30d": "Last 30 days", "90d": "Last 90 days",
            "custom": "Custom dates"}
@@ -290,11 +290,10 @@ async def report(db: Database, session: Session, tz: ZoneInfo, period: Period, e
             " AND coalesce(c.started_at, u.created_at) >= %(start)s AND coalesce(c.started_at, u.created_at) < %(end)s"
             " AND (%(emp)s::uuid IS NULL OR u.employee_id = %(emp)s::uuid)"
             " ORDER BY at DESC, u.id", **scope)
-        used = []
+        charges = []
         if see_costs and calls:
-            used = await q.all("SELECT call_id, kind, model, input_tokens, cached_tokens, output_tokens, characters,"
-                               " audio_seconds, billed_minutes, estimated FROM usage_log WHERE workspace_id = %(ws)s"
-                               " AND call_id = ANY(%(ids)s) ORDER BY id", ids=[c["id"] for c in calls])
+            charges = await q.all("SELECT call_id, -amount_paise AS paise FROM credit_ledger WHERE workspace_id = %(ws)s"
+                                  " AND kind = 'call_charge' AND call_id = ANY(%(ids)s)", ids=[c["id"] for c in calls])
 
     total = len(calls)
     leads = sum(1 for c in calls if c["lead"])
@@ -329,19 +328,14 @@ async def report(db: Database, session: Session, tz: ZoneInfo, period: Period, e
     outcome_rows = [{"code": code, "label": label, "n": outcomes.get(code, 0),
                      "pct": round(100 * outcomes.get(code, 0) / total) if total else 0} for code, label in shown]
 
+    # What calls were charged (credits), never what they cost us: that is admin only (call_finance).
     cost = None
     cost_by_call: dict = {}
     if see_costs:
-        by_call: dict = {}
-        for row in used:
-            by_call.setdefault(row["call_id"], []).append(row)
-        cost_by_call = {cid: p for cid, p in ((cid, cost_of(rows)) for cid, rows in by_call.items()) if p is not None}
-        priced = list(cost_by_call.values())
-        cost = {"calls": len(priced), "unpriced": total - len(priced),
-                "average": fmean(p.total for p in priced) if priced else None,
-                "total": sum(p.total for p in priced),
-                "estimated": any(p.estimated for p in priced),
-                "complete": all(p.complete for p in priced)}
+        cost_by_call = {row["call_id"]: row["paise"] / 100 for row in charges}
+        charged = list(cost_by_call.values())
+        cost = {"calls": len(charged), "uncharged": total - len(charged),
+                "average": fmean(charged) if charged else None, "total": sum(charged)}
 
     # Compared with the period of the same length just before.
     prior_conversion = round(100 * before["leads"] / before["calls"]) if before["calls"] else None
@@ -379,7 +373,7 @@ async def report(db: Database, session: Session, tz: ZoneInfo, period: Period, e
         board.append({"id": e["id"], "name": e["name"], "calls": len(mine), "leads": n_leads,
                       "conversion": round(100 * n_leads / len(mine)) if mine else None,
                       "average_s": round(fmean(lens)) if lens else None,
-                      "cost": sum(p.total for p in priced_mine) if priced_mine else None})
+                      "cost": sum(priced_mine) if priced_mine else None})
     board.sort(key=lambda row: (-row["calls"], -row["leads"], row["name"]))
     top_calls = max((row["calls"] for row in board), default=0)
     for row in board:

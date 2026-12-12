@@ -41,6 +41,7 @@ class Pricing:
     number_rent: int  # paise a month
     trial_credit: int  # paise
     low_credit: tuple[int, ...]  # paise, highest first
+    min_topup: int = 10000  # paise: the smallest top-up a customer may pay (the payments track)
 
     def tier_of(self, voice_backend: str) -> str:
         return "premium" if (voice_backend or "").lower() in self.premium_backends else "standard"
@@ -64,7 +65,8 @@ def parse(raw: dict) -> Pricing:
         premium_backends=frozenset(str(b).lower() for b in raw.get("premium_voice_backends", [])),
         number_rent=_paise(raw.get("number_rent_per_month_paise", 0), "number_rent_per_month_paise"),
         trial_credit=_paise(raw.get("trial_credit_paise", 0), "trial_credit_paise"),
-        low_credit=tuple(sorted({_paise(x, "low_credit_paise", allow_zero=False) for x in low}, reverse=True)))
+        low_credit=tuple(sorted({_paise(x, "low_credit_paise", allow_zero=False) for x in low}, reverse=True)),
+        min_topup=_paise(raw.get("min_topup_paise", 10000), "min_topup_paise", allow_zero=False))
 
 
 def load_pricing(path: Path | str | None = None) -> Pricing:

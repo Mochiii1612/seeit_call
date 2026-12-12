@@ -56,6 +56,7 @@ from pathlib import Path
 from voice_agent import agent_db
 from voice_agent.details import CHECKS, READ_BACK_KEYS
 from voice_agent.goodbye import GOODBYES
+from voice_agent import finance
 from voice_agent.pricing import PricingError, call_charge, load_pricing, rupees
 
 log = logging.getLogger(__name__)
@@ -194,6 +195,28 @@ def charge_of(record: CallRecord) -> tuple[int, str]:
     return paise, f"{billed // 60} min {billed % 60} s, {tier} voice at {rupees(pricing.per_minute[tier])} a minute"
 
 
+def finance_of(record: CallRecord, charge: int, pricing_failed: bool = False) -> finance.FinanceRow:
+    """What the call earned (`charge`, paise) and cost us, for call_finance (admin only). Raises
+    ValueError/OSError/PricingError when rates.json or pricing.json cannot be used."""
+    seconds = max(0.0, record.ended_at - record.started_at) if record.ended_at else 0.0
+    if charge > 0:
+        why = ""
+    elif pricing_failed:
+        why = "pricing_error"
+    elif record.no_credit:
+        why = "no_credit"
+    elif not record.ended_at or seconds <= 0:
+        why = "not_connected"
+    elif not record.version_used:
+        why = "fallback"
+    else:
+        why = "credits_off"
+    pricing = load_pricing()
+    return finance.finance_row(seconds=seconds, uses=record.usage, revenue_paise=charge,
+                               list_price_paise=call_charge(pricing, seconds, record.voice_backend),
+                               tier=pricing.tier_of(record.voice_backend), not_charged=why)
+
+
 def _ts(epoch: float | None) -> datetime | None:
     return datetime.fromtimestamp(epoch, timezone.utc) if epoch else None
 
@@ -215,11 +238,18 @@ async def write(url: str, record: CallRecord) -> str:
         if route is None:
             return f"not written: no workspace has the dialled number {record.to_number or '(none)'}"
         outcome = NO_CREDIT if record.no_credit else record.outcome
+        pricing_failed = False
         try:
             charge, charged_for = charge_of(record)
         except (PricingError, OSError, ValueError) as exc:  # the call is still written, uncharged
-            charge, charged_for = 0, ""
+            charge, charged_for, pricing_failed = 0, "", True
             log.error("call record %s: NOT CHARGED, pricing.json is unusable: %s", record.provider_call_id, exc)
+        try:
+            money = finance_of(record, charge, pricing_failed)
+        except (PricingError, OSError, ValueError, ArithmeticError) as exc:  # written, without its finance row
+            money = None
+            log.error("call record %s: no finance row, rates.json or pricing.json is unusable: %s",
+                      record.provider_call_id, exc)
         async with conn.transaction():
             await agent_db.enter_workspace(conn, route.workspace_id)
             duration = (max(0, round(record.ended_at - record.started_at)) if record.ended_at else None)
@@ -269,12 +299,17 @@ async def write(url: str, record: CallRecord) -> str:
                         " VALUES (%s, 'call_charge', %s, %s, %s, 'agent')"
                         " ON CONFLICT (call_id) WHERE kind = 'call_charge' DO NOTHING",
                         (route.workspace_id, -charge, call_id, f"Call, {charged_for}"[:200]))
+                if money is not None:
+                    await cur.execute(finance.INSERT, finance.insert_params(
+                        route.workspace_id, call_id, _ts(record.started_at), money))
         why = ("" if lead or not record.caller_spoke
                else f" ({record.outcome.replace('_', ' ')}, no name or area confirmed)")
         return (f"written: {len(record.turns)} turn(s), "
                 f"{'a lead (missed: no credit)' if record.no_credit else 'a lead' if lead else 'no lead' + why}, "
                 f"{len(record.questions)} unanswered question(s), {len(record.usage)} usage row(s)"
-                + (f", charged {rupees(charge)} ({charged_for})" if charge > 0 else ""))
+                + (f", charged {rupees(charge)} ({charged_for})" if charge > 0 else "")
+                + (f"; cost {finance.paise_text(money.cost_paise)} with GST, margin {finance.paise_text(money.margin_paise)}"
+                   if money is not None and charge > 0 else ""))
     finally:
         await conn.close()
 

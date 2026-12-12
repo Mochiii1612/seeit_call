@@ -123,6 +123,9 @@ def pages(urls, root: Path, ids: dict, emp_b) -> None:
                           " VALUES (%s, %s, 'call_line', 'vobiz', %s, true)", (ids["workspace_id"], call_ids[cid], minutes))
         admin.execute("INSERT INTO usage_log (workspace_id, call_id, kind, model, audio_seconds, ok)"
                       " VALUES (%s, %s, 'call_stt', 'sarvam:saaras:v4', 120, true)", (ids["workspace_id"], call_ids["CALL-101"]))
+        for cid, paise in (("CALL-101", 1000), ("CALL-102", 500)):  # what they were charged (CREDITS on)
+            admin.execute("INSERT INTO credit_ledger (workspace_id, kind, amount_paise, call_id, note, actor)"
+                          " VALUES (%s, 'call_charge', %s, %s, 'Call', 'agent')", (ids["workspace_id"], -paise, call_ids[cid]))
         name_a = admin.execute("SELECT name FROM employees WHERE id = %s", (ids["employee_id"],)).fetchone()[0]
     app = lambda: create_app(settings(urls.dashboard), sender=sender)  # noqa: E731
 
@@ -136,8 +139,9 @@ def pages(urls, root: Path, ids: dict, emp_b) -> None:
         got = numbers(text)
         check("calls 5, leads 3, conversion 60%, average 2 min, cost, median reply 1.0 s",
               got == {"Calls answered": "5", "Leads created": "3", "Conversion": "60%", "Average call": "2 min 0 s",
-                      "Average cost per call": "₹1.35", "Reply speed": "1.0 s"}, got)
-        check("the cost's note: what it covers", "₹2.70 for 2 calls; 3 without cost data" in text, text[text.find("cost-per-call"):][:400])
+                      "Average charge per call": "₹7.50", "Reply speed": "1.0 s"}, got)
+        check("the charge's note: what it covers, never our cost", "₹15.00 for 2 calls; 3 not charged" in text
+              and "Average cost per call" not in text and "cost-per-call" not in text, text[text.find("charge-per-call"):][:400])
         check("about 0.7 calls a day", "About 0.7 a day" in text)
         check("calls per day: today's bar has 2 calls, both leads", 'title="' + performance.day_label(TODAY) + ': 2 calls, 2 became leads"' in text)
         check("every day of the period has a bar, the table too",
@@ -166,8 +170,9 @@ def pages(urls, root: Path, ids: dict, emp_b) -> None:
                                 panel(text, "langs")))
         check("languages callers spoke add up to the calls", sum(int(n) for n in langs.values()) == 5, langs)
         board = panel(text, "leaderboard")
-        check("the leaderboard: both employees, the busier first, with cost for the owner",
-              board.index(name_a) < board.index("Kiran") and "<th scope=\"col\" class=\"num\">Cost</th>" in board
+        check("the leaderboard: both employees, the busier first, with what they were charged for the owner",
+              board.index(name_a) < board.index("Kiran") and "<th scope=\"col\" class=\"num\">Charged</th>" in board
+              and "₹15.00" in board and ">Cost<" not in board
               and "employee=" + str(emp_b) in board, board[:0])
         check("compared with the 7 days before: none then, so +5", "▲ +5</span> <span class=\"delta-note\">vs the 7 days before" in text)
         check("the live line", "in the last hour" in text and "in the last 24 hours" in text)
@@ -238,7 +243,7 @@ def pages(urls, root: Path, ids: dict, emp_b) -> None:
         print("\na viewer")
         text = viewing.get("/performance").text
         got = numbers(text)
-        check("sees the numbers but not the cost", "Average cost per call" not in got and got["Calls answered"] == "5", got)
+        check("sees the numbers but not the charges", "Average charge per call" not in got and got["Calls answered"] == "5", got)
         check("and no 'Add the answer'", "Add the answer" not in text and "Which panel brand" in text)
         check("may not add one", post(viewing, "/performance/answer", {"employee": str(ids["employee_id"]),
                                                                        "answer": "Something true to say."}).status_code == 403)

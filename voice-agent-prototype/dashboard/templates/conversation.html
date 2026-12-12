@@ -120,18 +120,15 @@
       </dl>
     </section>
     {% if session.can("owner", "manager") %}
-    <section class="side-card" id="call-cost">
-      <span class="side-label">Cost of this call</span>
-      {% if cost %}
-      <p class="cost-total">{{ cost.total | money }}{% if not cost.complete %}<span class="cost-flag">incomplete</span>{% elif cost.estimated %}<span class="cost-flag">partly estimated</span>{% endif %}</p>
-      <dl class="details cost-parts">
-        {% for p in cost.parts %}
-        <div><dt>{{ p.label }}<span class="cost-detail">{{ p.detail }}</span></dt><dd>{% if p.rupees is none %}<span class="not-given">No rate</span>{% else %}{{ p.rupees | money }}{% if p.estimated %}*{% endif %}{% endif %}</dd></div>
-        {% endfor %}
-      </dl>
-      <p class="cost-note">Before GST, at our rates as of {{ cost.as_of }}.{% if cost.estimated %} * Estimated: the AI provider doesn't count a reply we stop early, so its tokens are worked out from the text.{% endif %}{% if not cost.complete %} A part with no rate is left out of the total.{% endif %}</p>
+    <section class="side-card" id="call-charge">
+      <span class="side-label">Charged for this call</span>
+      {% if charge %}
+      <p class="cost-total">{{ charge.rupees | money }}</p>
+      {% if charge.what %}<p class="cost-note">{{ charge.what }}.</p>{% endif %}
+      {% elif call.outcome == "no_credit" %}
+      <p class="summary">Not charged: there was no credit, so the caller heard the busy message.</p>
       {% else %}
-      <p class="summary">Not recorded: this call was made before calls were costed.</p>
+      <p class="summary">Not charged.</p>
       {% endif %}
     </section>
     {% endif %}
