@@ -63,9 +63,10 @@
 #                        number with credits once buying is on; dashboard only
 #   ./deploy.sh numbers-admin [list|recheck|refund|release]  every number and its workspace, the Vobiz
 #                        wallet, orders that need us; recheck/refund an order, release a number (asks)
-#   ./deploy.sh finance backfill|losses [days]  admin only: what calls earned and cost us (call_finance).
-#                        backfill works out the rows of calls from before it, at today's rates; losses
-#                        lists calls that cost more than they were charged, and why; restarts nothing
+#   ./deploy.sh finance [report|backfill|losses [days]]  admin only: what calls earned and cost us
+#                        (call_finance). report (the default): revenue, cost by provider, margin for
+#                        today, 7 and 30 days, losses, profit per workspace; backfill works out the rows
+#                        of calls from before it; losses lists calls that lost money, and why; restarts nothing
 #   ./deploy.sh vobiz-numbers [digits]  the numbers for sale, as the dashboard sees them, in this
 #                        terminal (mock or live, whichever is set); read-only
 #   ./deploy.sh calls-to-pg on|off  write each call to Postgres for the dashboard (and the summary,
@@ -725,12 +726,12 @@ case "${1:-status}" in
       $APP/venv/bin/python -m dashboard.numbers_admin $sub"
     ;;
   finance)
-    sub="${2:-}"
+    sub="${2:-report}"
     case "$sub" in
-      backfill) ;;
+      report|backfill) ;;
       losses) [[ "${3:-30}" =~ ^[0-9]{1,3}$ ]] || { echo "  usage: ./deploy.sh finance losses [days]" >&2; exit 1; }
               sub="losses ${3:-30}" ;;
-      *) echo "  usage: ./deploy.sh finance backfill|losses [days]" >&2; exit 1 ;;
+      *) echo "  usage: ./deploy.sh finance [report|backfill|losses [days]]" >&2; exit 1 ;;
     esac
     # As postgres: call_finance is closed to the dashboard and the agent may only add to it.
     ssh "$HOST" "systemd-run --quiet --pipe --wait --collect --uid=postgres --gid=postgres \

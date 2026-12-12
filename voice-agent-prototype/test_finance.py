@@ -315,6 +315,51 @@ def backfilled(urls, ids) -> None:
           a["not_charged"] == "fallback" and not a["cost_complete"] and a["cost_paise"] == 0, a)
 
 
+def reported(urls, ids) -> None:
+    print("\nthe report (./deploy.sh finance)")
+    ws = ids["workspace_id"]
+    with psycopg.connect(urls.admin, autocommit=True) as admin:
+        # A greeting recorded by the dashboard (Rs 3 + GST), and a month of number rent taken.
+        admin.execute("INSERT INTO usage_log (workspace_id, kind, model, characters, ok)"
+                      " VALUES (%s, 'greeting', 'bulbul:v3', 1000, true)", (ws,))
+        admin.execute("INSERT INTO credit_ledger (workspace_id, kind, amount_paise, rent_period, note, actor)"
+                      " SELECT %s, 'number_rent', -64900, date_trunc('month', now())::date, 'rent', 'rent'", (ws,))
+    real = call_cost.RATES_FILE
+    path = Path(tempfile.mkdtemp()) / "rates.json"
+    path.write_text(json.dumps({**RATES, "numbers": {"vobiz": {"rupees_per_month": 300}}}))
+    call_cost.RATES_FILE = path
+    try:
+        with psycopg.connect(urls.admin, row_factory=psycopg.rows.dict_row) as conn:
+            r = finance_tool.report(conn)
+            total = conn.execute("SELECT count(*) AS n, sum(revenue_paise) AS rev, sum(cost_paise) AS cost"
+                                 " FROM call_finance WHERE started_at > now() - interval '29 days'").fetchone()
+            import io
+            from contextlib import redirect_stdout
+            out = io.StringIO()
+            with redirect_stdout(out):
+                finance_tool.print_report(r)
+    finally:
+        call_cost.RATES_FILE = real
+    m = r["periods"]["30d"]
+    check("30 days: every call, its revenue and cost as stored", m["calls"] == total["n"]
+          and m["revenue"] == total["rev"] and m["cost"] == total["cost"], (m["calls"], m["revenue"], m["cost"], total))
+    check("cost by provider adds up to the calls' cost",
+          sum(m[f"cost_{p}"] for p in finance.PROVIDERS) == m["cost"])
+    check("numbers: the month of rent is revenue; Vobiz's fee for the number is a cost (Rs 300 a month here)",
+          m["numbers_earned"] == 64900 and 0 < m["numbers_cost"] < Decimal(30000) * Decimal("1.18"), m["numbers_cost"])
+    check("the dashboard's greeting recording: Rs 3 + GST", m["ai_cost"] == Decimal("354"), m["ai_cost"])
+    check("the margin: everything earned less everything spent",
+          m["margin"] == m["revenue"] + m["numbers_earned"] - m["cost"] - m["numbers_cost"] - m["ai_cost"])
+    check("the workspaces' profits add up to the 30 days' margin",
+          sum(w["profit"] for w in r["workspaces"]) == m["margin"], [w["profit"] for w in r["workspaces"]])
+    check("today is within 7 days, within 30", r["periods"]["today"]["calls"] <= r["periods"]["7d"]["calls"]
+          <= m["calls"] and r["periods"]["7d"]["calls"] < m["calls"])
+    text = out.getvalue()
+    check("printed: the three periods, margin a minute, the losses, the workspaces",
+          all(s in text for s in ("Today", "7 days", "30 days", "Calls: margin a minute", "Loss-making charged calls",
+                                  "Workspaces, last 30 days", "Example Solar", "Cost: calls, Sarvam")), text[:600])
+
+
 def main() -> None:
     units()
     with throwaway_database() as urls, tempfile.TemporaryDirectory() as tmp:
@@ -330,6 +375,7 @@ def main() -> None:
         finally:
             call_cost.RATES_FILE = real
         backfilled(urls, ids)
+        reported(urls, ids)
     print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")
     sys.exit(1 if failures else 0)
 

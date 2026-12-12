@@ -3,6 +3,10 @@ for it (docs/HANDOFF.md). Admin only: customers never see costs or margins. Runs
 the postgres user (call_finance is closed to the dashboard), ADMIN_DATABASE_URL default the local
 socket.
 
+    report      (the default) revenue, cost by provider, margin and margin a minute for today, the
+                last 7 days and the last 30 (India time); the loss-making calls of the 30 days with
+                why; and each workspace's profit over the 30 days (calls, number rent and purchases
+                against call costs, Vobiz's number fees and the dashboard's own AI use)
     backfill    a call_finance row for every call that has none (calls from before 0017), worked
                 out from its usage_log rows at today's rates (rates.json) and its charge, if any.
                 Marked backfilled. Safe to run again: a call with a row is skipped.
@@ -16,6 +20,9 @@ from __future__ import annotations
 import os
 import sys
 from collections import defaultdict
+from datetime import datetime, timedelta
+from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 import psycopg
 from psycopg.rows import dict_row
@@ -101,9 +108,194 @@ def print_losses(found: dict, days: int) -> None:
             print(f"    {r['line']} [{finance.NOT_CHARGED[r['not_charged']]}]")
 
 
+# ---------------------------------------------------------------------------- the report
+
+INDIA = ZoneInfo("Asia/Kolkata")
+PERIODS = (("today", "Today", 1), ("7d", "7 days", 7), ("30d", "30 days", 30))
+DEFAULT_NUMBER_MONTHLY_RUPEES = 500  # Vobiz's fee for a number with no order (set up by hand), 12 Dec 2026
+# The dashboard's own paid requests (usage_log rows without a call), by kind: which part they price as.
+DASHBOARD_KINDS = {"facts": "llm", "draft": "llm", "rewrite": "llm", "greeting": "tts"}
+
+
+def period_start(key: str, now: datetime) -> datetime:
+    """The start of a period in India time: today from midnight; 7 and 30 days counting today."""
+    days = dict((k, d) for k, _, d in PERIODS)[key]
+    midnight = now.astimezone(INDIA).replace(hour=0, minute=0, second=0, microsecond=0)
+    return midnight - timedelta(days=days - 1)
+
+
+def dashboard_model(model: str) -> str:
+    """The dashboard logs bare model names ("bulbul:v3", "qwen38-27b", "sonic-3.6"): with their provider."""
+    if model.split(":", 1)[0] in finance.PROVIDERS:
+        return model
+    if model.startswith("sonic"):
+        return f"cartesia:{model}"
+    return f"sarvam:{model}"  # Bulbul voices and the assistant's chat model are Sarvam's
+
+
+def _number_fee_paise(rates: dict) -> Decimal:
+    entry = ((rates.get("numbers") or {}).get("vobiz") or {})
+    return Decimal(str(entry.get("rupees_per_month", DEFAULT_NUMBER_MONTHLY_RUPEES))) * 100
+
+
+def calls_in(conn, start: datetime, workspace=None) -> dict:
+    by_provider = ", ".join(f"coalesce(sum(cost_{p}_paise), 0) AS cost_{p}" for p in finance.PROVIDERS)
+    return conn.execute(
+        "SELECT count(*) AS calls, count(*) FILTER (WHERE revenue_paise > 0) AS charged,"
+        " coalesce(sum(seconds), 0) AS seconds, coalesce(sum(revenue_paise), 0) AS revenue,"
+        " coalesce(sum(list_price_paise), 0) AS list_price, coalesce(sum(cost_paise), 0) AS cost,"
+        f" {by_provider},"
+        " count(*) FILTER (WHERE revenue_paise > 0 AND cost_paise > revenue_paise) AS losses,"
+        " count(*) FILTER (WHERE NOT cost_complete) AS incomplete"
+        " FROM call_finance WHERE started_at >= %(start)s AND (%(ws)s::uuid IS NULL OR workspace_id = %(ws)s::uuid)",
+        {"start": start, "ws": workspace}).fetchone()
+
+
+def numbers_in(conn, start: datetime, now: datetime, rates: dict, gst: Decimal) -> dict:
+    """Per workspace: what numbers earned us (rent and purchases, less refunds) and what Vobiz's fees
+    for them come to over the period (each number's monthly fee spread over 30 days, plus the setup
+    fee of a number bought in it), with GST."""
+    earned = {r["workspace_id"]: Decimal(r["paise"]) for r in conn.execute(
+        "SELECT workspace_id, -sum(amount_paise) AS paise FROM credit_ledger WHERE created_at >= %s"
+        " AND (kind IN ('number_rent', 'number_purchase') OR (kind = 'refund' AND number_order_id IS NOT NULL))"
+        " GROUP BY 1", (start,))}
+    fallback = _number_fee_paise(rates)
+    cost: dict = defaultdict(Decimal)
+    for n in conn.execute(
+            "SELECT p.workspace_id, coalesce(p.rented_from::timestamptz, p.created_at) AS since, p.released_at,"
+            " o.vobiz_monthly_fee_paise AS monthly, o.vobiz_setup_fee_paise AS setup, o.bought_at"
+            " FROM phone_numbers p LEFT JOIN LATERAL (SELECT * FROM number_orders o WHERE o.phone_number_id = p.id"
+            "   ORDER BY o.created_at DESC LIMIT 1) o ON true"
+            " WHERE p.released_at IS NULL OR p.released_at > %s", (start,)):
+        begin, end = max(start, n["since"]), min(now, n["released_at"] or now)
+        days = Decimal(max(0.0, (end - begin).total_seconds()) / 86400)
+        monthly = Decimal(n["monthly"]) if n["monthly"] is not None else fallback
+        cost[n["workspace_id"]] += monthly * days / 30 * gst
+        if n["setup"] and n["bought_at"] and n["bought_at"] >= start:
+            cost[n["workspace_id"]] += Decimal(n["setup"]) * gst
+    return {"earned": earned, "cost": dict(cost)}
+
+
+def dashboard_ai_in(conn, start: datetime, rates: dict, gst: Decimal) -> dict:
+    """Per workspace: the dashboard's own paid requests (assistant, greeting recordings), with GST."""
+    out: dict = defaultdict(Decimal)
+    for u in conn.execute("SELECT workspace_id, kind, model, input_tokens, output_tokens, characters FROM usage_log"
+                          " WHERE call_id IS NULL AND ok AND at >= %s", (start,)):
+        part = DASHBOARD_KINDS.get(u["kind"])
+        if part is None:
+            continue
+        rupees = call_cost.rupees_for(call_cost.Use(part, dashboard_model(u["model"]), input_tokens=u["input_tokens"],
+                                                    output_tokens=u["output_tokens"], characters=u["characters"]), rates)
+        out[u["workspace_id"]] += Decimal(str(rupees or 0)) * 100 * gst
+    return dict(out)
+
+
+def report(conn, now: datetime | None = None) -> dict:
+    """Everything the report shows, as numbers (paise, Decimal); print_report() lays it out."""
+    now = now or datetime.now(INDIA)
+    rates = call_cost.load_rates()
+    gst = 1 + finance.gst_percent(rates) / 100
+    periods = {}
+    for key, label, _ in PERIODS:
+        start = period_start(key, now)
+        c = calls_in(conn, start)
+        nums = numbers_in(conn, start, now, rates, gst)
+        ai = dashboard_ai_in(conn, start, rates, gst)
+        minutes = Decimal(c["seconds"]) / 60
+        numbers_earned, numbers_cost = sum(nums["earned"].values(), Decimal(0)), sum(nums["cost"].values(), Decimal(0))
+        ai_cost = sum(ai.values(), Decimal(0))
+        call_margin = Decimal(c["revenue"]) - c["cost"]
+        periods[key] = {
+            "label": label, "start": start, **c, "minutes": minutes,
+            "numbers_earned": numbers_earned, "numbers_cost": numbers_cost, "ai_cost": ai_cost,
+            "revenue_all": Decimal(c["revenue"]) + numbers_earned,
+            "cost_all": c["cost"] + numbers_cost + ai_cost,
+            "margin": Decimal(c["revenue"]) + numbers_earned - c["cost"] - numbers_cost - ai_cost,
+            "call_margin": call_margin,
+            "call_margin_per_min": call_margin / minutes if minutes else None,
+            "list_margin": Decimal(c["list_price"]) - c["cost"],
+            "list_margin_per_min": (Decimal(c["list_price"]) - c["cost"]) / minutes if minutes else None,
+            "cost_per_min": c["cost"] / minutes if minutes else None,
+        }
+    start = period_start("30d", now)
+    nums = numbers_in(conn, start, now, rates, gst)
+    ai = dashboard_ai_in(conn, start, rates, gst)
+    names = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM workspaces")}
+    rows = {r["workspace_id"]: r for r in conn.execute(
+        "SELECT workspace_id, count(*) AS calls, coalesce(sum(seconds), 0) AS seconds,"
+        " coalesce(sum(revenue_paise), 0) AS revenue, coalesce(sum(list_price_paise), 0) AS list_price,"
+        " coalesce(sum(cost_paise), 0) AS cost FROM call_finance WHERE started_at >= %s GROUP BY 1", (start,))}
+    workspaces = []
+    for ws in set(rows) | set(nums["earned"]) | set(nums["cost"]) | set(ai):
+        r = rows.get(ws, {"calls": 0, "seconds": 0, "revenue": 0, "list_price": 0, "cost": Decimal(0)})
+        earned = Decimal(r["revenue"]) + nums["earned"].get(ws, Decimal(0))
+        spent = r["cost"] + nums["cost"].get(ws, Decimal(0)) + ai.get(ws, Decimal(0))
+        workspaces.append({"workspace": names.get(ws, str(ws)[:8]), "calls": r["calls"],
+                           "minutes": Decimal(r["seconds"]) / 60, "call_revenue": Decimal(r["revenue"]),
+                           "number_revenue": nums["earned"].get(ws, Decimal(0)), "call_cost": r["cost"],
+                           "number_cost": nums["cost"].get(ws, Decimal(0)), "ai_cost": ai.get(ws, Decimal(0)),
+                           "profit": earned - spent,
+                           "profit_at_list": Decimal(r["list_price"]) + nums["earned"].get(ws, Decimal(0)) - spent})
+    workspaces.sort(key=lambda w: w["profit"])
+    return {"now": now, "gst_percent": finance.gst_percent(rates), "rates_as_of": rates.get("as_of", ""),
+            "periods": periods, "workspaces": workspaces, "losses": losses(conn, 30)}
+
+
+def _money(paise) -> str:
+    return "—" if paise is None else finance.paise_text(paise)
+
+
+def print_report(r: dict) -> None:
+    p = r["periods"]
+    cols = [p[k] for k, _, _ in PERIODS]
+    print(f"  Finance, {r['now'].astimezone(INDIA):%d %b %Y %H:%M} India time. Admin only. Costs include "
+          f"{r['gst_percent']:g}% GST (we are not GST-registered); call costs at the rates of the day each call "
+          f"ended (rates.json now: {r['rates_as_of']}).\n")
+
+    def row(label: str, values) -> None:
+        print(f"  {label:<34}" + "".join(f"{v:>14}" for v in values))
+
+    row("", [c["label"] for c in cols])
+    row("Calls", [str(c["calls"]) for c in cols])
+    row("  charged", [str(c["charged"]) for c in cols])
+    row("Minutes", [f"{c['minutes']:.1f}" for c in cols])
+    row("Revenue: calls", [_money(c["revenue"]) for c in cols])
+    row("Revenue: numbers (rent, purchases)", [_money(c["numbers_earned"]) for c in cols])
+    for prov in finance.PROVIDERS:
+        if any(c[f"cost_{prov}"] for c in cols):
+            row(f"Cost: calls, {prov.capitalize() if prov != 'other' else 'other'}", [_money(c[f"cost_{prov}"]) for c in cols])
+    row("Cost: calls in all", [_money(c["cost"]) for c in cols])
+    row("Cost: numbers (Vobiz fees)", [_money(c["numbers_cost"]) for c in cols])
+    row("Cost: dashboard AI", [_money(c["ai_cost"]) for c in cols])
+    row("Margin (everything)", [_money(c["margin"]) for c in cols])
+    row("Calls: cost a minute", [_money(c["cost_per_min"]) for c in cols])
+    row("Calls: margin a minute", [_money(c["call_margin_per_min"]) for c in cols])
+    row("Calls at list price: margin", [_money(c["list_margin"]) for c in cols])
+    row("Calls at list price: a minute", [_money(c["list_margin_per_min"]) for c in cols])
+    row("Loss-making charged calls", [str(c["losses"]) for c in cols])
+    row("Calls with a cost not known", [str(c["incomplete"]) for c in cols])
+    if not any(c["charged"] for c in cols):
+        print("\n  No call has been charged (CREDITS is off): 'at list price' is what the calls would have"
+              " made at ₹5/₹7 a minute.")
+    print()
+    print_losses(r["losses"], 30)
+    print("\n  Workspaces, last 30 days (least profitable first):")
+    head = ("Workspace", "Calls", "Min", "Calls ₹", "Numbers ₹", "Call cost", "Number cost", "AI cost", "Profit",
+            "At list")
+    print("  " + f"{head[0]:<24}" + "".join(f"{h:>12}" for h in head[1:]))
+    for w in r["workspaces"]:
+        print("  " + f"{w['workspace'][:23]:<24}" + "".join(f"{v:>12}" for v in (
+            str(w["calls"]), f"{w['minutes']:.1f}", _money(w["call_revenue"]), _money(w["number_revenue"]),
+            _money(w["call_cost"]), _money(w["number_cost"]), _money(w["ai_cost"]), _money(w["profit"]),
+            _money(w["profit_at_list"]))))
+    if not r["workspaces"]:
+        print("    none")
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if not argv or argv[0] not in ("backfill", "losses"):
+    argv = argv or ["report"]
+    if argv[0] not in ("report", "backfill", "losses"):
         print(__doc__)
         return 2
     days = 30
@@ -113,7 +305,9 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         days = int(argv[1])
     with psycopg.connect(os.getenv("ADMIN_DATABASE_URL") or "postgresql:///callvilo", row_factory=dict_row) as conn:
-        if argv[0] == "backfill":
+        if argv[0] == "report":
+            print_report(report(conn))
+        elif argv[0] == "backfill":
             done = backfill(conn)
             print(f"  backfilled {done['calls']} call(s)"
                   + (f", {done['without_usage']} with no usage recorded (cost unknown, marked incomplete)"
