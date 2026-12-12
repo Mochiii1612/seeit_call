@@ -233,6 +233,10 @@ def arguments() -> None:
                         (("import-employee", "a b"), "usage: ./deploy.sh import-employee"),
                         (("call-costs", "maybe"), "usage: ./deploy.sh call-costs [write]"),
                         (("assistant", "on", "now"), "takes one argument"),
+                        (("vobiz-wallet", "reserve", "x"), "usage: ./deploy.sh vobiz-wallet reserve <whole rupees>"),
+                        (("vobiz-wallet", "reserve", "500", "now"), "takes two arguments"),
+                        (("finance", "losses", "x"), "usage: ./deploy.sh finance losses [days]"),
+                        (("finance", "maybe"), "usage: ./deploy.sh finance backfill|losses [days]"),
                         (("push", "--soon"), "unknown option --soon")]:
         r = deploy(HERE, *args)
         check(f"./deploy.sh {' '.join(args)}: {usage}", r.returncode != 0 and usage in r.stderr, r.stderr[-200:])
