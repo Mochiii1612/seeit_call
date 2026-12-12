@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal
+from zoneinfo import ZoneInfo
 
 from voice_agent import call_cost
 
@@ -26,6 +27,7 @@ NOT_CHARGED = {"": "charged", "credits_off": "credits off", "no_credit": "no cre
                "pricing_error": "pricing.json unusable"}
 DEFAULT_GST_PERCENT = Decimal("18")
 _PLACES = Decimal("0.0001")
+INDIA = ZoneInfo("Asia/Kolkata")
 
 
 def provider_of(use: call_cost.Use) -> str:
@@ -119,5 +121,65 @@ def insert_params(workspace_id, call_id, started_at, row: FinanceRow, *, backfil
 
 def paise_text(paise) -> str:
     """₹ to the paisa for a report: Decimal or int paise -> "₹3.31"; negative -> "-₹0.42"."""
-    value = Decimal(str(paise)) / 100
+    value = (Decimal(str(paise)) / 100).quantize(Decimal("0.01"), ROUND_HALF_UP)
     return ("-" if value < 0 else "") + f"₹{abs(value):,.2f}"
+
+
+# ---------------------------------------------------------------------------- the loss guard
+
+# What a minute of each part usually costs us, with GST (30 days to 12 Dec 2026: line Rs 0.69,
+# speech recognition Rs 0.54, voice Rs 1.69, AI replies Rs 0.35). Over these, a part is named
+# as a reason a call lost money. The after-call notes are one request a call, whatever its length.
+USUAL_PER_MINUTE = {"line": 0.80, "stt": 0.70, "tts": 2.20, "llm": 0.80}
+PART_NAMES = {"line": "phone line", "stt": "speech recognition", "tts": "voice", "llm": "AI replies",
+              "details": "after-call notes"}
+SHORT_CALL_S = 30
+USUAL_VOICE_CHARS = 600  # characters a minute (about 435 on average)
+
+
+def loss_reasons(*, seconds: int, tier: str, revenue_paise: int, cost_paise, cost_estimated: bool,
+                 gst_percent, parts: dict) -> list[str]:
+    """Why a call cost more than it was charged, in words, most telling first."""
+    minutes = max(seconds, 1) / 60
+    gst = 1 + float(gst_percent) / 100
+    before = parts.get("before_gst_rupees") or {}
+    with_gst = {part: rupees * gst for part, rupees in before.items()}
+    reasons = []
+    if seconds < SHORT_CALL_S:
+        fixed = with_gst.get("details", 0.0)
+        reasons.append(f"a short call ({seconds} s): costs that come with every call (after-call notes "
+                       f"₹{fixed:.2f}) against a ₹{revenue_paise / 100:.2f} charge")
+    if tier == "standard" and any(m.startswith("cartesia") for m in parts.get("models", [])):
+        reasons.append("a Cartesia voice charged at the standard price")
+    for part in ("tts", "llm", "line", "stt"):
+        per = with_gst.get(part, 0.0) / minutes
+        if per <= USUAL_PER_MINUTE[part]:
+            continue
+        if part == "tts":
+            chars = parts.get("tts_characters", 0) / minutes
+            reasons.append(f"voice ₹{per:.2f} a minute ({chars:.0f} characters a minute; usually under "
+                           f"{USUAL_VOICE_CHARS})")
+        elif part == "llm":
+            tokens = parts.get("llm_input_tokens", 0) / minutes
+            reasons.append(f"AI replies ₹{per:.2f} a minute ({tokens:,.0f} tokens sent a minute)")
+        else:
+            reasons.append(f"{PART_NAMES[part]} ₹{per:.2f} a minute (usually under ₹{USUAL_PER_MINUTE[part]:.2f})")
+    if cost_estimated:
+        reasons.append("AI tokens partly estimated (a reply cut short), so the cost may be a little high")
+    if not reasons and with_gst:
+        part, rupees = max(with_gst.items(), key=lambda kv: kv[1])
+        reasons.append(f"no single part out of the ordinary; the biggest was {PART_NAMES.get(part, part)} "
+                       f"₹{rupees:.2f} of ₹{float(cost_paise) / 100:.2f}")
+    return reasons
+
+
+def loss_line(row: dict) -> str:
+    """One loss-making call for an alert or a report: where, when, how long, the money, why."""
+    s = int(row["seconds"])
+    loss = Decimal(str(row["cost_paise"])) - row["revenue_paise"]
+    when = row["started_at"].astimezone(INDIA).strftime("%d %b %H:%M")
+    return (f"{row['workspace']}, {when}, {s // 60} min {s % 60} s {row['tier']}: charged "
+            f"{paise_text(row['revenue_paise'])}, cost {paise_text(row['cost_paise'])} with GST, lost "
+            f"{paise_text(loss)}. Why: " + "; ".join(loss_reasons(
+                seconds=s, tier=row["tier"], revenue_paise=row["revenue_paise"], cost_paise=row["cost_paise"],
+                cost_estimated=row["cost_estimated"], gst_percent=row["gst_percent"], parts=row["parts"] or {})))

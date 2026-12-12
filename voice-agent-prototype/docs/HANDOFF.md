@@ -28,6 +28,11 @@ Short notes for whoever works on the other part. Newest first.
   - a monthly reconciliation against provider invoices.
 
   A page in your area can call the same functions.
+- **Loss guard** (`migrations/0018_loss_alerts.sql`). A charged call that cost us more than it was
+  charged is alerted once. The alert goes to the dashboard's journal as `finance alert: ...`, and is
+  emailed to `ALERT_EMAIL` once an email sender is on. The dashboard reaches these calls only through
+  `claim_loss_alerts()`, never the table itself. `./deploy.sh finance losses [days]` lists the
+  calls with the reasons.
 
 ## 12 Dec 2026 (later): numbers, the final flow → Phase 5b (admin area) and payments
 
@@ -62,7 +67,7 @@ where it mentions them.
   Re-checking, refunding and releasing are there too. A page in your SSH-tunnel area can call
   the same functions.
 - **Alerts** go to the dashboard's journal as `numbers alert: ...`, and also by email to
-  `NUMBER_ALERT_EMAIL` once an email sender is on. They cover a low wallet, a held order, a number
+  `ALERT_EMAIL` (formerly `NUMBER_ALERT_EMAIL`) once an email sender is on. They cover a low wallet, a held order, a number
   that is bought but not on the Application, and rent unpaid past `grace_days`.
 
 ## 12 Dec 2026: Phase 5c (numbers and KYC) → Phase 5b (admin area)

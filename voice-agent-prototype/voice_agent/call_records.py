@@ -309,6 +309,7 @@ async def write(url: str, record: CallRecord) -> str:
                 f"{len(record.questions)} unanswered question(s), {len(record.usage)} usage row(s)"
                 + (f", charged {rupees(charge)} ({charged_for})" if charge > 0 else "")
                 + (f"; cost {finance.paise_text(money.cost_paise)} with GST, margin {finance.paise_text(money.margin_paise)}"
+                   + (" (A LOSS: the dashboard's loss guard alerts it)" if money.margin_paise < 0 else "")
                    if money is not None and charge > 0 else ""))
     finally:
         await conn.close()

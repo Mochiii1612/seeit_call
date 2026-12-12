@@ -6,6 +6,9 @@ socket.
     backfill    a call_finance row for every call that has none (calls from before 0017), worked
                 out from its usage_log rows at today's rates (rates.json) and its charge, if any.
                 Marked backfilled. Safe to run again: a call with a row is skipped.
+    losses [days]  the charged calls of the last `days` (30) that cost us more than they were
+                charged, with why; and, while calls go uncharged (CREDITS off), the ones that would
+                have lost money at their list price
 """
 
 from __future__ import annotations
@@ -70,16 +73,53 @@ def backfill(conn) -> dict:
     return done
 
 
+LOSS_SQL = ("SELECT f.*, w.name AS workspace FROM call_finance f JOIN workspaces w ON w.id = f.workspace_id"
+            " WHERE f.started_at > now() - make_interval(days => %s) AND {revenue} > 0 AND f.cost_paise > {revenue}"
+            " ORDER BY f.started_at DESC")
+
+
+def losses(conn, days: int) -> dict:
+    """{"charged": rows that lost money, "uncharged": rows that would have at list price}, each with
+    its line (finance.loss_line)."""
+    charged = conn.execute(LOSS_SQL.format(revenue="f.revenue_paise"), (days,)).fetchall()
+    would = conn.execute(LOSS_SQL.format(revenue="f.list_price_paise"), (days,)).fetchall()
+    would = [r for r in would if r["revenue_paise"] == 0]
+    for r in would:  # priced as if charged at the list price
+        r["line"] = finance.loss_line({**r, "revenue_paise": r["list_price_paise"]})
+    for r in charged:
+        r["line"] = finance.loss_line(r)
+    return {"charged": charged, "uncharged": would}
+
+
+def print_losses(found: dict, days: int) -> None:
+    print(f"  charged calls that cost more than they were charged, last {days} days: {len(found['charged'])}")
+    for r in found["charged"]:
+        print(f"    {r['line']}")
+    if found["uncharged"]:
+        print(f"\n  not charged (credits off, no credit, fallback), but over their list price: {len(found['uncharged'])}")
+        for r in found["uncharged"]:
+            print(f"    {r['line']} [{finance.NOT_CHARGED[r['not_charged']]}]")
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if not argv or argv[0] not in ("backfill",):
+    if not argv or argv[0] not in ("backfill", "losses"):
         print(__doc__)
         return 2
+    days = 30
+    if argv[0] == "losses" and len(argv) > 1:
+        if not argv[1].isdigit() or not 1 <= int(argv[1]) <= 400:
+            print("  usage: losses [days, 1-400]", file=sys.stderr)
+            return 2
+        days = int(argv[1])
     with psycopg.connect(os.getenv("ADMIN_DATABASE_URL") or "postgresql:///callvilo", row_factory=dict_row) as conn:
-        done = backfill(conn)
-        print(f"  backfilled {done['calls']} call(s)"
-              + (f", {done['without_usage']} with no usage recorded (cost unknown, marked incomplete)"
-                 if done["without_usage"] else ""))
+        if argv[0] == "backfill":
+            done = backfill(conn)
+            print(f"  backfilled {done['calls']} call(s)"
+                  + (f", {done['without_usage']} with no usage recorded (cost unknown, marked incomplete)"
+                     if done["without_usage"] else ""))
+        else:
+            print_losses(losses(conn, days), days)
     return 0
 
 

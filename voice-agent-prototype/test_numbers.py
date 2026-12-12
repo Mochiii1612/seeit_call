@@ -92,6 +92,9 @@ def config() -> None:
     check("a reserve that isn't whole rupees is refused",
           "VOBIZ_WALLET_RESERVE" in refused(lambda: load_dashboard_settings({**prod, "VOBIZ_WALLET_RESERVE": "-5"})))
     check("a numbers alert address must be one", bool(refused(lambda: load_dashboard_settings({**prod, "NUMBER_ALERT_EMAIL": "x"}))))
+    check("ALERT_EMAIL is the admin alerts' address; NUMBER_ALERT_EMAIL, its older name, still works",
+          (load_dashboard_settings({**prod, "ALERT_EMAIL": "a@b.in"}).alert_email,
+           load_dashboard_settings({**prod, "NUMBER_ALERT_EMAIL": "c@d.in"}).alert_email) == ("a@b.in", "c@d.in"))
     check("a sub-account's Auth ID (SA_) is refused as the master one",
           "MA_" in refused(lambda: load_dashboard_settings({**prod, "VOBIZ_AUTH_ID": "SA_TEST1234"})))
     check("a token with spaces is refused", refused(lambda: load_dashboard_settings({**prod, "VOBIZ_AUTH_TOKEN": "a b" * 9})))

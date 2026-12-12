@@ -69,8 +69,10 @@ dev/run_dashboard.sh sets them.
                      the Vobiz master account's Auth ID (MA_…) and Auth Token, for VOBIZ_INVENTORY=live:
                      in /opt/callvilo/dashboard.env only (./deploy.sh vobiz-key asks for them, hidden)
     VOBIZ_APP_ID     the Vobiz Application bought numbers are put on (./deploy.sh vobiz-app)
-    NUMBER_ALERT_EMAIL  who gets the numbers alerts (wallet low, an order held, rent unpaid past grace)
-                     by email, when EMAIL_SENDER sends; they are always in the dashboard's journal
+    ALERT_EMAIL      who gets our admin alerts by email, when EMAIL_SENDER sends: numbers (wallet low, an
+                     order held, rent unpaid past grace) and finance (a charged call that lost money).
+                     They are always in the dashboard's journal. NUMBER_ALERT_EMAIL, its older name,
+                     still works
 """
 
 from __future__ import annotations
@@ -145,7 +147,7 @@ class DashboardSettings:
     vobiz_app_id: str = ""
     vobiz_wallet_low: int = DEFAULT_WALLET_LOW  # rupees
     vobiz_wallet_reserve: int = DEFAULT_WALLET_RESERVE  # rupees
-    number_alert_email: str = ""
+    alert_email: str = ""  # ALERT_EMAIL (or NUMBER_ALERT_EMAIL)
 
     @property
     def production(self) -> bool:
@@ -265,9 +267,9 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
     reserve = (e.get("VOBIZ_WALLET_RESERVE") or str(DEFAULT_WALLET_RESERVE)).strip()
     if not reserve.isdigit() or not 0 <= int(reserve) <= 10_000_000:
         raise ConfigError("VOBIZ_WALLET_RESERVE must be a whole number of rupees")
-    alert_email = (e.get("NUMBER_ALERT_EMAIL") or "").strip()
+    alert_email = (e.get("ALERT_EMAIL") or e.get("NUMBER_ALERT_EMAIL") or "").strip()
     if alert_email and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", alert_email):
-        raise ConfigError("NUMBER_ALERT_EMAIL is not an email address")
+        raise ConfigError("ALERT_EMAIL is not an email address")
     return DashboardSettings(env=env, database_url=database_url, secret=secret.encode(),
                              otp_sender=sender, cookie_secure=secure, dashboard_url=url,
                              google_client_id=google_id, google_client_secret=google_secret,
@@ -283,4 +285,4 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
                              numbers_on=numbers == "1", vobiz_inventory=inventory, vobiz_api=vobiz_api,
                              vobiz_auth_id=auth_id, vobiz_auth_token=auth_token, vobiz_app_id=app_id,
                              vobiz_wallet_low=int(wallet_low), vobiz_wallet_reserve=int(reserve),
-                             number_alert_email=alert_email)
+                             alert_email=alert_email)

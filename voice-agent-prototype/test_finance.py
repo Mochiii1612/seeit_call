@@ -1,6 +1,7 @@
-"""Finance step 1: what each call earned us and cost us (call_finance, migrations/0017), written by
-the agent with the call; the backfill of older calls; and that customers never see it (the
-dashboard role cannot read the table). Needs the laptop's Postgres (dev/compose.yaml); makes and
+"""Finance steps 1 and 2: what each call earned us and cost us (call_finance, migrations/0017),
+written by the agent with the call; the backfill of older calls; that customers never see it (the
+dashboard role cannot read the table); and the loss guard (migrations/0018): a charged call that
+lost money is alerted once, with why. Needs the laptop's Postgres (dev/compose.yaml); makes and
 drops its own database. No network, no paid request.
 
     python test_finance.py
@@ -8,10 +9,12 @@ drops its own database. No network, no paid request.
 
 import asyncio
 import json
+import logging
 import os
 import sys
 import tempfile
 import time
+from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
@@ -19,7 +22,14 @@ from call_fakes import FakeLLM  # noqa: F401,E402  (sets fake keys first)
 
 import psycopg  # noqa: E402
 
-from dashboard import finance as finance_tool, import_employee  # noqa: E402
+import warnings  # noqa: E402
+
+warnings.filterwarnings("ignore", message="Using `httpx` with `starlette.testclient`")
+from fastapi.testclient import TestClient  # noqa: E402
+
+from dashboard import finance as finance_tool, import_employee, web  # noqa: E402
+from dashboard.web import create_app  # noqa: E402
+from test_dashboard_auth import settings  # noqa: E402
 from dashboard.testdb import throwaway_database  # noqa: E402
 from test_employee_import import example_employee  # noqa: E402
 from voice_agent import call_cost, call_records, finance, pricing  # noqa: E402
@@ -99,6 +109,34 @@ def units() -> None:
           == {"vobiz", "sarvam", "cartesia", "groq", "other"})
     check("pricing.json: the minimum top-up is Rs 100", pricing.load_pricing().min_topup == 10000)
 
+    print("\nwhy a call lost money (finance.loss_reasons)")
+    heavy = {"before_gst_rupees": {"line": 0.6, "stt": 0.5, "tts": 4.5, "llm": 2.0, "details": 0.05},
+             "tts_characters": 1500, "llm_input_tokens": 90_000, "models": ["vobiz", "sarvam:bulbul:v3"]}
+    why = finance.loss_reasons(seconds=60, tier="standard", revenue_paise=500, cost_paise=948, cost_estimated=True,
+                               gst_percent=18, parts=heavy)
+    check("a talkative minute: the voice first (characters a minute), then AI replies (tokens), then the estimate",
+          len(why) == 3 and why[0].startswith("voice ₹5.31 a minute (1500 characters a minute")
+          and why[1].startswith("AI replies ₹2.36 a minute (90,000 tokens") and "estimated" in why[2], why)
+    short = finance.loss_reasons(seconds=12, tier="standard", revenue_paise=100, cost_paise=120, cost_estimated=False,
+                                 gst_percent=18, parts={"before_gst_rupees": {"line": 0.2, "details": 0.5}})
+    check("a 12 s call: named as short, with the after-call notes' cost",
+          short[0].startswith("a short call (12 s)") and "₹0.59" in short[0], short)
+    cart = finance.loss_reasons(seconds=60, tier="standard", revenue_paise=500, cost_paise=600, cost_estimated=False,
+                                gst_percent=18, parts={"before_gst_rupees": {"tts": 1.5},
+                                                       "models": ["cartesia:sonic-3.6"]})
+    check("a Cartesia voice at the standard price is named", "a Cartesia voice charged at the standard price" in cart)
+    plain = finance.loss_reasons(seconds=60, tier="standard", revenue_paise=500, cost_paise=510, cost_estimated=False,
+                                 gst_percent=18, parts={"before_gst_rupees": {"line": 0.6, "stt": 0.5, "tts": 1.8,
+                                                                              "llm": 0.6, "details": 0.8}})
+    check("nothing out of the ordinary: the biggest part is named", plain == [
+        "no single part out of the ordinary; the biggest was voice ₹2.12 of ₹5.10"], plain)
+    line = finance.loss_line({"workspace": "Shop", "started_at": datetime(2026, 12, 12, 8, 0, tzinfo=timezone.utc),
+                              "seconds": 75, "tier": "standard", "revenue_paise": 625, "cost_paise": Decimal("700.5"),
+                              "cost_estimated": False, "gst_percent": 18, "parts": heavy})
+    check("the alert's line: workspace, India time, length, the money, why",
+          line.startswith("Shop, 12 Dec 13:30, 1 min 15 s standard: charged ₹6.25, cost ₹7.01 with GST, lost ₹0.76."
+                          " Why: voice"), line)
+
 
 def record(cid: str, seconds: float, **kw) -> call_records.CallRecord:
     now = time.time()
@@ -107,7 +145,7 @@ def record(cid: str, seconds: float, **kw) -> call_records.CallRecord:
         started_at=now - seconds, ended_at=now, language="en", languages=("en",), end_reason="caller hung up",
         recording_path="", summary="", outcome=kw.pop("outcome", "just_asking"),
         turns=(call_records.Turn("agent", "Namaste!"), call_records.Turn("caller", "Hello")),
-        caller_spoke=True, usage=USES, **kw)
+        caller_spoke=True, usage=kw.pop("usage", USES), **kw)
 
 
 def rows(admin_url: str) -> dict:
@@ -145,6 +183,8 @@ async def written(urls, ids) -> None:
     check("the busy line: not charged, no credit", all_rows["CALL-BUSY"]["not_charged"] == "no_credit")
     again = await call_records.write(urls.agent, record("CALL-PAID", 119.2, version_used=True, charge=True))
     check("a record written twice: one row", again == "already written" and len(rows(urls.admin)) == 4)
+    check("the uncharged and the profitable are no losses", all(r["cost_paise"] <= r["revenue_paise"] or r["revenue_paise"] == 0
+                                                             for r in rows(urls.admin).values()))
 
     real = call_cost.RATES_FILE
     broken = Path(tempfile.mkdtemp()) / "rates.json"
@@ -178,6 +218,52 @@ async def written(urls, ids) -> None:
         check("nor write it", False)
     except psycopg.errors.InsufficientPrivilege:
         check("nor write it", True)
+
+    print("\nthe loss guard (migrations/0018)")
+    LOSSY = (Use("line", "vobiz", billed_minutes=1), Use("tts", "sarvam:bulbul:v3", characters=2000),
+             Use("llm", "sarvam:qwen38-27b", input_tokens=150_000, output_tokens=500))
+    out = await call_records.write(urls.agent, record("CALL-LOSS", 60, version_used=True, charge=True,
+                                                      voice_backend="sarvam", usage=LOSSY))
+    check("the agent's log line says it was a loss", "A LOSS" in out, out)
+    with psycopg.connect(urls.dashboard) as conn:
+        claimed = conn.execute("SELECT workspace, revenue_paise, cost_paise, seconds FROM claim_loss_alerts(20)").fetchall()
+        conn.commit()
+        again = conn.execute("SELECT * FROM claim_loss_alerts(20)").fetchall()
+        conn.commit()
+    check("the dashboard claims it (and only it: the profitable call is not a loss), once",
+          len(claimed) == 1 and claimed[0][1] == 500 and claimed[0][2] > 500 and again == [], (claimed, again))
+    with psycopg.connect(urls.admin, row_factory=psycopg.rows.dict_row) as conn:
+        found = finance_tool.losses(conn, 30)
+    check("./deploy.sh finance losses: the charged loss, with why",
+          len(found["charged"]) == 1 and "Why: voice" in found["charged"][0]["line"], found["charged"])
+    await call_records.write(urls.agent, record("CALL-LOSS-2", 60, version_used=True, charge=True,
+                                                voice_backend="sarvam", usage=LOSSY))
+    seen = []
+
+    class Catch(logging.Handler):
+        def emit(self, rec):
+            seen.append(rec.getMessage())
+    handler = Catch()
+    logging.getLogger("dashboard.web").addHandler(handler)
+    level = logging.getLogger("dashboard.web").level
+    logging.getLogger("dashboard.web").setLevel(logging.INFO)
+    real_every = web.LOSS_WATCH_S
+    web.LOSS_WATCH_S = 0.05
+    try:
+        with TestClient(create_app(settings(urls.dashboard), watch_numbers=False)):
+            for _ in range(60):
+                if any("finance alert:" in m for m in seen):
+                    break
+                await asyncio.sleep(0.05)
+    finally:
+        web.LOSS_WATCH_S = real_every
+        logging.getLogger("dashboard.web").removeHandler(handler)
+        logging.getLogger("dashboard.web").setLevel(level)
+    alerts = [m for m in seen if "finance alert:" in m]
+    check("the dashboard's loss guard alerts the new loss once, with the workspace and why",
+          len(alerts) == 1 and "a charged call cost us more than it was charged" in alerts[0]
+          and "Why: voice" in alerts[0] and "not emailed: needs EMAIL_SENDER and ALERT_EMAIL" in " ".join(seen),
+          seen[-6:])
 
     print("\nafter the call is gone (90-day retention)")
     with psycopg.connect(urls.admin, autocommit=True) as admin:

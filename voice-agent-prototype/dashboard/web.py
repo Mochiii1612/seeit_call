@@ -49,7 +49,7 @@ from dashboard.mailer import make_mailer
 from dashboard.otp import OtpSender, make_sender
 from dashboard.usage import LimitReached, Meter
 from dashboard.vobiz_api import Vobiz, VobizError, clean_search, make_vobiz
-from voice_agent import call_cost, pricing
+from voice_agent import call_cost, finance, pricing
 from voice_agent.booking import DAY_NAMES, MAX_AHEAD_DAYS, NOTICE_MINUTES, PER_SLOT_MAX, SLOT_MINUTES, Hours
 
 log = logging.getLogger(__name__)
@@ -75,6 +75,8 @@ OWNER_ONLY = {"/activity"}
 # The sections not built yet, and the phase of the plan that builds each.
 LATER: dict[str, tuple[str, str]] = {}
 ALERT_EVERY_S = 600  # how often the low-credit emails are looked for (dashboard/credits.py)
+LOSS_WATCH_S = 60  # how often the loss guard looks for charged calls that lost money (migrations/0018)
+LOSS_ALERTS_AT_ONCE = 20
 SECURITY_HEADERS = {
     "Content-Security-Policy": ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
                                 "font-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"),
@@ -105,7 +107,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                google_exchange: google.TokenExchange | None = None, assistant=None, fetch=None,
                recorder: Recorder | None = None, mailer=None,
                calendar_api: gcal.GoogleCalendarApi | None = None, sync_calendars: bool = True,
-               vobiz: Vobiz | None = None, watch_numbers: bool = True) -> FastAPI:
+               vobiz: Vobiz | None = None, watch_numbers: bool = True,
+               watch_losses: bool = True) -> FastAPI:
     db = db or Database(settings.database_url)
     vobiz = vobiz or make_vobiz(settings)
     assistant = assistant or make_assistant(settings.assistant, api_key=settings.sarvam_api_key,
@@ -170,14 +173,36 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             log.error("pricing.json number_price is unusable: %s", exc)
             return None
 
-    async def number_alert(text: str) -> None:
-        """A numbers alert for us: always in the journal ("numbers alert:"), and emailed when a sender is on."""
-        log.warning("numbers alert: %s", text)
-        if mailer.enabled and settings.number_alert_email:
+    async def admin_alert(kind: str, text: str) -> None:
+        """An alert for us (kind "numbers" or "finance"): always in the journal ("<kind> alert:"), and
+        emailed to ALERT_EMAIL when a sender is on. Never shown to a customer."""
+        log.warning("%s alert: %s", kind, text)
+        if mailer.enabled and settings.alert_email:
             try:
-                await mailer.send(settings.number_alert_email, f"Callvilo numbers: {text[:90]}", text + "\n")
+                await mailer.send(settings.alert_email, f"Callvilo {kind}: {text.splitlines()[0][:90]}", text + "\n")
             except Exception as exc:  # noqa: BLE001
-                log.warning("numbers alert not emailed: %s", type(exc).__name__)
+                log.warning("%s alert not emailed: %s", kind, type(exc).__name__)
+
+    async def number_alert(text: str) -> None:
+        await admin_alert("numbers", text)
+
+    async def losses_watch_forever() -> None:
+        """The loss guard: every LOSS_WATCH_S, charged calls that cost us more than they were charged
+        (claim_loss_alerts, migrations/0018), each alerted once, together in one alert."""
+        while True:
+            try:
+                async with db.identity() as q:
+                    rows = await q.all("SELECT * FROM claim_loss_alerts(%(n)s)", n=LOSS_ALERTS_AT_ONCE)
+                if rows:
+                    lines = [finance.loss_line(r) for r in rows]
+                    head = ("a charged call cost us more than it was charged" if len(rows) == 1
+                            else f"{len(rows)} charged calls cost us more than they were charged")
+                    await admin_alert("finance", head + ":\n" + "\n".join("  " + line for line in lines))
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - try again next time
+                log.warning("finance: losses not checked this time: %s: %s", type(exc).__name__, str(exc)[:200])
+            await asyncio.sleep(LOSS_WATCH_S)
 
     def start_order(order_id, workspace_id) -> None:
         price = number_price()
@@ -260,8 +285,12 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                     if watch_numbers and vobiz.inventory_mode == "live" else None)
         resuming = (asyncio.create_task(number_buy.resume(db, vobiz, number_price, number_alert), name="numbers resume")
                     if watch_numbers and vobiz.can_buy else None)
+        guarding = asyncio.create_task(losses_watch_forever(), name="loss guard") if watch_losses else None
+        log.info("finance: loss guard %s", f"on, every {LOSS_WATCH_S} s; alerts in this journal"
+                 + (f" and emailed to {settings.alert_email}" if mailer.enabled and settings.alert_email
+                    else " (not emailed: needs EMAIL_SENDER and ALERT_EMAIL)") if watch_losses else "off")
         yield
-        for task in (alerts, syncing, watching, resuming, *buying):
+        for task in (alerts, syncing, watching, resuming, guarding, *buying):
             if task is not None:
                 task.cancel()
         for task in list(reading):
