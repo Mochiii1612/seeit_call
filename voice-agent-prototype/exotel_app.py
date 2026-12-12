@@ -2953,6 +2953,10 @@ def build_app(mode: str = "loopback") -> FastAPI:
                  if not booking_on() else "off: BOOKING=1 needs routing on (ROUTING=db)")
         log.info("credits: %s", "on (CREDITS=1): calls charged, no credit -> the busy line, rent taken daily"
                  if pg.credits else "off: calls are not charged, and every call is answered")
+        limit = max_call_s()
+        log.info("call length: %s", f"longest call {limit / 60:g} min, replies wrap up from "
+                 f"{max(limit - WRAP_UP_BEFORE_S, limit / 2) / 60:g} min (MAX_CALL_MINUTES)"
+                 if limit else "no limit (MAX_CALL_MINUTES=0)")
         log.info("auth: %d credential(s) accepted, via Basic auth or ?token=", len(accepted))
         log.info("vobiz: %s", f"answer URL {VOBIZ_ANSWER_PATH}/<secret> enabled" if state["vobiz_secret"]
                  else "off (no VOBIZ_STREAM_SECRET); its endpoints refuse everything")
