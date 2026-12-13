@@ -78,6 +78,7 @@ from voice_agent import caller_memory
 from voice_agent.goals import Checklist, checklist_on
 from voice_agent.questions import AskedQuestions, Told, repeat_answers_on
 from voice_agent.sanitize import ReplyFilter, whole_sentences
+from voice_agent.spoken_times import english_times
 from voice_agent.tts_backend import VoiceConfig
 
 HOST = "127.0.0.1"
@@ -318,6 +319,13 @@ def yes_answers_on() -> bool:
     (style.MOVE_ON) instead of nothing or "say that again" (voice_agent/questions.py). On unless
     YES_ANSWERS=off; off, the questions are handled as before 9 Dec 2026 21:05."""
     return (os.getenv("YES_ANSWERS") or "on").strip().lower() not in ("off", "0", "no", "false")
+
+
+def spoken_times_on() -> bool:
+    """SPOKEN_TIMES: a time with am or pm in a reply is said in English words, in every language
+    ("10:30 am" -> "ten thirty AM"), not half Telugu and half English ("పది ముప్పై am", 13 Dec
+    2026; voice_agent/spoken_times.py). On unless SPOKEN_TIMES=off; off, as before 13 Dec 2026."""
+    return (os.getenv("SPOKEN_TIMES") or "on").strip().lower() not in ("off", "0", "no", "false")
 
 
 def no_repeats_on() -> bool:
@@ -2177,6 +2185,7 @@ class LoopbackCall:
                                        replacements=english_fallbacks(language),
                                        whole_sentences=True, never_say=(CUT_OFF_MARKER,))
             got: list[str] = []
+            times_in_english = spoken_times_on()
             try:
                 async with aclosing(self.llm.stream_reply(request, tools=tools)) as deltas:
                     async for delta in deltas:
@@ -2184,6 +2193,7 @@ class LoopbackCall:
                             marks["llm_first"] = self.now()
                         got.append(delta)
                         if ready := reply_filter.feed(delta):
+                            ready = english_times(ready) if times_in_english else ready
                             spoken.append(ready)
                             yield ready
                         if reply_filter.capped:
@@ -2192,6 +2202,7 @@ class LoopbackCall:
                 raise failures.tag(exc, self.llm_name, "the LLM")
             truncated = self.llm.last_finish_reason == "length"
             if tail := reply_filter.finish(truncated=truncated):
+                tail = english_times(tail) if times_in_english else tail
                 spoken.append(tail)
                 yield tail
             raw.extend(got)
