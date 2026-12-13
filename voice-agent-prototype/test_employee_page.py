@@ -72,7 +72,7 @@ def flow(urls, clips_dir: Path) -> None:
 
     def app(**extra):
         return create_app(settings(urls.dashboard, ASSISTANT="fake", CLIPS_DIR=str(clips_dir), GREETING_CLIPS="fake",
-                                   **{"NUMBERS": "0", "HIRE_V2": "1", **extra}),
+                                   **{"NUMBERS": "0", "HIRE_V2": "1", "NUMBER_REQUESTS": "0", **extra}),
                           sender=sender, fetch=fixture_fetch)
 
     with TestClient(app(), follow_redirects=False) as client:
@@ -214,12 +214,13 @@ def flow(urls, clips_dir: Path) -> None:
         owner = dict(client.cookies)
 
     print("\nwith NUMBERS on")
-    db(urls, "UPDATE phone_numbers SET employee_id = NULL WHERE employee_id = %s RETURNING id", eid)
+    # Released, not just freed: a free number of the workspace's would be offered first (part 7d).
+    db(urls, "UPDATE phone_numbers SET employee_id = NULL, status = 'released' WHERE employee_id = %s RETURNING id", eid)
     with TestClient(app(NUMBERS="1"), follow_redirects=False, cookies=owner) as client:
         text = client.get(f"{page}?tab=phone").text
-        check("no number: Get a number, to the Numbers page", '<a class="btn btn-teal" href="/numbers">Get a number</a>'
-              in text and "coming soon" not in text)
-        check("  Overview too", 'href="/numbers">Get a number</a>' in client.get(f"{page}?tab=overview").text)
+        check("no number: Get a number, to the Numbers page (this employee chosen)",
+              f'<a class="btn btn-teal" href="/numbers?for={eid}">Get a number</a>' in text and "coming soon" not in text)
+        check("  Overview too", f'href="/numbers?for={eid}">Get a number</a>' in client.get(f"{page}?tab=overview").text)
         r = post(client, "/hire/new", {"words": WORDS, "website": ""})
         other = r.headers["location"].split("/")[2]
         text = wait_for_review(client, other)

@@ -1,6 +1,8 @@
 {% extends "app.html" %}
+{# ?for=<employee> (part 7d): kept on every link, so the buy page has that employee chosen. #}
 {% block title %}Callvilo · Get a number{% endblock %}
 {% block main %}
+{% set for_q = ("&for=" ~ for_employee) if for_employee else "" %}
 <div class="page-head page-head-row">
   <div class="head-main">
     <span class="head-icon">{{ icon("phone", 22) }}</span>
@@ -46,11 +48,12 @@
 <section class="ledger" aria-labelledby="for-sale-title">
   <div class="panel-head"><h2 class="panel-title" id="for-sale-title">Numbers for sale</h2></div>
   <nav class="tabs" aria-label="Kind of number">
-    <a class="tab{% if kind == 'landline' %} is-on{% endif %}" href="/numbers?type=landline"{% if kind == 'landline' %} aria-current="page"{% endif %}>Landline</a>
-    <a class="tab{% if kind == 'mobile' %} is-on{% endif %}" href="/numbers?type=mobile"{% if kind == 'mobile' %} aria-current="page"{% endif %}>Mobile</a>
+    <a class="tab{% if kind == 'landline' %} is-on{% endif %}" href="/numbers?type=landline{{ for_q }}"{% if kind == 'landline' %} aria-current="page"{% endif %}>Landline</a>
+    <a class="tab{% if kind == 'mobile' %} is-on{% endif %}" href="/numbers?type=mobile{{ for_q }}"{% if kind == 'mobile' %} aria-current="page"{% endif %}>Mobile</a>
   </nav>
   <form class="list-tools" method="get" action="/numbers" role="search">
     <input type="hidden" name="type" value="{{ kind }}">
+    {% if for_employee %}<input type="hidden" name="for" value="{{ for_employee }}">{% endif %}
     <div class="tools-row">
       <label class="search"><span class="sr-only">Digits in the number</span>
         <input class="field" type="search" name="q" value="{{ search }}" inputmode="numeric" maxlength="16"
@@ -83,7 +86,7 @@
       <div class="number-side">
         <span class="number-price"><strong>{{ n.quote.monthly | rupees }}</strong> a month</span>
         <span class="number-rent">{% if n.quote.setup %}{{ n.quote.setup | rupees }} to set up{% else %}No setup fee{% endif %}</span>
-        {% if not cant_buy %}<a class="btn btn-small" href="/numbers/buy?e164={{ n.e164 | urlencode }}">Buy</a>{% endif %}
+        {% if not cant_buy %}<a class="btn btn-small" href="/numbers/buy?e164={{ n.e164 | urlencode }}{{ for_q }}">Buy</a>{% endif %}
       </div>
     </li>
     {% endfor %}
@@ -91,9 +94,9 @@
   <p class="showing-inline">Final prices: no GST is added on top.</p>
   {% if pages > 1 %}
   <nav class="tools-row" aria-label="Pages">
-    {% if page > 1 %}<a class="btn btn-quiet btn-small" href="/numbers?type={{ kind }}&amp;{% if search %}q={{ search }}&amp;{% endif %}page={{ page - 1 }}">Previous</a>{% endif %}
+    {% if page > 1 %}<a class="btn btn-quiet btn-small" href="/numbers?type={{ kind }}&amp;{% if search %}q={{ search }}&amp;{% endif %}page={{ page - 1 }}{{ for_q }}">Previous</a>{% endif %}
     <span class="showing-inline">Page {{ page }} of {{ pages }}</span>
-    {% if page < pages %}<a class="btn btn-quiet btn-small" href="/numbers?type={{ kind }}&amp;{% if search %}q={{ search }}&amp;{% endif %}page={{ page + 1 }}">Next</a>{% endif %}
+    {% if page < pages %}<a class="btn btn-quiet btn-small" href="/numbers?type={{ kind }}&amp;{% if search %}q={{ search }}&amp;{% endif %}page={{ page + 1 }}{{ for_q }}">Next</a>{% endif %}
   </nav>
   {% endif %}
   {% else %}

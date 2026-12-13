@@ -106,8 +106,11 @@ def assign(admin_url: str, email: str, employee_ref: str, raw_number: str) -> di
         conn.execute("INSERT INTO activity_log (workspace_id, actor, action, target, after)"
                      " VALUES (%s, 'Callvilo', 'number.assigned', %s, %s)",
                      (employee["workspace_id"], employee["name"], f"answers {pretty(number)}"))
+        # The owner's "Ask us to connect a number", if they asked: done by the trigger (migrations/0022).
+        closed = conn.execute("SELECT count(*) AS n FROM number_requests WHERE employee_id = %s AND status = 'done'"
+                              " AND closed_at = now()", (employee["id"],)).fetchone()["n"]
     return {"changed": True, "number": number, "employee": employee["name"], "workspace": employee["workspace"],
-            "version": employee["live_n"]}
+            "version": employee["live_n"], "request_closed": bool(closed)}
 
 
 def read_lines(n: int) -> list[str]:
@@ -143,7 +146,8 @@ def main() -> int:
         return 1
     if done["changed"]:
         print(f"  {pretty(done['number'])} now reaches {done['employee']} (version {done['version']}, "
-              f"{done['workspace']}) once routing is on (./deploy.sh routing on)")
+              f"{done['workspace']}) once routing is on (./deploy.sh routing on)"
+              + ("; their request for a number is done" if done.get("request_closed") else ""))
     else:
         print(f"  {pretty(done['number'])} was already on {done['employee']}: nothing changed")
     return 0

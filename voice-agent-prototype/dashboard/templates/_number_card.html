@@ -1,0 +1,57 @@
+{# Getting an employee a phone number (hire flow v2, part 7d; dashboard/number_requests.py): the
+   first the workspace can do of (a) a free number of its own, (b) buying one (NUMBERS), (c) asking
+   us (NUMBER_REQUESTS); or the request already made. `back` is where its forms return: "review",
+   "overview" or "phone". Imported with context: editable, csrf, tz, free_numbers, number_request,
+   numbers_on, can_buy, number_requests_on. #}
+{% macro requested_on(request) %}{% set at = request.created_at.astimezone(tz) %}{{ at.day }} {{ at.strftime("%b") }}{% endmacro %}
+
+{% macro number_card(employee, back) %}
+<div class="number-card" id="get-number">
+{% if number_request %}
+  <p class="number-waiting"><span class="chip chip-waiting">Number requested {{ requested_on(number_request) }}</span></p>
+  <p class="card-sub">We'll connect a number to {{ employee.name }} and tell you here. It starts answering calls on its own{% if back == "review" %} once it's hired{% endif %}.{% if number_request.note %} Your note: “{{ number_request.note }}”{% endif %}</p>
+  {% if editable %}
+  <form method="post" action="/employees/{{ employee.id }}/number/cancel" class="inline-action">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="back" value="{{ back }}">
+    <button class="btn-link card-menu-danger" type="submit">Cancel the request</button>
+  </form>
+  {% endif %}
+{% elif free_numbers %}
+  {% if back == "review" %}
+  <p class="card-sub">Your workspace has {{ free_numbers[0] | pretty }}, with no one answering it. Tick “Answer calls on {{ free_numbers[0] | pretty }}” beside Finish hiring and {{ employee.name }} answers it once hired.</p>
+  {% elif editable %}
+  <p class="card-sub">{{ "This number" if free_numbers | count == 1 else "These numbers" }} of your workspace {{ "has" if free_numbers | count == 1 else "have" }} no one answering. Calls reach {{ employee.name }} within a minute.</p>
+  <div class="number-actions">
+    {% for n in free_numbers %}
+    <form method="post" action="/employees/{{ employee.id }}/number/attach">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="back" value="{{ back }}">
+      <input type="hidden" name="number" value="{{ n }}">
+      <button class="btn btn-teal" type="submit">Answer calls on {{ n | pretty }}</button>
+    </form>
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="card-sub">Ask the workspace's owner or a manager to put {{ free_numbers[0] | pretty }} on {{ employee.name }}.</p>
+  {% endif %}
+{% elif numbers_on and can_buy %}
+  <div class="number-actions"><a class="btn btn-teal" href="/numbers?for={{ employee.id }}">Get a number</a></div>
+{% elif numbers_on %}
+  <p class="card-sub">Ask the workspace's owner or a manager to get a number for {{ employee.name }}.</p>
+{% elif number_requests_on and editable %}
+  <form method="post" action="/employees/{{ employee.id }}/number/request" class="number-request">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="back" value="{{ back }}">
+    <label class="field-label" for="number-note-{{ back }}">Anything we should know? <span class="field-optional">Optional</span></label>
+    <input id="number-note-{{ back }}" class="field" name="note" maxlength="300" placeholder="e.g. a Hyderabad number, or one ending in 2026">
+    <div class="number-actions"><button class="btn btn-teal" type="submit">Ask us to connect a number</button></div>
+    <p class="card-sub">We connect it and tell you here; {{ employee.name }} then starts answering calls on its own.</p>
+  </form>
+{% elif number_requests_on %}
+  <p class="card-sub">Ask the workspace's owner or a manager to ask Callvilo for a number for {{ employee.name }}.</p>
+{% else %}
+  <div class="number-actions"><button class="btn btn-teal" type="button" disabled>Get a number (coming soon)</button></div>
+{% endif %}
+</div>
+{% endmacro %}

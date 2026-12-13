@@ -113,6 +113,8 @@ async def employee_list(db: Database, session: Session) -> list[dict]:
             "SELECT e.id, e.name, e.status, e.hire_step, e.job_type, e.languages, e.voice, e.created_at,"
             " (SELECT p.e164 FROM phone_numbers p WHERE p.workspace_id = %(ws)s AND p.employee_id = e.id"
             "    AND p.status = 'active' ORDER BY p.created_at LIMIT 1) AS number,"
+            " (SELECT r.created_at FROM number_requests r WHERE r.workspace_id = %(ws)s AND r.employee_id = e.id"
+            "    AND r.status = 'open') AS number_requested,"
             " (SELECT count(*) FROM facts f WHERE f.workspace_id = %(ws)s AND f.employee_id = e.id AND f.enabled) AS facts,"
             # For the employee's card: today in the workspace's own time zone, this week the last 7 days.
             " (SELECT count(*) FROM calls c WHERE c.workspace_id = %(ws)s AND c.employee_id = e.id"

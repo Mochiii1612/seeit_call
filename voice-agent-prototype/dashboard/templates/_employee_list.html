@@ -18,7 +18,7 @@
     <div class="employee-tags">
       <span class="tag">{% for code in e.languages %}{{ code | language_name }}{% if not loop.last %}, {% endif %}{% endfor %}</span>
       {% if e.voice_name %}<span class="tag">Voice: {{ e.voice_name }}</span>{% endif %}
-      {% if e.state != "draft" %}<span class="tag employee-number">{{ e.number | pretty if e.number else "No phone number yet" }}</span>{% endif %}
+      {% if e.state != "draft" %}<span class="tag employee-number">{% if e.number %}{{ e.number | pretty }}{% elif e.number_requested %}{% set at = e.number_requested.astimezone(tz) %}Number requested {{ at.day }} {{ at.strftime("%b") }}{% else %}No phone number yet{% endif %}</span>{% endif %}
     </div>
     <div class="employee-stats">
       <div><strong>{{ e.calls_today }}</strong><span>Calls today</span></div>

@@ -1,5 +1,6 @@
 {% extends "hire_base.html" %}
 {% import "_test_call.html" as test_call with context %}
+{% import "_number_card.html" as number_card with context %}
 {# Hire flow v2's review: one form (/hire/<id>/review), so nothing typed is lost whichever button is pressed. #}
 {% set website = sources | selectattr("kind", "equalto", "website") | first %}
 {% set answered = gaps | selectattr("status", "equalto", "answered") | list %}
@@ -15,6 +16,7 @@
   </ul>
 </div>
 {% if saved %}<div class="alert alert-notice" role="status">Saved.</div>{% endif %}
+{% if request.query_params.get("requested") == "1" %}<div class="alert alert-notice" role="status">Asked. We'll connect a number to {{ employee.name }}; finish hiring meanwhile.</div>{% endif %}
 {% if website and website.status == "failed" %}
 <div class="alert alert-error" role="status">Your website couldn't be read: {{ website.error }} This draft is from your words alone.</div>
 {% endif %}
@@ -158,7 +160,13 @@
     {% if editable %}
     <button class="btn btn-quiet" type="submit" name="action" value="save">Save</button>
     <span class="hire-foot-end">
-      {% if not number %}{% include "_no_number_yet.html" %}{% endif %}
+      {% if not number and free_numbers %}
+      <label class="check-inline"><input type="checkbox" name="attach_number" value="{{ free_numbers[0] }}" checked> Answer calls on {{ free_numbers[0] | pretty }}</label>
+      {% elif not number and number_request %}
+      <span class="hire-foot-note">A number is requested: {{ employee.name }} answers it once connected.</span>
+      {% elif not number and number_requests_on %}
+      <span class="hire-foot-note">No number yet: ask for one under Phone number.</span>
+      {% elif not number %}{% include "_no_number_yet.html" %}{% endif %}
       <button class="btn btn-teal" type="submit" name="action" value="live" {% if missing %}disabled{% endif %}>{{ "Go live" if number else "Finish hiring" }}</button>
     </span>
     {% endif %}
@@ -166,6 +174,12 @@
 </form>
 {% endblock %}
 {% block side %}
+{% if not number and (free_numbers or number_request or number_requests_on) %}
+<section class="side-card" aria-labelledby="number-heading">
+  <h3 class="side-title" id="number-heading">Phone number</h3>
+  {{ number_card.number_card(employee, "review") }}
+</section>
+{% endif %}
 <section class="side-card redo-card">
   <h3 class="side-title">Your words</h3>
   <label class="sr-only" for="redo-words">Your business and the job, in your own words</label>

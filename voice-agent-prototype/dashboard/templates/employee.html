@@ -1,5 +1,6 @@
 {% extends "app.html" %}
 {% import "_test_call.html" as test_call with context %}
+{% import "_number_card.html" as number_card with context %}
 {% block title %}Callvilo · {{ employee.name }}{% endblock %}
 {# An employee's page. Its tabs (web.py EMPLOYEE_TABS): with HIRE_V2 on, Overview, Knowledge,
    Behaviour, Voice & language, Phone number, Calls & leads; off, the tabs as they were. Each part
@@ -251,17 +252,9 @@
 </section>
 {% endmacro %}
 
-{% macro get_number() %}
-{# No number yet: getting one, when the Numbers page is on (NUMBERS); until then, coming soon. #}
-<div class="number-actions">
-{% if numbers_on and can_buy %}
-<a class="btn btn-teal" href="/numbers">Get a number</a>
-{% elif numbers_on %}
-<p class="card-sub">Ask the workspace's owner or a manager to get a number for {{ employee.name }}.</p>
-{% else %}
-<button class="btn btn-teal" type="button" disabled>Get a number (coming soon)</button>
-{% endif %}
-</div>
+{% macro get_number(back="phone") %}
+{# No number yet: the Phone number card (templates/_number_card.html, hire flow v2 part 7d). #}
+{{ number_card.number_card(employee, back) }}
 {% endmacro %}
 
 {% macro phone_panel() %}
@@ -289,7 +282,7 @@
       <h1>{{ employee.name }}</h1>
       <span class="chip chip-{{ state }}">{{ state_names[state] }}</span>
     </div>
-    <p class="page-sub">{{ job.title if job else employee.job_type }} · {{ number | pretty if number else "No phone number yet" }} · {{ voice.name }} voice</p>
+    <p class="page-sub">{{ job.title if job else employee.job_type }} · {{ number | pretty if number else ("Number requested " ~ number_card.requested_on(number_request) if number_request else "No phone number yet") }} · {{ voice.name }} voice</p>
   </div>
   <div class="head-actions">
     <button class="btn btn-quiet" type="button" disabled title="Coming later">Chat with {{ employee.name }}</button>
@@ -309,6 +302,8 @@
 
 {% if went_live %}<div class="alert alert-notice" role="status">{% if state == "live" %}{{ employee.name }} is live as version {{ live.n }}. It answers {{ number | pretty }}.{% elif state == "ready" %}{{ employee.name }} is ready, as version {{ live.n }}. It starts answering calls once it has a phone number.{% else %}Version {{ live.n }} is saved. {{ employee.name }} is paused: resume it to answer calls.{% endif %}</div>{% endif %}
 {% if published %}<div class="alert alert-notice" role="status">{% if state == "live" %}Published: version {{ published }} is now live.{% else %}Published: version {{ published }} is saved. {{ employee.name }} uses it {{ "once it has a phone number" if state == "ready" else "when you resume it" }}.{% endif %}</div>{% endif %}
+{% if request.query_params.get("requested") == "1" %}<div class="alert alert-notice" role="status">Asked. We'll connect a number to {{ employee.name }} and it will show here.</div>{% endif %}
+{% if request.query_params.get("attached") == "1" and number %}<div class="alert alert-notice" role="status">{{ employee.name }} now answers calls to {{ number | pretty }}.</div>{% endif %}
 {% if saved %}<div class="alert alert-notice" role="status">Saved.{% if unpublished %} Publish to put the change live.{% endif %}</div>{% endif %}
 {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
 {% if unpublished and editable %}
@@ -407,9 +402,9 @@
         <span class="chip chip-{{ state }}">{{ state_names[state] }}</span>
       </div>
       <p class="card-sub">{% if state == "live" %}Answering {{ number | pretty }}{% if live %}, using version {{ live.n }}{% endif %}.
-        {% elif state == "ready" %}Version {{ live.n }} is saved and ready. {{ employee.name }} starts answering calls once it has a phone number.
+        {% elif state == "ready" %}Version {{ live.n }} is saved and ready. {{ employee.name }} starts answering calls once it has a phone number{% if number_request %}: one is requested{% endif %}.
         {% else %}Paused: not answering calls{% if number %} to {{ number | pretty }}{% endif %}. Resume it to answer them again.{% endif %}</p>
-      {% if state == "ready" %}{{ get_number() }}{% endif %}
+      {% if state == "ready" %}{{ get_number("overview") }}{% endif %}
     </section>
 
     {% if week %}

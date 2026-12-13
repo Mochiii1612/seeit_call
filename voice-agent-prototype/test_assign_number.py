@@ -102,7 +102,12 @@ def main() -> None:
         check("  still nothing changed", snapshot(urls) == before)
 
         print("\nattached")
+        rows(urls, "INSERT INTO number_requests (workspace_id, employee_id, note) VALUES (%s, %s, 'a Bengaluru number')",
+             mine["workspace_id"], mine["employee_id"])  # the owner's "Ask us to connect a number" (part 7d)
         done = assign_number.assign(urls.admin, OWNER.upper(), "arjun", NUMBER)
+        check("their request for a number is done by it, and the command says so", done.get("request_closed") is True
+              and rows(urls, "SELECT status FROM number_requests WHERE employee_id = %s", mine["employee_id"])
+              == [("done",)], done)
         check("to the owner's live employee, the address and name in any case",
               done["changed"] and done["number"] == "+918000000055" and done["employee"] == "Arjun", done)
         got = rows(urls, "SELECT workspace_id, employee_id, provider, status FROM phone_numbers WHERE e164 = '+918000000055'")

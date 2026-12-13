@@ -311,7 +311,8 @@ def whole(urls, clips_dir: Path) -> None:
         check("Try it: a test call button, the script, the microphone allowed",
               "data-test-call-start" in text and "/static/test_call.js" in text
               and "microphone=(self)" in client.get(f"/hire/{eid}/review").headers["permissions-policy"])
-        check("  no 'coming soon'", "Try it · coming soon" not in text)
+        check("  no 'coming soon', here or in the hire's steps", "Try it · coming soon" not in text
+              and "in your browser · coming soon" not in text)
         check("  the page's form is saved first (what is on the screen is what is tested)",
               'data-save-form="review-form"' in text)
         status, early = start(client, eid)

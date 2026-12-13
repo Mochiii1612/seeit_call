@@ -1583,3 +1583,13 @@ a:hover { color: var(--teal-dark); }
 .test-call-page .test-call-turns li { background: var(--tint, rgba(0, 0, 0, 0.04)); }
 .test-call-page .test-call-turns .turn-agent { background: rgba(25, 166, 114, 0.10); }
 .test-call-page .turn-who, .test-call-page .test-call-noted dt, .test-call-page .try-note { color: var(--muted); }
+
+/* A phone number for an employee (hire flow v2, part 7d; templates/_number_card.html) */
+.number-card { display: flex; flex-direction: column; gap: 10px; }
+.number-card .number-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.number-request { display: flex; flex-direction: column; gap: 8px; max-width: 460px; }
+.number-waiting { margin: 0; }
+.chip-waiting { background: #FFF4DC; color: #7A4B00; }
+.field-optional { font-weight: 400; color: var(--muted); font-size: 12px; margin-left: 4px; }
+.check-inline { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; }
+.inline-action { margin: 0; }

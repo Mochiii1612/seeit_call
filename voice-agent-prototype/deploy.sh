@@ -70,8 +70,11 @@
 #   ./deploy.sh test-calls on|off  "Try it" on the review page and an employee's Overview: owners and
 #                        managers talk to the employee's draft from the browser, through the agent
 #                        (paid by us: 3 minutes a call, 10 a day per workspace); dashboard only
-#   ./deploy.sh numbers-admin [list|recheck|refund|release]  every number and its workspace, the Vobiz
-#                        wallet, orders that need us; recheck/refund an order, release a number (asks)
+#   ./deploy.sh numbers-admin [list|requests|recheck|refund|release]  every number and its workspace, the
+#                        Vobiz wallet, orders that need us; the open requests for a number; recheck/refund
+#                        an order, release a number (asks)
+#   ./deploy.sh number-requests on|off  an employee with no number gets "Ask us to connect a number":
+#                        kept, and a "numbers alert:" in the dashboard's journal; dashboard only
 #   ./deploy.sh finance [report|wallets|backfill|losses [days]]  admin only: what calls earned and cost
 #                        us (call_finance). report (the default): our provider wallets and number
 #                        renewals (Vobiz read, GET only), then revenue, cost by provider, margin for
@@ -160,7 +163,7 @@ LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashbo
              test_dashboard_performance
              test_employee_import test_call_records test_routing test_two_calls test_assign_number test_credits
              test_dashboard_calendar test_numbers test_number_buy test_finance test_wallets
-             test_grounding test_hire_v2 test_employee_page test_test_calls)
+             test_grounding test_hire_v2 test_employee_page test_test_calls test_number_requests)
 DRAIN_MAX_S=900   # how long push and env wait for live calls to end
 
 # What push copies: the files git tracks in this directory, as they are on disk (the files
@@ -179,7 +182,7 @@ FORCE=0
 case "${1:-}" in
   owners|fingerprints) ;;  # take paths, for the tests
   # Take an argument of their own (on|off, a number, an employee id); each checks it itself.
-  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|max-call|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|vobiz-numbers|numbers-admin)
+  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|max-call|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|vobiz-numbers|numbers-admin)
      [ -z "${3:-}" ] || { echo "unexpected ${3}: ./deploy.sh $1 takes one argument" >&2; exit 1; } ;;
   # Take two of their own (wallets floor 50, finance losses 7).
   wallets|finance)
@@ -671,10 +674,10 @@ case "${1:-status}" in
       echo "  VOBIZ_APP_ID saved in $DASHBOARD_ENV; the dashboard restarted (the agent did not). Not used until purchases are built"
     fi
     ;;
-  vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls)
-    if [ "$1" = numbers ] || [ "$1" = hire-v2 ] || [ "$1" = test-calls ]; then
+  vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests)
+    if [ "$1" = numbers ] || [ "$1" = hire-v2 ] || [ "$1" = test-calls ] || [ "$1" = number-requests ]; then
       case "${2:-}" in on|off) ;; *) echo "  usage: ./deploy.sh $1 on|off" >&2; exit 1 ;; esac
-      case "$1" in numbers) key=NUMBERS ;; hire-v2) key=HIRE_V2 ;; *) key=TEST_CALLS ;; esac
+      case "$1" in numbers) key=NUMBERS ;; hire-v2) key=HIRE_V2 ;; test-calls) key=TEST_CALLS ;; *) key=NUMBER_REQUESTS ;; esac
       value="$([ "$2" = on ] && echo 1 || echo 0)"
     elif [ "$1" = vobiz-api ]; then
       case "${2:-}" in live|mock) ;; *) echo "  usage: ./deploy.sh vobiz-api live|mock" >&2; exit 1 ;; esac
@@ -725,7 +728,7 @@ case "${1:-status}" in
     sub="${2:-list}"
     lines=""
     case "$sub" in
-      list) ;;
+      list|requests) ;;
       recheck|refund)
         "$0" numbers-admin list
         read -r -p "  Order to $sub (the start of its id, 8+ characters): " ref
@@ -744,7 +747,7 @@ case "${1:-status}" in
         read -r -p "  Type RELEASE to release $number: " sure
         [ "$sure" = RELEASE ] || { echo "  nothing changed"; exit 0; }
         lines="$(printf '%s\nyes' "$number")" ;;
-      *) echo "  usage: ./deploy.sh numbers-admin [list|recheck|refund|release]" >&2; exit 1 ;;
+      *) echo "  usage: ./deploy.sh numbers-admin [list|requests|recheck|refund|release]" >&2; exit 1 ;;
     esac
     # As postgres (it reads every workspace), with the dashboard's settings; the order or number on stdin.
     printf '%s\n' "$lines" | ssh "$HOST" "systemd-run --quiet --pipe --wait --collect --uid=postgres --gid=postgres \

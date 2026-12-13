@@ -37,7 +37,7 @@
     {% else %}
     <label class="field-label">Who answers it
       <select class="field" name="employee" required>
-        {% for e in view.employees %}<option value="{{ e.id }}">{{ e.name }}</option>{% endfor %}
+        {% for e in view.employees %}<option value="{{ e.id }}"{% if e.id | string == for_employee %} selected{% endif %}>{{ e.name }}</option>{% endfor %}
       </select>
     </label>
     {% endif %}

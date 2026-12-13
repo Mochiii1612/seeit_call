@@ -11,6 +11,9 @@ the dashboard's settings (its Vobiz keys), what it needs on stdin:
                             checked against our number list (unclear); 'bought' is attached again
     refund    <order>       gives the credits back for a held order, after checking our number list on
                             Vobiz: refused if the number is ours (recheck it instead)
+    requests                the open "Ask us to connect a number" requests (hire flow v2, part 7d), oldest
+                            first: workspace, its owner's email, employee, note, how long it has waited.
+                            Connect one with ./deploy.sh assign-number; the request then closes by itself
     release   <e164> yes    releases a number back to Vobiz (standard: cancellable for 24 h; Vobiz charges
                             a release fee) and takes it off its workspace. Needs the live writer, or mock
                             off production
@@ -26,7 +29,7 @@ import os
 import sys
 from datetime import datetime, timedelta
 
-from dashboard import number_buy, numbers, wallets
+from dashboard import number_buy, number_requests, numbers, wallets
 from dashboard.config import ConfigError, load_dashboard_settings
 from dashboard.db import Database
 from dashboard.vobiz_api import E164_RE, VobizError, make_vobiz
@@ -52,6 +55,22 @@ async def _find_order(db: Database, ref: str) -> dict:
     if len(rows) != 1:
         raise Refused(f"{len(rows)} orders start with {ref}")
     return rows[0]
+
+
+def print_requests(rows: list[dict], now: datetime) -> None:
+    """The open requests for a number, oldest first."""
+    if not rows:
+        print("  no open requests for a number")
+        return
+    print(f"  {len(rows)} open request(s) for a number, oldest first:")
+    for r in rows:
+        hours = (now - r["created_at"]).total_seconds() / 3600
+        waited = f"{hours:.0f} h" if hours < 48 else f"{hours / 24:.0f} days"
+        state = "hired" if r["hired"] and r["status"] == "live" else "paused" if r["hired"] else "not hired yet"
+        print(f"    {r['workspace']} (owner {r['owner_email'] or 'no email'}): {r['employee']} "
+              f"{str(r['employee_id'])[:8]}, {state}, waiting {waited}"
+              + (f'\n      note: "{r["note"]}"' if r["note"] else ""))
+    print("  connect one: ./deploy.sh assign-number (it needs the employee hired); the request then closes itself")
 
 
 async def list_all(db: Database, vobiz, settings, price) -> None:
@@ -124,7 +143,7 @@ async def list_all(db: Database, vobiz, settings, price) -> None:
 
 
 async def main_async(argv: list[str]) -> int:
-    if not argv or argv[0] not in ("list", "recheck", "refund", "release"):
+    if not argv or argv[0] not in ("list", "requests", "recheck", "refund", "release"):
         print(__doc__)
         return 2
     try:
@@ -143,6 +162,9 @@ async def main_async(argv: list[str]) -> int:
     try:
         if argv[0] == "list":
             await list_all(db, vobiz, settings, price)
+            return 0
+        if argv[0] == "requests":
+            print_requests(await number_requests.open_requests(db), datetime.now().astimezone())
             return 0
         if len(argv) < 2:
             raise Refused(f"usage: {argv[0]} <order id start | number>")

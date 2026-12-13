@@ -33,6 +33,8 @@ ACTIONS = {
     "calendar.connected": "Connected Google Calendar",
     "calendar.disconnected": "Disconnected Google Calendar",
     "number.assigned": "Number put on an employee",
+    "number.requested": "Asked Callvilo for a phone number",
+    "number.request_cancelled": "Cancelled the request for a phone number",
     "number.ordered": "Ordered a phone number",
     "number.purchased": "Phone number bought",
     "number.bought": "Phone number ready",

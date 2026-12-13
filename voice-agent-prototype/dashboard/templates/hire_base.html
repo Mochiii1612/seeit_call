@@ -22,12 +22,12 @@
       <li class="hire-step">
         <span class="hire-dot" aria-hidden="true">3</span>
         <span><span class="hire-step-name">Try it</span>
-          <span class="hire-step-sub">Talk to {{ employee.name }} in your browser · coming soon</span></span>
+          <span class="hire-step-sub">Talk to {{ employee.name }} in your browser{% if not test_calls_on %} · coming soon{% endif %}</span></span>
       </li>
       <li class="hire-step">
         <span class="hire-dot" aria-hidden="true">4</span>
         <span><span class="hire-step-name">Go live</span>
-          <span class="hire-step-sub">On your phone number</span></span>
+          <span class="hire-step-sub">{% if number %}On {{ number | pretty }}{% elif number_request %}A number is requested{% else %}Once it has a phone number{% endif %}</span></span>
       </li>
     </ol>
     {% else %}

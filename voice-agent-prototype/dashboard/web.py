@@ -45,7 +45,7 @@ from email.policy import HTTP
 
 from markupsafe import Markup, escape
 
-from dashboard import activity, auth, catalogue, credits, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, numbers, onboarding, performance, recording, schedule, test_calls, wallets
+from dashboard import activity, auth, catalogue, credits, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, performance, recording, schedule, test_calls, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -894,6 +894,12 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return None, render(request, "numbers.html", {**context, "hidden": True}, 403)
         return session, context
 
+    def chosen_employee(request: Request, view: dict) -> str:
+        """?for=<employee>: the employee whose Phone number card sent the owner here (part 7d),
+        kept through the list to the buy page; "" unless it is one of those that can answer."""
+        wanted = request.query_params.get("for", "")
+        return wanted if any(str(e["id"]) == wanted for e in view["employees"]) else ""
+
     @app.get("/numbers")
     async def numbers_page(request: Request) -> Response:
         """The numbers for sale, by Landline and Mobile, at our price (dashboard/numbers.py). NUMBERS=1 only."""
@@ -909,6 +915,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         found = await numbers.available(vobiz, price, search=search, page=page_n, kind=kind)
         view = await number_buy.standing(db, session)
         return render(request, "numbers.html", {**context, **found, "search": search, "price": price, "kind": kind,
+                                                "for_employee": chosen_employee(request, view),
                                                 "view": view, "cant_buy": number_buy.why_not(vobiz, view),
                                                 "notice": request.query_params.get("notice", "")[:200]})
 
@@ -928,6 +935,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         except number_buy.BuyRefused as exc:
             return RedirectResponse("/numbers?" + urlencode({"notice": str(exc)}), status_code=303)
         return render(request, "number_buy.html", {**context, "e164": e164, "region": quote.name or found.region,
+                                                   "for_employee": chosen_employee(request, view),
                                                    "quote": quote, "view": view,
                                                    "short": max(0, quote.first_month - view["balance"])})
 
@@ -1302,6 +1310,12 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             if action == "live":
                 await employees.publish(db, session, employee_id, client_ip(request), recorder=recorder,
                                         meter=meter(session))
+                if fields.get("attach_number"):  # the review's "Answer calls on +91 ..." (a free number)
+                    try:
+                        await number_requests.attach(db, session, employee_id, fields["attach_number"],
+                                                     client_ip(request))
+                    except employees.Refused as exc:  # hired all the same; the number is still free
+                        return with_error(went_live(employee_id), str(exc))
                 return RedirectResponse(went_live(employee_id), status_code=303)
         except employees.Refused as exc:
             return with_error(back, str(exc))
@@ -1327,6 +1341,14 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         start_draft(session, employee_id)
         return RedirectResponse(f"/hire/{employee_id}/drafting", status_code=303)
 
+    async def number_card(session: auth.Session, eid) -> dict:
+        """The Phone number card's choices (dashboard/number_requests.py): (a) the workspace's free
+        numbers, (b) buying (NUMBERS), (c) asking us (NUMBER_REQUESTS), and an open request."""
+        async with db.workspace(session.workspace_id, session.user_id) as q:
+            found = await number_requests.standing(q, eid)
+        return {**found, "numbers_on": settings.numbers_on, "can_buy": credits.can_see_money(session),
+                "number_requests_on": settings.number_requests_on}
+
     async def employee_context(request: Request, session: auth.Session, employee_id: str, path: str) -> dict | None:
         found = await employees.load(db, session, employee_id)
         if found is None:
@@ -1337,6 +1359,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                 "booking_form": {"days": DAY_NAMES, "slots": SLOT_MINUTES, "notices": NOTICE_MINUTES,
                                  "ahead": range(1, MAX_AHEAD_DAYS + 1), "per_slot": range(1, PER_SLOT_MAX + 1)},
                 "google": await gcal.connection(db, session) if settings.google_enabled else None,
+                **await number_card(session, found["employee"]["id"]),
                 "test_calls_on": settings.test_calls_on and recorder.mode != "off",
                 "test_call_socket": settings.test_call_socket or test_calls.PATH}
 
@@ -1652,6 +1675,67 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return session
         await employees.settle_proposal(db, session, employee_id, fields.get("keep") == "1")
         return RedirectResponse(back_to(employee_id, "", "script"), status_code=303)
+
+    # ------------------------------------------------------------------ a phone number (part 7d)
+
+    def number_back(employee_id: str, fields: dict, **query: str) -> str:
+        """Back to the page the card was on: the review (a draft), or the employee's tab."""
+        where = fields.get("back", "")
+        if where == "review":
+            return back_to(employee_id, "review", **query)
+        return back_to(employee_id, "", where if where in ("overview", "phone") else "phone", **query)
+
+    @app.post("/employees/{employee_id}/number/request")
+    async def number_request(request: Request, employee_id: str) -> Response:
+        """(c) "Ask us to connect a number": kept, and we are alerted."""
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await editor(request)
+        if isinstance(session, Response):
+            return session
+        back = number_back(employee_id, fields)
+        if not settings.number_requests_on:
+            return with_error(back, "Asking for a number isn't open yet.")
+        try:
+            name = await number_requests.ask(db, session, employee_id, fields.get("note", ""), client_ip(request))
+        except employees.Refused as exc:
+            return with_error(back, str(exc))
+        async with db.workspace(session.workspace_id, session.user_id) as q:
+            workspace = await q.one("SELECT name FROM workspaces WHERE id = %(ws)s")
+        note = " ".join(fields.get("note", "").split())[:number_requests.NOTE_CHARS]
+        await admin_alert("numbers", f"{workspace['name']} asked for a phone number for {name} ({employee_id[:8]})"
+                                     + (f': "{note}"' if note else "")
+                                     + ". Connect one with ./deploy.sh assign-number; open requests:"
+                                     " ./deploy.sh numbers-admin requests")
+        return RedirectResponse(number_back(employee_id, fields, requested="1"), status_code=303)
+
+    @app.post("/employees/{employee_id}/number/cancel")
+    async def number_request_cancel(request: Request, employee_id: str) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await editor(request)
+        if isinstance(session, Response):
+            return session
+        await number_requests.cancel(db, session, employee_id, client_ip(request))
+        return RedirectResponse(number_back(employee_id, fields), status_code=303)
+
+    @app.post("/employees/{employee_id}/number/attach")
+    async def number_attach(request: Request, employee_id: str) -> Response:
+        """(a) "Answer calls on +91 ...": one of the workspace's free numbers, on this employee."""
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await editor(request)
+        if isinstance(session, Response):
+            return session
+        back = number_back(employee_id, fields)
+        try:
+            await number_requests.attach(db, session, employee_id, fields.get("number", ""), client_ip(request))
+        except employees.Refused as exc:
+            return with_error(back, str(exc))
+        return RedirectResponse(number_back(employee_id, fields, attached="1"), status_code=303)
 
     # ------------------------------------------------------------------ test calls (TEST_CALLS)
 
