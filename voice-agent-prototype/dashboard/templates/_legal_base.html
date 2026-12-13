@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block robots %}index{% endblock %}
+{% block body %}
+<div class="legal">
+  <header class="legal-head">
+    <a href="https://callvilo.tech/" aria-label="Callvilo home">{% include "_brand.html" %}</a>
+    <nav aria-label="Legal">
+      <a href="/privacy"{% if page == "privacy" %} aria-current="page"{% endif %}>Privacy</a>
+      <a href="/terms"{% if page == "terms" %} aria-current="page"{% endif %}>Terms</a>
+      <a href="/login">Sign in</a>
+    </nav>
+  </header>
+  <main class="legal-body">
+    {% block legal %}{% endblock %}
+    <section>
+      <h2>Contact us</h2>
+      <p>{% if legal.name %}{{ legal.name }}{% else %}Callvilo{% endif %}{% if legal.address %}, {{ legal.address }}{% endif %}.</p>
+      {% if legal.contact %}<p>Email: <a href="mailto:{{ legal.contact }}">{{ legal.contact }}</a></p>{% endif %}
+      {% if legal.grievance %}<p>Grievance officer: {{ legal.grievance }}{% if legal.contact %}, at the same address{% endif %}.</p>{% endif %}
+    </section>
+  </main>
+</div>
+{% endblock %}

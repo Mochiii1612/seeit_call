@@ -27,6 +27,7 @@ from pathlib import Path
 
 PRICING_FILE = Path(os.getenv("PRICING_FILE") or Path(__file__).resolve().parent / "assets" / "pricing.json")
 TIERS = ("standard", "premium")
+TIER_NAMES = {"standard": "Starter", "premium": "Premium"}  # what customers see: Sarvam voices are Starter, Cartesia Premium
 _cache: dict[Path, tuple[float, "Pricing"]] = {}
 
 

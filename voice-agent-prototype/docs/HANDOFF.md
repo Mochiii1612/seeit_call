@@ -2,6 +2,26 @@
 
 Short notes for whoever works on the other part. Newest first.
 
+## 13 Dec 2026 (late): Phase 8 (email, number rent, privacy/terms) → payments and the admin area
+
+- **A top-up must take any rent that is due, in the same transaction.** With credits on, a number
+  whose rent is still unpaid at 6 PM India time on its rent date stops answering (callers hear the
+  busy line). It starts again only when its rent is taken: `charge_number_rent(today, rent, workspace)`
+  (migrations/0012) moves `rent_paid_until` on, and a trigger (migrations/0023) clears
+  `phone_numbers.rent_stopped_at`. `./deploy.sh add-credits` already calls it after writing the top-up
+  row; please do the same after a Razorpay payment, under the same balance lock, with today's India
+  date and `load_pricing().number_rent` as the default rent.
+- **Email.** `EMAIL_SENDER=smtp` sends through any provider's SMTP relay (`dashboard/mailer.py`,
+  `./deploy.sh email-setup`). A payment receipt can use `make_mailer(settings.email_sender, settings)`.
+  To send something once, claim it first with `claim_notice(key)` (and `unclaim_notice(key)` if the
+  send fails), as `dashboard/rent_notices.py` does.
+- **For your admin area:** `summary_waiting()` lists what waits for us in every workspace (open number
+  requests, stopped numbers, unfinished orders); `rent_stopped()` lists the stopped numbers. Both are
+  executable by the dashboard role. A stopped number is never released by itself: that stays an admin
+  decision (`./deploy.sh numbers-admin release`), since Vobiz charges a release fee.
+- **Customer-facing tier names:** Sarvam voices are "Starter", Cartesia ones "Premium"
+  (`pricing.TIER_NAMES`); the keys in pricing.json stay `standard` and `premium`.
+
 ## 13 Dec 2026: provider wallets (finance step 5) → Phase 5b admin area
 
 - **Wallet check** (`dashboard/wallets.py`, `migrations/0019_provider_wallets.sql`). Every hour the

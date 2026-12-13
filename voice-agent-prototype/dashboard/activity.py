@@ -40,6 +40,7 @@ ACTIONS = {
     "number.bought": "Phone number ready",
     "number.refunded": "Number not bought: credits refunded",
     "number.released": "Phone number released",
+    "number.rent_stopped": "Number stopped answering: rent unpaid",
 }
 TEXT_CHARS = 200
 

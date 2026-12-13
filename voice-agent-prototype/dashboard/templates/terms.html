@@ -1,0 +1,109 @@
+{% extends "_legal_base.html" %}
+{% block title %}Callvilo · Terms of service{% endblock %}
+{% block legal %}
+<h1>Terms of service</h1>
+<p class="legal-updated">Last updated {{ updated }}</p>
+
+<p>These terms are an agreement between your business and {% if legal.name %}{{ legal.name }}{% else %}Callvilo{% endif %}
+(“Callvilo”, “we”) for the use of callvilo.tech and the dashboard at app.callvilo.tech. By signing up or using
+Callvilo, you agree to them on behalf of your business. You must be 18 or older and allowed to act for the
+business.</p>
+
+<section>
+<h2>The service</h2>
+<p>Callvilo gives your business AI employees that answer your phone calls, note what callers want, and show
+you the calls and leads in a dashboard. We keep improving it, so features may change. Our
+<a href="/privacy">Privacy policy</a> explains how we handle personal data.</p>
+</section>
+
+<section>
+<h2>Your account</h2>
+<p>Keep your sign-in to yourself. You are responsible for what is done in your workspace, including by the
+team members you invite, and for keeping your business details correct.</p>
+</section>
+
+<section>
+<h2>What your AI employee says</h2>
+<p>Your AI employee answers from the facts you give it, and says so when it doesn’t know. It can still
+mishear or misunderstand a caller, or say something wrong. Check the facts you give it and the calls it
+takes. Don’t use it where a mistake could cause harm, such as emergencies or medical, legal or financial
+advice. You are responsible for the information you give it and for what your business does with the
+calls.</p>
+</section>
+
+<section>
+<h2>Your callers</h2>
+<p>Calls are recorded and transcribed. You are responsible for telling your callers what the law where you
+work requires, such as that a call may be recorded, and for having the right to call back the people
+whose details you receive.</p>
+</section>
+
+<section>
+<h2>What you must not do</h2>
+<ul>
+  <li>Use Callvilo for anything unlawful, fraudulent or misleading, or to harass anyone.</li>
+  <li>Make your AI employee pretend to be a real person or another business.</li>
+  <li>Have it ask callers for passwords, OTPs, card or bank details, or Aadhaar numbers.</li>
+  <li>Try to get into other workspaces, break the service, or overload it.</li>
+</ul>
+</section>
+
+<section>
+<h2>Credits and prices</h2>
+<ul>
+  <li>Callvilo is prepaid: you add credits, and calls and phone numbers are paid from them.</li>
+  <li>Calls are charged by the second, from when your AI employee answers to when the call ends, at the
+    rates on the Numbers &amp; credits page{% if prices %}: {{ prices.per_minute.standard | rupees }} a minute
+    for a Starter voice and {{ prices.per_minute.premium | rupees }} a minute for a Premium voice{% endif %}.
+    No tax is added on top.</li>
+  <li>When your credit runs out, callers hear a short busy message and their numbers are kept for you
+    under Leads.</li>
+  <li>Test calls from the dashboard are free, up to {{ test_minutes_a_call }} minutes a call and
+    {{ test_minutes_a_day }} minutes a day for each workspace.</li>
+  <li>We may change prices. A new price applies only after we have shown it on the Numbers &amp; credits page
+    or told you by email.</li>
+  <li>If you close your account, write to us about any unused credit.</li>
+</ul>
+</section>
+
+<section>
+<h2>Phone numbers</h2>
+<p>A phone number we give you stays ours: you have the use of it while its monthly rent is paid. The rent
+is taken from your credits on the same date each month. If it can’t be taken by 6 PM India time on that
+date, the number stops answering (callers hear a busy message) until the rent is paid. If the rent stays
+unpaid, we may give the number up, and it may not be possible to get it back. We can’t currently move a
+number to another provider.</p>
+</section>
+
+<section>
+<h2>Suspending and closing</h2>
+<p>You can stop using Callvilo at any time. We may pause or close a workspace that breaks these terms or
+puts the service or other people at risk; where we can, we will tell you first and say why. When an
+account closes, its data is deleted as the Privacy policy says.</p>
+</section>
+
+<section>
+<h2>Availability</h2>
+<p>We work to keep Callvilo answering, but it depends on phone networks and other providers, and we can’t
+promise it will never miss a call or be down.</p>
+</section>
+
+<section>
+<h2>Liability</h2>
+<p>As far as the law allows, we are not liable for lost business, lost profits or other indirect losses,
+including from calls that were missed or answered wrongly. Our total liability to you is limited to what
+you paid us in the three months before the claim.</p>
+</section>
+
+<section>
+<h2>Law</h2>
+<p>These terms are governed by the laws of India{% if legal.city %}, and the courts at {{ legal.city }} have
+jurisdiction{% endif %}.</p>
+</section>
+
+<section>
+<h2>Changes</h2>
+<p>When these terms change, we update the date at the top. If a change matters, we tell account owners by
+email before it takes effect; using Callvilo after that means accepting the new terms.</p>
+</section>
+{% endblock %}

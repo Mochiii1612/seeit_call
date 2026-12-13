@@ -45,7 +45,7 @@ from email.policy import HTTP
 
 from markupsafe import Markup, escape
 
-from dashboard import activity, auth, catalogue, credits, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, performance, recording, schedule, test_calls, wallets
+from dashboard import activity, auth, catalogue, credits, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, performance, recording, rent_notices, schedule, test_calls, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -81,6 +81,8 @@ OWNER_ONLY = {"/activity"}
 LATER: dict[str, tuple[str, str]] = {}
 ALERT_EVERY_S = 600  # how often the low-credit emails are looked for (dashboard/credits.py)
 LOSS_WATCH_S = 60  # how often the loss guard looks for charged calls that lost money (migrations/0018)
+LEGAL_UPDATED = "13 December 2026"  # /privacy and /terms: change it with their words
+NOTICES_EVERY_S = 300  # rent reminders, unpaid numbers stopped at 6 PM, the daily summary (dashboard/rent_notices.py)
 WALLET_WATCH_S = 3600  # how often our provider wallets are checked (dashboard/wallets.py); each level alerted once a day
 LOSS_ALERTS_AT_ONCE = 20
 HOST_NAME = re.compile(r"[A-Za-z0-9.-]+(:[0-9]{1,5})?")  # a Host header fit to go into a header
@@ -150,7 +152,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                recorder: Recorder | None = None, mailer=None,
                calendar_api: gcal.GoogleCalendarApi | None = None, sync_calendars: bool = True,
                vobiz: Vobiz | None = None, watch_numbers: bool = True,
-               watch_losses: bool = True, watch_wallets: bool | None = None) -> FastAPI:
+               watch_losses: bool = True, watch_wallets: bool | None = None,
+               watch_notices: bool = True) -> FastAPI:
     db = db or Database(settings.database_url)
     vobiz = vobiz or make_vobiz(settings)
     assistant = assistant or make_assistant(settings.assistant, api_key=settings.sarvam_api_key,
@@ -170,7 +173,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return None
         return await meter(session).left()
     fetch = fetch or knowledge.fetch
-    mailer = mailer or make_mailer(settings.email_sender)
+    mailer = mailer or make_mailer(settings.email_sender, settings)
 
     def prices() -> pricing.Pricing | None:
         """pricing.json, or None (logged) when it can't be used: pages still show, without rates."""
@@ -310,6 +313,32 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                 except (psycopg.Error, PoolTimeout) as exc:
                     log.warning("numbers: overdue rent not checked: %s", type(exc).__name__)
             await asyncio.sleep(3600)
+    async def notices_forever() -> None:
+        """Every NOTICES_EVERY_S: with credits on, rent reminders to owners and numbers stopped when their
+        rent is unpaid at 6 PM (dashboard/rent_notices.py); with email and ALERT_EMAIL, our daily summary
+        (dashboard/daily_summary.py). Old notices are pruned once a day."""
+        pruned_day = None
+        while True:
+            try:
+                current = prices()
+                if settings.credits_on and current is not None:
+                    sent = await rent_notices.remind(db, mailer, current, settings.dashboard_url)
+                    if sent:
+                        log.info("rent: %d reminder(s) emailed", sent)
+                    stopped = await rent_notices.stop_unpaid(db, mailer, current, settings.dashboard_url,
+                                                             alert=number_alert)
+                    if stopped:
+                        log.warning("rent: %d number(s) stopped answering, rent unpaid", len(stopped))
+                await daily_summary.send_if_due(db, mailer, settings.alert_email)
+                if pruned_day != number_buy.today():
+                    async with db.identity() as q:
+                        await q.one("SELECT prune_notices() AS n")
+                    pruned_day = number_buy.today()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - try again next time
+                log.warning("notices: not checked this time: %s: %s", type(exc).__name__, str(exc)[:200])
+            await asyncio.sleep(NOTICES_EVERY_S)
     sender = sender or make_sender(settings)
     if settings.google_enabled and google_exchange is None:
         google_exchange = google.HttpTokenExchange(settings)
@@ -358,8 +387,14 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         log.info("finance: loss guard %s", f"on, every {LOSS_WATCH_S} s; alerts in this journal"
                  + (f" and emailed to {settings.alert_email}" if mailer.enabled and settings.alert_email
                     else " (not emailed: needs EMAIL_SENDER and ALERT_EMAIL)") if watch_losses else "off")
+        noticing = (asyncio.create_task(notices_forever(), name="notices")
+                    if watch_notices and (settings.credits_on or (mailer.enabled and settings.alert_email)) else None)
+        log.info("notices: %s; daily summary %s", "rent reminders and 6 PM stops for unpaid rent on" if settings.credits_on
+                 else "rent reminders and stops off (credits off)",
+                 f"emailed from 9 AM when something waits (EMAIL_SENDER={mailer.name})" if mailer.enabled and settings.alert_email
+                 else "off (needs EMAIL_SENDER and ALERT_EMAIL)")
         yield
-        for task in (alerts, syncing, watching, resuming, guarding, checking, *buying):
+        for task in (alerts, syncing, watching, resuming, guarding, checking, noticing, *buying):
             if task is not None:
                 task.cancel()
         for task in list(reading):
@@ -373,6 +408,17 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     templates.env.filters["pretty_phone"] = auth.pretty_phone
     templates.env.globals["google_enabled"] = settings.google_enabled
     templates.env.globals["catalogue"] = catalogue
+
+    def voice_price(backend: str) -> dict | None:
+        """A voice's tier and price a minute, for the voice choice: Starter (Sarvam) or Premium (Cartesia).
+        None when pricing.json can't be read."""
+        try:
+            current = pricing.load_pricing()
+        except (pricing.PricingError, OSError, ValueError):
+            return None
+        tier = current.tier_of(backend)
+        return {"tier": pricing.TIER_NAMES[tier], "per_minute": current.per_minute[tier]}
+    templates.env.globals["voice_price"] = voice_price
     templates.env.globals["drafting"] = drafting
     templates.env.globals["assistant_mode"] = assistant.mode
     # Notes meant for whoever runs a laptop copy ("a stand-in assistant") never show in production,
@@ -544,6 +590,15 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                                   if link[0] not in OWNER_ONLY or session.can("owner")))
                     for group, links in NAV)
         money = credits.can_see_money(session)
+        rent_warning = None
+        if money and settings.credits_on:
+            async with db.workspace(session.workspace_id, session.user_id) as q:
+                rented = await q.all(
+                    "SELECT e164, monthly_rent_paise, rent_paid_until, rent_stopped_at FROM phone_numbers"
+                    " WHERE workspace_id = %(ws)s AND status = 'active' AND rent_paid_until IS NOT NULL"
+                    "   AND (rent_stopped_at IS NOT NULL OR rent_paid_until <= %(soon)s)",
+                    soon=now.date() + timedelta(days=max(rent_notices.STAGES)))
+            rent_warning = rent_notices.warning(rented, int(balance["paise"]), prices(), now.date())
         return {"session": session, "workspace": workspace, "initials": initials(workspace["name"]),
                 "first_name": (session.name.split() or [""])[0], "tz": ZoneInfo(workspace["timezone"]),
                 "balance_paise": balance["paise"], "nav": nav, "path": path, "money": money,
@@ -551,6 +606,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                 # Only while calls are charged (CREDITS=1): off, nobody hears the busy line.
                 "credit_warning": credits.warning(int(balance["paise"]), prices())
                 if money and settings.credits_on else None,
+                "rent_warning": rent_warning,
                 "rail": request.cookies.get(RAIL_COOKIE) == "1",
                 "today": f"{now:%A}, {now.day} {now:%B}"}
 
@@ -577,6 +633,24 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     async def health() -> JSONResponse:
         ok = await db.ping()
         return JSONResponse({"ok": ok, "db": ok}, status_code=200 if ok else 503)
+
+    # ------------------------------------------------------------------ privacy and terms (Phase 8c)
+
+    def legal_page(request: Request, page: str) -> Response:
+        """/privacy and /terms: public, for everyone (and Google's app review). Who runs Callvilo comes from
+        LEGAL_* in the settings; a detail not set is left out."""
+        return render(request, f"{page}.html", {
+            "page": page, "legal": settings.legal, "updated": LEGAL_UPDATED, "prices": prices(),
+            "session_days": auth.SESSION_DAYS, "test_minutes_a_call": test_calls.TEST_SECONDS_A_CALL // 60,
+            "test_minutes_a_day": test_calls.TEST_SECONDS_A_DAY // 60})
+
+    @app.get("/privacy")
+    async def privacy(request: Request) -> Response:
+        return legal_page(request, "privacy")
+
+    @app.get("/terms")
+    async def terms(request: Request) -> Response:
+        return legal_page(request, "terms")
 
     # ------------------------------------------------------------------ sign-in
 

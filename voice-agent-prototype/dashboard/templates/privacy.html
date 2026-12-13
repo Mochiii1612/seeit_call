@@ -1,0 +1,138 @@
+{% extends "_legal_base.html" %}
+{% block title %}Callvilo · Privacy policy{% endblock %}
+{% block legal %}
+<h1>Privacy policy</h1>
+<p class="legal-updated">Last updated {{ updated }}</p>
+
+<p>{% if legal.name %}{{ legal.name }}{% else %}Callvilo{% endif %} (“Callvilo”, “we”) runs callvilo.tech and the
+dashboard at app.callvilo.tech: AI employees that answer a business’s phone calls. This policy says what we
+collect, why, who else handles it, how long we keep it, and what you can ask of us.</p>
+
+<section>
+<h2>Two kinds of people</h2>
+<ul>
+  <li><strong>Businesses</strong> that sign up and set up an AI employee, and their team members.</li>
+  <li><strong>Callers</strong>: the people who phone those businesses. A business decides why its callers’
+    details are collected and what it does with them; we handle them on the business’s behalf. If you
+    called a business, it is the right place to ask first, though you can also write to us.</li>
+</ul>
+</section>
+
+<section>
+<h2>What we collect from businesses</h2>
+<ul>
+  <li>Your name, email address and mobile number. If you sign in with Google, we receive your name, email
+    address and Google account ID; we don’t receive your Google password.</li>
+  <li>What you tell us about your business: its name, city and areas, its website address and the text
+    we read from that website, the facts and instructions you give your AI employee, its voice and
+    languages.</li>
+  <li>Your team: who you invite and their roles.</li>
+  <li>Credits: top-ups, call charges and number rent. We don’t store card or bank details.</li>
+  <li>An activity log of who did what in your workspace, with the IP address it was done from.</li>
+  <li>Cookies that keep you signed in (for {{ session_days }} days), protect forms against forgery, and
+    remember whether the sidebar is folded. We use no advertising or analytics cookies.</li>
+</ul>
+</section>
+
+<section>
+<h2>What we collect when someone calls</h2>
+<ul>
+  <li>The caller’s phone number and the time and length of the call.</li>
+  <li>A recording of the call, and a written transcript of what was said.</li>
+  <li>What the AI employee noted, such as the caller’s name, area and a time to call back, a short
+    summary of the call and its outcome.</li>
+  <li>When someone calls again, the AI employee may use what was said on their earlier calls to the same
+    business, so they don’t have to repeat themselves.</li>
+</ul>
+<p>The business’s team sees these in its dashboard. Each business sees only its own calls.</p>
+</section>
+
+<section>
+<h2>Test calls from the browser</h2>
+<p>When a business tries its AI employee from the dashboard, the browser sends its microphone’s sound
+to us while the test call lasts. Test calls are not recorded; their transcript is kept for 7 days so the
+business can read it back.</p>
+</section>
+
+<section>
+<h2>Google Calendar</h2>
+<p>A business can connect Google Calendar so its AI employee books call-backs and visits. With the
+permissions it asks for, Callvilo can:</p>
+<ul>
+  <li>create one calendar named “Callvilo” in the business’s Google account, and add and change events in
+    that calendar only. Each event holds the caller’s name, area, phone number, the details noted on the
+    call and a link to the conversation;</li>
+  <li>see when the business is busy across its calendars, but never the titles, guests or details of its
+    own events.</li>
+</ul>
+<p>The Google sign-in that allows this is stored encrypted. A business can disconnect Google Calendar from
+Settings at any time, or remove Callvilo’s access in its Google account. The “Callvilo” calendar and its
+events stay in the business’s Google account; deleting them is up to the business.</p>
+<p>Callvilo’s use and transfer to any other app of information received from Google APIs will adhere to the
+<a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>,
+including the Limited Use requirements.</p>
+</section>
+
+<section>
+<h2>How we use it</h2>
+<ul>
+  <li>To answer calls, show businesses their calls and leads, and book call-backs.</li>
+  <li>To charge for calls and phone numbers, and to send the emails the service needs: low credit, rent
+    due, and changes to this policy or our terms.</li>
+  <li>To keep the service secure and working, and to fix it when it doesn’t.</li>
+</ul>
+<p>We don’t sell personal data, we don’t use it for advertising, and we don’t use calls to train AI models.</p>
+</section>
+
+<section>
+<h2>Who else handles it</h2>
+<p>We use these companies to run the service. Each gets only what its part needs:</p>
+<ul>
+  <li><strong>Hostinger</strong>: our servers, in Mumbai, India, where the data above is stored.</li>
+  <li><strong>Vobiz</strong>: phone numbers and connecting calls.</li>
+  <li><strong>Sarvam AI</strong>: turning callers’ speech into text, the AI employee’s replies, and its voice.</li>
+  <li><strong>Cartesia</strong>: the voice of AI employees with a premium voice (the text of their replies).</li>
+  <li><strong>Google</strong>: “Continue with Google” sign-in and, if connected, Google Calendar.</li>
+  <li>An email delivery company, for the emails above.</li>
+</ul>
+<p>Some of these may process data outside India. We also share data when the law requires it.</p>
+</section>
+
+<section>
+<h2>How long we keep it</h2>
+<ul>
+  <li>Call recordings, transcripts, notes, summaries and leads: deleted 90 days after the call.</li>
+  <li>Test call transcripts: deleted after 7 days.</li>
+  <li>Sign-in codes: valid for 5 minutes.</li>
+  <li>Account, business and billing details: while the account is open, and billing records for as long as
+    the law requires after that.</li>
+</ul>
+</section>
+
+<section>
+<h2>Keeping it safe</h2>
+<p>Everything travels encrypted (HTTPS). Each business’s data is kept apart in the database, so one
+business’s team can’t see another’s. Access to our servers is limited to the people who run them. No
+system is perfectly safe; if a breach affects you, we will tell you as the law requires.</p>
+</section>
+
+<section>
+<h2>What you can ask of us</h2>
+<p>You can ask to see the personal data we hold about you, to correct it, or to delete it, and you can
+withdraw consent you gave us. Write to us{% if legal.contact %} at <a href="mailto:{{ legal.contact }}">{{ legal.contact }}</a>{% endif %}.
+If you called a business that uses Callvilo, we will pass your request to that business, since it decides
+about its callers’ data. If you’re not satisfied with our answer, you can write to our grievance officer,
+and you may complain to the Data Protection Board of India.</p>
+</section>
+
+<section>
+<h2>Children</h2>
+<p>Callvilo is for businesses. Its accounts are not for anyone under 18.</p>
+</section>
+
+<section>
+<h2>Changes</h2>
+<p>When this policy changes, we update the date at the top. If a change matters, we tell account owners by
+email before it takes effect.</p>
+</section>
+{% endblock %}

@@ -30,6 +30,7 @@ continuity, playback confirmations).
 
 import argparse
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -2831,12 +2832,25 @@ def load_or_make_clip(path: Path, text: str, voice: VoiceConfig) -> bytes:
         beep = lambda f: np.rint(9000 * envelope * np.sin(2 * np.pi * f * t)).astype("<i2").tobytes()
         return beep(660) + bytes(2 * PROMPT_RATE // 10) + beep(880)
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with wave.open(str(path), "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(PROMPT_RATE)
-        w.writeframes(pcm)
+    # On the server the app folder is read-only (13 Dec: TTS_BACKEND=cartesia found no
+    # phone_nudge.wav, made one and crashed writing it). Not being able to cache a clip must never
+    # stop the agent: it uses this one for as long as it runs, and says how to record it for good.
+    part = path.with_name(f".{path.name}.part")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with wave.open(str(part), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(PROMPT_RATE)
+            w.writeframes(pcm)
+        part.replace(path)
+    except OSError as exc:
+        with contextlib.suppress(OSError):
+            part.unlink(missing_ok=True)
+        log.warning("synthesized %s (%.1f s) but could not save it (%s): it is used until the agent restarts, "
+                    "then made again. Record it on the laptop (generate_goodbyes.py --missing) and deploy it.",
+                    shown_path(path), len(pcm) / 2 / PROMPT_RATE, exc.strerror or exc)
+        return pcm
     log.info("synthesized and cached %s (%.1f s)", shown_path(path), len(pcm) / 2 / PROMPT_RATE)
     return pcm
 

@@ -57,7 +57,7 @@ from voice_agent import agent_db
 from voice_agent.details import CHECKS, READ_BACK_KEYS
 from voice_agent.goodbye import GOODBYES
 from voice_agent import finance
-from voice_agent.pricing import PricingError, call_charge, load_pricing, rupees
+from voice_agent.pricing import TIER_NAMES, PricingError, call_charge, load_pricing, rupees
 
 log = logging.getLogger(__name__)
 KEEP_DAYS = 90
@@ -192,7 +192,7 @@ def charge_of(record: CallRecord) -> tuple[int, str]:
     paise = call_charge(pricing, seconds, record.voice_backend)
     tier = pricing.tier_of(record.voice_backend)
     billed = math.ceil(seconds - 1e-9) if seconds > 0 else 0
-    return paise, f"{billed // 60} min {billed % 60} s, {tier} voice at {rupees(pricing.per_minute[tier])} a minute"
+    return paise, f"{billed // 60} min {billed % 60} s, {TIER_NAMES[tier]} voice at {rupees(pricing.per_minute[tier])} a minute"
 
 
 def finance_of(record: CallRecord, charge: int, pricing_failed: bool = False) -> finance.FinanceRow:

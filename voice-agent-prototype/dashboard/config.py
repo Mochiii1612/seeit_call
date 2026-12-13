@@ -42,9 +42,20 @@ dev/run_dashboard.sh sets them.
     CARTESIA_API_KEY optional: records the greeting of an employee with a Cartesia voice, when
                      GREETING_CLIPS=sarvam (./deploy.sh cartesia-key puts it here and in the agent's
                      .env); without it such a greeting is refused, saying why
-    EMAIL_SENDER     who sends the low-credit emails (dashboard/mailer.py): print (the default on a
+    EMAIL_SENDER     who sends the dashboard's emails (dashboard/mailer.py): print (the default on a
                      laptop: written to the log, not sent; refused in production), disabled (the
-                     default in production until an email provider is picked)
+                     default in production), smtp (any provider's SMTP relay, always over TLS)
+    LEGAL_NAME, LEGAL_ADDRESS, CONTACT_EMAIL, GRIEVANCE_OFFICER, LEGAL_CITY
+                     who runs Callvilo, as the Privacy policy and Terms (/privacy, /terms) name it: the
+                     business's registered name and address, the address people write to about their
+                     data, the grievance officer's name, and the city whose courts the Terms name.
+                     Set on the server only (./deploy.sh legal); a laptop shows "Example ..." values.
+                     Missing ones are left out of the pages, never made up
+    SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD, EMAIL_FROM
+                     for EMAIL_SENDER=smtp: the relay (port 587 STARTTLS, the default, or 465 TLS),
+                     its login, and the address emails come from (one the provider has verified,
+                     e.g. alerts@ our own domain). The password is in /opt/callvilo/dashboard.env
+                     only: ./deploy.sh email-setup asks for all of them, the password hidden
     GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
                      "Continue with Google": both or neither (then the button is not shown).
                      The secret lives in /opt/callvilo/dashboard.env (./deploy.sh google-signin
@@ -106,6 +117,7 @@ import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from dashboard.mailer import ADDRESS_RE
 from dashboard.mailer import SENDERS as EMAIL_SENDERS
 from dashboard.phones import normalize_phone
 from dashboard.vobiz_api import APP_ID_RE, AUTH_ID_RE, TOKEN_RE
@@ -181,6 +193,12 @@ class DashboardSettings:
     wallet_stale_days: int = 30
     wallet_renewal_days: int = 3
     alert_email: str = ""  # ALERT_EMAIL (or NUMBER_ALERT_EMAIL)
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = field(default="", repr=False)
+    email_from: str = ""
+    legal: dict = field(default_factory=dict)  # name, address, contact, grievance, city: /privacy and /terms
 
     @property
     def production(self) -> bool:
@@ -263,6 +281,34 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
     if email == "print" and production:
         raise ConfigError("EMAIL_SENDER=print writes owners' emails to the log instead of sending them, "
                           "so it is refused in production")
+    smtp = {"smtp_host": (e.get("SMTP_HOST") or "").strip(), "smtp_user": (e.get("SMTP_USER") or "").strip(),
+            "smtp_password": (e.get("SMTP_PASSWORD") or "").strip(), "email_from": (e.get("EMAIL_FROM") or "").strip()}
+    port = (e.get("SMTP_PORT") or "587").strip()
+    if port not in ("587", "465"):
+        raise ConfigError("SMTP_PORT must be 587 (STARTTLS) or 465 (TLS): never a port that sends in the clear")
+    smtp["smtp_port"] = int(port)
+    if smtp["smtp_host"] and not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+",
+                                               smtp["smtp_host"]):
+        raise ConfigError("SMTP_HOST is not a host name")
+    if smtp["email_from"] and not ADDRESS_RE.fullmatch(smtp["email_from"]):
+        raise ConfigError("EMAIL_FROM is not an email address")
+    if email == "smtp":
+        missing = [k.upper() for k in ("smtp_host", "smtp_user", "smtp_password", "email_from") if not smtp[k]]
+        if missing:
+            raise ConfigError(f"EMAIL_SENDER=smtp needs {', '.join(missing)} (./deploy.sh email-setup)")
+    legal = {}
+    examples = {"LEGAL_NAME": "Example Callvilo Pvt Ltd", "LEGAL_ADDRESS": "1 Example Road, Sampletown 500001",
+                "CONTACT_EMAIL": "privacy@example.com", "GRIEVANCE_OFFICER": "Example Officer",
+                "LEGAL_CITY": "Sampletown"}
+    for name, key, limit in (("LEGAL_NAME", "name", 120), ("LEGAL_ADDRESS", "address", 300),
+                             ("CONTACT_EMAIL", "contact", 200), ("GRIEVANCE_OFFICER", "grievance", 120),
+                             ("LEGAL_CITY", "city", 60)):
+        value = (e.get(name) or ("" if production else examples[name])).strip()
+        if len(value) > limit or re.search(r"[\x00-\x1f\x7f<>\"'\\$`]", value):
+            raise ConfigError(f"{name} must be one line of at most {limit} characters, without quotes, < > \\ $ or `")
+        legal[key] = value
+    if legal["contact"] and not ADDRESS_RE.fullmatch(legal["contact"]):
+        raise ConfigError("CONTACT_EMAIL is not an email address")
     limits = {}
     for name, default in (("ASSISTANT_DAILY_LIMIT", DEFAULT_DAILY_LIMIT),
                           ("ASSISTANT_DAILY_LIMIT_UNPAID", DEFAULT_UNPAID_LIMIT)):
@@ -332,4 +378,4 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
                              number_requests_on=number_requests == "1", vobiz_inventory=inventory, vobiz_api=vobiz_api,
                              vobiz_auth_id=auth_id, vobiz_auth_token=auth_token, vobiz_app_id=app_id,
                              **wallet,
-                             alert_email=alert_email)
+                             alert_email=alert_email, legal=legal, **smtp)

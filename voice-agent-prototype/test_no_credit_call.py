@@ -132,7 +132,7 @@ def charges() -> None:
                 end_reason="", recording_path="", summary="", outcome="", turns=())
     record = call_records.CallRecord(**base, charge=True, version_used=True, voice_backend="sarvam")
     check("a call its own employee answered: charged, with what for",
-          call_records.charge_of(record) == (792, "1 min 35 s, standard voice at ₹5 a minute"),
+          call_records.charge_of(record) == (792, "1 min 35 s, Starter voice at ₹5 a minute"),
           call_records.charge_of(record))
     for label, changes in (("credits off", {"charge": False}), ("EMPLOYEE answered, not the workspace's own",
                                                                 {"version_used": False}),

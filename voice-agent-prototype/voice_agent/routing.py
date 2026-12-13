@@ -23,6 +23,8 @@ but only with the busy line (picked.no_credit; exotel_app.py), and the call ends
 is cached for FAILED_CACHE_S only, so a top-up is heard within seconds; a workspace with credit
 is cached for CACHE_S like any other, so a call that starts in that minute may take the balance
 a little under zero. Postgres down: EMPLOYEE answers, as above, and nothing is charged.
+A number whose rent was unpaid at 6 PM on its rent date (phone_numbers.rent_stopped_at, set by the
+dashboard: dashboard/rent_notices.py) gets the same busy line, and the same short cache.
 
 Each answer is cached for CACHE_S, so a busy line asks Postgres about once a minute; a failure
 is cached for FAILED_CACHE_S, so while Postgres is down calls do not each wait TIMEOUT_S.
@@ -64,6 +66,7 @@ class Picked:
     nudge: bytes = b""  # its English nudge at 24 kHz, in its voice's clip set; b"": the call keeps its own
     nudges: dict = field(default_factory=dict)  # language -> its nudge in that language, 24 kHz
     no_credit: bool = False  # CREDITS=1 and the workspace's balance is at or under zero: the busy line only
+    rent_stopped: bool = False  # CREDITS=1 and the number's rent is unpaid (rent_stopped_at): the busy line too
     balance_paise: int | None = None  # what the look-up found, for the log; None with credits off
     diary: Diary | None = None  # BOOKING=1: the free times to offer (voice_agent/booking.py); None: ask as before
     diary_why: str = ""  # for the log: why there is no diary, with BOOKING=1
@@ -111,6 +114,9 @@ class Router:
             picked, keep = self._fall_back(f"Postgres {why}"), self.failed_cache_s
         if not picked.from_database:
             log.warning("routing: %s -> %s answers (%s)", number or "(no number)", self.fallback.id, picked.how)
+        elif picked.rent_stopped:
+            log.warning("routing: %s -> %s, RENT UNPAID (the number is stopped): the busy line, then the call ends",
+                        number, picked.employee.id)
         elif picked.no_credit:
             log.warning("routing: %s -> %s, NO CREDIT (balance %s paise): the busy line, then the call ends",
                         number, picked.employee.id, picked.balance_paise)
@@ -140,11 +146,16 @@ class Router:
                 facts = await (await conn.execute(
                     "SELECT f.* FROM unnest(%s::uuid[]) WITH ORDINALITY AS v(id, n) JOIN facts f ON f.id = v.id "
                     "WHERE f.enabled ORDER BY v.n", (version["fact_ids"] if version else [],))).fetchall()
-                balance = None
+                balance, rent_stopped = None, False
                 if self.credits:
                     balance = (await (await conn.execute(
                         "SELECT coalesce(sum(amount_paise), 0) AS paise FROM credit_ledger WHERE workspace_id = %s",
                         (route.workspace_id,))).fetchone())["paise"]
+                    # Phase 8b: rent unpaid at 6 PM on its rent date (dashboard/rent_notices.py).
+                    stop = await (await conn.execute(
+                        "SELECT rent_stopped_at IS NOT NULL AS stopped FROM phone_numbers WHERE id = %s",
+                        (route.phone_number_id,))).fetchone()
+                    rent_stopped = bool(stop and stop["stopped"])
                 diary, diary_why = None, ""
                 if self.booking and employee is not None and employee["status"] == "live":
                     try:
@@ -158,7 +169,8 @@ class Router:
             return self._fall_back("employee not live", route)
         picked = await asyncio.to_thread(self._build, version, facts, route)
         if balance is not None and picked.from_database:
-            picked = replace(picked, balance_paise=int(balance), no_credit=balance <= 0)
+            picked = replace(picked, balance_paise=int(balance), no_credit=balance <= 0 or rent_stopped,
+                             rent_stopped=rent_stopped)
         if self.booking and picked.from_database:
             picked = replace(picked, diary=diary, diary_why=diary_why)
         return picked

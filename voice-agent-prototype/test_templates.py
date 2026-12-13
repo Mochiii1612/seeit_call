@@ -198,6 +198,21 @@ def the_solar_employee() -> None:
         exotel_app._synthesize_prompt = real_synthesis
     check("its greeting clip, outside the app folder, is made and then loaded from the cache at start-up",
           ok, detail)
+    # 13 Dec: on the server the assets are read-only, and a clip made at start-up crashed the agent
+    # when it could not be saved (TTS_BACKEND=cartesia, no phone_nudge.wav).
+    locked = TMP / "read_only_assets"
+    locked.mkdir(exist_ok=True)
+    locked.chmod(0o555)
+    real_synthesis, exotel_app._synthesize_prompt = exotel_app._synthesize_prompt, fake_synthesis
+    try:
+        made, detail = exotel_app.load_or_make_clip(locked / "phone_nudge.wav", e.nudge_text, e.voice), ""
+    except Exception as exc:
+        made, detail = None, repr(exc)
+    finally:
+        exotel_app._synthesize_prompt = real_synthesis
+        locked.chmod(0o755)
+    check("a clip made at start-up that cannot be saved (read-only assets) is still used, not a crash",
+          made == bytes(4800) and not any(locked.iterdir()), detail or str(list(locked.iterdir())))
     e.greeting_clip.unlink(missing_ok=True)
     check("its greeting clip lives with its private files; the nudge clips are the shared ones",
           e.greeting_clip == TMP / "example" / greeting_file(e.greeting_text, "sarvam")

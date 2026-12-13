@@ -26,6 +26,12 @@
 </div>
 {% else %}
 
+{% if rent_warning %}
+<div class="credit-banner is-{{ rent_warning.tone }}" role="status">
+  <strong>{{ rent_warning.title }}</strong>
+  <span>{{ rent_warning.text }} <a href="#add-credits">Add credits</a></span>
+</div>
+{% endif %}
 {% if credit_warning %}
 <div class="credit-banner is-{{ credit_warning.tone }}" role="status">
   <strong>{{ credit_warning.title }}</strong>
@@ -76,7 +82,10 @@
       {% endfor %}
     </ul>
     {% if numbers | selectattr("tone", "equalto", "due") | list %}
-    <p class="panel-note">A number with rent due keeps answering. The rent is taken as soon as your balance covers it.</p>
+    <p class="panel-note">A number with rent due keeps answering until 6 PM on its rent date. The rent is taken as soon as your balance covers it.</p>
+    {% endif %}
+    {% if numbers | selectattr("tone", "equalto", "stopped") | list %}
+    <p class="panel-note">A number that isn’t answering plays callers a busy message and keeps their numbers under Leads. Top up and it answers again within a few minutes.</p>
     {% endif %}
     {% else %}
     <p class="panel-note">No phone number yet. The Callvilo team sets one up when your first employee goes live.</p>
@@ -87,8 +96,8 @@
     <div class="panel-head"><h2 class="panel-title" id="rates-title">Rates</h2></div>
     {% if prices %}
     <dl class="rates">
-      <div><dt>Calls, standard voice</dt><dd>{{ prices.per_minute.standard | rupees }} a minute</dd></div>
-      <div><dt>Calls, premium voice</dt><dd>{{ prices.per_minute.premium | rupees }} a minute</dd></div>
+      <div><dt>Calls, Starter voice</dt><dd>{{ prices.per_minute.standard | rupees }} a minute</dd></div>
+      <div><dt>Calls, Premium voice</dt><dd>{{ prices.per_minute.premium | rupees }} a minute</dd></div>
       <div><dt>Phone number</dt><dd>{{ prices.number_rent | rupees }} a month</dd></div>
     </dl>
     <p class="panel-note">Calls are billed by the second, from when your employee answers to when the call ends.

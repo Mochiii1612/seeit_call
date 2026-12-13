@@ -1095,6 +1095,7 @@ body { background: radial-gradient(1100px 700px at 0% 0%, #D3EEDF 0%, transparen
 .eyebrow a { color: inherit; }
 .chip-rent-live { background: var(--teal-tint); color: var(--teal-dark); }
 .chip-rent-due { background: var(--saffron-tint); color: var(--saffron-ink); }
+.chip-rent-stopped { background: var(--danger-tint); color: #7A1A12; }
 .chip-rent-quiet { background: #EDF2EF; color: #43504B; }
 .rates { margin: 0; display: flex; flex-direction: column; }
 .rates div { display: flex; justify-content: space-between; gap: 12px; padding: 9px 0; border-top: 1px solid var(--line); font-size: 14px; }
@@ -1593,3 +1594,23 @@ a:hover { color: var(--teal-dark); }
 .field-optional { font-weight: 400; color: var(--muted); font-size: 12px; margin-left: 4px; }
 .check-inline { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; }
 .inline-action { margin: 0; }
+
+/* /privacy and /terms (Phase 8c): plain reading pages, no sign-in */
+.login-legal { margin-top: 18px; font-size: 13px; color: var(--muted, #5b6472); }
+.login-legal a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.legal { min-height: 100vh; }
+.legal-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+  max-width: 760px; margin: 0 auto; padding: 28px 24px 8px; }
+.legal-head a { text-decoration: none; color: inherit; }
+.legal-head nav { display: flex; gap: 18px; font-size: 14px; }
+.legal-head nav a[aria-current="page"] { font-weight: 600; text-decoration: underline; text-underline-offset: 4px; }
+.legal-body { max-width: 760px; margin: 0 auto; padding: 8px 24px 64px; font-size: 15.5px; line-height: 1.65; }
+.legal-body h1 { font-size: 30px; margin: 24px 0 4px; }
+.legal-body h2 { font-size: 18px; margin: 30px 0 8px; }
+.legal-body ul { padding-left: 20px; }
+.legal-body li { margin: 6px 0; }
+.legal-body a { text-decoration: underline; text-underline-offset: 2px; }
+.legal-updated { color: var(--muted, #5b6472); font-size: 14px; margin-top: 0; }
+.voice-tier { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px; font-size: 11.5px;
+  font-weight: 600; vertical-align: 1px; background: var(--line); color: var(--muted); }
+.voice-tier-premium { background: var(--saffron-tint); color: var(--saffron-ink); }

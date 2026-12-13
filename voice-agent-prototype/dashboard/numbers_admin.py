@@ -96,7 +96,7 @@ async def list_all(db: Database, vobiz, settings, price) -> None:
         print(f"  our numbers on Vobiz: could not be read ({exc})")
     async with db.identity() as q:
         rows = await q.all("SELECT p.id, p.e164, p.status, p.monthly_rent_paise, p.rent_paid_until, p.rent_due_since,"
-                           " w.name AS workspace, e.name AS employee FROM phone_numbers p"
+                           " p.rent_stopped_at, w.name AS workspace, e.name AS employee FROM phone_numbers p"
                            " JOIN workspaces w ON w.id = p.workspace_id"
                            " LEFT JOIN employees e ON e.workspace_id = p.workspace_id AND e.id = p.employee_id"
                            " WHERE p.status <> 'released' OR p.released_at > now() - interval '60 days'"
@@ -115,6 +115,8 @@ async def list_all(db: Database, vobiz, settings, price) -> None:
         if r["rent_due_since"]:
             late = (today - r["rent_due_since"]).days
             due = f"  RENT DUE since {r['rent_due_since']} ({late} d)"
+            if r["rent_stopped_at"]:
+                due += f"  STOPPED {r['rent_stopped_at']:%d %b %H:%M} UTC (busy line)"
             if price and late > price.grace_days:
                 due += "  UP FOR RELEASE"
         vb = ("not on Vobiz!" if theirs is not None and mine is None and r["status"] != "released"

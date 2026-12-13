@@ -54,6 +54,10 @@ callvilo.tech {
 	handle @landing {
 		import landing
 	}
+	# The Privacy policy and Terms live on the dashboard (Phase 8c); these short addresses are for
+	# people and for Google's app review.
+	redir /privacy https://app.callvilo.tech/privacy
+	redir /terms https://app.callvilo.tech/terms
 	reverse_proxy 127.0.0.1:8080
 }
 

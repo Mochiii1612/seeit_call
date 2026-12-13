@@ -249,7 +249,7 @@ async def conversation(db: Database, session: Session, call_id: str) -> dict | N
 
 def charge_of(row: dict | None) -> dict | None:
     """What the workspace was charged for a call (its call_charge row): rupees and what for, e.g.
-    "1 min 35 s, standard voice at ₹5 a minute". None if it was not charged. Customers see what
+    "1 min 35 s, Starter voice at ₹5 a minute". None if it was not charged. Customers see what
     they paid, never what a call cost us (that is admin only: call_finance)."""
     if row is None:
         return None

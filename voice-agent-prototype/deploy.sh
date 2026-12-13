@@ -70,6 +70,16 @@
 #   ./deploy.sh test-calls on|off  "Try it" on the review page and an employee's Overview: owners and
 #                        managers talk to the employee's draft from the browser, through the agent
 #                        (paid by us: 3 minutes a call, 10 a day per workspace); dashboard only
+#   ./deploy.sh email-setup  the dashboard's email sender: asks here for the provider's SMTP host, port,
+#                        login and password (hidden), the From address and ALERT_EMAIL (who gets our alerts
+#                        and the daily summary); sets only those lines and EMAIL_SENDER=smtp in
+#                        /opt/callvilo/dashboard.env, restarts the dashboard only. Sends nothing by itself
+#   ./deploy.sh email-test  one test email to ALERT_EMAIL, through the dashboard's sender
+#   ./deploy.sh legal    who runs Callvilo, as /privacy and /terms name it: asks here for the registered
+#                        name, address, contact email, grievance officer and the courts' city (Enter keeps
+#                        the value there now; "-" clears it); sets only those LEGAL_* lines, restarts the
+#                        dashboard only
+#   ./deploy.sh email off  EMAIL_SENDER=disabled: nothing is emailed (alerts stay in the journal)
 #   ./deploy.sh numbers-admin [list|requests|recheck|refund|release]  every number and its workspace, the
 #                        Vobiz wallet, orders that need us; the open requests for a number; recheck/refund
 #                        an order, release a number (asks)
@@ -163,7 +173,7 @@ LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashbo
              test_dashboard_performance
              test_employee_import test_call_records test_routing test_two_calls test_assign_number test_credits
              test_dashboard_calendar test_numbers test_number_buy test_finance test_wallets
-             test_grounding test_hire_v2 test_employee_page test_test_calls test_number_requests)
+             test_grounding test_hire_v2 test_employee_page test_test_calls test_number_requests test_rent_notices test_legal_pages)
 DRAIN_MAX_S=900   # how long push and env wait for live calls to end
 
 # What push copies: the files git tracks in this directory, as they are on disk (the files
@@ -182,7 +192,7 @@ FORCE=0
 case "${1:-}" in
   owners|fingerprints) ;;  # take paths, for the tests
   # Take an argument of their own (on|off, a number, an employee id); each checks it itself.
-  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|max-call|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|vobiz-numbers|numbers-admin)
+  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|max-call|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|vobiz-numbers|numbers-admin|email)
      [ -z "${3:-}" ] || { echo "unexpected ${3}: ./deploy.sh $1 takes one argument" >&2; exit 1; } ;;
   # Take two of their own (wallets floor 50, finance losses 7).
   wallets|finance)
@@ -723,6 +733,84 @@ case "${1:-status}" in
       restart_dashboard
       echo "  $key=$value saved; the dashboard restarted (the agent did not)"
     fi
+    ;;
+  email-setup)
+    # Typed here and sent over SSH on stdin, one line at a time (set_dashboard_env): the password never
+    # on a command line (ps), in shell history, or in any file but the server's dashboard.env.
+    ssh "$HOST" "[ -f $DASHBOARD_ENV ]" || { echo "  set the dashboard up first (./deploy.sh setup-dashboard)" >&2; exit 1; }
+    echo "  Any provider's SMTP relay (Amazon SES, Brevo, Zoho, ...). Its From address must be one it has verified."
+    read -r -p "  SMTP host (e.g. smtp.example.com): " smtp_host
+    read -r -p "  SMTP port, 587 (STARTTLS) or 465 (TLS) [587]: " smtp_port; smtp_port="${smtp_port:-587}"
+    read -r -p "  SMTP login (user name): " smtp_user
+    read -r -s -p "  SMTP password or key (hidden): " smtp_password; echo
+    read -r -p "  From address (e.g. alerts@callvilo.tech): " email_from
+    read -r -p "  ALERT_EMAIL, who gets our alerts and the daily summary: " alert_email
+    [[ "$smtp_host" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$ ]] \
+      || { echo "  not a host name; nothing changed" >&2; exit 1; }
+    [[ "$smtp_port" =~ ^(587|465)$ ]] || { echo "  the port must be 587 or 465; nothing changed" >&2; exit 1; }
+    [[ "$smtp_user" =~ ^[^[:space:]\"\'\\\`\$]{1,200}$ ]] || { echo "  that login has a space or quote in it; nothing changed" >&2; exit 1; }
+    # systemd reads dashboard.env: no spaces, quotes, backslashes or $ (provider keys have none).
+    [[ "$smtp_password" =~ ^[^[:space:]\"\'\\\`\$]{8,300}$ ]] \
+      || { echo "  the password must be 8+ characters with no spaces, quotes, backslashes or \$; nothing changed" >&2; exit 1; }
+    for a in "$email_from" "$alert_email"; do
+      [[ "$a" =~ ^[^@[:space:]\<\>\"\',\;]+@[^@[:space:]\<\>\"\',\;]+\.[A-Za-z]{2,}$ ]] \
+        || { echo "  not an email address: $a; nothing changed" >&2; exit 1; }
+    done
+    changed=0
+    for pair in "SMTP_HOST:$smtp_host" "SMTP_PORT:$smtp_port" "SMTP_USER:$smtp_user" "SMTP_PASSWORD:$smtp_password" \
+                "EMAIL_FROM:$email_from" "ALERT_EMAIL:$alert_email" "EMAIL_SENDER:smtp"; do
+      result="$(printf '%s\n' "${pair#*:}" | set_dashboard_env "${pair%%:*}")" \
+        || { echo "  could not set ${pair%%:*} in $DASHBOARD_ENV; run this again" >&2; exit 1; }
+      [ "$result" = SAME ] || changed=1
+    done
+    unset smtp_password pair
+    if [ $changed = 0 ]; then
+      echo "  nothing changed, so the dashboard was not restarted"
+    else
+      restart_dashboard
+      ssh "$HOST" "journalctl -u callvilo-dashboard --since '-15s' -o cat | grep -E 'notices:|ConfigError' | tail -2"
+      echo "  saved; the dashboard restarted (the agent did not). Check it with ./deploy.sh email-test"
+    fi
+    ;;
+  legal)
+    ssh "$HOST" "[ -f $DASHBOARD_ENV ]" || { echo "  set the dashboard up first (./deploy.sh setup-dashboard)" >&2; exit 1; }
+    echo "  For the Privacy policy and Terms (app.callvilo.tech/privacy, /terms). Enter keeps what is there; - clears it."
+    changed=0
+    for pair in "LEGAL_NAME:Registered name of the business (e.g. Example Pvt Ltd)" "LEGAL_ADDRESS:Registered address, one line" \
+                "CONTACT_EMAIL:Email for privacy questions" "GRIEVANCE_OFFICER:Grievance officer's name" \
+                "LEGAL_CITY:City whose courts the Terms name"; do
+      key="${pair%%:*}"
+      read -r -p "  ${pair#*:}: " value
+      [ -z "$value" ] && continue
+      [ "$value" = "-" ] && value=""
+      [[ "$value" =~ ^[^\"\'\\\<\>\$\`]{0,300}$ ]] || { echo "  no quotes, backslashes, < > \$ or \` please; $key unchanged" >&2; continue; }
+      if [ "$key" = CONTACT_EMAIL ] && [ -n "$value" ]; then
+        [[ "$value" =~ ^[^@[:space:]\<\>\"\',\;]+@[^@[:space:]\<\>\"\',\;]+\.[A-Za-z]{2,}$ ]] \
+          || { echo "  not an email address; $key unchanged" >&2; continue; }
+      fi
+      result="$(printf '%s\n' "$value" | set_dashboard_env "$key")" \
+        || { echo "  could not set $key in $DASHBOARD_ENV; run this again" >&2; exit 1; }
+      [ "$result" = SAME ] || changed=1
+    done
+    if [ $changed = 0 ]; then
+      echo "  nothing changed, so the dashboard was not restarted"
+    else
+      restart_dashboard
+      echo "  saved; the dashboard restarted (the agent did not). See https://app.callvilo.tech/privacy"
+    fi
+    ;;
+  email-test)
+    ssh "$HOST" "systemd-run --quiet --pipe --wait --collect --uid=callvilo --gid=callvilo \
+      -p EnvironmentFile=$DASHBOARD_ENV -p WorkingDirectory=$APP -E PYTHONDONTWRITEBYTECODE=1 \
+      $APP/venv/bin/python -m dashboard.email_test"
+    ;;
+  email)
+    [ "${2:-}" = off ] || { echo "  usage: ./deploy.sh email off   (./deploy.sh email-setup turns it on)" >&2; exit 1; }
+    result="$(printf 'disabled\n' | set_dashboard_env EMAIL_SENDER)" \
+      || { echo "  could not change $DASHBOARD_ENV; nothing changed" >&2; exit 1; }
+    [ "$result" = SAME ] && { echo "  EMAIL_SENDER was already disabled; nothing restarted"; exit 0; }
+    restart_dashboard
+    echo "  EMAIL_SENDER=disabled: nothing is emailed; alerts stay in the dashboard's journal"
     ;;
   numbers-admin)
     sub="${2:-list}"
