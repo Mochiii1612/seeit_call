@@ -10,7 +10,8 @@ nothing here or in the agent can skip the checks. Their own call is the consent:
 which call, when, and the time they gave. Callers from before callbacks were on were told the team
 would call, so they never join it.
 
-Nothing is dialled yet: placing the calls is Phase 9c. This shows what would be called, and when.
+Placing the calls is the dialer's (dashboard/dialer.py, OUTBOUND): off, this shows what would be called
+and when; live, calls go out inside the hours. Each try's result is on the row.
 
 The do-not-call list: a caller who asks not to be called again goes on it after the call (the
 agent's notes, voice_agent/details.py DO_NOT_CALL), or the team adds a number. A number on it is
@@ -35,7 +36,7 @@ DEFAULTS = {"callbacks_on": False, "on_since": None, "from_time": time(10, 0), "
 DAY_NAMES = {1: "Mon", 2: "Tue", 3: "Wed", 4: "Thu", 5: "Fri", 6: "Sat", 7: "Sun"}
 GAPS = {30: "30 minutes", 60: "1 hour", 120: "2 hours", 240: "4 hours", 1440: "1 day"}
 ATTEMPTS = (1, 2, 3)
-STATUSES = {"queued": "Waiting", "calling": "Calling", "done": "Called", "gave_up": "No answer",
+STATUSES = {"queued": "Waiting", "calling": "Calling", "done": "Called back", "gave_up": "Gave up",
             "cancelled": "Cancelled"}
 FINISHED_LIMIT = 50
 WAITING_LIMIT = 200
@@ -146,7 +147,7 @@ async def overview(db: Database, session: Session, tz: ZoneInfo, now: datetime |
         s = await _settings(q)
         rows = await q.all(
             "SELECT o.id, o.to_number, o.status, o.due_at, o.attempts, o.last_try_at, o.consent_call_id,"
-            " o.consent_at, o.consent_said, o.result, o.closed_at, o.created_at,"
+            " o.consent_at, o.consent_said, o.result, o.closed_at, o.created_at, o.result_call_id,"
             " l.fields->>'name' AS name, e.name AS employee_name"
             " FROM outbound_calls o LEFT JOIN leads l ON l.id = o.lead_id"
             " LEFT JOIN employees e ON e.workspace_id = o.workspace_id AND e.id = o.employee_id"
@@ -154,7 +155,8 @@ async def overview(db: Database, session: Session, tz: ZoneInfo, now: datetime |
             " ORDER BY o.due_at LIMIT %(limit)s", limit=WAITING_LIMIT)
         finished = await q.all(
             "SELECT o.id, o.to_number, o.status, o.due_at, o.attempts, o.consent_call_id, o.consent_at,"
-            " o.consent_said, o.result, o.closed_at, l.fields->>'name' AS name, e.name AS employee_name"
+            " o.consent_said, o.result, o.closed_at, o.result_call_id, l.fields->>'name' AS name,"
+            " e.name AS employee_name"
             " FROM outbound_calls o LEFT JOIN leads l ON l.id = o.lead_id"
             " LEFT JOIN employees e ON e.workspace_id = o.workspace_id AND e.id = o.employee_id"
             " WHERE o.workspace_id = %(ws)s AND o.status NOT IN ('queued', 'calling')"

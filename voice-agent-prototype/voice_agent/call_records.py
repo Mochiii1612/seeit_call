@@ -67,6 +67,9 @@ WRITE_TIMEOUT_S = 15.0
 PRUNE_EVERY_S = 24 * 3600
 NO_FACT_GUARD = "said it doesn't have that fact"  # exotel_app.LoopbackCall.guards
 OUTCOMES = ("booked", "call_back", "just_asking", "not_interested", "wrong_number")
+# What a callback we placed came to, on the dashboard's Calls out page (outbound_calls.result).
+RESULTS = {"booked": "booked", "call_back": "wants another call back", "just_asking": "just asking",
+           "not_interested": "not interested", "wrong_number": "wrong number", "": "no outcome noted"}
 NO_CREDIT = "no_credit"  # the workspace had no credit: the caller heard the busy line (migrations/0012)
 PHONE = re.compile(r"^\+[1-9][0-9]{7,14}$")  # a number the do-not-call list takes
 CONFIRMED = ("confirmed", "corrected")  # the caller said yes to it
@@ -133,13 +136,15 @@ class CallRecord:
     charge: bool = False  # CREDITS=1: charge the call to the workspace's credits
     no_credit: bool = False  # the workspace had no credit: the busy line played, the call ended
     do_not_call: bool = False  # the caller asked not to be called: their number goes on the list (0024)
+    outbound_id: str = ""  # a callback we placed: its queue row, closed with this record (0025)
 
 
 def record_from(call: dict, *, provider: str, greeting: str, language: str, end_reason: str,
                 recording_path: str = "", summary: str = "", outcome: str = "", route: Route | None = None,
                 version_used: bool = False, direction: str = "inbound", usage: tuple = (),
                 failure: str = "", callback_at: float | None = None, voice_backend: str = "",
-                charge: bool = False, no_credit: bool = False, do_not_call: bool = False) -> CallRecord:
+                charge: bool = False, no_credit: bool = False, do_not_call: bool = False,
+                outbound_id: str = "") -> CallRecord:
     """The record of a finished call, from its ops dict (OpsBus.calls[call_id])."""
     started = float(call.get("started") or time.time())
     turns: list[Turn] = [Turn("agent", greeting, at_ms=0)] if greeting else []
@@ -180,7 +185,8 @@ def record_from(call: dict, *, provider: str, greeting: str, language: str, end_
         checks=checks,
         caller_spoke=any(t.speaker == "caller" for t in turns), questions=tuple(questions), route=route,
         version_used=version_used, usage=tuple(usage), failure=failure[:80], callback_at=callback_at,
-        voice_backend=voice_backend, charge=charge, no_credit=no_credit, do_not_call=do_not_call)
+        voice_backend=voice_backend, charge=charge, no_credit=no_credit, do_not_call=do_not_call,
+        outbound_id=outbound_id)
 
 
 def charge_of(record: CallRecord) -> tuple[int, str]:
@@ -281,6 +287,12 @@ async def write(url: str, record: CallRecord) -> str:
                     await cur.execute(
                         "INSERT INTO do_not_call (workspace_id, number, source, call_id) VALUES (%s,%s,'caller',%s)"
                         " ON CONFLICT DO NOTHING", (route.workspace_id, record.from_number, call_id))
+                closed = None
+                if record.outbound_id:  # before the lead: "call me later" on it queues a new callback
+                    await cur.execute("SELECT outbound_finished(%s, %s, %s, %s) AS s",
+                                      (record.outbound_id, call_id, record.caller_spoke,
+                                       f"Talked: {RESULTS.get(outcome, 'no outcome noted')}"))
+                    closed = (await cur.fetchone())["s"]
                 lead = is_lead(record)
                 if lead:
                     await cur.execute(
@@ -316,6 +328,7 @@ async def write(url: str, record: CallRecord) -> str:
                 f"{'a lead (missed: no credit)' if record.no_credit else 'a lead' if lead else 'no lead' + why}, "
                 f"{len(record.questions)} unanswered question(s), {len(record.usage)} usage row(s)"
                 + (", their number on the do-not-call list (they asked)" if blocked else "")
+                + (f"; the callback is now {closed or 'unchanged (no longer being called)'}" if record.outbound_id else "")
                 + (f", charged {rupees(charge)} ({charged_for})" if charge > 0 else "")
                 + (f"; cost {finance.paise_text(money.cost_paise)} with GST, margin {finance.paise_text(money.margin_paise)}"
                    + (" (A LOSS: the dashboard's loss guard alerts it)" if money.margin_paise < 0 else "")

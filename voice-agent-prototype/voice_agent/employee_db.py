@@ -121,6 +121,7 @@ def from_version(settings: Settings, version: dict, facts: list[Fact], *, label:
         languages=languages,
         facts=FactStore.from_facts(facts, employee=business, glossary=templates.glossary(template), only_facts=True),
         business=business,
+        agent_name=str(s.get("name") or "")[:40],
         examples=templates.examples(template, business, city),
         web_search=bool(s.get("web_search", False)),
         keeps_locality=bool(s.get("keeps_locality", False)),

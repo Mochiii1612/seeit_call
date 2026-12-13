@@ -119,6 +119,7 @@ class EmployeeConfig:
     languages: tuple[str, ...]  # what it answers in; any other STT label is ignored
     facts: FactStore  # what it may state as fact (voice_agent/facts.py)
     business: str = "Trana"  # who it speaks for
+    agent_name: str = ""  # what it calls itself ("Swathi"), for the opening of a call it makes; "" for Trana
     # Its example lines per language, (label, line) pairs; None: Trana's (voice_agent/style.py).
     examples: dict[str, tuple[tuple[str, str], ...]] | None = field(default=None, compare=False)
     web_search: bool = True  # offered the web search tool when TAVILY_API_KEY is set

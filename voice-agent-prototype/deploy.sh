@@ -86,7 +86,13 @@
 #   ./deploy.sh number-requests on|off  an employee with no number gets "Ask us to connect a number":
 #                        kept, and a "numbers alert:" in the dashboard's journal; dashboard only
 #   ./deploy.sh calls-out on|off  the Calls out page: AI callbacks for callers who asked for one, their
-#                        hours, the do-not-call list. Nothing is dialled yet (Phase 9c); dashboard only
+#                        hours, the do-not-call list; dashboard only
+#   ./deploy.sh outbound-url  sets the dashboard's OUTBOUND_ANSWER_URL from the agent's own .env
+#                        (https://callvilo.tech/vobiz/answer/<VOBIZ_STREAM_SECRET>), on the server: the
+#                        secret never passes through here. Restarts the dashboard
+#   ./deploy.sh outbound live|off  the dialer (Phase 9c): live places the queued callbacks through Vobiz,
+#                        to real people (asks first; needs outbound-url, the Vobiz keys and credits on);
+#                        off leaves them waiting. Dashboard only
 #   ./deploy.sh finance [report|wallets|backfill|losses [days]]  admin only: what calls earned and cost
 #                        us (call_finance). report (the default): our provider wallets and number
 #                        renewals (Vobiz read, GET only), then revenue, cost by provider, margin for
@@ -175,7 +181,7 @@ LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashbo
              test_dashboard_performance
              test_employee_import test_call_records test_routing test_two_calls test_assign_number test_credits
              test_dashboard_calendar test_numbers test_number_buy test_finance test_wallets
-             test_grounding test_hire_v2 test_employee_page test_test_calls test_number_requests test_rent_notices test_legal_pages test_calls_out)
+             test_grounding test_hire_v2 test_employee_page test_test_calls test_number_requests test_rent_notices test_legal_pages test_calls_out test_outbound)
 DRAIN_MAX_S=900   # how long push and env wait for live calls to end
 
 # What push copies: the files git tracks in this directory, as they are on disk (the files
@@ -194,7 +200,7 @@ FORCE=0
 case "${1:-}" in
   owners|fingerprints) ;;  # take paths, for the tests
   # Take an argument of their own (on|off, a number, an employee id); each checks it itself.
-  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|max-call|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|calls-out|vobiz-numbers|numbers-admin|email)
+  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|max-call|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|calls-out|outbound|vobiz-numbers|numbers-admin|email)
      [ -z "${3:-}" ] || { echo "unexpected ${3}: ./deploy.sh $1 takes one argument" >&2; exit 1; } ;;
   # Take two of their own (wallets floor 50, finance losses 7).
   wallets|finance)
@@ -418,6 +424,18 @@ set_dashboard_env() {
   # Sets one line, $1=<stdin>, of the server's dashboard.env (env_line_script): every other line stays.
   # Prints SAME or CHANGED.
   ssh "$HOST" "$(env_line_script "$DASHBOARD_ENV" "$1")"
+}
+
+outbound_url_script() {
+  # The server-side script of ./deploy.sh outbound-url: reads the agent's VOBIZ_STREAM_SECRET from its
+  # .env and sets OUTBOUND_ANSWER_URL=https://callvilo.tech/vobiz/answer/<secret> in dashboard.env
+  # through env_line_script, the value on its stdin. Prints SAME or CHANGED.
+  printf 'app_env=%q\nline_script=%q\n' "$APP/.env" "$(env_line_script "$DASHBOARD_ENV" OUTBOUND_ANSWER_URL)"
+  cat <<'EOF'
+s="$(sed -n 's/^VOBIZ_STREAM_SECRET=//p' "$app_env" | head -1 | tr -d "\"'")"
+[ -n "$s" ] || { echo "  the agent has no VOBIZ_STREAM_SECRET; nothing changed" >&2; exit 1; }
+printf 'https://callvilo.tech/vobiz/answer/%s\n' "$s" | bash -c "$line_script"
+EOF
 }
 
 restart_dashboard() {
@@ -807,6 +825,31 @@ case "${1:-status}" in
     ssh "$HOST" "systemd-run --quiet --pipe --wait --collect --uid=callvilo --gid=callvilo \
       -p EnvironmentFile=$DASHBOARD_ENV -p WorkingDirectory=$APP -E PYTHONDONTWRITEBYTECODE=1 \
       $APP/venv/bin/python -m dashboard.email_test"
+    ;;
+  outbound-url)
+    # Built on the server (outbound_url_script): the secret never comes here or onto a command line.
+    result="$(ssh "$HOST" "$(outbound_url_script)")" \
+      || { echo "  could not set OUTBOUND_ANSWER_URL; nothing changed" >&2; exit 1; }
+    if [ "$result" = SAME ]; then
+      echo "  OUTBOUND_ANSWER_URL already had this value; nothing restarted"
+    else
+      restart_dashboard
+      echo "  OUTBOUND_ANSWER_URL saved in $DASHBOARD_ENV (the agent's answer URL, secret not shown); the dashboard restarted"
+    fi
+    ;;
+  outbound)
+    case "${2:-}" in live|off) ;; *) echo "  usage: ./deploy.sh outbound live|off" >&2; exit 1 ;; esac
+    if [ "$2" = live ]; then
+      ssh "$HOST" "grep -q '^OUTBOUND_ANSWER_URL=https://' $DASHBOARD_ENV && grep -q '^VOBIZ_AUTH_ID=MA_' $DASHBOARD_ENV \
+        && grep -q '^VOBIZ_AUTH_TOKEN=.' $DASHBOARD_ENV && grep -q '^CREDITS=1' $DASHBOARD_ENV" \
+        || { echo "  needs ./deploy.sh outbound-url, ./deploy.sh vobiz-key and ./deploy.sh credits on first; nothing changed" >&2; exit 1; }
+      read -r -p "  Live: the AI then calls back real people who asked for it, from our Vobiz numbers, charged to their business. Switch on? [y/N] " sure
+      [[ "$sure" =~ ^[Yy]$ ]] || { echo "  nothing changed"; exit 0; }
+    fi
+    result="$(printf '%s\n' "$2" | set_dashboard_env OUTBOUND)" \
+      || { echo "  could not change $DASHBOARD_ENV; nothing changed" >&2; exit 1; }
+    restart_dashboard
+    echo "  OUTBOUND=$2 $([ "$result" = SAME ] && echo "(it already was)" || echo "saved"); the dashboard restarted (the agent did not)"
     ;;
   email)
     [ "${2:-}" = off ] || { echo "  usage: ./deploy.sh email off   (./deploy.sh email-setup turns it on)" >&2; exit 1; }

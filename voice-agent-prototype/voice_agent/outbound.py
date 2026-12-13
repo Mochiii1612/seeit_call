@@ -1,0 +1,142 @@
+"""A call the agent makes (Phase 9c): the dashboard's dialer has Vobiz call someone who asked for a
+call back (dashboard/dialer.py, migrations/0024 and 0025). When they answer, Vobiz fetches the
+agent's answer URL with our queue id on it (?oc=<id>), and the call runs like any other, but:
+
+  - it is only for us: a Vobiz call marked outbound with no queue id, or one whose queue row is not
+    being called (outbound_answered returns nothing), is hung up at once with nothing said;
+  - From and To are swapped (voice_agent/telephony.py), so the person is the "caller" everywhere
+    (routing by our number, caller memory, the lead), as on a call they made;
+  - it opens with OPENING, spoken by the live TTS in the language of the call they asked on: who is
+    calling, that it is an AI, and why (they asked), and whether now is a good time;
+  - every request carries note(): what they asked and when, and how to end the call;
+  - the model may end the call: a reply that ends with END_CALL is played (without it), and the call
+    ends after it (END_CALL is never spoken: sanitize.ReplyFilter never_say);
+  - its record closes the queue row (outbound_finished, voice_agent/call_records.py): done if they
+    spoke, else a try used.
+
+The openings in Hindi and Telugu want a native speaker's check before real calls.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import uuid
+from dataclasses import dataclass
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from voice_agent import agent_db
+
+END_CALL = "<<END_CALL>>"
+# Never spoken: the marker, the bare word if the model drops the brackets, and what is left of
+# the brackets when the word went first (a marker split across deltas). Removed in this order.
+NEVER_SAY = (END_CALL, "END_CALL", "<<>>", "<>")
+LOOKUP_TIMEOUT_S = 2.0
+INDIA = ZoneInfo("Asia/Kolkata")  # the day they called, as they would say it
+OPENING_WAIT_S = 1.0  # after the person answers: time for their "hello?" before the opening starts
+
+
+@dataclass(frozen=True)
+class Outbound:
+    """A queued callback being answered: who, and why we are calling."""
+
+    id: str
+    workspace_id: object
+    employee_id: object
+    to_number: str
+    purpose: str
+    consent_at: datetime | None
+    consent_said: str = ""
+    name: str = ""
+    summary: str = ""
+    language: str = ""
+
+
+def queue_id(raw: str) -> str:
+    """The ?oc= value as a queue id, or "" if it is not one."""
+    try:
+        return str(uuid.UUID((raw or "").strip()))
+    except ValueError:
+        return ""
+
+
+async def answered(url: str, outbound_id: str, call_uuid: str) -> Outbound | None:
+    """Marks the queued call answered and returns what the call needs; None if it is not being called
+    (already closed, unknown, someone else's). Raises if Postgres fails or is slow."""
+    async def look() -> Outbound | None:
+        conn = await agent_db.connect(url, LOOKUP_TIMEOUT_S)
+        try:
+            async with conn.transaction():
+                row = await (await conn.execute("SELECT * FROM outbound_answered(%s, %s)",
+                                                (outbound_id, call_uuid))).fetchone()
+        finally:
+            await conn.close()
+        if row is None:
+            return None
+        return Outbound(id=outbound_id, workspace_id=row["workspace_id"], employee_id=row["employee_id"],
+                        to_number=row["to_number"], purpose=row["purpose"], consent_at=row["consent_at"],
+                        consent_said=row["consent_said"] or "", name=_name(row["name"] or ""),
+                        summary=row["summary"] or "", language=(row["language"] or "").split("-")[0])
+
+    return await asyncio.wait_for(look(), LOOKUP_TIMEOUT_S)
+
+
+def _name(name: str) -> str:
+    """A noted name, if it looks like one to say aloud (letters, spaces, dots; at most 30)."""
+    name = " ".join(name.split())[:30]
+    return name if re.fullmatch(r"[^\W\d_][\w .'-]*", name) and not re.search(r"\d", name) else ""
+
+
+def language_of(ctx: Outbound, languages: tuple[str, ...]) -> str:
+    """The language to open in: the one they asked in, if the employee speaks it; else its first."""
+    return ctx.language if ctx.language in languages else (languages[0] if languages else "en")
+
+
+# The opening, per language. {hello} is the greeting with their name if known; {agent} its name, or
+# its role when it has none. Verbs kept free of the speaker's gender (Hindi and Telugu mark it).
+OPENING = {
+    "en": ("Hello{name_q}? This is {agent} from {business}. I'm an AI assistant, calling back as you "
+           "asked when you called us. Is this a good time to talk?"),
+    "hi": ("नमस्ते{name_q}? मैं {business} से {agent}, एक AI असिस्टेंट। आपने हमें कॉल करके कॉल बैक "
+           "करने को कहा था। क्या अभी बात करने का सही समय है?"),
+    "te": ("నమస్కారం{name_q}? నేను {business} నుండి {agent}, ఒక AI అసిస్టెంట్. మీరు మాకు కాల్ చేసినప్పుడు "
+           "తిరిగి కాల్ చేయమని అడిగారు. ఇప్పుడు మాట్లాడటానికి వీలవుతుందా?"),
+}
+NAME_QUESTION = {"en": ", am I speaking with {name}", "hi": ", क्या मेरी बात {name} जी से हो रही है",
+                 "te": ", {name} గారితో మాట్లాడుతున్నానా"}
+NO_AGENT_NAME = {"en": "the assistant", "hi": "असिस्टेंट", "te": "అసిస్టెంట్"}
+
+
+def opening(ctx: Outbound, agent_name: str, business: str, language: str) -> tuple[str, str]:
+    """(the opening line, the language it is in): in `language` if there is one for it, else English."""
+    lang = language if language in OPENING else "en"
+    name_q = NAME_QUESTION[lang].format(name=ctx.name) if ctx.name else ""
+    agent = agent_name.strip() or NO_AGENT_NAME[lang]
+    return OPENING[lang].format(name_q=name_q, agent=agent, business=business), lang
+
+
+NOTE = """This is a call you are making, not one you received. {who} called {business} on {when} and asked
+to be called back{said}.{wanted} You have already said who you are, that you are an AI, and why you are
+calling, and asked if it is a good time.
+- If it is not a good time: ask when to call back, thank them and end the call.
+- If they did not ask for a call, or do not want calls: say sorry, say you will not call them again,
+  and end the call.
+- Otherwise help them as you would on a call they made, from the facts you have, and take the
+  details your team needs.
+- To end the call, say goodbye and put {marker} at the very end of that reply. Never write {marker}
+  anywhere else, and never say it."""
+
+
+def note(ctx: Outbound, business: str) -> str:
+    """The note on every request of the call: what they asked, and when."""
+    when = f"{ctx.consent_at.astimezone(INDIA):%A %d %B}" if ctx.consent_at else "an earlier day"
+    return NOTE.format(who=ctx.name or "This person", business=business, when=when,
+                       said=f' ("{ctx.consent_said}")' if ctx.consent_said else "",
+                       wanted=f" What they wanted then: {ctx.summary}" if ctx.summary else "",
+                       marker=END_CALL)
+
+
+def wants_to_end(raw_reply: str) -> bool:
+    """Whether the model asked to end the call in this reply."""
+    return END_CALL in (raw_reply or "") or "END_CALL" in (raw_reply or "")

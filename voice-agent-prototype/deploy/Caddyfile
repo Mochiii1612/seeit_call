@@ -15,7 +15,7 @@
 		}
 		format filter {
 			fields {
-				request>uri regexp "(/(?:exotel/(?:stream|resolve)|vobiz/(?:answer|stream))/)[^/?]+|(token=)[^&]+|(/test-call/ws[?]t=)[^&]+" "${1}${2}${3}<secret>"
+				request>uri regexp "(/(?:exotel/(?:stream|resolve)|vobiz/(?:answer|stream))/)[^/?]+|(token=)[^&]+|(/test-call/ws[?]t=)[^&]+|(/vobiz/outbound-hangup/[^/?]+/)[^/?]+" "${1}${2}${3}${4}<secret>"
 				request>headers>Authorization delete
 			}
 		}

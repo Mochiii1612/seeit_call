@@ -74,7 +74,7 @@ from voice_agent.style import (BUSY, CALL_BACK, LANGUAGE_NAMES, MOVE_ON, NUDGE_T
                                english_fallbacks, language_note)
 from voice_agent.llm import DEFAULT_MODELS, DEFAULT_TEMPERATURES, MIN_REASONING_EFFORT, GroqLLM, ToolCall, describe_finish, make_llm
 from voice_agent.resample import at_rate, resample_pcm, warm_at_rate
-from voice_agent import questions
+from voice_agent import outbound, questions
 from voice_agent import caller_memory
 from voice_agent.goals import Checklist, checklist_on
 from voice_agent.questions import AskedQuestions, Told, repeat_answers_on
@@ -221,6 +221,12 @@ def facts_and_honesty(store, hits, language: str) -> tuple[str, str]:
     if getattr(store, "only_facts", False):
         return store.prompt(hits), ""
     return store.prompt(hits), honesty(language, getattr(store, "employee", "the business"))
+
+
+def outbound_who(placed) -> str:
+    """Who a callback we placed is to, for the log: their name if noted, and the number's end."""
+    tail = f"…{placed.to_number[-3:]}" if placed.to_number else "?"
+    return f"{placed.name} ({tail})" if placed.name else tail
 
 
 def call_notes(store, hits, language: str, style=language_note) -> list[str]:
@@ -687,6 +693,9 @@ class LoopbackCall:
         self.outcome = ""
         self.callback_at: float | None = None  # the agreed callback, for the Calendar (details.CALLBACK)
         self.do_not_call = False  # the caller asked not to be called (details.DO_NOT_CALL)
+        # A callback we placed (Phase 9c, voice_agent/outbound.py): who and why, and its opening line.
+        self.placed: outbound.Outbound | None = None
+        self.opening_text = ""
         self.recording_stem = ""  # recordings/<provider>/<time>_<call id>, once written
         self._out_segments: list[tuple[int, float]] = []  # (byte offset in outbound, call time it plays at)
         self._out_next = -1.0
@@ -932,13 +941,28 @@ class LoopbackCall:
             self.unknown[event.kind] += 1
         return False
 
+    @property
+    def first_line(self) -> str:
+        """What the agent said first: its greeting, or the opening of a call it made."""
+        return self.opening_text or self.employee.greeting_text
+
     async def on_start(self, started: telephony.CallStarted) -> None:
         self.info = i = started
         self.say(f"{self.telephony.label}: start  {i.summary}")
         for line in i.details:
             self.say(line)
+        if i.direction == "outbound" and not await self.claim_outbound(i):
+            await self.close_stream()
+            return
         if self.router is not None and self.mode == "agent":
             await self.pick_employee(i.to_number)
+        if self.placed is not None:
+            language = outbound.language_of(self.placed, self.employee.languages)
+            self.opening_text, language = outbound.opening(self.placed, self.employee.agent_name,
+                                                            self.employee.business, language)
+            self.languages.default = language
+            self.say(f"outbound: calling back {outbound_who(self.placed)} for {self.employee.business}; "
+                     f"opening in {language}: {self.opening_text!r}")
         if self.mode == "agent" and self.employee.details and checklist_on():
             self.checklist = Checklist(self.employee.details)
 
@@ -951,6 +975,10 @@ class LoopbackCall:
         self.chunk_bytes = self.telephony.chunker(i.sample_rate).chunk_bytes
         self.spawn(self._send_loop(), "sender")
         if self.no_credit and self.mode == "agent":
+            if self.placed is not None:  # a call we made: nothing to say, nothing to charge
+                self.say("outbound: the business has no credit now; hanging up without a word")
+                await self.close_stream()
+                return
             self.answer_busy()
             return
         if self.mode == "agent" and self.routed and self.route is not None and self.memory_on:
@@ -965,7 +993,7 @@ class LoopbackCall:
             self.llm = make_llm(settings, max_tokens=PHONE_MAX_TOKENS)  # LLM_PROVIDER, LLM_MODEL, LLM_TEMPERATURE
             # The greeting clip the caller heard is the agent's first turn (voice_agent/conversation.py).
             self.conversation = Conversation(system_prompt=self.employee.system_prompt,
-                                             greeting=self.employee.greeting_text)
+                                             greeting=self.first_line)
             # The employee's TTS (Cartesia, or Sarvam Bulbul) synthesizes at the line's own
             # rate, so nothing is resampled on the way out either: 8 kHz in from Exotel, 8 kHz
             # to Sarvam STT, 8 kHz back out (16 kHz throughout for Vobiz under VOBIZ_AUDIO=l16_16k).
@@ -988,12 +1016,38 @@ class LoopbackCall:
 
         # Converted once per clip and kept, off the event loop (voice_agent/resample.py): at
         # start-up for EMPLOYEE's greeting, by the router for a routed employee's.
-        prompt = await at_rate(self._prompt_24k, PROMPT_RATE, i.sample_rate)
-        self.play("prompt", prompt)
+        if self.placed is not None:  # a call we made: its own opening, spoken live
+            self.play_stream("prompt", self.opening_audio(self.opening_text, self.languages.language))
+        else:
+            prompt = await at_rate(self._prompt_24k, PROMPT_RATE, i.sample_rate)
+            self.play("prompt", prompt)
         if self.mode == "agent" and self._nudge_24k:
             self.spawn(self.watch_silence(), "silence watchdog")
         if self.mode == "agent" and (limit := self.length_limit_s()) is not None:
             self.spawn(self.watch_length(limit), "call length")
+
+    async def claim_outbound(self, i: telephony.CallStarted) -> bool:
+        """A Vobiz call marked outbound: ours only if it carries our queue id and that queued call is
+        being made now (voice_agent/outbound.py); then it is marked answered. False: hang up."""
+        if not (i.outbound_id and self.router is not None and self.mode == "agent"):
+            self.say("outbound: REFUSED a call marked outbound that is not one of our queued callbacks"
+                     + ("" if i.outbound_id else " (no queue id)") + "; hanging up without a word")
+            return False
+        try:
+            self.placed = await outbound.answered(self.router.url, i.outbound_id, i.call_id)
+        except Exception as exc:  # noqa: BLE001 - Postgres down or slow: better silent than unsure
+            self.say(f"outbound: queue not read ({type(exc).__name__}); hanging up without a word")
+            return False
+        if self.placed is None:
+            self.say(f"outbound: REFUSED queue id {i.outbound_id[:8]}: not being called now; hanging up")
+            return False
+        return True
+
+    async def opening_audio(self, text: str, language: str):
+        """The opening of a call we made: a moment for their "hello?", then the line, live."""
+        await asyncio.sleep(outbound.OPENING_WAIT_S)
+        async for chunk in self.speak_line("prompt", text, language):
+            yield chunk
 
     def length_limit_s(self) -> float | None:
         """The longest this call may run: MAX_CALL_MINUTES, or less for a test call (max_seconds)."""
@@ -1030,7 +1084,7 @@ class LoopbackCall:
         checklist.running, checklist.last_at = True, self.now()
         try:
             found = await caller_details.extract(self.llm, self.employee.details, self.employee.business, call,
-                                                 greeting=self.employee.greeting_text, purpose="checklist")
+                                                 greeting=self.first_line, purpose="checklist")
         finally:
             checklist.running = False
         if found is None:
@@ -1828,7 +1882,7 @@ class LoopbackCall:
         if name in self._turns:
             return "".join(self._turns[name]["spoken"])
         if name == "prompt":
-            return self.employee.greeting_text
+            return self.first_line
         if name.startswith("nudge-"):
             return f"{self.employee.nudge_text} {NUDGE_TEXTS.get(self.languages.language, '')}"
         return ""
@@ -2087,6 +2141,8 @@ class LoopbackCall:
         notes = call_notes(self.facts, hits, language, self.employee.language_note)
         if self.past_note:
             notes.append(self.past_note)  # the same all call, so with the notes that stay (CALLER_MEMORY)
+        if self.placed is not None:
+            notes.append(outbound.note(self.placed, self.employee.business))  # why we called (Phase 9c)
         if read_back_on():
             notes.append(caller_details.read_back_note(self.employee.details))
         messages = self.conversation.messages(transcript, notes) \
@@ -2194,7 +2250,7 @@ class LoopbackCall:
                                        tail_chars=PHONE_TAIL_CHARS, end_at_question=PHONE_END_AT_QUESTION,
                                        exact_lines=self.employee.exact_line_texts,
                                        replacements=english_fallbacks(language),
-                                       whole_sentences=True, never_say=(CUT_OFF_MARKER,))
+                                       whole_sentences=True, never_say=(CUT_OFF_MARKER, *outbound.NEVER_SAY))
             got: list[str] = []
             times_in_english = spoken_times_on()
             try:
@@ -2218,6 +2274,9 @@ class LoopbackCall:
                 yield tail
             raw.extend(got)
             cleaners.append((reply_filter, truncated))
+            if self.placed is not None and outbound.wants_to_end("".join(got)) and self._hang_up_after is None:
+                self._hang_up_after = name  # the call ends once this reply has played (Phase 9c)
+                self.say(f"outbound: the model ended the call; it ends after {name} has played")
             whole = "".join(got).strip()
             if whole or not self.llm.last_tool_calls:
                 self.say(f"LLM reply (raw): {whole!r}")
@@ -2228,7 +2287,7 @@ class LoopbackCall:
             if reply_filter.dropped_unfinished and not truncated:
                 self.say(f"UNFINISHED ending dropped, not spoken (the reply stopped mid-sentence): "
                          f"{reply_filter.dropped_unfinished!r}")
-            if reply_filter.removed_never_say:
+            if reply_filter.removed_never_say and not (self.placed is not None and outbound.wants_to_end(whole)):
                 self.say(f"the model repeated the memory's {CUT_OFF_MARKER!r} marker: cut out, not spoken")
             if reply_filter.ended_at_question:
                 cut = reply_filter.cut_text.strip()
@@ -2647,13 +2706,14 @@ class LoopbackCall:
                 self.say("call record: not in the ops view any more; not written to Postgres")
                 return
             self.records.submit(record_from(
-                call, provider=self.telephony.name, greeting=self.employee.greeting_text,
+                call, provider=self.telephony.name, greeting=self.first_line,
                 language=self.languages.language or "", end_reason=self.stop_reason,
                 recording_path=self.recording_stem, summary=self.call_summary, outcome=self.outcome,
                 route=self.route, version_used=self.routed, usage=tuple(self.usage),
                 failure=self.failure.headline if self.failure else "", callback_at=self.callback_at,
                 voice_backend=self.employee.voice.backend, charge=self.credits_on, no_credit=self.no_credit,
-                do_not_call=self.do_not_call))
+                do_not_call=self.do_not_call, direction="outbound" if self.placed else "inbound",
+                outbound_id=self.placed.id if self.placed else ""))
         except Exception as exc:  # noqa: BLE001
             self.say(f"call record: could not be made ({type(exc).__name__}: {exc}); not written to Postgres")
 
@@ -2670,7 +2730,7 @@ class LoopbackCall:
             return
         if self.records is not None:  # CALLS_TO_PG=1: the same request, with a summary and an outcome
             notes = await caller_details.extract_notes(self.llm, self.employee.details, self.employee.business,
-                                                       call, greeting=self.employee.greeting_text)
+                                                       call, greeting=self.first_line)
             if notes:
                 self.call_summary, self.outcome = notes.summary, notes.outcome
                 if notes.callback_at is not None:
@@ -2681,7 +2741,7 @@ class LoopbackCall:
                     self.say("details: the caller asked not to be called; their number goes on the do-not-call list")
         else:
             notes = await caller_details.extract_checked(self.llm, self.employee.details, self.employee.business,
-                                                         call, greeting=self.employee.greeting_text)
+                                                         call, greeting=self.first_line)
         if notes is None:
             self.errors.append("details: could not be noted after the call (see the warning above)")
             return

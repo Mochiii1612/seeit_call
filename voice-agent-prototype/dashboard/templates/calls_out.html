@@ -8,9 +8,15 @@
   <p class="page-sub">Your AI employee calls back the callers who asked for a call back, inside the hours you set.</p>
 </div>
 
+{% if outbound_mode == "mock" %}
+<div class="alert alert-pending" role="note">
+  <strong>Test mode: nobody is dialled.</strong> Each call due is tried and counted as unanswered, so you can watch the queue go through its tries.
+</div>
+{% elif outbound_mode != "live" %}
 <div class="alert alert-pending" role="note">
   <strong>No calls are made yet.</strong> This page shows who would be called, and when. Calls start once outbound calling is switched on: we're confirming the phone rules with our carrier first.
 </div>
+{% endif %}
 {% if done %}<div class="alert alert-notice" role="status">{{ done }}</div>{% endif %}
 
 <section class="stats" aria-label="Calls out at a glance">
@@ -103,7 +109,7 @@
       <td class="cell-when">{% if c.consent_call_id %}<a class="btn-link" href="/conversations/{{ c.consent_call_id }}">{{ c.asked_text }}</a>{% else %}{{ c.asked_text }}{% endif %}{% if c.consent_said %}<span class="check-note">Said: “{{ c.consent_said }}”</span>{% endif %}</td>
       <td class="cell-when">{{ c.due_text }}{% if c.overdue %} <span class="chip chip-overdue">Past due</span>{% endif %}</td>
       <td class="cell-when">{% if c.status == "calling" %}<span class="chip chip-live">Calling</span>{% elif not s.callbacks_on %}Paused{% else %}{{ c.next_text or "Not in the hours" }}{% endif %}</td>
-      <td class="cell-when">{{ c.attempts }} of {{ s.max_attempts }}</td>
+      <td class="cell-when">{{ c.attempts }} of {{ s.max_attempts }}{% if c.result %}<span class="check-note">Last: {{ c.result }}</span>{% endif %}</td>
       {% if can_edit %}<td>{% if c.status == "queued" %}
         <form method="post" action="/calls-out/{{ c.id }}/cancel">
           <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -130,7 +136,7 @@
     <tr class="is-done">
       <td class="cell-name"><strong>{{ c.who }}</strong><span class="check-note">{{ c.number }}</span></td>
       <td class="cell-when">{% if c.consent_call_id %}<a class="btn-link" href="/conversations/{{ c.consent_call_id }}">{{ c.asked_text }}</a>{% else %}{{ c.asked_text }}{% endif %}</td>
-      <td><span class="chip">{{ c.status_text }}</span>{% if c.result %}<span class="check-note">{{ c.result }}</span>{% endif %}</td>
+      <td><span class="chip{% if c.status == 'done' %} chip-live{% endif %}">{{ c.status_text }}</span>{% if c.result %}<span class="check-note">{{ c.result }}</span>{% endif %}{% if c.result_call_id %}<a class="btn-link check-note" href="/conversations/{{ c.result_call_id }}">Open the call</a>{% endif %}</td>
       <td class="cell-when">{{ c.closed_text }}</td>
     </tr>
     {% endfor %}

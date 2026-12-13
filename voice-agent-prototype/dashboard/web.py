@@ -27,6 +27,8 @@ import ipaddress
 import logging
 import re
 import secrets
+import time
+import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -45,7 +47,7 @@ from email.policy import HTTP
 
 from markupsafe import Markup, escape
 
-from dashboard import activity, auth, calls_out, catalogue, credits, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, performance, recording, rent_notices, schedule, test_calls, wallets
+from dashboard import activity, auth, calls_out, catalogue, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, performance, recording, rent_notices, schedule, test_calls, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -154,7 +156,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                calendar_api: gcal.GoogleCalendarApi | None = None, sync_calendars: bool = True,
                vobiz: Vobiz | None = None, watch_numbers: bool = True,
                watch_losses: bool = True, watch_wallets: bool | None = None,
-               watch_notices: bool = True) -> FastAPI:
+               watch_notices: bool = True, calls=None, watch_dialer: bool = True) -> FastAPI:
     db = db or Database(settings.database_url)
     vobiz = vobiz or make_vobiz(settings)
     assistant = assistant or make_assistant(settings.assistant, api_key=settings.sarvam_api_key,
@@ -231,6 +233,28 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
 
     async def number_alert(text: str) -> None:
         await admin_alert("numbers", text)
+
+    calls = calls or dialer.make_calls(settings)
+    dialer_alerted: dict[str, float] = {}  # alert text -> when it was last sent: once an hour each
+
+    async def dialer_alert(text: str) -> None:
+        now = time.monotonic()
+        if now - dialer_alerted.get(text, -1e9) >= 3600:
+            dialer_alerted[text] = now
+            await admin_alert("outbound", text)
+
+    async def dial_forever() -> None:
+        """OUTBOUND (mock or live): every DIAL_EVERY_S, places the callbacks due (dashboard/dialer.py).
+        Finished ones older than 90 days go with the daily notices prune."""
+        while True:
+            try:
+                for oid, what in await dialer.dial_once(db, calls, settings, prices(), alert=dialer_alert):
+                    log.info("outbound %s: %s", oid[:8], what)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - try again next time
+                log.warning("outbound: not dialled this time: %s: %s", type(exc).__name__, str(exc)[:200])
+            await asyncio.sleep(dialer.DIAL_EVERY_S)
 
     async def losses_watch_forever() -> None:
         """The loss guard: every LOSS_WATCH_S, charged calls that cost us more than they were charged
@@ -389,6 +413,12 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         log.info("finance: loss guard %s", f"on, every {LOSS_WATCH_S} s; alerts in this journal"
                  + (f" and emailed to {settings.alert_email}" if mailer.enabled and settings.alert_email
                     else " (not emailed: needs EMAIL_SENDER and ALERT_EMAIL)") if watch_losses else "off")
+        dialing = (asyncio.create_task(dial_forever(), name="dialer")
+                   if watch_dialer and settings.outbound != "off" else None)
+        log.info("outbound: %s", {"off": "off: callbacks wait in the queue, nobody is dialled (OUTBOUND=off)",
+                                  "mock": "MOCK: callbacks are claimed and counted as unanswered, nobody is dialled",
+                                  "live": f"LIVE: callbacks are placed through Vobiz, at most "
+                                          f"{settings.outbound_max_live} at once"}[settings.outbound])
         noticing = (asyncio.create_task(notices_forever(), name="notices")
                     if watch_notices and (settings.credits_on or (mailer.enabled and settings.alert_email)) else None)
         log.info("notices: %s; daily summary %s", "rent reminders and 6 PM stops for unpaid rent on" if settings.credits_on
@@ -396,7 +426,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                  f"emailed from 9 AM when something waits (EMAIL_SENDER={mailer.name})" if mailer.enabled and settings.alert_email
                  else "off (needs EMAIL_SENDER and ALERT_EMAIL)")
         yield
-        for task in (alerts, syncing, watching, resuming, guarding, checking, noticing, *buying):
+        for task in (alerts, syncing, watching, resuming, guarding, checking, noticing, dialing, *buying):
             if task is not None:
                 task.cancel()
         for task in list(reading):
@@ -1100,6 +1130,23 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
 
     # ------------------------------------------------------------------ calls out (Phase 9b, CALLS_OUT)
 
+    @app.post(dialer.HANGUP_PATH + "/{outbound_id}/{given}")
+    async def outbound_hangup_page(outbound_id: str, given: str, request: Request) -> Response:
+        """Vobiz says a callback we placed has ended (Phase 9c, dashboard/dialer.py). The path carries an
+        HMAC of the queue id; anything else is a 404. Answered quickly: Vobiz waits 3 s at most."""
+        try:
+            oid = str(uuid.UUID(outbound_id))
+        except ValueError:
+            return Response(status_code=404)
+        if not dialer.token_ok(settings.secret, oid, given):
+            log.warning("outbound: REJECTED a hang-up callback for %s with a wrong token", oid[:8])
+            return Response(status_code=404)
+        await request.body()  # read and dropped: the queue row knows the rest
+        status = await dialer.hung_up(db, oid)
+        log.info("outbound %s: Vobiz says the call ended; %s", oid[:8],
+                 f"not answered, now {status}" if status else "answered or already closed: nothing to do")
+        return Response("ok\n", media_type="text/plain")
+
     CALLS_OUT_DONE = {"on": "AI callbacks are on.", "off": "AI callbacks are off. Calls waiting stay in the queue, paused.",
                       "hours": "Hours saved.", "cancelled": "Taken off the queue.",
                       "blocked": "Number put on the do-not-call list.", "unblocked": "Number taken off the list."}
@@ -1112,6 +1159,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             **context, **found, "done": CALLS_OUT_DONE.get(request.query_params.get("done", ""), ""),
             "DAY_NAMES": calls_out.DAY_NAMES, "GAPS": calls_out.GAPS, "ATTEMPTS": calls_out.ATTEMPTS,
             "earliest": calls_out.EARLIEST, "latest": calls_out.LATEST, "clock": calls_out.clock,
+            "outbound_mode": settings.outbound,
             **(extra or {})}, status)
 
     async def calls_out_post(request: Request):

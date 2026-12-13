@@ -9,6 +9,7 @@ Its own process and service (deploy/callvilo-dashboard.service), apart from the 
 
 import argparse
 import logging
+import re
 import sys
 
 import uvicorn
@@ -20,14 +21,23 @@ HOST = "127.0.0.1"
 DEFAULT_PORT = 8090
 
 
+HANGUP_TOKEN = re.compile(r"^(/vobiz/outbound-hangup/[^/?]+/)[^/?]+")
+
+
 class HideQueryStrings(logging.Filter):
     """The access log keeps paths, never query strings: Google's callback carries a one-time
-    sign-in code, and nothing in a query string belongs in the journal."""
+    sign-in code, and nothing in a query string belongs in the journal. Nor does the token at
+    the end of Vobiz's hang-up callback path (dashboard/dialer.py)."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         args = record.args
-        if isinstance(args, tuple) and len(args) == 5 and isinstance(args[2], str) and "?" in args[2]:
-            record.args = (args[0], args[1], args[2].split("?", 1)[0] + "?…", args[3], args[4])
+        if isinstance(args, tuple) and len(args) == 5 and isinstance(args[2], str):
+            path = args[2]
+            if "?" in path:
+                path = path.split("?", 1)[0] + "?…"
+            path = HANGUP_TOKEN.sub(r"\1<secret>", path)
+            if path != args[2]:
+                record.args = (args[0], args[1], path, args[3], args[4])
         return True
 
 

@@ -85,6 +85,15 @@ dev/run_dashboard.sh sets them.
                      for callers who asked for one, set the hours, and keep the do-not-call list. Nothing
                      is dialled yet (Phase 9c). Off (0) by default in production, on on a laptop.
                      ./deploy.sh calls-out on|off
+    OUTBOUND         the dialer, which places the queued callbacks (Phase 9c, dashboard/dialer.py): off (the
+                     default), mock (laptop only: nobody is dialled, every try comes back "no answer") or
+                     live (Vobiz calls people: needs the Vobiz keys, OUTBOUND_ANSWER_URL and CREDITS=1;
+                     ./deploy.sh outbound live|off).
+    OUTBOUND_ANSWER_URL  the agent's Vobiz answer URL, secret and all (https://.../vobiz/answer/<secret>):
+                     where Vobiz asks what to do when the person answers. ./deploy.sh outbound-url sets it
+                     from the agent's own .env.
+    OUTBOUND_MAX_LIVE    callbacks in progress at once, across every business (1 to 10; default 2). One at a
+                     time per business whatever this is.
     NUMBERS          1: the Get a number page (/numbers): owners and managers see the numbers for sale
                      and can buy one with credits (dashboard/numbers.py, number_buy.py). Off (0) by
                      default in production, on on a laptop. ./deploy.sh numbers on|off
@@ -134,6 +143,7 @@ ASSISTANTS = ("off", "fake", "sarvam")
 CLIP_MAKERS = ("off", "fake", "sarvam")
 VOBIZ_INVENTORIES = ("mock", "live")
 VOBIZ_APIS = ("mock", "live")
+OUTBOUND_MODES = ("off", "mock", "live")
 # The wallet check's settings: env name -> (default, lowest, highest).
 WALLET_SETTINGS = {"WALLET_FLOOR_RUPEES": (50, 0, 1_000_000), "WALLET_WARN_DAYS": (7, 1, 365),
                    "WALLET_URGENT_DAYS": (3, 0, 365), "WALLET_TOPUP_DAYS": (30, 1, 365),
@@ -186,6 +196,9 @@ class DashboardSettings:
     test_call_socket: str = ""
     number_requests_on: bool = False
     calls_out_on: bool = False
+    outbound: str = "off"  # OUTBOUND: off, mock or live
+    outbound_answer_url: str = field(default="", repr=False)  # has the agent's Vobiz secret in it
+    outbound_max_live: int = 2
     vobiz_inventory: str = "mock"
     vobiz_api: str = "mock"
     vobiz_auth_id: str = ""
@@ -360,6 +373,24 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
         raise ConfigError("VOBIZ_API=live needs VOBIZ_INVENTORY=live: numbers bought must be real ones")
     if vobiz_api == "live" and not app_id:
         raise ConfigError("VOBIZ_API=live needs VOBIZ_APP_ID (./deploy.sh vobiz-app)")
+    outbound = (e.get("OUTBOUND") or "off").strip()
+    if outbound not in OUTBOUND_MODES:
+        raise ConfigError(f"OUTBOUND must be one of {OUTBOUND_MODES}")
+    answer_url = (e.get("OUTBOUND_ANSWER_URL") or "").strip()
+    if answer_url and not re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?/vobiz/answer/[A-Za-z0-9_\-]{16,200}", answer_url):
+        raise ConfigError("OUTBOUND_ANSWER_URL must be the agent's https://<host>/vobiz/answer/<secret> (./deploy.sh outbound-url)")
+    max_live = (e.get("OUTBOUND_MAX_LIVE") or "2").strip()
+    if not max_live.isdigit() or not 1 <= int(max_live) <= 10:
+        raise ConfigError("OUTBOUND_MAX_LIVE must be a whole number from 1 to 10")
+    if outbound == "mock" and production:
+        raise ConfigError("OUTBOUND=mock is for a laptop: in production it would mark real callbacks as tried")
+    if outbound == "live":
+        missing = [what for what, ok in (("the Vobiz keys (./deploy.sh vobiz-key)", auth_id and auth_token),
+                                         ("OUTBOUND_ANSWER_URL (./deploy.sh outbound-url)", answer_url),
+                                         ("CREDITS=1 (calls are charged)", (e.get("CREDITS") or "").strip() == "1"))
+                   if not ok]
+        if missing:
+            raise ConfigError("OUTBOUND=live needs " + ", ".join(missing))
     wallet = {}
     for name, (default, low, high) in WALLET_SETTINGS.items():
         value = (e.get(name) or str(default)).strip()
@@ -384,7 +415,8 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
                              numbers_on=numbers == "1", hire_v2=hire_v2 == "1",
                              test_calls_on=test_calls == "1", test_call_socket=socket,
                              number_requests_on=number_requests == "1",
-                             calls_out_on=calls_out == "1", vobiz_inventory=inventory, vobiz_api=vobiz_api,
+                             calls_out_on=calls_out == "1", outbound=outbound, outbound_answer_url=answer_url,
+                             outbound_max_live=int(max_live), vobiz_inventory=inventory, vobiz_api=vobiz_api,
                              vobiz_auth_id=auth_id, vobiz_auth_token=auth_token, vobiz_app_id=app_id,
                              **wallet,
                              alert_email=alert_email, legal=legal, **smtp)

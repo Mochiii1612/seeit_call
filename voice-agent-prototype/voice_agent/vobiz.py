@@ -100,14 +100,17 @@ class CallRequest:
     to_number: str
     direction: str  # "inbound", or "outbound" for a call we placed
     received_at: float = 0.0
+    outbound_id: str = ""  # our queue id, from ?oc= on the answer URL the dialer gave (voice_agent/outbound.py)
 
 
 def parse_call_request(fields: dict[str, str]) -> CallRequest:
     call_uuid = (fields.get("CallUUID") or "").strip()
     if not call_uuid:
         raise VobizProtocolError(f"answer request has no CallUUID (fields: {sorted(fields)})")
+    from voice_agent.outbound import queue_id
     return CallRequest(call_uuid=call_uuid, from_number=fields.get("From", ""), to_number=fields.get("To", ""),
-                       direction=fields.get("Direction", ""), received_at=time.monotonic())
+                       direction=fields.get("Direction", ""), received_at=time.monotonic(),
+                       outbound_id=queue_id(fields.get("oc", "")))
 
 
 def answer_xml(stream_url: str, fmt: StreamFormat = MULAW_8K) -> str:

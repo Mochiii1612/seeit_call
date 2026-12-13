@@ -31,6 +31,8 @@ class CallStarted:
     sample_rate: int  # of every Audio event, and of the PCM play_audio expects
     summary: str  # the provider's one-line log of the start, e.g. its ids and numbers
     details: tuple[str, ...] = ()  # further log lines: media format, custom parameters, warnings
+    direction: str = ""  # "outbound" for a call we placed (Vobiz); then from_number is the person called
+    outbound_id: str = ""  # our queue id (?oc= on the answer URL), for a callback we placed (voice_agent/outbound.py)
 
 
 @dataclass(frozen=True)
@@ -250,9 +252,14 @@ class VobizTelephony:
                 details.append(f"        note: start.callId {s.call_id!r} is not the CallUUID "
                                f"{self.url_call_id!r} the stream URL was given")
             call_id = (c.call_uuid if c else "") or s.call_id
+            # A call we placed: the person is To and our number From. Swapped, so the person is the
+            # caller everywhere (routing by our number, caller memory, the lead), as on a call they made.
+            outbound = bool(c and c.direction == "outbound")
+            person, ours = ((c.to_number, c.from_number) if outbound else (c.from_number, c.to_number)) if c else ("", "")
             return CallStarted(
                 call_id=call_id, stream_id=s.stream_id,
-                from_number=c.from_number if c else "", to_number=c.to_number if c else "",
+                from_number=person, to_number=ours,
+                direction=c.direction if c else "", outbound_id=c.outbound_id if c else "",
                 sample_rate=s.sample_rate,
                 summary=(f"call_uuid={call_id} from={c.from_number if c else '?'} "
                          f"to={c.to_number if c else '?'} direction={c.direction if c else '?'} "

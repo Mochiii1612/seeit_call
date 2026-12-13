@@ -82,6 +82,9 @@ def main() -> None:
                   "deleted 90 days after the call" in privacy and "deleted after 7 days" in privacy
                   and "do-not-call list: kept until the business takes it off" in privacy
                   and "valid for 5 minutes" in privacy)
+            check("  AI callbacks: only when asked, says it is an AI, the limits as built (Phase 9c)",
+                  "call them back from the business’s number" in privacy and "that it is an AI" in privacy
+                  and "at most 3 times for each request" in privacy and "at most 3 times in 7 days" in privacy)
             check("  who else handles it, and no selling or training", all(
                   w in privacy for w in ("Hostinger", "Vobiz", "Sarvam AI", "Cartesia", "Google", "Mumbai, India",
                                          "don’t sell personal data", "don’t use calls to train AI models")))

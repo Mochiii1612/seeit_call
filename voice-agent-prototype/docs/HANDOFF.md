@@ -2,6 +2,28 @@
 
 Short notes for whoever works on the other part. Newest first.
 
+## 14 Dec 2026: Phase 9c, placing the callbacks (OUTBOUND, off in production) → nobody is dialled yet
+
+- **What it is.** The dashboard's dialer (dashboard/dialer.py) looks every 30 s for queued callbacks that
+  are due (`claim_due_callbacks`, migrations/0025). It only picks calls inside the business's hours and
+  days, after the gap since the last try, and with tries left. The employee must be live, with an
+  active number whose rent is paid, and the business needs credit for 2 minutes. One call at a time
+  per business, and `OUTBOUND_MAX_LIVE` (2) in all. Vobiz calls the person; when they answer, the
+  agent takes the call like any other. It opens by saying who it is, that it is an AI, and why it is
+  calling (voice_agent/outbound.py). The call's record closes the queue row: `done` if they talked
+  (the lead they asked on is marked done too), otherwise a try is used.
+- **Statuses.** `queued → calling → done | queued again | gave_up`. No answer, or answered with
+  nobody speaking, uses a try. After the last try the call is `gave_up`, and so is one not reached
+  within 3 days of the time asked. If Vobiz refuses for a reason of ours (wallet, rate, number), the
+  try doesn't count, the call is retried in 5 minutes, and an alert goes out.
+- **Limits.** At most 3 callbacks to one number in 7 days (the queue trigger), 45 s of ringing, 11
+  minutes on the line. Calls are charged to the business's credits like any other call.
+- **Switching it on** needs our carrier's written answer on the outbound rules first, then
+  `./deploy.sh outbound-url`, then `./deploy.sh outbound live` (which checks the Vobiz keys and
+  `CREDITS=1`). `OUTBOUND=mock` exists only on a laptop.
+- **If your admin area touches `outbound_calls`:** change it only through the functions; a row stuck
+  in `calling` is freed by the dialer after 20 minutes.
+
 ## 13 Dec 2026 (night): Phase 9b, the callback queue (CALLS_OUT, off in production) → nothing dials yet
 
 - **What it is.** An owner turns on "AI callbacks" on the new Calls out page. From then on, a caller who
