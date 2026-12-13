@@ -25,6 +25,7 @@ import hashlib
 import hmac
 import ipaddress
 import logging
+import re
 import secrets
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
@@ -44,7 +45,7 @@ from email.policy import HTTP
 
 from markupsafe import Markup, escape
 
-from dashboard import activity, auth, catalogue, credits, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, numbers, onboarding, performance, recording, schedule, wallets
+from dashboard import activity, auth, catalogue, credits, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, numbers, onboarding, performance, recording, schedule, test_calls, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -82,6 +83,7 @@ ALERT_EVERY_S = 600  # how often the low-credit emails are looked for (dashboard
 LOSS_WATCH_S = 60  # how often the loss guard looks for charged calls that lost money (migrations/0018)
 WALLET_WATCH_S = 3600  # how often our provider wallets are checked (dashboard/wallets.py); each level alerted once a day
 LOSS_ALERTS_AT_ONCE = 20
+HOST_NAME = re.compile(r"[A-Za-z0-9.-]+(:[0-9]{1,5})?")  # a Host header fit to go into a header
 SECURITY_HEADERS = {
     "Content-Security-Policy": ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
                                 "font-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"),
@@ -385,15 +387,29 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     # an old copy (10 Dec 2026: new buttons showed unstyled until a hard reload).
     templates.env.globals["asset"] = {
         name: f"/static/{name}?v={hashlib.sha256((HERE / 'static' / name).read_bytes()).hexdigest()[:10]}"
-        for name in ("app.css", "app.js")}
+        for name in ("app.css", "app.js", "test_call.js", "test_call_worklet.js")}
     templates.env.globals["icon"] = templates.env.get_template("_icons.html").module.icon
     templates.env.filters["initials"] = initials
+
+    # TEST_CALLS: the page may use the microphone, and open the agent's socket (on the
+    # dashboard's own address, which 'self' covers, or TEST_CALL_SOCKET's on a laptop).
+    security = dict(SECURITY_HEADERS)
+    if settings.test_calls_on:
+        security["Permissions-Policy"] = "camera=(), microphone=(self), geolocation=()"
+        if settings.test_call_socket:
+            socket_origin = "{0.scheme}://{0.netloc}".format(urlsplit(settings.test_call_socket))
+            security["Content-Security-Policy"] += f"; connect-src 'self' {socket_origin}"
+
+    same_host_socket = settings.test_calls_on and not settings.test_call_socket
 
     @app.middleware("http")
     async def headers(request: Request, call_next):
         response = await call_next(request)
-        for name, value in SECURITY_HEADERS.items():
+        for name, value in security.items():
             response.headers.setdefault(name, value)
+        host = request.headers.get("host", "")
+        if same_host_socket and HOST_NAME.fullmatch(host):  # older Safari: 'self' alone covers no wss://
+            response.headers["Content-Security-Policy"] += f"; connect-src 'self' wss://{host}"
         if not request.url.path.startswith("/static/"):
             response.headers.setdefault("Cache-Control", "no-store")
         return response
@@ -1320,7 +1336,9 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                 "hours": Hours.from_json(found["employee"].get("booking")),
                 "booking_form": {"days": DAY_NAMES, "slots": SLOT_MINUTES, "notices": NOTICE_MINUTES,
                                  "ahead": range(1, MAX_AHEAD_DAYS + 1), "per_slot": range(1, PER_SLOT_MAX + 1)},
-                "google": await gcal.connection(db, session) if settings.google_enabled else None}
+                "google": await gcal.connection(db, session) if settings.google_enabled else None,
+                "test_calls_on": settings.test_calls_on and recorder.mode != "off",
+                "test_call_socket": settings.test_call_socket or test_calls.PATH}
 
     @app.get("/hire/{employee_id}/{step}")
     async def hire_step(request: Request, employee_id: str, step: str) -> Response:
@@ -1588,6 +1606,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if settings.hire_v2 and tab == "overview":
             extra["week"] = next((e for e in await employees.employee_list(db, session) if str(e["id"]) == employee_id),
                                  None)
+        if context["test_calls_on"] and tab in ("overview", "calls"):
+            extra["test_calls"] = await test_calls.recent(db, session, employee_id)
         if settings.hire_v2 and tab == "calls":
             mine = {"employee": str(context["employee"]["id"])}
             extra["calls"] = await leads.calls_list(db, session, mine, tz=context["tz"], limit=EMPLOYEE_PAGE_ROWS)
@@ -1632,6 +1652,46 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return session
         await employees.settle_proposal(db, session, employee_id, fields.get("keep") == "1")
         return RedirectResponse(back_to(employee_id, "", "script"), status_code=303)
+
+    # ------------------------------------------------------------------ test calls (TEST_CALLS)
+
+    @app.post("/employees/{employee_id}/test-call")
+    async def test_call_start(request: Request, employee_id: str) -> Response:
+        """The page's "Start a test call": JSON with the one-use token for the agent's socket."""
+        if not settings.test_calls_on:
+            return JSONResponse({"error": "Test calls are off."}, status_code=404)
+        fields = await form(request)
+        if fields is None:
+            return JSONResponse({"error": "This page is out of date. Reload it and try again."}, status_code=403)
+        session = await app_session(request)
+        if session is None:
+            return JSONResponse({"error": "Sign in again."}, status_code=401)
+        try:
+            started = await test_calls.start(db, session, employee_id, recorder=recorder, meter=meter(session))
+        except employees.Refused as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
+        log.info("test call %s started for employee %s (at most %d s)", started.id[:8], employee_id[:8],
+                 started.max_seconds)
+        return JSONResponse({"id": started.id, "token": started.token, "seconds": started.max_seconds,
+                             "socket": settings.test_call_socket or test_calls.PATH})
+
+    @app.get("/employees/{employee_id}/test-calls/{call_id}")
+    async def test_call_result(request: Request, employee_id: str, call_id: str) -> Response:
+        """A test call's transcript, as the page shows it once the call has ended."""
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        if not settings.test_calls_on:
+            return refused("Not found", 404)
+        found = await test_calls.one(db, session, employee_id, call_id)
+        employee = await employees.load(db, session, employee_id) if found else None
+        if found is None or employee is None:
+            return refused("No such test call.", 404)
+        context = {**await shell(request, session, "/employees"), "call": found, "when": leads.when,
+                   "name": employee["employee"]["name"], "employee_id": employee_id}
+        # test_call.js asks for the transcript alone (?part=1) to show it in the card.
+        return render(request, "_test_call_result.html" if request.query_params.get("part") == "1"
+                      else "test_call.html", context)
 
     @app.post("/employees/{employee_id}/publish")
     async def employee_publish(request: Request, employee_id: str) -> Response:

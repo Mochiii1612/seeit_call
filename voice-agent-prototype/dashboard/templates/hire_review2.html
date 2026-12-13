@@ -1,4 +1,5 @@
 {% extends "hire_base.html" %}
+{% import "_test_call.html" as test_call with context %}
 {# Hire flow v2's review: one form (/hire/<id>/review), so nothing typed is lost whichever button is pressed. #}
 {% set website = sources | selectattr("kind", "equalto", "website") | first %}
 {% set answered = gaps | selectattr("status", "equalto", "answered") | list %}
@@ -175,11 +176,15 @@
   <p class="side-text">Redoing replaces the drafted facts and questions{% if assistant_mode != "off" %} and uses one AI action{% endif %}. Facts you added, answered or changed stay.</p>
   {% endif %}
 </section>
+{% if test_calls_on %}
+{{ test_call.try_card(employee, save_form="review-form") }}
+{% else %}
 <section class="try-card" aria-labelledby="try-heading">
   <span class="side-eyebrow">Try it · coming soon</span>
   <h3 id="try-heading">Talk to {{ employee.name }} in your browser</h3>
   <p class="try-note">Before going live you'll be able to call {{ employee.name }} from this page and hear how it answers.</p>
 </section>
+{% endif %}
 <section class="side-card">
   <h3 class="side-title">Always on</h3>
   <p class="side-text">{{ employee.name }} never makes up prices or promises, and says it is an AI when asked.</p>

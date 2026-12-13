@@ -63,6 +63,9 @@ def make_workspace(conn, name: str, phone: str) -> dict:
                     ws, ids["employee"], ids["source"], f"{name} opens at 9.")
     conn.execute("INSERT INTO fact_gaps (workspace_id, employee_id, topic, question, fact_id) VALUES (%s, %s, 'hours',"
                  " 'When do you open?', %s)", (ws, ids["employee"], ids["fact"]))
+    conn.execute("INSERT INTO test_calls (workspace_id, employee_id, token_hash, expires_at, max_seconds, settings,"
+                 " system_prompt) VALUES (%s, %s, sha256(convert_to(%s, 'UTF8')), now(), 180, '{}', 'p')",
+                 (ws, ids["employee"], f"token-{name}"))
     ids["call"] = q("INSERT INTO calls (workspace_id, employee_id, employee_version_id, phone_number_id, provider, "
                     "provider_call_id, direction, started_at) VALUES (%s, %s, %s, %s, 'vobiz', %s, 'inbound', now()) "
                     "RETURNING id", ws, ids["employee"], ids["version"], ids["number"], f"call-{name}")

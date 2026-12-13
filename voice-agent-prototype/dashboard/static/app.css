@@ -1555,3 +1555,31 @@ a:hover { color: var(--teal-dark); }
 .rows .is-done strong { color: var(--muted); }
 .fact-quote-small { display: block; font-size: 12.5px; color: var(--muted); margin-top: 4px; }
 .gaps-form { margin-bottom: 18px; }
+
+/* Browser test calls (TEST_CALLS; templates/_test_call.html, static/test_call.js) */
+.test-call [hidden] { display: none !important; }  /* .btn and the turns list set their own display */
+.test-call-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.test-call-timer { font-variant-numeric: tabular-nums; font-size: 14px; color: var(--dark-muted); }
+.test-call-status { margin: 0; font-size: 14px; color: var(--dark-chip); min-height: 1.2em; }
+.test-call-status:empty { display: none; }
+.try-small { margin: 0; font-size: 12px; line-height: 1.5; color: var(--dark-muted); }
+.test-call-turns { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px;
+  max-height: 320px; overflow-y: auto; font-size: 14px; line-height: 1.45; }
+.test-call-turns li { padding: 8px 10px; border-radius: 10px; background: rgba(255, 255, 255, 0.06); }
+.test-call-turns .turn-agent { background: rgba(25, 166, 114, 0.16); }
+.turn-who { display: block; font-size: 11px; font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase;
+  color: var(--dark-muted); }
+.test-call-result { display: flex; flex-direction: column; gap: 10px; }
+.test-call-noted-title { margin: 4px 0 0; font-size: 13px; }
+.test-call-noted { margin: 0; display: grid; gap: 4px; font-size: 14px; }
+.test-call-noted div { display: flex; gap: 8px; }
+.test-call-noted dt { color: var(--dark-muted); min-width: 90px; }
+.test-call-noted dd { margin: 0; }
+.test-call-recent summary { cursor: pointer; font-size: 13px; color: var(--dark-muted); }
+.test-call-recent ul { margin: 8px 0 0; padding-left: 18px; font-size: 13px; }
+.try-card .btn-link { color: var(--dark-chip); }
+/* The standalone page is light: the transcript in the page's own colours. */
+.test-call-page .test-call-turns { max-height: none; }
+.test-call-page .test-call-turns li { background: var(--tint, rgba(0, 0, 0, 0.04)); }
+.test-call-page .test-call-turns .turn-agent { background: rgba(25, 166, 114, 0.10); }
+.test-call-page .turn-who, .test-call-page .test-call-noted dt, .test-call-page .try-note { color: var(--muted); }

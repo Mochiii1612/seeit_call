@@ -15,7 +15,7 @@
 		}
 		format filter {
 			fields {
-				request>uri regexp "(/(?:exotel/(?:stream|resolve)|vobiz/(?:answer|stream))/)[^/?]+|(token=)[^&]+" "${1}${2}<secret>"
+				request>uri regexp "(/(?:exotel/(?:stream|resolve)|vobiz/(?:answer|stream))/)[^/?]+|(token=)[^&]+|(/test-call/ws[?]t=)[^&]+" "${1}${2}${3}<secret>"
 				request>headers>Authorization delete
 			}
 		}
@@ -57,10 +57,14 @@ callvilo.tech {
 	reverse_proxy 127.0.0.1:8080
 }
 
-# The customer dashboard (dashboard_app.py, the callvilo-dashboard service). Nothing of the
-# agent's is served here: no /ops, no call endpoints.
+# The customer dashboard (dashboard_app.py, the callvilo-dashboard service). Of the agent's,
+# only /test-call/ws is served here: the browser test calls (TEST_CALLS), opened by the
+# dashboard's own page with a one-use token (voice_agent/test_calls.py). No /ops, no phone lines.
 app.callvilo.tech {
 	import access_log
+	handle /test-call/ws {
+		reverse_proxy 127.0.0.1:8080
+	}
 	reverse_proxy 127.0.0.1:8090
 }
 

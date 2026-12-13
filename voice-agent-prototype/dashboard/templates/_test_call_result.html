@@ -1,0 +1,21 @@
+{# One test call's transcript (dashboard/test_calls.py), shown by test_call.js once the call ends,
+   and on its own at /employees/<id>/test-calls/<call>. #}
+<section class="test-call-result" data-test-call-result data-ended="{{ 1 if call.ended else 0 }}">
+  <p class="try-note">{{ when(call.at, tz) }}{% if call.length %} · {{ call.length }}{% elif not call.ended %} · still running, or it ended without saying so{% endif %}</p>
+  {% if call.turns %}
+  <ol class="test-call-turns">
+    {% for turn in call.turns %}
+    {% if turn.caller %}<li class="turn-you"><span class="turn-who">You</span> {{ turn.caller }}</li>{% endif %}
+    {% if turn.agent %}<li class="turn-agent"><span class="turn-who">{{ name }}</span> {{ turn.agent }}</li>{% endif %}
+    {% endfor %}
+  </ol>
+  {% else %}
+  <p class="try-note">Nothing was said after the greeting.</p>
+  {% endif %}
+  {% if call.noted %}
+  <h4 class="test-call-noted-title">What it noted</h4>
+  <dl class="test-call-noted">
+    {% for n in call.noted %}<div><dt>{{ n.label }}</dt><dd>{{ n.value }}</dd></div>{% endfor %}
+  </dl>
+  {% endif %}
+</section>

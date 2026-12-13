@@ -11,6 +11,9 @@ CallStarted. Converting to and from the provider's encoding (mu-law for Vobiz) h
 
 from __future__ import annotations
 
+import base64
+import binascii
+import json
 from dataclasses import dataclass
 from typing import Protocol, Union
 
@@ -292,3 +295,75 @@ class VobizTelephony:
         # in the answer XML, Vobiz then hangs up ("End Of XML Instructions").
         return [vobiz.stop_message(self.stream_id)] if self.stream_id else []
 
+
+
+# ------------------------------------------------------------------ a browser test call
+
+BROWSER_RATE = 16000  # the page sends and plays 16-bit mono PCM at this rate
+BROWSER_CHUNK_MS = 40
+BROWSER_MAX_FRAME = 64000  # base64 characters in one media frame: 1.5 s of audio, far more than sent
+
+
+class BrowserTelephony:
+    """A test call from the dashboard's page (hire flow v2, part 7c; voice_agent/test_calls.py):
+    the owner's microphone instead of a phone line. The page's messages, all JSON:
+
+        in:  {"event": "start"}                       the page is ready to talk
+             {"event": "media", "pcm": "<base64>"}    16-bit little-endian PCM, 16 kHz, mono
+             {"event": "played", "name": "<name>"}    everything before that marker has played
+             {"event": "cleared"}                     the queued audio was dropped, as asked
+             {"event": "stop"}                        the owner hung up
+        out: {"event": "play", "pcm": "<base64>"}, {"event": "mark", "name": "<name>"},
+             {"event": "clear"}, {"event": "hangup"}, and the transcript as it goes
+             ({"event": "turns", ...}, sent by the agent's test-call route)
+
+    The caller can talk over the reply (the browser cancels its own echo), nothing is recorded,
+    and there is no phone line to pay for."""
+
+    name, label, source, marker_word = "browser", "Browser", "browser test", "mark"
+    start_timeout_s = 15.0
+    confirms_clear = True
+    always_barge_in = True  # whatever BARGE_IN says about phone lines
+    billed_line = False  # no line minutes in the call's cost
+    records_audio = False  # no recordings/ files: a test call is not kept as audio
+    test_call = True  # shown on /ops while it runs, never stored with the calls
+
+    def __init__(self, call_id: str) -> None:
+        self.call_id = call_id
+
+    def parse(self, message: dict) -> InboundEvent:
+        kind = message.get("event")
+        if kind == "start":
+            return CallStarted(call_id=self.call_id, stream_id=self.call_id, from_number="", to_number="",
+                               sample_rate=BROWSER_RATE, summary=f"browser test call {self.call_id}")
+        if kind == "media":
+            data = message.get("pcm")
+            if not isinstance(data, str) or len(data) > BROWSER_MAX_FRAME:
+                return Note("a media frame that was not audio was ignored", problem=True)
+            try:
+                pcm = base64.b64decode(data, validate=True)
+            except (binascii.Error, ValueError):
+                return Note("a media frame that was not base64 was ignored", problem=True)
+            return Audio(pcm[:len(pcm) - len(pcm) % 2])
+        if kind == "played":
+            return PlaybackDone(str(message.get("name", ""))[:80])
+        if kind == "cleared":
+            return Cleared()
+        if kind == "stop":
+            return Stopped("the owner hung up")
+        return Unknown(str(kind)[:40], tuple(sorted(str(k)[:40] for k in message)[:10]))
+
+    def chunker(self, sample_rate: int) -> Chunker:
+        return PcmChunker(sample_rate * 2 * BROWSER_CHUNK_MS // 1000)
+
+    def play_audio(self, pcm: bytes) -> str:
+        return json.dumps({"event": "play", "pcm": base64.b64encode(pcm).decode()})
+
+    def playback_marker(self, name: str) -> str:
+        return json.dumps({"event": "mark", "name": name})
+
+    def clear_audio(self) -> str:
+        return '{"event": "clear"}'
+
+    def hang_up(self) -> list[str]:
+        return ['{"event": "hangup"}']

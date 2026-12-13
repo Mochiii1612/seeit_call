@@ -1,4 +1,5 @@
 {% extends "app.html" %}
+{% import "_test_call.html" as test_call with context %}
 {% block title %}Callvilo · {{ employee.name }}{% endblock %}
 {# An employee's page. Its tabs (web.py EMPLOYEE_TABS): with HIRE_V2 on, Overview, Knowledge,
    Behaviour, Voice & language, Phone number, Calls & leads; off, the tabs as they were. Each part
@@ -432,6 +433,7 @@
   </div>
 
   <aside class="tab-side">
+    {% if test_calls_on %}{{ test_call.try_card(employee, test_calls) }}{% endif %}
     <section class="side-card">
       <h3 class="side-title">What it does</h3>
       <p class="side-text">{{ job.title if job else employee.job_type }}{% if employee.business_name %} for {{ employee.business_name }}{% endif %}</p>

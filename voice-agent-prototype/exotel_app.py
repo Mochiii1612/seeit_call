@@ -48,7 +48,7 @@ import numpy as np
 import uvicorn
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 
-from voice_agent import barge_in, call_cost, exotel, telephony, vobiz
+from voice_agent import barge_in, call_cost, exotel, telephony, test_calls, vobiz
 from voice_agent.barge_in import TalkOver
 from voice_agent.config import load_exotel_settings, load_settings, load_vobiz_settings
 from voice_agent.booking import booking_on
@@ -674,6 +674,7 @@ class LoopbackCall:
         self.no_credit = False
         self.diary = None  # BOOKING=1: the owner's free times to offer (voice_agent/booking.py); None: ask as before
         self.routed = False  # True: an employee version from Postgres answered, not EMPLOYEE
+        self.max_seconds: int | None = None  # a test call's own limit (voice_agent/test_calls.py)
         # CALLER_MEMORY: what the workspace knows of a caller who has called before, read while the
         # greeting plays (voice_agent/caller_memory.py); "" for a first call or with it off.
         self.memory_on = caller_memory.caller_memory_on()
@@ -735,7 +736,8 @@ class LoopbackCall:
 
         # Barge-in (voice_agent/barge_in.py): Sarvam hears the line while the agent talks too,
         # and the caller can interrupt a reply.
-        self.barge_in = mode == "agent" and telephony.name in barge_in_providers()
+        self.barge_in = mode == "agent" and (telephony.name in barge_in_providers()
+                                             or getattr(telephony, "always_barge_in", False))
         self.noisy_line = barge_in.noisy_line_on()  # NOISY_LINE: learn the line's background
         self.talk = TalkOver(exotel.DEFAULT_SAMPLE_RATE)  # remade at the call's rate in on_start
         self._pause: Pause | None = None
@@ -941,7 +943,7 @@ class LoopbackCall:
         self.call_id = i.call_id or i.stream_id or f"call-{int(time.time())}"
         # callee is the dialled number: what routing to a business will key on.
         bus.call_started(self.call_id, source=f"{self.telephony.source} ({self.mode})",
-                         caller=i.from_number, callee=i.to_number)
+                         caller=i.from_number, callee=i.to_number, test=getattr(self.telephony, "test_call", False))
         self.detector = UtteranceDetector(i.sample_rate)
         self.talk = TalkOver(i.sample_rate, noise_floor=self.noisy_line)
         self.chunk_bytes = self.telephony.chunker(i.sample_rate).chunk_bytes
@@ -979,7 +981,7 @@ class LoopbackCall:
                      + (f"; read-back: {', '.join(d.key for d in caller_details.read_back(self.employee.details))}"
                         f" ({'on' if read_back_on() else 'off'}, READ_BACK)"
                         if caller_details.read_back(self.employee.details) else "")
-                     + (f"; longest call {limit / 60:g} min (MAX_CALL_MINUTES)" if (limit := max_call_s())
+                     + (f"; longest call {limit / 60:g} min (MAX_CALL_MINUTES)" if (limit := self.length_limit_s())
                         else "; no limit on call length (MAX_CALL_MINUTES=0)"))
 
         # Converted once per clip and kept, off the event loop (voice_agent/resample.py): at
@@ -988,8 +990,15 @@ class LoopbackCall:
         self.play("prompt", prompt)
         if self.mode == "agent" and self._nudge_24k:
             self.spawn(self.watch_silence(), "silence watchdog")
-        if self.mode == "agent" and (limit := max_call_s()) is not None:
+        if self.mode == "agent" and (limit := self.length_limit_s()) is not None:
             self.spawn(self.watch_length(limit), "call length")
+
+    def length_limit_s(self) -> float | None:
+        """The longest this call may run: MAX_CALL_MINUTES, or less for a test call (max_seconds)."""
+        limit = max_call_s()
+        if self.max_seconds is not None:
+            return float(self.max_seconds) if limit is None else min(limit, float(self.max_seconds))
+        return limit
 
     async def recall(self, caller: str) -> None:
         """CALLER_MEMORY: this number's earlier calls with the workspace, while the greeting plays.
@@ -2609,7 +2618,8 @@ class LoopbackCall:
         seconds = (call["ended"] - call["started"]) if call.get("ended") and call.get("started") else self.now()
 
         def count() -> tuple[list[call_cost.Use], call_cost.Cost]:
-            uses = call_cost.collect(provider=self.telephony.name, seconds=seconds, stt=self.stt_client,
+            uses = call_cost.collect(provider=self.telephony.name if getattr(self.telephony, "billed_line", True)
+                                     else "", seconds=seconds, stt=self.stt_client,
                                      tts=self.tts, llm=self.llm)
             return uses, call_cost.price(uses)
 
@@ -2682,7 +2692,7 @@ class LoopbackCall:
                  + "".join(f"; {k} {v}" for k, v in notes.checks.items()))
 
     def write_recordings(self) -> None:
-        if not (self.inbound or self.outbound):
+        if not (self.inbound or self.outbound) or not getattr(self.telephony, "records_audio", True):
             return
         folder = RECORDINGS_ROOT / self.telephony.name
         folder.mkdir(parents=True, exist_ok=True)
@@ -3115,6 +3125,52 @@ def build_app(mode: str = "loopback") -> FastAPI:
         log.info("incoming Vobiz websocket %s/<secret>?call=%s from %s  user-agent=%r",
                  VOBIZ_STREAM_PATH, call_uuid, caller_of(ws), ws.headers.get("user-agent"))
         await run_call(ws, telephony.VobizTelephony(state["vobiz_pending"], call_uuid, vobiz_audio()))
+
+    # Browser test calls (hire flow v2, part 7c; voice_agent/test_calls.py): the dashboard's page
+    # opens this with a one-use token it was given a moment ago. Caddy sends /test-call/ on the
+    # dashboard's address here. Nothing about the call is kept but test_calls' own row.
+    @app.websocket(test_calls.PATH)
+    async def test_call(ws: WebSocket) -> None:
+        router, origin = state["router"], ws.headers.get("origin", "")
+        if mode != "agent" or router is None:
+            refusal = (404, "test calls need the agent with ROUTING=db")
+        elif not test_calls.origin_allowed(origin, ws.headers.get("host", ""), os.getenv("TEST_CALL_ORIGINS", "")):
+            refusal = (403, f"origin {origin[:60]!r} not allowed")
+        else:
+            try:
+                call = await test_calls.claim(router.url, ws.query_params.get("t", ""))
+            except Exception as exc:  # noqa: BLE001 - Postgres down or slow
+                call, refusal = None, (503, f"token not checked ({type(exc).__name__})")
+            else:
+                refusal = None if call else (401, "token unknown, used or expired")
+        if refusal:
+            log.warning("REJECTED test call websocket from %s: %s", caller_of(ws), refusal[1])
+            await ws.send_denial_response(Response(status_code=refusal[0], content="no test call\n"))
+            return
+        log.info("test call %s: started for employee %s, at most %d s", call.short, str(call.employee_id)[:8],
+                 call.max_seconds)
+        provider = telephony.BrowserTelephony(f"test-{call.short}")
+        loop = LoopbackCall(ws, state["prompt"], mode, state["nudge"], employee=state["employee"], telephony=provider,
+                            nudges=state["nudges"], records=None, router=test_calls.TestRouter(router, call))
+        loop.max_seconds = call.max_seconds
+        await ws.accept()
+        state["live"] += 1
+        forward = asyncio.create_task(test_calls.forward_turns(provider.call_id, ws.send_text, bus))
+        started = time.monotonic()
+        try:
+            await loop.run()
+        finally:
+            state["live"] -= 1
+            forward.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await forward
+            seconds = time.monotonic() - started
+            said = test_calls.transcript_of(bus.calls.get(provider.call_id))
+            saved = await test_calls.finish(router.url, call, seconds, loop.stop_reason, said)
+            log.info("test call %s: ended after %.0f s (%s), %d turn(s)%s", call.short, seconds, loop.stop_reason,
+                     len(said["turns"]), "" if saved else "; its end was NOT written")
+        with suppress(Exception):
+            await ws.close()
 
     # Anything else is logged before it is refused. Without this, a websocket to a wrong
     # path was rejected silently by the router, and "Exotel never connected" looked the

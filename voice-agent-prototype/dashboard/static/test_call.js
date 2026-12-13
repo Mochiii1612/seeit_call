@@ -1,0 +1,307 @@
+// A browser test call (TEST_CALLS; dashboard/test_calls.py, the agent's /test-call/ws): the
+// microphone to the agent as 16 kHz PCM, its replies played as they come, the transcript as it
+// goes. The messages are voice_agent/telephony.py BrowserTelephony's.
+(() => {
+  const card = document.querySelector("[data-test-call]");
+  if (!card) return;
+  const startButton = card.querySelector("[data-test-call-start]");
+  const endButton = card.querySelector("[data-test-call-end]");
+  const status = card.querySelector("[data-test-call-status]");
+  const timer = card.querySelector("[data-test-call-timer]");
+  const turnsList = card.querySelector("[data-test-call-turns]");
+  if (!startButton) return;
+  const name = card.dataset.name || "The employee";
+  const RATE = 16000;
+
+  function say(text) {
+    status.textContent = text;
+  }
+
+  if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.AudioWorkletNode && window.WebSocket)) {
+    say("This browser can't make test calls. Try a recent Chrome, Edge, Firefox or Safari.");
+    return;
+  }
+  say("");
+  startButton.disabled = false;
+
+  function toBase64(buffer) {
+    const bytes = new Uint8Array(buffer);
+    let text = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      text += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    }
+    return btoa(text);
+  }
+
+  function fromBase64(text) {
+    const raw = atob(text);
+    const samples = new Float32Array(raw.length >> 1);
+    for (let i = 0; i < samples.length; i += 1) {
+      let v = raw.charCodeAt(2 * i) | (raw.charCodeAt(2 * i + 1) << 8);
+      if (v >= 0x8000) v -= 0x10000;
+      samples[i] = v / 32768;
+    }
+    return samples;
+  }
+
+  function showTurns(turns) {
+    turnsList.replaceChildren();
+    for (const turn of turns) {
+      for (const [who, text, kind] of [["You", turn.caller, "turn-you"], [name, turn.agent, "turn-agent"]]) {
+        if (!text) continue;
+        const item = document.createElement("li");
+        item.className = kind;
+        const label = document.createElement("span");
+        label.className = "turn-who";
+        label.textContent = who;
+        item.append(label, " ", text);
+        turnsList.append(item);
+      }
+    }
+    turnsList.hidden = turns.length === 0;
+  }
+
+  function clock(seconds) {
+    const s = Math.max(0, Math.round(seconds));
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  }
+
+  class Call {
+    constructor(context, mic, started) {
+      this.context = context;
+      this.mic = mic;
+      this.started = started;
+      this.next = 0; // when the queued audio ends, on the context's clock
+      this.sources = new Set();
+      this.marks = new Map(); // timeout -> marker name
+      this.ending = false;
+      this.closed = false;
+    }
+
+    send(message) {
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(message));
+    }
+
+    async open() {
+      await this.context.audioWorklet.addModule(card.dataset.worklet);
+      const source = this.context.createMediaStreamSource(this.mic);
+      this.node = new AudioWorkletNode(this.context, "pcm16k");
+      const silent = this.context.createGain();
+      silent.gain.value = 0;
+      source.connect(this.node).connect(silent).connect(this.context.destination);
+      this.node.port.onmessage = (event) => this.send({ event: "media", pcm: toBase64(event.data) });
+
+      const socket = this.started.socket || "/test-call/ws";
+      const base = socket.startsWith("/")
+        ? `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}${socket}` : socket;
+      this.ws = new WebSocket(`${base}?t=${encodeURIComponent(this.started.token)}`);
+      this.ws.onopen = () => {
+        this.send({ event: "start" });
+        say(`Connected. ${name} is answering…`);
+        this.tick();
+      };
+      this.ws.onmessage = (event) => this.receive(event.data);
+      this.ws.onclose = () => this.finish();
+      this.ws.onerror = () => say("The test call couldn't connect. Try again in a minute.");
+    }
+
+    tick() {
+      const began = performance.now();
+      timer.hidden = false;
+      const update = () => {
+        const left = this.started.seconds - (performance.now() - began) / 1000;
+        timer.textContent = `${clock(left)} left`;
+      };
+      update();
+      this.timerId = setInterval(update, 1000);
+    }
+
+    receive(data) {
+      let message;
+      try {
+        message = JSON.parse(data);
+      } catch {
+        return;
+      }
+      if (message.event === "play" && typeof message.pcm === "string") this.play(fromBase64(message.pcm));
+      else if (message.event === "mark") this.mark(String(message.name || ""));
+      else if (message.event === "clear") this.clear();
+      else if (message.event === "turns" && Array.isArray(message.turns)) showTurns(message.turns);
+      else if (message.event === "hangup") this.hangUp();
+    }
+
+    play(samples) {
+      if (!samples.length) return;
+      const buffer = this.context.createBuffer(1, samples.length, RATE);
+      buffer.copyToChannel(samples, 0);
+      const source = this.context.createBufferSource();
+      source.buffer = buffer;
+      source.connect(this.context.destination);
+      const at = Math.max(this.context.currentTime + 0.03, this.next);
+      source.start(at);
+      this.next = at + buffer.duration;
+      this.sources.add(source);
+      source.onended = () => this.sources.delete(source);
+    }
+
+    untilPlayed() {
+      return Math.max(0, this.next - this.context.currentTime) * 1000;
+    }
+
+    mark(marker) {
+      const id = setTimeout(() => {
+        this.marks.delete(id);
+        this.send({ event: "played", name: marker });
+      }, this.untilPlayed());
+      this.marks.set(id, marker);
+    }
+
+    clear() {
+      for (const source of this.sources) {
+        try {
+          source.stop();
+        } catch {
+          // already stopped
+        }
+      }
+      this.sources.clear();
+      this.next = 0;
+      for (const [id, marker] of this.marks) {
+        clearTimeout(id);
+        this.send({ event: "played", name: marker });
+      }
+      this.marks.clear();
+      this.send({ event: "cleared" });
+    }
+
+    hangUp() {
+      // The goodbye plays to its end, then the call closes.
+      this.ending = true;
+      setTimeout(() => this.end(false), this.untilPlayed() + 300);
+    }
+
+    end(byOwner) {
+      if (byOwner) this.send({ event: "stop" });
+      if (this.ws && this.ws.readyState <= WebSocket.OPEN) this.ws.close();
+      else this.finish();
+    }
+
+    finish() {
+      if (this.closed) return;
+      this.closed = true;
+      clearInterval(this.timerId);
+      for (const id of this.marks.keys()) clearTimeout(id);
+      for (const track of this.mic.getTracks()) track.stop();
+      if (this.node) this.node.port.onmessage = null;
+      setTimeout(() => this.context.close(), this.untilPlayed() + 100);
+      timer.hidden = true;
+      endButton.hidden = true;
+      startButton.hidden = false;
+      startButton.disabled = false;
+      startButton.textContent = "Start another test call";
+      say("Call ended.");
+      call = null;
+      this.showSaved(0);
+    }
+
+    // The transcript as saved (once the agent has written the call's end), in place of the live one.
+    async showSaved(attempt) {
+      await new Promise((resolve) => setTimeout(resolve, 1500 * (attempt + 1)));
+      try {
+        const response = await fetch(`${card.dataset.result}${this.started.id}?part=1`, { credentials: "same-origin" });
+        if (!response.ok) return;
+        const page = new DOMParser().parseFromString(await response.text(), "text/html");
+        const result = page.querySelector("[data-test-call-result]");
+        if (!result) return;
+        if (result.dataset.ended !== "1" && attempt < 2) {
+          this.showSaved(attempt + 1);
+          return;
+        }
+        const old = card.querySelector("[data-test-call-result]");
+        if (old) old.replaceWith(result);
+        else turnsList.after(result);
+        turnsList.hidden = true;
+        say("Call ended. Here's what was said.");
+      } catch {
+        // the live transcript stays
+      }
+    }
+  }
+
+  // The review page: what is on the screen is saved first (its form's own "save"), so the call is
+  // of that. A new fact typed in is added once, then its box is emptied.
+  async function saveForm() {
+    const form = card.dataset.saveForm && document.getElementById(card.dataset.saveForm);
+    if (!form) return;
+    say("Saving your changes…");
+    const fields = new URLSearchParams(new FormData(form));
+    fields.set("action", "save");
+    // getAttribute: form.action would be its <button name="action">, not its address.
+    const response = await fetch(form.getAttribute("action"), {
+      method: "POST", credentials: "same-origin", redirect: "manual",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: fields,
+    });
+    if (!(response.type === "opaqueredirect" || response.ok)) {
+      throw new Error("Your changes couldn't be saved. Save the page, then start the test call.");
+    }
+    const added = form.querySelector('[name="new_fact"]');
+    if (added) added.value = "";
+    say("Starting…");
+  }
+
+  let call = null;
+
+  startButton.addEventListener("click", async () => {
+    if (call) return;
+    startButton.disabled = true;
+    say("Starting…");
+    const old = card.querySelector("[data-test-call-result]");
+    if (old) old.remove();
+    showTurns([]);
+    // Made inside the click, so the browser lets it play.
+    const context = new AudioContext();
+    let mic;
+    try {
+      mic = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+    } catch {
+      context.close();
+      say("Allow the microphone for this page, then start the test call again.");
+      startButton.disabled = false;
+      return;
+    }
+    let started;
+    try {
+      await saveForm();
+      const response = await fetch(card.dataset.start, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ csrf: card.dataset.csrf }),
+      });
+      started = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(started.error || "The test call couldn't be started. Try again in a minute.");
+    } catch (error) {
+      for (const track of mic.getTracks()) track.stop();
+      context.close();
+      say(error.message || "The test call couldn't be started. Try again in a minute.");
+      startButton.disabled = false;
+      return;
+    }
+    say("Connecting…");
+    call = new Call(context, mic, started);
+    startButton.hidden = true;
+    endButton.hidden = false;
+    try {
+      await call.open();
+    } catch {
+      say("The test call couldn't be started in this browser.");
+      call.finish();
+    }
+  });
+
+  endButton.addEventListener("click", () => {
+    if (call) call.end(true);
+  });
+})();

@@ -56,6 +56,15 @@ dev/run_dashboard.sh sets them.
                      checked against the words it came from (dashboard/drafting.py); the template
                      grid stays a link away. 0: the template grid first, as before. Off (0) by
                      default in production, on on a laptop. ./deploy.sh hire-v2 on|off
+    TEST_CALLS       1: "Try it" talks to an employee from the browser, its draft as it stands, through
+                     the phone agent (dashboard/test_calls.py, the agent's /test-call/ws behind
+                     Caddy): paid by us, 3 minutes a call and 10 a day per workspace at most
+                     (dashboard/test_calls.py). The page may use the microphone. Off (0) by default in production, on on a
+                     laptop. ./deploy.sh test-calls on|off
+    TEST_CALL_SOCKET Where the page opens a test call: empty (the default) for /test-call/ws on the
+                     dashboard's own address, as Caddy serves it; a full ws:// URL on a laptop, where
+                     the agent runs on its own port (ws://127.0.0.1:8080/test-call/ws). The agent
+                     then needs TEST_CALL_ORIGINS=<the dashboard's address>.
     NUMBERS          1: the Get a number page (/numbers): owners and managers see the numbers for sale
                      and can buy one with credits (dashboard/numbers.py, number_buy.py). Off (0) by
                      default in production, on on a laptop. ./deploy.sh numbers on|off
@@ -152,6 +161,8 @@ class DashboardSettings:
     credits_on: bool = False
     numbers_on: bool = False
     hire_v2: bool = False
+    test_calls_on: bool = False
+    test_call_socket: str = ""
     vobiz_inventory: str = "mock"
     vobiz_api: str = "mock"
     vobiz_auth_id: str = ""
@@ -256,6 +267,12 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
     hire_v2 = (e.get("HIRE_V2") or ("0" if production else "1")).strip()
     if hire_v2 not in ("0", "1"):
         raise ConfigError("HIRE_V2 must be 1 or 0")
+    test_calls = (e.get("TEST_CALLS") or ("0" if production else "1")).strip()
+    if test_calls not in ("0", "1"):
+        raise ConfigError("TEST_CALLS must be 1 or 0")
+    socket = (e.get("TEST_CALL_SOCKET") or "").strip()
+    if socket and not re.fullmatch(r"wss?://[A-Za-z0-9.:\[\]-]+/[A-Za-z0-9/_.-]*", socket):
+        raise ConfigError("TEST_CALL_SOCKET must be a ws:// or wss:// URL, or empty")
     numbers = (e.get("NUMBERS") or ("0" if production else "1")).strip()
     if numbers not in ("0", "1"):
         raise ConfigError("NUMBERS must be 1 or 0")
@@ -301,7 +318,8 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
                              sarvam_api_key=sarvam_key,
                              cartesia_api_key=(e.get("CARTESIA_API_KEY") or "").strip(), email_sender=email,
                              credits_on=(e.get("CREDITS") or "").strip() == "1",
-                             numbers_on=numbers == "1", hire_v2=hire_v2 == "1", vobiz_inventory=inventory, vobiz_api=vobiz_api,
+                             numbers_on=numbers == "1", hire_v2=hire_v2 == "1",
+                             test_calls_on=test_calls == "1", test_call_socket=socket, vobiz_inventory=inventory, vobiz_api=vobiz_api,
                              vobiz_auth_id=auth_id, vobiz_auth_token=auth_token, vobiz_app_id=app_id,
                              **wallet,
                              alert_email=alert_email)

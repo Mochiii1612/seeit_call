@@ -1,0 +1,39 @@
+{# The "Try it" card (TEST_CALLS): talk to the employee from the browser, its draft as it stands
+   now (dashboard/test_calls.py). Works with static/test_call.js; without script it says so. #}
+{# save_form: the id of the page's form to save first (the review page's), so the call is of what
+   is on the screen, typed or not. #}
+{% macro try_card(employee, recent=None, save_form="") %}
+<section class="try-card test-call" aria-labelledby="try-heading" data-test-call
+         data-start="/employees/{{ employee.id }}/test-call" data-result="/employees/{{ employee.id }}/test-calls/"
+         data-socket="{{ test_call_socket }}" data-csrf="{{ csrf }}" data-name="{{ employee.name }}"
+         data-worklet="{{ asset['test_call_worklet.js'] }}"{% if save_form %} data-save-form="{{ save_form }}"{% endif %}>
+  <span class="side-eyebrow">Try it</span>
+  <h3 id="try-heading">Talk to {{ employee.name }} in your browser</h3>
+  <p class="try-note">Call {{ employee.name }} as a caller would and hear how it answers, with every change you've made, published or not. Up to 3 minutes a call and 10 minutes a day, at no cost to you.</p>
+  {% if editable %}
+  <div class="test-call-controls">
+    <button class="btn btn-primary" type="button" data-test-call-start disabled>Start a test call</button>
+    <button class="btn btn-danger" type="button" data-test-call-end hidden>End call</button>
+    <span class="test-call-timer" data-test-call-timer hidden></span>
+  </div>
+  <p class="test-call-status" data-test-call-status role="status" aria-live="polite">
+    <span class="js-only-hide">Test calls need JavaScript turned on.</span>
+  </p>
+  <ol class="test-call-turns" data-test-call-turns hidden></ol>
+  <p class="try-small">Uses your microphone; wear headphones for the best result. Test calls never show in Conversations or Leads, and their transcripts are deleted after 7 days.</p>
+  <script src="{{ asset['test_call.js'] }}" defer></script>
+  {% else %}
+  <p class="try-note">Only the owner or a manager can start a test call.</p>
+  {% endif %}
+  {% if recent %}
+  <details class="test-call-recent">
+    <summary>Recent test calls ({{ recent | count }})</summary>
+    <ul>
+      {% for call in recent %}
+      <li><a class="btn-link" href="/employees/{{ employee.id }}/test-calls/{{ call.id }}">{{ when(call.at, tz) }}{% if call.length %} · {{ call.length }}{% endif %} · {{ call.turns | count }} turn{{ "" if call.turns | count == 1 else "s" }}</a></li>
+      {% endfor %}
+    </ul>
+  </details>
+  {% endif %}
+</section>
+{% endmacro %}

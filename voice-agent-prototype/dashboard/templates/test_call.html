@@ -1,0 +1,17 @@
+{% extends "app.html" %}
+{% block title %}Callvilo · Test call with {{ name }}{% endblock %}
+{% block main %}
+<a class="back" href="/employees/{{ employee_id }}">‹ {{ name }}</a>
+<div class="page-head">
+  <div class="head-main">
+    <div>
+      <span class="eyebrow">Test call</span>
+      <h1>Test call with {{ name }}</h1>
+      <p class="page-sub">Test calls aren't in Conversations or Leads, and are deleted after 7 days.</p>
+    </div>
+  </div>
+</div>
+<section class="card test-call-page">
+  {% include "_test_call_result.html" %}
+</section>
+{% endblock %}

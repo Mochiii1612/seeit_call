@@ -58,9 +58,13 @@ class OpsBus:
 
     # ------------------------------------------------------------------ writing
 
-    def call_started(self, call_id: str, *, source: str, caller: str = "", callee: str = "") -> None:
+    def call_started(self, call_id: str, *, source: str, caller: str = "", callee: str = "",
+                     test: bool = False) -> None:
+        """test: a browser test call (voice_agent/test_calls.py), shown live but never stored."""
         self.calls[call_id] = {"id": call_id, "source": source, "caller": caller, "callee": callee,
                                "started": time.time(), "ended": None, "summary": "", "turns": []}
+        if test:
+            self.calls[call_id]["test"] = True
         self.calls.move_to_end(call_id)
         while len(self.calls) > self._max:
             self.calls.popitem(last=False)
@@ -128,7 +132,7 @@ class OpsBus:
         call = self.calls.get(call_id)
         if call is None:
             return
-        if self._store is not None:
+        if self._store is not None and not call.get("test"):
             try:
                 self._store.save_call(call)
             except Exception:  # a dashboard problem must never interrupt a call

@@ -388,6 +388,16 @@ async def prune_database(url: str, days: int = KEEP_DAYS) -> dict:
         await conn.close()
 
 
+async def prune_test_calls(url: str) -> int:
+    conn = await agent_db.connect(url)
+    try:
+        row = await (await conn.execute("SELECT prune_test_calls() AS n")).fetchone()
+        await conn.commit()
+        return row["n"]
+    finally:
+        await conn.close()
+
+
 def prune_recordings(root: Path, days: int = KEEP_DAYS, now: float | None = None) -> int:
     """Deletes the WAV files (and their timelines) under `root` older than `days`, by when they
     were written. Returns how many files went."""
@@ -412,6 +422,11 @@ async def prune_forever(url: str, recordings: Path, days: int = KEEP_DAYS, every
             log.info("retention: deleted from Postgres %s, older than %d days", counts, days)
         except Exception as exc:  # noqa: BLE001
             log.warning("retention: Postgres prune failed: %s: %s", type(exc).__name__, str(exc)[:200])
+        try:  # browser test calls (migrations/0021): their own 7 days, whatever KEEP_DAYS is
+            gone = await asyncio.wait_for(prune_test_calls(url), 60)
+            log.info("retention: deleted %d test call(s) older than 7 days", gone)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("retention: test calls prune failed: %s: %s", type(exc).__name__, str(exc)[:200])
         try:
             files = await asyncio.to_thread(prune_recordings, recordings, days)
             log.info("retention: deleted %d recording file(s) older than %d days", files, days)
