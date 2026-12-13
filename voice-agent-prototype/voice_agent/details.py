@@ -67,7 +67,7 @@ OUTCOMES = {
     "not_interested": "the caller said they are not interested",
     "wrong_number": "the caller meant to call someone else",
 }
-RESERVED = ("summary", "outcome", "read_back", "callback_at")
+RESERVED = ("summary", "outcome", "read_back", "callback_at", "do_not_call")
 # The details the agent reads back to the caller during the call, and whose read-back the
 # post-call request reports: the ones the STT gets wrong (see above), by key, so a dashboard
 # employee's own fields named so are read back too.
@@ -112,6 +112,19 @@ NOTES = """
 Two more keys, never null, for the team's list of calls:
 - "summary": one sentence in English, at most 25 words: what the caller wanted and what was agreed.
 - "outcome": exactly one of {outcomes}."""
+
+# The do-not-call list (Phase 9b, 13 Dec 2026): with the notes, the request also says whether the
+# caller asked not to be called again. The number then goes on the business's do-not-call list
+# (migrations/0024), and the AI never calls it back. DO_NOT_CALL=off: not asked, as before.
+DO_NOT_CALL = """
+- "do_not_call": true only if the caller clearly asked not to be called (again, or back), in any
+  language; otherwise false. Saying they are not interested is not enough."""
+
+
+def do_not_call_on() -> bool:
+    """DO_NOT_CALL: the post-call notes also say whether the caller asked not to be called. On
+    unless DO_NOT_CALL=off."""
+    return (os.getenv("DO_NOT_CALL") or "on").strip().lower() not in ("off", "0", "no", "false")
 
 
 READ_BACK = """
@@ -189,6 +202,8 @@ def messages(details, business: str, transcript: str, notes: bool = False,
         fields += NOTES.format(outcomes="; ".join(f'"{k}" ({v})' for k, v in OUTCOMES.items()))
         if called is not None:
             fields += CALLBACK.format(when=f"{called:%A %d %B %Y}, at {called:%H:%M}")
+        if do_not_call_on():
+            fields += DO_NOT_CALL
     return [{"role": "system", "content": PROMPT.format(business=business, fields=fields)},
             {"role": "user", "content": transcript}]
 
@@ -225,6 +240,7 @@ class CallNotes:
     # Each read-back detail that has a value: one of CHECKS. Others have no entry.
     checks: dict[str, str] = field(default_factory=dict)
     callback_at: datetime | None = None  # when the team is to call back (CALLBACK), if agreed
+    do_not_call: bool = False  # the caller asked not to be called (DO_NOT_CALL)
 
 
 def parse_checks(text: str, details, found: dict) -> dict[str, str]:
@@ -287,8 +303,10 @@ def parse_notes(text: str, details, called: datetime | None = None) -> CallNotes
         summary = ""
     outcome = str(data.get("outcome") or "").strip().lower().replace(" ", "_").replace("-", "_")
     callback = parse_callback(data.get("callback_at"), called) if called is not None else None
+    asked = data.get("do_not_call")
+    blocked = asked is True or (isinstance(asked, str) and asked.strip().lower() == "true")
     return CallNotes(found, summary, outcome if outcome in OUTCOMES else "", parse_checks(text, details, found),
-                     callback)
+                     callback, blocked and do_not_call_on())
 
 
 def caller_spoke(call: dict) -> bool:
@@ -342,4 +360,4 @@ async def _request(llm, details, business: str, call: dict, greeting: str, notes
     if not notes:
         found = CallNotes(found.details, checks=found.checks)
     return CallNotes(found.details, found.summary, found.outcome, verified(call, found.details, found.checks),
-                     found.callback_at)
+                     found.callback_at, found.do_not_call)

@@ -46,6 +46,9 @@ def main() -> None:
     sql = (HERE / "dashboard/migrations/0021_test_calls.sql").read_text()
     check("test call transcripts: 7 days", "interval '7 days'" in sql)
     check("sign-in codes: 5 minutes", auth.CODE_TTL_S == 300)
+    calls_out_sql = (HERE / "dashboard/migrations/0024_calls_out.sql").read_text()
+    check("the do-not-call list is kept (no prune deletes from it); finished queued calls go after 90 days",
+          not re.search(r"DELETE FROM do_not_call", calls_out_sql) and "closed_at < now() - interval '90 days'" in calls_out_sql)
     check("Google Calendar: only its own calendar and free/busy (plus sign-in's openid and email)",
           set(gcal.SCOPES.split()) == {"openid", "email", "https://www.googleapis.com/auth/calendar.app.created",
                                         "https://www.googleapis.com/auth/calendar.freebusy"}, gcal.SCOPES)
@@ -77,6 +80,7 @@ def main() -> None:
                   "create one calendar named “Callvilo”" in privacy and "never the titles, guests or details" in privacy)
             check("  retention as built: 90 days, 7 days, 5 minutes",
                   "deleted 90 days after the call" in privacy and "deleted after 7 days" in privacy
+                  and "do-not-call list: kept until the business takes it off" in privacy
                   and "valid for 5 minutes" in privacy)
             check("  who else handles it, and no selling or training", all(
                   w in privacy for w in ("Hostinger", "Vobiz", "Sarvam AI", "Cartesia", "Google", "Mumbai, India",

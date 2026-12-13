@@ -1,0 +1,182 @@
+{% extends "app.html" %}
+{% block title %}Callvilo · Calls out{% endblock %}
+{% block inner_class %} main-wide{% endblock %}
+{% block main %}
+{% set s = calls_settings %}
+<div class="page-head">
+  <h1>Calls out</h1>
+  <p class="page-sub">Your AI employee calls back the callers who asked for a call back, inside the hours you set.</p>
+</div>
+
+<div class="alert alert-pending" role="note">
+  <strong>No calls are made yet.</strong> This page shows who would be called, and when. Calls start once outbound calling is switched on: we're confirming the phone rules with our carrier first.
+</div>
+{% if done %}<div class="alert alert-notice" role="status">{{ done }}</div>{% endif %}
+
+<section class="stats" aria-label="Calls out at a glance">
+  <div class="stat"><span class="stat-label">Waiting to be called</span><span class="stat-value">{{ waiting | count }}</span></div>
+  <div class="stat"><span class="stat-label">Callbacks</span><span class="stat-value callout-state">{{ "On" if s.callbacks_on else "Off" }}</span></div>
+  <div class="stat"><span class="stat-label">Calling hours</span><span class="stat-value callout-hours">{{ hours_text }}</span></div>
+  <div class="stat"><span class="stat-label">Do not call</span><span class="stat-value">{{ blocked | count }}</span></div>
+</section>
+
+<div class="callout-cards">
+<section class="card" aria-labelledby="switch-heading">
+  <div>
+    <h2 id="switch-heading">AI callbacks {% if s.callbacks_on %}<span class="chip chip-live">On</span>{% else %}<span class="chip chip-paused">Off</span>{% endif %}</h2>
+    <p class="card-sub">When a caller asks for a call back, your AI employee calls them back at the time they gave, or as soon as the hours allow. It says who it is, that it's an AI, and that they asked for the call.</p>
+  </div>
+  <ul class="callout-rules">
+    <li>Only callers who ask for a call back join the queue: their own call is the permission, and it's kept with each call.</li>
+    <li>It starts with callers who ask after you turn this on. {% if earlier_callbacks %}{{ earlier_callbacks }} earlier {{ "caller who asked for a call back was" if earlier_callbacks == 1 else "callers who asked for a call back were" }} told your team would call, so {{ "it stays" if earlier_callbacks == 1 else "they stay" }} with your team under <a class="btn-link" href="/leads?outcome=call_back&open=1">Leads</a>.{% else %}Callers from before were told your team would call, so they stay with your team.{% endif %}</li>
+    <li>Numbers on the do-not-call list are never called. Marking a lead done takes its call off the queue.</li>
+  </ul>
+  {% if can_edit %}
+  <form method="post" action="/calls-out/switch">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="on" value="{{ '0' if s.callbacks_on else '1' }}">
+    <button class="btn {{ 'btn-quiet' if s.callbacks_on else 'btn-primary' }}" type="submit">{{ "Turn off AI callbacks" if s.callbacks_on else "Turn on AI callbacks" }}</button>
+  </form>
+  {% if s.callbacks_on %}<p class="card-sub">Turning it off pauses the queue: calls waiting stay, and nobody new joins.</p>{% endif %}
+  {% else %}
+  <p class="card-sub">Only the workspace's owner or a manager can turn this on or off.</p>
+  {% endif %}
+</section>
+
+<section class="card" aria-labelledby="hours-heading" id="hours">
+  <div>
+    <h2 id="hours-heading">Calling hours</h2>
+    <p class="card-sub">Calls are only made inside these hours, between {{ clock(earliest) }} and {{ clock(latest) }}. A caller who gave a time outside them is called when the hours next open.</p>
+  </div>
+  {% if can_edit %}
+  <form method="post" action="/calls-out/hours" class="callout-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="callout-row">
+      <label class="field-label" for="from-time">From
+        <input id="from-time" class="field" type="time" name="from_time" required step="900"
+               min="{{ '%02d:%02d' % (earliest.hour, earliest.minute) }}" max="{{ '%02d:%02d' % (latest.hour, latest.minute) }}"
+               value="{{ '%02d:%02d' % (s.from_time.hour, s.from_time.minute) }}">
+      </label>
+      <label class="field-label" for="to-time">To
+        <input id="to-time" class="field" type="time" name="to_time" required step="900"
+               min="{{ '%02d:%02d' % (earliest.hour, earliest.minute) }}" max="{{ '%02d:%02d' % (latest.hour, latest.minute) }}"
+               value="{{ '%02d:%02d' % (s.to_time.hour, s.to_time.minute) }}">
+      </label>
+    </div>
+    <fieldset class="callout-days">
+      <legend class="field-label">Days</legend>
+      {% for n, name in DAY_NAMES.items() %}
+      <label class="day-pick"><input type="checkbox" name="day_{{ n }}" value="1"{% if n in s.days %} checked{% endif %}><span>{{ name }}</span></label>
+      {% endfor %}
+    </fieldset>
+    <div class="callout-row">
+      <label class="field-label" for="max-attempts">Tries if there's no answer
+        <select id="max-attempts" class="field" name="max_attempts">
+          {% for n in ATTEMPTS %}<option value="{{ n }}"{% if n == s.max_attempts %} selected{% endif %}>{{ n }} {{ "try" if n == 1 else "tries" }}</option>{% endfor %}
+        </select>
+      </label>
+      <label class="field-label" for="retry-gap">Apart
+        <select id="retry-gap" class="field" name="retry_gap_min">
+          {% for m, label in GAPS.items() %}<option value="{{ m }}"{% if m == s.retry_gap_min %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select>
+      </label>
+    </div>
+    {% if hours_error %}<span class="field-error" role="alert">{{ hours_error }}</span>{% endif %}
+    <div><button class="btn btn-primary" type="submit">Save hours</button></div>
+  </form>
+  {% else %}
+  <p class="read-only">{{ hours_text }}; {{ s.max_attempts }} {{ "try" if s.max_attempts == 1 else "tries" }}, {{ GAPS[s.retry_gap_min] }} apart</p>
+  {% endif %}
+</section>
+</div>
+
+<section aria-labelledby="waiting-heading" class="callout-section">
+  <div class="section-head"><h2 id="waiting-heading" class="section-title">Waiting</h2></div>
+  {% if waiting %}
+  <div class="table-wrap">
+  <table class="table">
+    <thead><tr><th scope="col">Caller</th><th scope="col">Asked for it</th><th scope="col">Due</th><th scope="col">Next try</th><th scope="col">Tries</th>{% if can_edit %}<th scope="col"><span class="sr-only">Cancel</span></th>{% endif %}</tr></thead>
+    <tbody>
+    {% for c in waiting %}
+    <tr>
+      <td class="cell-name"><strong>{{ c.who }}</strong><span class="check-note">{{ c.number }}{% if c.employee_name %} · {{ c.employee_name }}{% endif %}</span></td>
+      <td class="cell-when">{% if c.consent_call_id %}<a class="btn-link" href="/conversations/{{ c.consent_call_id }}">{{ c.asked_text }}</a>{% else %}{{ c.asked_text }}{% endif %}{% if c.consent_said %}<span class="check-note">Said: “{{ c.consent_said }}”</span>{% endif %}</td>
+      <td class="cell-when">{{ c.due_text }}{% if c.overdue %} <span class="chip chip-overdue">Past due</span>{% endif %}</td>
+      <td class="cell-when">{% if c.status == "calling" %}<span class="chip chip-live">Calling</span>{% elif not s.callbacks_on %}Paused{% else %}{{ c.next_text or "Not in the hours" }}{% endif %}</td>
+      <td class="cell-when">{{ c.attempts }} of {{ s.max_attempts }}</td>
+      {% if can_edit %}<td>{% if c.status == "queued" %}
+        <form method="post" action="/calls-out/{{ c.id }}/cancel">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <button class="btn-link" type="submit">Cancel<span class="sr-only"> the call to {{ c.who }}</span></button>
+        </form>{% endif %}</td>{% endif %}
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="empty-note">{% if s.callbacks_on %}Nobody is waiting. When a caller asks for a call back, they show up here by themselves.{% else %}Nobody is waiting. Turn on AI callbacks and callers who ask for a call back will show up here.{% endif %}</p>
+  {% endif %}
+</section>
+
+{% if finished %}
+<section aria-labelledby="finished-heading" class="callout-section">
+  <div class="section-head"><h2 id="finished-heading" class="section-title">Finished</h2></div>
+  <div class="table-wrap">
+  <table class="table">
+    <thead><tr><th scope="col">Caller</th><th scope="col">Asked for it</th><th scope="col">What happened</th><th scope="col">When</th></tr></thead>
+    <tbody>
+    {% for c in finished %}
+    <tr class="is-done">
+      <td class="cell-name"><strong>{{ c.who }}</strong><span class="check-note">{{ c.number }}</span></td>
+      <td class="cell-when">{% if c.consent_call_id %}<a class="btn-link" href="/conversations/{{ c.consent_call_id }}">{{ c.asked_text }}</a>{% else %}{{ c.asked_text }}{% endif %}</td>
+      <td><span class="chip">{{ c.status_text }}</span>{% if c.result %}<span class="check-note">{{ c.result }}</span>{% endif %}</td>
+      <td class="cell-when">{{ c.closed_text }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endif %}
+
+<section aria-labelledby="dnc-heading" class="callout-section" id="do-not-call">
+  <div class="section-head"><h2 id="dnc-heading" class="section-title">Do not call</h2></div>
+  <p class="page-sub">These numbers are never called. A caller who asks on a call not to be called again goes on the list automatically.</p>
+  {% if can_edit %}
+  <form method="post" action="/calls-out/block" class="inline-form callout-block">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label class="field-label" for="block-number">Add a number
+      <input id="block-number" class="field" name="number" inputmode="tel" autocomplete="off" maxlength="30" required
+             placeholder="98765 43210" value="{{ block_input or '' }}"{% if block_error %} aria-invalid="true" aria-describedby="block-error"{% endif %}>
+    </label>
+    <button class="btn btn-quiet" type="submit">Add</button>
+  </form>
+  {% if block_error %}<span class="field-error" id="block-error" role="alert">{{ block_error }}</span>{% endif %}
+  {% endif %}
+  {% if blocked %}
+  <div class="table-wrap">
+  <table class="table">
+    <thead><tr><th scope="col">Number</th><th scope="col">Why</th><th scope="col">Added</th>{% if can_edit %}<th scope="col"><span class="sr-only">Remove</span></th>{% endif %}</tr></thead>
+    <tbody>
+    {% for b in blocked %}
+    <tr>
+      <td class="cell-phone">{{ b.shown }}</td>
+      <td>{% if b.source == "caller" %}{% if b.call_id %}<a class="btn-link" href="/conversations/{{ b.call_id }}">They asked on a call</a>{% else %}They asked on a call{% endif %}{% else %}Added by your team{% endif %}</td>
+      <td class="cell-when">{{ b.added_text }}</td>
+      {% if can_edit %}<td>
+        <form method="post" action="/calls-out/unblock">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="number" value="{{ b.number }}">
+          <button class="btn-link" type="submit">Remove<span class="sr-only"> {{ b.shown }}</span></button>
+        </form></td>{% endif %}
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="empty-note">No numbers yet.</p>
+  {% endif %}
+</section>
+{% endblock %}

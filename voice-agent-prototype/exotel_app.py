@@ -686,6 +686,7 @@ class LoopbackCall:
         self.call_summary = ""  # from the post-call request, with CALLS_TO_PG=1
         self.outcome = ""
         self.callback_at: float | None = None  # the agreed callback, for the Calendar (details.CALLBACK)
+        self.do_not_call = False  # the caller asked not to be called (details.DO_NOT_CALL)
         self.recording_stem = ""  # recordings/<provider>/<time>_<call id>, once written
         self._out_segments: list[tuple[int, float]] = []  # (byte offset in outbound, call time it plays at)
         self._out_next = -1.0
@@ -2651,7 +2652,8 @@ class LoopbackCall:
                 recording_path=self.recording_stem, summary=self.call_summary, outcome=self.outcome,
                 route=self.route, version_used=self.routed, usage=tuple(self.usage),
                 failure=self.failure.headline if self.failure else "", callback_at=self.callback_at,
-                voice_backend=self.employee.voice.backend, charge=self.credits_on, no_credit=self.no_credit))
+                voice_backend=self.employee.voice.backend, charge=self.credits_on, no_credit=self.no_credit,
+                do_not_call=self.do_not_call))
         except Exception as exc:  # noqa: BLE001
             self.say(f"call record: could not be made ({type(exc).__name__}: {exc}); not written to Postgres")
 
@@ -2674,6 +2676,9 @@ class LoopbackCall:
                 if notes.callback_at is not None:
                     self.callback_at = notes.callback_at.timestamp()
                     self.say(f"details: callback on the calendar for {notes.callback_at:%a %d %b %H:%M} IST")
+                if notes.do_not_call:
+                    self.do_not_call = True
+                    self.say("details: the caller asked not to be called; their number goes on the do-not-call list")
         else:
             notes = await caller_details.extract_checked(self.llm, self.employee.details, self.employee.business,
                                                          call, greeting=self.employee.greeting_text)

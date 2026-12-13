@@ -81,6 +81,10 @@ dev/run_dashboard.sh sets them.
                      (the journal, and ALERT_EMAIL); ./deploy.sh numbers-admin requests lists them and
                      ./deploy.sh assign-number connects one. Off (0) by default in production, on on a
                      laptop. ./deploy.sh number-requests on|off
+    CALLS_OUT        1: the Calls out page (/calls-out, dashboard/calls_out.py): owners turn on AI callbacks
+                     for callers who asked for one, set the hours, and keep the do-not-call list. Nothing
+                     is dialled yet (Phase 9c). Off (0) by default in production, on on a laptop.
+                     ./deploy.sh calls-out on|off
     NUMBERS          1: the Get a number page (/numbers): owners and managers see the numbers for sale
                      and can buy one with credits (dashboard/numbers.py, number_buy.py). Off (0) by
                      default in production, on on a laptop. ./deploy.sh numbers on|off
@@ -181,6 +185,7 @@ class DashboardSettings:
     test_calls_on: bool = False
     test_call_socket: str = ""
     number_requests_on: bool = False
+    calls_out_on: bool = False
     vobiz_inventory: str = "mock"
     vobiz_api: str = "mock"
     vobiz_auth_id: str = ""
@@ -325,6 +330,9 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
     number_requests = (e.get("NUMBER_REQUESTS") or ("0" if production else "1")).strip()
     if number_requests not in ("0", "1"):
         raise ConfigError("NUMBER_REQUESTS must be 1 or 0")
+    calls_out = (e.get("CALLS_OUT") or ("0" if production else "1")).strip()
+    if calls_out not in ("0", "1"):
+        raise ConfigError("CALLS_OUT must be 1 or 0")
     socket = (e.get("TEST_CALL_SOCKET") or "").strip()
     if socket and not re.fullmatch(r"wss?://[A-Za-z0-9.:\[\]-]+/[A-Za-z0-9/_.-]*", socket):
         raise ConfigError("TEST_CALL_SOCKET must be a ws:// or wss:// URL, or empty")
@@ -375,7 +383,8 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
                              credits_on=(e.get("CREDITS") or "").strip() == "1",
                              numbers_on=numbers == "1", hire_v2=hire_v2 == "1",
                              test_calls_on=test_calls == "1", test_call_socket=socket,
-                             number_requests_on=number_requests == "1", vobiz_inventory=inventory, vobiz_api=vobiz_api,
+                             number_requests_on=number_requests == "1",
+                             calls_out_on=calls_out == "1", vobiz_inventory=inventory, vobiz_api=vobiz_api,
                              vobiz_auth_id=auth_id, vobiz_auth_token=auth_token, vobiz_app_id=app_id,
                              **wallet,
                              alert_email=alert_email, legal=legal, **smtp)

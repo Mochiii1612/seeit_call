@@ -45,7 +45,7 @@ from email.policy import HTTP
 
 from markupsafe import Markup, escape
 
-from dashboard import activity, auth, catalogue, credits, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, performance, recording, rent_notices, schedule, test_calls, wallets
+from dashboard import activity, auth, calls_out, catalogue, credits, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, performance, recording, rent_notices, schedule, test_calls, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -69,7 +69,8 @@ NAV = (
     (None, (("/", "Home", "home"),)),
     ("AI employees", (("/employees", "All employees", "employees"), ("/hire", "Hire an employee", "hire"))),
     ("Results", (("/leads", "Leads", "leads"), ("/calendar", "Calendar", "calendar"),
-                 ("/conversations", "Conversations", "conversations"), ("/performance", "Performance", "performance"))),
+                 ("/conversations", "Conversations", "conversations"), ("/calls-out", "Calls out", "callout"),
+                 ("/performance", "Performance", "performance"))),
     ("Workspace", (("/billing", "Numbers & credits", "billing"), ("/activity", "Activity", "activity"),
                    ("/settings", "Settings", "settings"))),
 )
@@ -333,6 +334,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                 if pruned_day != number_buy.today():
                     async with db.identity() as q:
                         await q.one("SELECT prune_notices() AS n")
+                        await q.one("SELECT prune_outbound_calls() AS n")
                     pruned_day = number_buy.today()
             except asyncio.CancelledError:
                 raise
@@ -587,7 +589,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         badges = {"/leads": (counts["new_leads"], f"{counts['new_leads']} new today"),
                   "/calendar": (counts["due"], f"{counts['due']} call-back{'' if counts['due'] == 1 else 's'} due today")}
         nav = tuple((group, tuple((*link, *badges.get(link[0], (0, ""))) for link in links
-                                  if link[0] not in OWNER_ONLY or session.can("owner")))
+                                  if (link[0] not in OWNER_ONLY or session.can("owner"))
+                                  and (link[0] != "/calls-out" or settings.calls_out_on)))
                     for group, links in NAV)
         money = credits.can_see_money(session)
         rent_warning = None
@@ -1094,6 +1097,92 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             **context, **await schedule.calendar(db, session, context["tz"], start),
             "google": await gcal.connection(db, session) if settings.google_enabled else None,
             "google_on": settings.google_enabled})
+
+    # ------------------------------------------------------------------ calls out (Phase 9b, CALLS_OUT)
+
+    CALLS_OUT_DONE = {"on": "AI callbacks are on.", "off": "AI callbacks are off. Calls waiting stay in the queue, paused.",
+                      "hours": "Hours saved.", "cancelled": "Taken off the queue.",
+                      "blocked": "Number put on the do-not-call list.", "unblocked": "Number taken off the list."}
+
+    async def calls_out_page_of(request: Request, session: auth.Session, extra: dict | None = None,
+                                status: int = 200) -> Response:
+        context = await shell(request, session, "/calls-out")
+        found = await calls_out.overview(db, session, context["tz"])
+        return render(request, "calls_out.html", {
+            **context, **found, "done": CALLS_OUT_DONE.get(request.query_params.get("done", ""), ""),
+            "DAY_NAMES": calls_out.DAY_NAMES, "GAPS": calls_out.GAPS, "ATTEMPTS": calls_out.ATTEMPTS,
+            "earliest": calls_out.EARLIEST, "latest": calls_out.LATEST, "clock": calls_out.clock,
+            **(extra or {})}, status)
+
+    async def calls_out_post(request: Request):
+        """(session, form) for a Calls out form, or the Response to send instead."""
+        if not settings.calls_out_on:
+            return None, Response(status_code=404)
+        fields = await form(request)
+        if fields is None:
+            return None, forbidden()
+        session = await app_session(request)
+        if session is None:
+            return None, RedirectResponse("/login", status_code=303)
+        if not calls_out.can_edit(session):
+            return None, refused("Only the workspace's owner or a manager can change calls out.")
+        return session, fields
+
+    @app.get("/calls-out")
+    async def calls_out_page(request: Request) -> Response:
+        if not settings.calls_out_on:
+            return Response(status_code=404)
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        return await calls_out_page_of(request, session)
+
+    @app.post("/calls-out/switch")
+    async def calls_out_switch(request: Request) -> Response:
+        session, fields = await calls_out_post(request)
+        if session is None:
+            return fields
+        on = fields.get("on") == "1"
+        await calls_out.switch(db, session, on, client_ip(request))
+        return RedirectResponse(f"/calls-out?done={'on' if on else 'off'}", status_code=303)
+
+    @app.post("/calls-out/hours")
+    async def calls_out_hours(request: Request) -> Response:
+        session, fields = await calls_out_post(request)
+        if session is None:
+            return fields
+        error = await calls_out.save_hours(db, session, fields, client_ip(request))
+        if error:
+            return await calls_out_page_of(request, session, {"hours_error": error}, 400)
+        return RedirectResponse("/calls-out?done=hours#hours", status_code=303)
+
+    @app.post("/calls-out/{call_id}/cancel")
+    async def calls_out_cancel(call_id: str, request: Request) -> Response:
+        session, fields = await calls_out_post(request)
+        if session is None:
+            return fields
+        if not await calls_out.cancel(db, session, call_id, client_ip(request)):
+            return refused("That call isn't waiting any more.")
+        return RedirectResponse("/calls-out?done=cancelled", status_code=303)
+
+    @app.post("/calls-out/block")
+    async def calls_out_block(request: Request) -> Response:
+        session, fields = await calls_out_post(request)
+        if session is None:
+            return fields
+        error = await calls_out.block(db, session, fields.get("number", ""), client_ip(request))
+        if error:
+            return await calls_out_page_of(request, session, {"block_error": error,
+                                                              "block_input": fields.get("number", "")[:30]}, 400)
+        return RedirectResponse("/calls-out?done=blocked#do-not-call", status_code=303)
+
+    @app.post("/calls-out/unblock")
+    async def calls_out_unblock(request: Request) -> Response:
+        session, fields = await calls_out_post(request)
+        if session is None:
+            return fields
+        await calls_out.unblock(db, session, fields.get("number", ""), client_ip(request))
+        return RedirectResponse("/calls-out?done=unblocked#do-not-call", status_code=303)
 
     @app.get("/conversations")
     async def conversations_page(request: Request) -> Response:

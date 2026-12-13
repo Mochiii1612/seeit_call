@@ -41,6 +41,12 @@ ACTIONS = {
     "number.refunded": "Number not bought: credits refunded",
     "number.released": "Phone number released",
     "number.rent_stopped": "Number stopped answering: rent unpaid",
+    "callouts.on": "Turned on AI callbacks",
+    "callouts.off": "Turned off AI callbacks",
+    "callouts.hours": "Changed the hours for AI callbacks",
+    "callout.cancelled": "Took a callback off the queue",
+    "dnc.added": "Put a number on the do-not-call list",
+    "dnc.removed": "Took a number off the do-not-call list",
 }
 TEXT_CHARS = 200
 

@@ -2,6 +2,21 @@
 
 Short notes for whoever works on the other part. Newest first.
 
+## 13 Dec 2026 (night): Phase 9b, the callback queue (CALLS_OUT, off in production) → nothing dials yet
+
+- **What it is.** An owner turns on "AI callbacks" on the new Calls out page. From then on, a caller who
+  asks for a call back (a lead whose outcome is `call_back`) joins `outbound_calls` by itself: a trigger
+  on `leads` does it (migrations/0024). The row keeps the consent: the caller's own call
+  (`consent_call_id`), when it was, and the time they gave. Nothing places these calls yet; that is
+  Phase 9c, after our carrier confirms the outbound rules in writing.
+- **The do-not-call list** (`do_not_call`, per workspace). A number on it is never queued, and putting
+  one on it cancels that number's waiting calls. The agent adds a caller who asked not to be called
+  (the post-call notes' `do_not_call`; `DO_NOT_CALL=off` in the agent's env stops asking). The list is
+  kept after the call's 90 days, and the privacy page says so.
+- **If your admin area or a payment touches leads:** marking a lead done cancels its waiting call
+  (trigger `lead_done_cancels`). Don't delete leads to "clear" them: the queue row would lose its lead
+  (`lead_id` goes NULL) but stay waiting.
+
 ## 13 Dec 2026 (late): Phase 8 (email, number rent, privacy/terms) → payments and the admin area
 
 - **A top-up must take any rent that is due, in the same transaction.** With credits on, a number
