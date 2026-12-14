@@ -253,7 +253,7 @@ async def steps(world: World) -> None:
                                                                settle_s=0, attach_wait_s=0))
     check("exactly cost + floor: bought (the mock takes the fees before GST)", status == "assigned" and short.wallet_rupees == 158,
           (status, short.wallet_rupees))
-    # Our other numbers' renewals due in the next 3 days must stay covered too (₹500 + GST = ₹590).
+    # Our other numbers' renewals due in the next 5 days must stay covered too (₹500 + GST = ₹590).
     soon = world.workspace()
     renewing = MockVobiz(wallet_rupees=Decimal("1465.99"))
     renewing.owned["+918047000001"] = {"app_id": "x", "status": "active", "fee": Decimal("500"),
@@ -261,11 +261,11 @@ async def steps(world: World) -> None:
     sid, status = await placed(soon, renewing, "+917947090007")  # 79-series: (100 + 600) x 1.18 = ₹826
     check("a renewal due in 2 days must stay covered: ₹826 + ₹50 + ₹590 = ₹1,466 needed, ₹1,465.99 held",
           status == "held" and "₹1466.00 is needed" in alerts[-1] and "₹640.00 kept" in alerts[-1], alerts[-1:])
-    renewing.owned["+918047000001"]["next_billing"] = number_buy.today() + timedelta(days=4)
+    renewing.owned["+918047000001"]["next_billing"] = number_buy.today() + timedelta(days=6)
     vobiz = Vobiz(reader=renewing, writer=renewing, app_id="mock-app")
     status = await with_db(world, lambda db: number_buy.process(db, vobiz, price, sid, soon["ws"], alert, retry_held=True,
                                                                settle_s=0, attach_wait_s=0))
-    check("a renewal 4 days off doesn't count (3 days): the same wallet buys it", status == "assigned", status)
+    check("a renewal 6 days off doesn't count (5 days): the same wallet buys it", status == "assigned", status)
     nil = world.workspace()
     bare = MockVobiz(wallet_rupees=Decimal("826"))  # a 79-series number: (100 + 600) x 1.18
     vobiz = Vobiz(reader=bare, writer=bare, app_id="mock-app", wallet_rules=WalletRules(floor_rupees=0))
@@ -422,7 +422,7 @@ def overdue_and_admin(world: World) -> None:
         code, text = run("list", vobiz=Vobiz(reader=m, writer=m, app_id="mock-app"))
         check("list: the wallet and what a purchase must leave in it (the ₹50 floor + renewals due)", code == 0
               and "₹2500" in text and "UNDER THE FLOOR" not in text and "a purchase must leave ₹" in text
-              and "(₹50 floor + renewals due in 3 days)" in text, text[:400])
+              and "(₹50 floor + renewals due in 5 days)" in text, text[:400])
         check("list: every number with its workspace and rent; overdue ones up for release",
               "+918047099999" in text and f"Shop {w['phone']}" in text and "UP FOR RELEASE" in text
               and "+918047090000" in text, text)

@@ -13,7 +13,7 @@ each recorded on the order (number_orders, migrations/0016) before the next one 
               transaction, the credits (setup + first month) are taken: place_number_order().
               Activity: "number.ordered". Status 'paid'.
   2. wallet   our Vobiz wallet must hold Vobiz's setup + monthly fee plus GST, and still keep the
-              wallet floor (₹50) plus the renewals of our numbers due in the next 3 days (with GST;
+              wallet floor (₹50) plus the renewals of our numbers due in the next 5 days (with GST;
               dashboard/wallets.py). If not, or if it or our number list can't be read: 'held'
               (held_reason 'wallet'), and we are alerted. Credits stay taken.
   3. buy      status 'buying' is written FIRST, then the purchase is sent, once. Vobiz says 404:

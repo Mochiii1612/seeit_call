@@ -108,7 +108,7 @@ dev/run_dashboard.sh sets them.
     WALLET_RENEWAL_DAYS
                      the provider wallet check (dashboard/wallets.py): urgent under the floor (₹50) or
                      under 3 days left, warned under 7, top-ups aimed at 30 days, a hand-entered balance
-                     stale after 30 days; Vobiz must cover the number renewals due in the next 3 days. A
+                     stale after 30 days; Vobiz must cover the number renewals due in the next 5 days. A
                      number purchase must leave the floor plus those renewals in the Vobiz wallet.
                      ./deploy.sh wallets <floor|warn|urgent|topup|stale|renewal> <n>
     VOBIZ_AUTH_ID, VOBIZ_AUTH_TOKEN
@@ -147,7 +147,7 @@ OUTBOUND_MODES = ("off", "mock", "live")
 # The wallet check's settings: env name -> (default, lowest, highest).
 WALLET_SETTINGS = {"WALLET_FLOOR_RUPEES": (50, 0, 1_000_000), "WALLET_WARN_DAYS": (7, 1, 365),
                    "WALLET_URGENT_DAYS": (3, 0, 365), "WALLET_TOPUP_DAYS": (30, 1, 365),
-                   "WALLET_STALE_DAYS": (30, 1, 365), "WALLET_RENEWAL_DAYS": (3, 0, 60)}
+                   "WALLET_STALE_DAYS": (30, 1, 365), "WALLET_RENEWAL_DAYS": (5, 0, 60)}
 DEFAULT_DAILY_LIMIT = 50
 DEFAULT_UNPAID_LIMIT = 15
 MIN_SECRET_CHARS = 32
@@ -210,7 +210,7 @@ class DashboardSettings:
     wallet_urgent_days: int = 3
     wallet_topup_days: int = 30
     wallet_stale_days: int = 30
-    wallet_renewal_days: int = 3
+    wallet_renewal_days: int = 5  # Vobiz card top-ups take 24-48 h to settle (15 Dec 2026)
     alert_email: str = ""  # ALERT_EMAIL (or NUMBER_ALERT_EMAIL)
     smtp_host: str = ""
     smtp_port: int = 587

@@ -88,7 +88,7 @@ def units() -> None:
     w = rupees(None, "1")
     check("no entry: stale, no balance", w.level == "stale" and w.reasons == ["no balance entered yet"], w.reasons)
     v = assess(Wallet("vobiz", "rupees", Decimal("580"), Decimal("10"), renewals=Decimal("590")), rules, now)
-    check("Vobiz that can't pay the renewals due in 3 days: urgent, even with 58 days left",
+    check("Vobiz that can't pay the renewals due soon: urgent, even with 58 days left",
           v.level == "urgent" and any("renewals" in r for r in v.reasons), v.reasons)
     check("its top-up covers the floor and the renewals at least: max(₹300, ₹640) - ₹580, up to ₹500",
           v.topup == Decimal(500), v.topup)

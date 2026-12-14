@@ -83,12 +83,12 @@ def config() -> None:
     both = load_dashboard_settings({**prod, **keys, "VOBIZ_API": "live", "VOBIZ_APP_ID": "90282933118426794"})
     check("both live with the Application", (both.vobiz_inventory, both.vobiz_api, both.vobiz_app_id)
           == ("live", "live", "90282933118426794"))
-    check("the wallet rules: ₹50 floor, warn 7 days, urgent 3, top up to 30, stale 30, renewals 3 days",
+    check("the wallet rules: ₹50 floor, warn 7 days, urgent 3, top up to 30, stale 30, renewals 5 days",
           (both.wallet_floor_rupees, both.wallet_warn_days, both.wallet_urgent_days, both.wallet_topup_days,
-           both.wallet_stale_days, both.wallet_renewal_days) == (50, 7, 3, 30, 30, 3))
-    kept = load_dashboard_settings({**prod, "WALLET_FLOOR_RUPEES": "75", "WALLET_RENEWAL_DAYS": "5"})
+           both.wallet_stale_days, both.wallet_renewal_days) == (50, 7, 3, 30, 30, 5))
+    kept = load_dashboard_settings({**prod, "WALLET_FLOOR_RUPEES": "75", "WALLET_RENEWAL_DAYS": "7"})
     check("they can be set, and they reach the buyer", (make_vobiz(kept).wallet_rules.floor_rupees,
-          make_vobiz(kept).wallet_rules.renewal_days, make_vobiz(both).wallet_rules.floor_rupees) == (75, 5, 50))
+          make_vobiz(kept).wallet_rules.renewal_days, make_vobiz(both).wallet_rules.floor_rupees) == (75, 7, 50))
     check("a floor that isn't whole rupees is refused",
           "WALLET_FLOOR_RUPEES" in refused(lambda: load_dashboard_settings({**prod, "WALLET_FLOOR_RUPEES": "-5"})))
     check("a warning window of 0 days is refused",

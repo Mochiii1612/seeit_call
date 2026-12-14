@@ -59,7 +59,7 @@
 #                        (dashboard/wallets.py): floor ₹50 (urgent under it; a number purchase must leave
 #                        it plus the renewals due), warn under 7 days left, urgent under 3, top-ups aimed
 #                        at 30 days, a hand-entered balance stale after 30 days, Vobiz renewals due within
-#                        3 days must be covered. Sets WALLET_* in dashboard.env; dashboard only
+#                        5 days must be covered. Sets WALLET_* in dashboard.env; dashboard only
 #   ./deploy.sh provider-balance sarvam <rupees> | cartesia <credits> <YYYY-MM-DD>  what our Sarvam
 #                        wallet holds, or our Cartesia credits and the plan's renewal date, as seen on
 #                        their own dashboards now (neither has a balance API); restarts nothing

@@ -15,7 +15,7 @@ Spend a day is the last 7 days' average. Levels (WalletRules, dashboard.env):
 
     urgent   under WALLET_FLOOR_RUPEES (₹50; Cartesia: that many rupees' worth of credits), or under
              WALLET_URGENT_DAYS (3) days left; Vobiz also when it can't pay the number renewals due in
-             the next WALLET_RENEWAL_DAYS (3) days
+             the next WALLET_RENEWAL_DAYS (5) days
     warn     under WALLET_WARN_DAYS (7) days left; Cartesia also when its credits run out before the
              plan renews
     stale    a Sarvam or Cartesia entry older than WALLET_STALE_DAYS (30), or none yet
@@ -56,7 +56,7 @@ class WalletRules:
     urgent_days: int = 3
     topup_days: int = 30
     stale_days: int = 30
-    renewal_days: int = 3  # Vobiz: the number renewals due this soon must be covered
+    renewal_days: int = 5  # Vobiz: the number renewals due this soon must be covered (card top-ups take up to 48 h)
 
 
 def rules_of(settings) -> WalletRules:
