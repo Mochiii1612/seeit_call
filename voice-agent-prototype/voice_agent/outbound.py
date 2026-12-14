@@ -148,6 +148,41 @@ def campaign_details(ctx: Outbound | None) -> tuple[Detail, ...]:
                  for n, q in enumerate(ctx.script.questions, 1))
 
 
+# On a campaign call the employee's own job (the "# Task" of its prompt: the steps and the details it
+# takes on calls it receives) gives way to the campaign's script; the rest of its prompt (who it is,
+# how it speaks, its situations and guardrails) stays.
+CAMPAIGN_TASK = (
+    "# Task\n"
+    "This is a call you are making for a campaign, not a call you received. The campaign note you get with "
+    "each turn says what the call is about, the questions to ask and how to end it: follow it, and only it. "
+    "Don't run your usual steps for callers, and don't ask for the details you take on calls you receive, "
+    "unless the campaign asks for them; if the person tells you them anyway, take them. Answer their "
+    "questions from the facts you have.")
+CAMPAIGN_BOOKS = (
+    "\nWhere your other instructions say you can't book, or that the team will call back to schedule, this "
+    "campaign comes first: offer free times from the diary and book the one they choose.")
+_TASK_SECTION = re.compile(r"^# Task[^\n]*\n.*?(?=^# |\Z)", re.S | re.M)
+
+
+def campaign_prompt(system_prompt: str, ctx: Outbound | None, *, books: bool) -> str:
+    """The employee's prompt for this call: as it is, except on a campaign call, whose "# Task" section
+    (or, in a prompt without one, an added one) is CAMPAIGN_TASK."""
+    if ctx is None or not ctx.campaign:
+        return system_prompt
+    task = CAMPAIGN_TASK + (CAMPAIGN_BOOKS if books else "")
+    if _TASK_SECTION.search(system_prompt):
+        return _TASK_SECTION.sub(lambda _m: task + "\n\n", system_prompt, count=1).rstrip() + "\n"
+    return f"{system_prompt.rstrip()}\n\n{task}\n"
+
+
+def campaign_checklist(ctx: Outbound | None) -> tuple[Detail, ...] | None:
+    """What a campaign call's goal checklist tracks: its questions (or nothing, if it has none); None
+    for other calls, which keep the employee's details."""
+    if ctx is None or not ctx.campaign:
+        return None
+    return campaign_details(ctx)
+
+
 CAMPAIGN_GRACE_S = 60  # past the script's minutes before a campaign call is ended: time to say goodbye
 
 

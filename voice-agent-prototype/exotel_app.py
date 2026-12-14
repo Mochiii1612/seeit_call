@@ -968,8 +968,12 @@ class LoopbackCall:
             self.say(f"outbound: {doing} {outbound_who(self.placed)} "
                      f"for {self.employee.business}; "
                      f"opening in {language}: {self.opening_text!r}")
-        if self.mode == "agent" and self.employee.details and checklist_on():
-            self.checklist = Checklist(self.employee.details)
+        if self.mode == "agent" and checklist_on():
+            # A campaign call tracks its questions, not the details the employee takes on calls it receives.
+            wanted = outbound.campaign_checklist(self.placed)
+            wanted = self.employee.details if wanted is None else wanted
+            if wanted:
+                self.checklist = Checklist(wanted)
 
         self.call_id = i.call_id or i.stream_id or f"call-{int(time.time())}"
         # callee is the dialled number: what routing to a business will key on.
@@ -997,8 +1001,12 @@ class LoopbackCall:
             self.facts = self.employee.facts
             self.llm = make_llm(settings, max_tokens=PHONE_MAX_TOKENS)  # LLM_PROVIDER, LLM_MODEL, LLM_TEMPERATURE
             # The greeting clip the caller heard is the agent's first turn (voice_agent/conversation.py).
-            self.conversation = Conversation(system_prompt=self.employee.system_prompt,
-                                             greeting=self.first_line)
+            # A campaign call: the employee's own job gives way to the campaign's (outbound.campaign_prompt).
+            self.conversation = Conversation(
+                system_prompt=outbound.campaign_prompt(self.employee.system_prompt, self.placed,
+                                                       books=self.placed is not None and self.placed.books
+                                                       and self.diary is not None),
+                greeting=self.first_line)
             # The employee's TTS (Cartesia, or Sarvam Bulbul) synthesizes at the line's own
             # rate, so nothing is resampled on the way out either: 8 kHz in from Exotel, 8 kHz
             # to Sarvam STT, 8 kHz back out (16 kHz throughout for Vobiz under VOBIZ_AUDIO=l16_16k).

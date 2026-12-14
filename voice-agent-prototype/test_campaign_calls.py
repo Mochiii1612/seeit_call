@@ -630,6 +630,8 @@ def tests_and_answers(urls) -> None:
                   and {r[1:] for r in rows} == {("gave_up", "campaign", "Test call from the campaign's page", cid)}
                   and len(mock.placed) == 5, rows)
             check("  logged", db(urls, "SELECT after FROM activity_log WHERE action = 'campaign.tested'") == [("5 to call",)])
+            check("  each said as it was: 'No answer', not 'after 3 tries' (a test call has one try)",
+                  {r[0] for r in db(urls, "SELECT result FROM outbound_calls WHERE campaign_id = %s", cid)} == {"No answer"})
             page = client.get(f"/calls-out/campaigns/{cid}?tested=5").text
             check("  the card: started, each call, a column per question",
                   "Test calls started: 5 people" in page and page.count(">Not answered<") == 5

@@ -1014,7 +1014,7 @@ case "${1:-status}" in
       [[ "$sure" =~ ^[Yy]$ ]] || { echo "  nothing done"; exit 0; }
       printf '%s\n%s\n' "$ws_id" "$campaign_id" | ssh "$HOST" "systemd-run --quiet --pipe --wait --collect \
         --uid=callvilo --gid=callvilo -p EnvironmentFile=$DASHBOARD_ENV -p WorkingDirectory=$APP \
-        -E PYTHONDONTWRITEBYTECODE=1 $APP/venv/bin/python -m dashboard.campaign_tests call"
+        -E PYTHONDONTWRITEBYTECODE=1 -E PYTHONUNBUFFERED=1 $APP/venv/bin/python -m dashboard.campaign_tests call"
       exit $?
     fi
     read -r -p "  Workspace owner's email: " owner_email

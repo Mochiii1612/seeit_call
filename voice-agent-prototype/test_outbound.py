@@ -673,7 +673,8 @@ async def test_call(urls) -> None:
               and "already being made" in said[-1], said[-1:])
         as_role(urls.dashboard, "SELECT outbound_hangup(%s)", oid)
         end = await outbound_test.follow(db_, oid, seconds=2, poll_s=0.05, say=said.append)
-        check("unanswered: closed, never left to be tried again", end == ("gave_up", False, "No answer after 3 tries"), end)
+        check("unanswered: closed, never left to be tried again, said as it was (one try, no count)",
+              end == ("gave_up", False, "No answer"), end)
         for label, frm, to, why in (("a number that isn't ours", "+918047099999", "+919800000903", "not ours"),
                                     ("not a phone number", "+918047090009", "12345", "not a phone number")):
             check(f"refused: {label}", await outbound_test.place(db_, calls, s, frm, to, say=said.append) is None

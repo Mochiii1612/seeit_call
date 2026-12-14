@@ -115,6 +115,26 @@ def openings_and_notes() -> None:
     te = cs.Script(**{**s.__dict__, "language": "te"})
     check("Telugu: the disclosure in Telugu", cs.opening(te, ravi, "Swathi", "Sunrise").startswith(
         "నమస్కారం, Ravi గారితో మాట్లాడుతున్నానా? నేను Sunrise నుండి Swathi, ఒక AI అసిస్టెంట్."))
+    fb = cs.Script(**{**cs.playbook("feedback").__dict__, "language": "te"})
+    check("Telugu with the kind's English line still: the whole opening in Telugu",
+          cs.opening(fb, ravi, "Swathi", "Sunrise") == "నమస్కారం, Ravi గారితో మాట్లాడుతున్నానా? నేను Sunrise నుండి Swathi, "
+          "ఒక AI అసిస్టెంట్. మాతో మీ అనుభవం ఎలా ఉందో అడగడానికి కాల్ చేస్తున్నాను. ఒక్క నిమిషం పడుతుంది. ఇప్పుడు మాట్లాడవచ్చా?")
+    hi_follow = cs.Script(**{**s.__dict__, "language": "hi", "opening": cs.PLAYBOOKS["follow_up"]["opening"]})
+    check("  Hindi too, {offer} filled as written",
+          cs.opening(hi_follow, ravi, "स्वाति", "Sunrise").endswith(
+              "आपने हाल ही में हमसे rooftop solar for homes के बारे में पूछा था। क्या अभी बात करने का सही समय है?"))
+    check("  the owner's own English line: a short Telugu line instead, not the English",
+          cs.opening(te, ravi, "Swathi", "Sunrise").endswith("మీతో ఒక చిన్న విషయం మాట్లాడాలి. ఇప్పుడు మాట్లాడటానికి వీలవుతుందా?"))
+    te_note = cs.note(te, ravi, "Sunrise", books=False)
+    check("    and the note says why isn't said yet, with the owner's line to say in their language",
+          "but not yet why you are calling" in te_note and '"You asked about rooftop solar for homes. Is now a good time?"'
+          in te_note and "and why you are calling, and asked" not in te_note, te_note[:500])
+    own = cs.Script(**{**s.__dict__, "language": "te", "opening": "మీరు {offer} గురించి అడిగారు."})
+    check("  a line written in Telugu: said as written", cs.opening(own, ravi, "Swathi", "Sunrise").endswith(
+        "మీరు rooftop solar for homes గురించి అడిగారు.") and "and why you are calling" in cs.note(own, ravi, "Sunrise", books=False))
+    check("  each kind has its line in Hindi and Telugu, in that script",
+          all(set(cs.OPENINGS[lang]) == set(cs.PLAYBOOKS) for lang in ("hi", "te"))
+          and all(cs._LETTERS[lang].search(line) for lang in ("hi", "te") for line in cs.OPENINGS[lang].values()))
     check("a list's name said only if it looks like one", (cs.spoken_name("  Ravi   Kumar "), cs.spoken_name("98765"),
           cs.spoken_name("Ravi 2"), cs.spoken_name("<script>")) == ("Ravi Kumar", "", "", ""))
 
@@ -146,6 +166,23 @@ def the_agent() -> None:
           == (cs.opening(s, cs.Contact(name="Ravi"), "Swathi", "Sunrise"), "en"))
     check("  noted by its script, with the diary as the call has it",
           outbound.note(call, "Sunrise", books=True) == cs.note(s, cs.Contact(name="Ravi"), "Sunrise", books=True))
+    prompt = ("# Identity\nYou are Swathi.\n\n# Task\n1. Ask their bill.\n2. Ask their roof.\n\n# Situations\n"
+              "- Be kind.\n\n# Guardrails\n- I can't book it on this call.\n")
+    own = outbound.campaign_prompt(prompt, call, books=False)
+    check("a campaign call: the employee's own Task gives way to the campaign's; the rest stays",
+          "Ask their bill" not in own and outbound.CAMPAIGN_TASK in own and own.count("# Task") == 1
+          and "# Identity\nYou are Swathi." in own and "- Be kind." in own and "I can't book it" in own
+          and own.index("# Task") < own.index("# Situations") and outbound.CAMPAIGN_BOOKS not in own, own)
+    check("  a booking campaign: it may book, whatever the employee's guardrails say",
+          outbound.CAMPAIGN_BOOKS in outbound.campaign_prompt(prompt, call, books=True))
+    check("  a prompt without a Task: the campaign's added at the end",
+          outbound.campaign_prompt("You are Swathi.", call, books=False).endswith(outbound.CAMPAIGN_TASK + "\n"))
+    callback = outbound.Outbound("", 1, 2, "", "callback", None)
+    check("  any other call: the prompt as it is", outbound.campaign_prompt(prompt, callback, books=True) == prompt
+          and outbound.campaign_prompt(prompt, None, books=True) == prompt)
+    check("its goal checklist tracks its questions; other calls keep the employee's details (None)",
+          [d.label for d in outbound.campaign_checklist(call)] == list(s.questions)
+          and outbound.campaign_checklist(callback) is None and outbound.campaign_checklist(None) is None)
     no_book = outbound.Outbound(**{**call.__dict__, "script": cs.playbook("payment")})
     check("  books only when its goal is a booking; a callback books; a reminder never",
           call.books and not no_book.books

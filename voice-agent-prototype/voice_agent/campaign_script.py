@@ -277,16 +277,62 @@ def _fill(text: str, contact: Contact, script: Script, business: str) -> str:
     return re.sub(r"\{(name|offer|offer_for|business)\}", lambda m: values[m.group(1)], text)
 
 
+# The kinds' starting lines in Hindi and Telugu, for a script whose language is one of them but whose
+# line is still the English one: the whole opening is then in one language. Verbs kept free of the
+# speaker's gender, as in DISCLOSURE. Not yet checked by a native speaker of either.
+OPENINGS = {
+    "hi": {
+        "sales": "{offer} के बारे में बात करनी थी। क्या आपके पास दो मिनट हैं?",
+        "follow_up": "आपने हाल ही में हमसे {offer} के बारे में पूछा था। क्या अभी बात करने का सही समय है?",
+        "reminder": "आपकी हमारे साथ बुकिंग के बारे में बात करनी थी। क्या अभी बात करने का सही समय है?",
+        "payment": "एक बकाया पेमेंट के बारे में बात करनी थी। क्या अभी बात करने का सही समय है?",
+        "renewal": "आपके {offer} के रिन्यूअल का समय आ गया है, उसी के बारे में बात करनी थी। क्या अभी बात करने का सही समय है?",
+        "win_back": "काफ़ी समय से हमने आपकी सेवा नहीं की, आपको {offer} के बारे में बताना था। क्या आपके पास एक मिनट है?",
+        "feedback": "हमारे साथ आपका अनुभव कैसा रहा, यह जानना था। बस एक मिनट लगेगा। क्या अभी बात करने का सही समय है?",
+        "offer": "आपको {offer} के बारे में बताना था। क्या आपके पास एक मिनट है?",
+    },
+    "te": {
+        "sales": "{offer} గురించి కాల్ చేస్తున్నాను. రెండు నిమిషాలు మాట్లాడవచ్చా?",
+        "follow_up": "మీరు ఇటీవల మమ్మల్ని {offer} గురించి అడిగారు. ఇప్పుడు మాట్లాడటానికి వీలవుతుందా?",
+        "reminder": "మీరు మాతో చేసుకున్న బుకింగ్ గురించి కాల్ చేస్తున్నాను. ఇప్పుడు మాట్లాడవచ్చా?",
+        "payment": "చెల్లించాల్సిన ఒక పేమెంట్ గురించి కాల్ చేస్తున్నాను. ఇప్పుడు మాట్లాడవచ్చా?",
+        "renewal": "మీ {offer} రెన్యూవల్ సమయం వచ్చింది, దాని గురించి కాల్ చేస్తున్నాను. ఇప్పుడు మాట్లాడవచ్చా?",
+        "win_back": "మీకు మా సేవ అందించి చాలా రోజులైంది. {offer} గురించి చెప్పాలనుకున్నాను. ఒక నిమిషం మాట్లాడవచ్చా?",
+        "feedback": "మాతో మీ అనుభవం ఎలా ఉందో అడగడానికి కాల్ చేస్తున్నాను. ఒక్క నిమిషం పడుతుంది. ఇప్పుడు మాట్లాడవచ్చా?",
+        "offer": "{offer} గురించి చెప్పడానికి కాల్ చేస్తున్నాను. ఒక నిమిషం మాట్లాడవచ్చా?",
+    },
+}
+# When the owner wrote their own line in English for a Hindi or Telugu call: a short line in the call's
+# language, and the employee says why it called once they say it is a good time (note() tells it so).
+GENERIC_OPENING = {"hi": "आपसे एक छोटी सी बात करनी थी। क्या अभी बात करने का सही समय है?",
+                   "te": "మీతో ఒక చిన్న విషయం మాట్లాడాలి. ఇప్పుడు మాట్లాడటానికి వీలవుతుందా?"}
+_LETTERS = {"hi": re.compile(r"[\u0900-\u097F]"), "te": re.compile(r"[\u0C00-\u0C7F]")}
+
+
+def _spoken_line(script: Script) -> tuple[str, bool]:
+    """(the line said after the disclosure, unfilled; whether it says why the call is made). The owner's
+    line as written when it is in the script's language (or the language is English); else its kind's
+    line in that language, if it is still the kind's English line; else GENERIC_OPENING."""
+    lang = script.language
+    if lang not in _LETTERS or _LETTERS[lang].search(script.opening) or not script.opening.strip():
+        return script.opening, True
+    for kind, p in PLAYBOOKS.items():
+        if p["opening"] == script.opening and kind in OPENINGS[lang]:
+            return OPENINGS[lang][kind], True
+    return GENERIC_OPENING[lang], False
+
+
 def opening(script: Script, contact: Contact, agent: str, business: str) -> str:
-    """What the AI employee says first, live: who it is and that it is an AI, then the owner's line."""
+    """What the AI employee says first, live: who it is and that it is an AI, then the owner's line,
+    all in the script's language (_spoken_line)."""
     lang = script.language if script.language in DISCLOSURE else "en"
     name_q = NAME_QUESTION[lang].format(name=contact.name) if contact.name else ""
     first = DISCLOSURE[lang].format(name_q=name_q, agent=(agent or "").strip() or NO_AGENT_NAME[lang], business=business)
-    return f"{first} {_fill(script.opening, contact, script, business)}".strip()
+    return f"{first} {_fill(_spoken_line(script)[0], contact, script, business)}".strip()
 
 
 NOTE = "\n".join((
-    'This is a call you are making for a campaign of {business}, not a call you received. You are calling {who}.{known} You have already said who you are, that you are an AI, and why you are calling, and asked if it is a good time.',
+    'This is a call you are making for a campaign of {business}, not a call you received. You are calling {who}.{known} {said}',
     'What the call is about: {offer}',
     'Your goal: {goal}.',
     'How to run the call:',
@@ -312,8 +358,13 @@ def note(script: Script, contact: Contact, business: str, *, books: bool) -> str
     objections = "".join(f'\n  - "{said}": {answer}' for said, answer in script.objections)
     diary = ("offer two free times from the diary and book the one they say yes to."
              if books else "agree a day and time for the team to come or call, and note it.")
+    said = ("You have already said who you are, that you are an AI, and why you are calling, and asked if it is a "
+            "good time." if _spoken_line(script)[1] else
+            "You have already said who you are and that you are an AI, and asked if it is a good time, but not yet why "
+            f"you are calling: once they say it is, say it in their language, in a sentence. In English it is: "
+            f"\"{_fill(script.opening, contact, script, business)}\"")
     return NOTE.format(
-        business=business, who=contact.name or "this person",
+        said=said, business=business, who=contact.name or "this person",
         known=f" What the list says about them: {'; '.join(known)}." if known else "",
         offer=_fill(script.offer, contact, script, business) or "the business's services",
         goal=CLOSES[script.close].lower().replace("your team", "the team"),
