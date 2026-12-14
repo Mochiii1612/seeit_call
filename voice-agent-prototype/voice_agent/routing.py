@@ -28,6 +28,13 @@ dashboard: dashboard/rent_notices.py) gets the same busy line, and the same shor
 
 Each answer is cached for CACHE_S, so a busy line asks Postgres about once a minute; a failure
 is cached for FAILED_CACHE_S, so while Postgres is down calls do not each wait TIMEOUT_S.
+
+Kept warm (keep_warm, started with the app): every active number (routed_numbers(), migrations/0026)
+is looked up at start-up and every WARM_EVERY_S, with WARM_TIMEOUT_S to finish, so a call finds its
+answer cached and never waits on a cold look-up. If a call's own look-up still fails, the last answer
+Postgres gave for that number (up to LAST_GOOD_S old) is used before EMPLOYEE is. On 14 Dec 2026 the
+first call after a restart took longer than TIMEOUT_S to build its employee, and EMPLOYEE answered in
+its own voice instead of the business's.
 """
 
 from __future__ import annotations
@@ -54,6 +61,9 @@ log = logging.getLogger(__name__)
 TIMEOUT_S = 1.5
 CACHE_S = 60.0
 FAILED_CACHE_S = 15.0
+WARM_EVERY_S = 45.0  # under CACHE_S: a warmed answer is refreshed before it runs out
+WARM_TIMEOUT_S = 20.0  # a background look-up may take its time; no caller is waiting on it
+LAST_GOOD_S = 24 * 3600.0  # how old a last answer from Postgres may be, to stand in when it is slow
 CLIP_RATE = 24000  # recorded clips (exotel_app.PROMPT_RATE)
 
 
@@ -95,24 +105,40 @@ class Router:
         self.warm = warm  # loads (and converts) an employee's goodbyes, in the same thread
         self.credits = credits  # CREDITS=1: look up the workspace's balance with its employee
         self._cache: dict[str, tuple[float, Picked]] = {}
+        self._last_good: dict[str, tuple[float, Picked]] = {}  # number -> (when, its last answer from Postgres)
         self.lookups = 0  # trips to Postgres, for the tests
 
     def _fall_back(self, why: str, route: Route | None = None) -> Picked:
         return Picked(self.fallback, self.fallback_prompt, route, why)
 
-    async def pick(self, dialled: str) -> Picked:
+    async def pick(self, dialled: str, *, refresh: bool = False, timeout_s: float | None = None,
+                   quiet: bool = False) -> Picked:
+        """Who answers `dialled`. `refresh`: ask Postgres even if cached (keep_warm); `quiet`: log only a
+        change of answer."""
         number = agent_db.e164(dialled)
         now = time.monotonic()
         cached = self._cache.get(number)
-        if cached and cached[0] > now:
+        if cached and cached[0] > now and not refresh:
             return cached[1]
         try:
-            picked = await asyncio.wait_for(self._look_up(number), self.timeout_s)
+            picked = await asyncio.wait_for(self._look_up(number), timeout_s or self.timeout_s)
             keep = self.failed_cache_s if picked.no_credit else self.cache_s
-        except Exception as exc:  # noqa: BLE001 - timeout, Postgres down: EMPLOYEE answers
+        except Exception as exc:  # noqa: BLE001 - timeout, Postgres down: the last answer, else EMPLOYEE
             why = "timed out" if isinstance(exc, TimeoutError) else f"{type(exc).__name__}"
+            last = self._last_good.get(number)
+            if last and now - last[0] <= LAST_GOOD_S:
+                log.warning("routing: %s: Postgres %s; its last answer (%.0f s old) is used: %s",
+                            number, why, now - last[0], last[1].employee.id)
+                self._cache[number] = (now + self.failed_cache_s, last[1])
+                return last[1]
             picked, keep = self._fall_back(f"Postgres {why}"), self.failed_cache_s
-        if not picked.from_database:
+        if picked.from_database:
+            self._last_good[number] = (now, picked)
+        before = cached[1] if cached else None
+        if quiet and before is not None and (before.employee.id, before.how, before.no_credit) == (
+                picked.employee.id, picked.how, picked.no_credit):
+            pass  # a background refresh that changed nothing: not logged
+        elif not picked.from_database:
             log.warning("routing: %s -> %s answers (%s)", number or "(no number)", self.fallback.id, picked.how)
         elif picked.rent_stopped:
             log.warning("routing: %s -> %s, RENT UNPAID (the number is stopped): the busy line, then the call ends",
@@ -124,6 +150,37 @@ class Router:
             log.info("routing: %s -> %s", number, picked.employee.id)
         self._cache[number] = (now + keep, picked)
         return picked
+
+    async def numbers(self) -> list[str]:
+        """Every active number of an active workspace (routed_numbers())."""
+        conn = await agent_db.connect(self.url, WARM_TIMEOUT_S)
+        try:
+            rows = await (await conn.execute("SELECT n FROM routed_numbers() AS n")).fetchall()
+            await conn.commit()
+        finally:
+            await conn.close()
+        return [row["n"] for row in rows]
+
+    async def keep_warm(self, every_s: float = WARM_EVERY_S) -> None:
+        """Forever: looks every active number up again, so calls find their answer cached. A failure
+        is logged once until it clears; calls then look up as before."""
+        failing = False
+        while True:
+            try:
+                numbers = await asyncio.wait_for(self.numbers(), WARM_TIMEOUT_S)
+                for number in numbers:
+                    await self.pick(number, refresh=True, timeout_s=WARM_TIMEOUT_S, quiet=True)
+                if failing:
+                    log.info("routing: keeping %d number(s) warm again", len(numbers))
+                failing = False
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - Postgres down: try again next time
+                if not failing:
+                    log.warning("routing: could not keep the numbers warm (%s); calls look up as before",
+                                type(exc).__name__)
+                failing = True
+            await asyncio.sleep(every_s)
 
     async def _look_up(self, number: str) -> Picked:
         if not number:

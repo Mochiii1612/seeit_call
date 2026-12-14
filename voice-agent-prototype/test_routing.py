@@ -32,7 +32,7 @@ from dashboard.testdb import throwaway_database  # noqa: E402
 from test_employee_import import example_employee  # noqa: E402
 from voice_agent.config import load_settings  # noqa: E402
 from voice_agent.employee import load_employee  # noqa: E402
-from voice_agent import goodbye, resample  # noqa: E402
+from voice_agent import agent_db, goodbye, resample, routing  # noqa: E402
 from voice_agent.routing import Router  # noqa: E402
 from voice_agent.tts_backend import make_tts  # noqa: E402
 from voice_agent.tts_sarvam import SarvamTTS  # noqa: E402
@@ -121,6 +121,43 @@ async def main_async(urls, ids, settings, trana) -> None:
     took = time.perf_counter() - started
     check(f"Postgres accepts but never answers: EMPLOYEE after the time limit ({took:.2f} s)",
           not late.from_database and late.how == "Postgres timed out" and 0.25 < took < 0.6, (late.how, took))
+
+    print("\nkept warm, and the last answer when Postgres is slow (14 Dec 2026)")
+    hanging = f"postgresql://callvilo_agent@127.0.0.1:{hang.sockets[0].getsockname()[1]}/none"
+    warm = router()
+    check("routed_numbers(): the active numbers, for the agent", await warm.numbers() == [agent_db.e164(NUMBER)],
+          await warm.numbers())
+    task = asyncio.create_task(warm.keep_warm(every_s=0.05))
+    for _ in range(100):
+        if warm.lookups >= 2:
+            break
+        await asyncio.sleep(0.02)
+    task.cancel()
+    before = warm.lookups
+    started = time.perf_counter()
+    found = await warm.pick(NUMBER)
+    check(f"looked up in the background, again and again; a call finds it cached "
+          f"({(time.perf_counter() - started) * 1000:.2f} ms)", before >= 2 and found.from_database
+          and warm.lookups == before, (before, warm.lookups))
+    warm.url, warm.timeout_s = hanging, 0.3
+    warm._cache.clear()
+    started = time.perf_counter()
+    stale = await warm.pick(NUMBER)
+    check(f"Postgres slow on a call: its last answer from Postgres, not EMPLOYEE ({time.perf_counter() - started:.2f} s)",
+          stale.from_database and stale.employee.business == "Example Solar", stale.how)
+    number = agent_db.e164(NUMBER)
+    warm._last_good[number] = (time.monotonic() - routing.LAST_GOOD_S - 1, warm._last_good[number][1])
+    warm._cache.clear()
+    old_answer = await warm.pick(NUMBER)
+    check("  a last answer over a day old: EMPLOYEE, as before", not old_answer.from_database
+          and old_answer.how == "Postgres timed out", old_answer.how)
+    cold = router(url=hanging, timeout_s=0.3)
+    check("  never answered from Postgres: EMPLOYEE", not (await cold.pick(NUMBER)).from_database)
+    down_warm = router(url=f"postgresql://callvilo_agent@127.0.0.1:{closed_port()}/none")
+    task = asyncio.create_task(down_warm.keep_warm(every_s=0.02))
+    await asyncio.sleep(0.15)
+    check("keeping warm with Postgres down: carries on, raises nothing", not task.done())
+    task.cancel()
     hang.close()
 
     print("\nat the start of a call")
