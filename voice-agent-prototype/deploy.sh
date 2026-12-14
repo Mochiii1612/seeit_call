@@ -93,6 +93,9 @@
 #   ./deploy.sh outbound live|off  the dialer (Phase 9c): live places the queued callbacks through Vobiz,
 #                        to real people (asks first; needs outbound-url, the Vobiz keys and credits on);
 #                        off leaves them waiting. Dashboard only
+#   ./deploy.sh outbound-test  ONE real test callback, to a number you type (your own phone), from one of
+#                        our numbers: asks first; needs outbound-url and the Vobiz keys, not OUTBOUND or
+#                        credits. Follows the call and says how it ended (dashboard/outbound_test.py)
 #   ./deploy.sh finance [report|wallets|backfill|losses [days]]  admin only: what calls earned and cost
 #                        us (call_finance). report (the default): our provider wallets and number
 #                        renewals (Vobiz read, GET only), then revenue, cost by provider, margin for
@@ -836,6 +839,19 @@ case "${1:-status}" in
       restart_dashboard
       echo "  OUTBOUND_ANSWER_URL saved in $DASHBOARD_ENV (the agent's answer URL, secret not shown); the dashboard restarted"
     fi
+    ;;
+  outbound-test)
+    ssh "$HOST" "grep -q '^OUTBOUND_ANSWER_URL=https://' $DASHBOARD_ENV && grep -q '^VOBIZ_AUTH_ID=MA_' $DASHBOARD_ENV" \
+      || { echo "  needs ./deploy.sh outbound-url and ./deploy.sh vobiz-key first; nothing done" >&2; exit 1; }
+    read -r -p "  Call from (one of our numbers, as +91...): " from_number
+    [[ "$from_number" =~ ^\+[1-9][0-9]{7,14}$ ]] || { echo "  not one of our numbers (+91...); nothing done" >&2; exit 1; }
+    read -r -p "  Call to (your own mobile): " to_number
+    [[ "$to_number" =~ ^[+0-9\ -]{10,17}$ ]] || { echo "  not a phone number; nothing done" >&2; exit 1; }
+    read -r -p "  Place ONE real call now, from $from_number to $to_number (paid; the AI calls as a callback)? [y/N] " sure
+    [[ "$sure" =~ ^[Yy]$ ]] || { echo "  nothing done"; exit 0; }
+    printf '%s\n%s\n' "$from_number" "$to_number" | ssh "$HOST" "systemd-run --quiet --pipe --wait --collect \
+      --uid=callvilo --gid=callvilo -p EnvironmentFile=$DASHBOARD_ENV -p WorkingDirectory=$APP \
+      -E PYTHONDONTWRITEBYTECODE=1 $APP/venv/bin/python -m dashboard.outbound_test"
     ;;
   outbound)
     case "${2:-}" in live|off) ;; *) echo "  usage: ./deploy.sh outbound live|off" >&2; exit 1 ;; esac

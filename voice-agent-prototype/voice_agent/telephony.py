@@ -254,12 +254,13 @@ class VobizTelephony:
             call_id = (c.call_uuid if c else "") or s.call_id
             # A call we placed: the person is To and our number From. Swapped, so the person is the
             # caller everywhere (routing by our number, caller memory, the lead), as on a call they made.
-            outbound = bool(c and c.direction == "outbound")
+            # Our queue id on the answer URL marks it too, however Vobiz words the direction.
+            outbound = bool(c and (c.direction.lower().startswith("outbound") or c.outbound_id))
             person, ours = ((c.to_number, c.from_number) if outbound else (c.from_number, c.to_number)) if c else ("", "")
             return CallStarted(
                 call_id=call_id, stream_id=s.stream_id,
                 from_number=person, to_number=ours,
-                direction=c.direction if c else "", outbound_id=c.outbound_id if c else "",
+                direction="outbound" if outbound else (c.direction if c else ""), outbound_id=c.outbound_id if c else "",
                 sample_rate=s.sample_rate,
                 summary=(f"call_uuid={call_id} from={c.from_number if c else '?'} "
                          f"to={c.to_number if c else '?'} direction={c.direction if c else '?'} "

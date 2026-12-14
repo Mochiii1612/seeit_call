@@ -94,12 +94,19 @@ def pure() -> None:
           (started.from_number, started.to_number, started.direction, started.outbound_id)
           == ("919800000201", "918047090001", "outbound", oid), started)
     pending.add(vobiz.parse_call_request({"CallUUID": "u-2", "From": "919800000201", "To": "918047090001",
-                                          "Direction": "inbound", "oc": oid}))
+                                          "Direction": "inbound"}))
     started = telephony.VobizTelephony(pending, url_call_id="u-2").parse(
         {"event": "start", "start": {"callId": "u-2", "streamId": "S-2",
                                      "mediaFormat": {"encoding": "audio/x-mulaw", "sampleRate": 8000}}})
     check("an inbound call: left as it is", (started.from_number, started.to_number, started.direction)
           == ("919800000201", "918047090001", "inbound"))
+    pending.add(vobiz.parse_call_request({"CallUUID": "u-3", "From": "918047090001", "To": "919800000201",
+                                          "Direction": "outbound-api", "oc": oid}))
+    started = telephony.VobizTelephony(pending, url_call_id="u-3").parse(
+        {"event": "start", "start": {"callId": "u-3", "streamId": "S-3",
+                                     "mediaFormat": {"encoding": "audio/x-mulaw", "sampleRate": 8000}}})
+    check("however Vobiz words the direction, our queue id makes it ours", (started.from_number, started.direction)
+          == ("919800000201", "outbound"), started)
 
     print("\nthe opening, and the note on every request")
     asked = datetime(2026, 12, 13, 20, 0, tzinfo=timezone.utc)  # Monday 14 Dec, 1:30 am in India
@@ -589,6 +596,50 @@ async def agent(urls) -> None:
     check("nobody spoke: a try used, back in the queue", row(urls, silent) == ("queued", 1, "Answered, but nobody spoke"))
 
 
+async def test_call(urls) -> None:
+    print("\none test call by hand (./deploy.sh outbound-test, migrations/0028)")
+    from dashboard import outbound_test
+
+    ws, emp = business(urls, "Test Solar", "+918047090009")
+    s = dial_settings(urls)
+    said: list[str] = []
+    db_ = Database(urls.dashboard)
+    await db_.open()
+    try:
+        calls = dialer.MockCalls()
+        calls.mode = "live"
+        oid = await outbound_test.place(db_, calls, s, "+918047090009", "+919800000901", say=said.append)
+        body = calls.placed[0] if calls.placed else {}
+        got = db(urls, "SELECT status, attempts, from_number, consent_said, provider_call_id LIKE 'mock-%%'"
+                       " FROM outbound_calls WHERE id = %s", oid)
+        check("placed as the dialer would: 'calling' on its last try, from our number, marked a test",
+              got == [("calling", 3, "+918047090009", "Test call (./deploy.sh outbound-test)", True)]
+              and body.get("answer_url") == f"{ANSWER}?oc={oid}" and body.get("to") == "919800000901", (got, said))
+        check("  refused while it is being made", await outbound_test.place(
+            db_, calls, s, "+918047090009", "+919800000902", say=said.append) is None
+              and "already being made" in said[-1], said[-1:])
+        as_role(urls.dashboard, "SELECT outbound_hangup(%s)", oid)
+        end = await outbound_test.follow(db_, oid, seconds=2, poll_s=0.05, say=said.append)
+        check("unanswered: closed, never left to be tried again", end == ("gave_up", False, "No answer after 3 tries"), end)
+        for label, frm, to, why in (("a number that isn't ours", "+918047099999", "+919800000903", "not ours"),
+                                    ("not a phone number", "+918047090009", "12345", "not a phone number")):
+            check(f"refused: {label}", await outbound_test.place(db_, calls, s, frm, to, say=said.append) is None
+                  and why in said[-1], said[-1:])
+        db(urls, "INSERT INTO do_not_call (workspace_id, number, source) VALUES (%s, '+919800000904', 'team')", ws)
+        check("refused: a number on the do-not-call list", await outbound_test.place(
+            db_, calls, s, "+918047090009", "+919800000904", say=said.append) is None and "do-not-call" in said[-1])
+        calls.fail = [dialer.NotPlaced("Vobiz says the number we call from is not ours yet", retry=True)]
+        check("Vobiz refuses: given up at once, said why", await outbound_test.place(
+            db_, calls, s, "+918047090009", "+919800000905", say=said.append) is None
+              and "not ours yet" in said[-1] and db(urls, "SELECT status FROM outbound_calls WHERE to_number ="
+                                                          " '+919800000905'") == [("gave_up",)])
+        check("the typed numbers: ours as +E.164, theirs as people type a mobile",
+              (outbound_test.number("+918047090009", ours=True), outbound_test.number("98000 00901", ours=False),
+               outbound_test.number("8047090009", ours=True)) == ("+918047090009", "+919800000901", None))
+    finally:
+        await db_.close()
+
+
 def redaction() -> None:
     print("\nthe hang-up token never reaches a log")
     import logging
@@ -615,6 +666,7 @@ def main() -> None:
         queue(urls)
         asyncio.run(dialing(urls))
         asyncio.run(agent(urls))
+        asyncio.run(test_call(urls))
     print(f"\n{'all ok' if not failures else f'{failures} FAILED'}")
     sys.exit(1 if failures else 0)
 
