@@ -2,6 +2,27 @@
 
 Short notes for whoever works on the other part. Newest first.
 
+## 15 Dec 2026 (night): Phase 10d, a campaign calls only what its credit covers → anything that reads campaigns or activity
+
+- **Each campaign has a reserve:** `campaigns.reserve_paise` (migration 0033) is the most one of its
+  calls can cost. That is the script's longest call plus the one-minute grace, at the employee's
+  voice rate. For example, a 3-minute script costs ₹20 in a Starter voice and ₹28 in a Premium one.
+  - The dashboard sets it on Start and on Resume, and whenever a started campaign's script is saved,
+    reset or drafted (`dashboard/campaign_scripts.py` `reserve`).
+  - Changing an employee's voice alone doesn't update it. Resume and script saves do.
+- **With CREDITS=1:**
+  - Start and Resume are refused unless the balance covers one call ("Add credit first: …").
+  - The page says how many calls the balance covers, before Start and while running.
+  - The dialler places a campaign call only while the balance is at least the reserve.
+  - A running campaign with calls waiting that the balance can't cover is paused, with
+    `campaigns.paused_reason = 'credit'` (Pause sets `'owner'`). The pause is logged in the
+    workspace's activity as actor "Callvilo". The calls keep their tries; the owner resumes after
+    adding credit.
+- **New policy:** `owner_logs` lets `callvilo_owner` (the functions' owner) insert activity rows in
+  any workspace. It can't read or change any. The claim needs it, because it runs in no workspace.
+- **With CREDITS off:** nothing changes. Calls aren't charged, so there is no coverage and no pause
+  for credit.
+
 ## 15 Dec 2026 (evening): Phase 10c, a campaign's calls → the agent and anything that reads outbound_calls
 
 - **A campaign can be started** from its page (owner or manager) when CAMPAIGN_CALLS=1. CAMPAIGN_CALLS

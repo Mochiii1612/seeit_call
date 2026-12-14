@@ -1285,7 +1285,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     async def campaign_page_of(request: Request, session: auth.Session, campaign_id: str, extra: dict | None = None,
                                status: int = 200) -> Response:
         context = await shell(request, session, "/calls-out")
-        found = await campaigns.page(db, session, campaign_id, datetime.now(context["tz"]).date())
+        found = await campaigns.page(db, session, campaign_id, datetime.now(context["tz"]).date(), settings.credits_on)
         if found is None:
             return Response("No such campaign.\n", status_code=404, media_type="text/plain")
         employee = found["script"]["employee"]
@@ -1436,7 +1436,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return forbidden()
         tz = (await shell(request, session, "/calls-out"))["tz"]
         error, queued = await campaigns.start(db, session, campaign_id, datetime.now(tz), tz, client_ip(request),
-                                              settings.campaign_calls_on)
+                                              settings.campaign_calls_on, settings.credits_on)
         if error:
             return await campaign_page_of(request, session, campaign_id, {"start_error": error},
                                           403 if not campaigns.can_edit(session) else 400)
@@ -1450,7 +1450,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         fields = await form(request)
         if fields is None:
             return forbidden()
-        error = await campaigns.set_state(db, session, campaign_id, verb, client_ip(request), settings.campaign_calls_on)
+        error = await campaigns.set_state(db, session, campaign_id, verb, client_ip(request), settings.campaign_calls_on,
+                                          settings.credits_on)
         if error:
             return await campaign_page_of(request, session, campaign_id, {"start_error": error},
                                           403 if not campaigns.can_edit(session) else 400)

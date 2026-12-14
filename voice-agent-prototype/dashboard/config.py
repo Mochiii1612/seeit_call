@@ -87,8 +87,9 @@ dev/run_dashboard.sh sets them.
                      ./deploy.sh calls-out on|off
     CAMPAIGN_CALLS   1 (with CAMPAIGNS): a campaign can be started, and its calls go in the queue the dialer
                      places (Phase 10c, dashboard/campaigns.py start). Off (0) by default in production, on
-                     on a laptop. No command turns it on yet: it waits for credit coverage (10d) and the
-                     140-number gate (10e).
+                     on a laptop. With CREDITS=1 a campaign's calls are placed only while the credit
+                     covers them, and it pauses for credit (10d). No command turns it on yet: it waits for
+                     the 140-number gate (10e).
     OUTBOUND        the dialer, which places the queued callbacks (Phase 9c, dashboard/dialer.py): off (the
                      default), mock (laptop only: nobody is dialled, every try comes back "no answer") or
                      live (Vobiz calls people: needs the Vobiz keys, OUTBOUND_ANSWER_URL and CREDITS=1;

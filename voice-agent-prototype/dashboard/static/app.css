@@ -1771,3 +1771,5 @@ a:hover { color: var(--teal-dark); }
 .campaign-call-counts dd { margin: 0; font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .cell-call { white-space: nowrap; }
 .cell-call .check-note { display: block; white-space: normal; }
+.campaign-credit { color: var(--ink); }
+.campaign-credit.is-short { color: var(--saffron-ink); }

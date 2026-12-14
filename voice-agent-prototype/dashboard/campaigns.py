@@ -49,6 +49,7 @@ from dashboard.auth import Session
 from dashboard.db import Database
 from dashboard.leads import mask
 from dashboard.phones import normalize_phone
+from voice_agent.pricing import rupees
 
 MAX_CONTACTS = 500
 MAX_FILE_BYTES = 2 * 1024 * 1024
@@ -571,7 +572,8 @@ async def delete(db: Database, session: Session, campaign_id: str, ip: str | Non
     return True
 
 
-async def page(db: Database, session: Session, campaign_id: str, today: date) -> dict | None:
+async def page(db: Database, session: Session, campaign_id: str, today: date,
+               credits_on: bool = False) -> dict | None:
     """A campaign, its contacts (numbers masked) with what each may be called from, the counts, and
     the file's columns; None if there is no such campaign here."""
     cid = _id(campaign_id)
@@ -591,6 +593,12 @@ async def page(db: Database, session: Session, campaign_id: str, today: date) ->
         calls = await calls_of(q, campaign) if campaign["status"] != "draft" else None
         line = await _line_of(q, campaign["employee_id"]) if campaign["employee_id"] else None
         hours = await hours_of(q)
+        # What the credit covers, for those who see money (Phase 10d): drafts priced as they stand.
+        money = None
+        if credits_on and can_edit(session) and campaign["status"] in ("draft", "running", "paused"):
+            reserve = campaign["reserve_paise"] if campaign["status"] != "draft" \
+                else await campaign_scripts.reserve(q, campaign)
+            money = {"balance": await balance_of(q), "reserve": reserve or 0}
     counts = {"total": len(contacts), "ready": 0, "needs_140": 0, "skipped": 0}
     reasons: dict[str, int] = {}
     for c in contacts:
@@ -614,7 +622,10 @@ async def page(db: Database, session: Session, campaign_id: str, today: date) ->
     return {"campaign": campaign, "contacts": contacts, "counts": counts, "reasons": reasons,
             "header": table.get("header") or [], "columns": campaign["columns"] or {},
             "can_edit": can_edit(session), "script": script, "calls": calls,
-            "line": mask(line["e164"]) if line else "", "hours": hours}
+            "line": mask(line["e164"]) if line else "", "hours": hours,
+            "money": coverage(money["balance"], money["reserve"],
+                              calls["counts"]["queued"] + calls["counts"]["calling"] if calls else counts["ready"])
+            if money else None}
 
 
 # ------------------------------------------------------------------ calling (Phase 10c)
@@ -639,9 +650,27 @@ async def _line_of(q, employee_id) -> dict | None:
                        e=employee_id)
 
 
+async def balance_of(q) -> int:
+    row = await q.one("SELECT coalesce(sum(amount_paise), 0) AS paise FROM credit_ledger WHERE workspace_id = %(ws)s")
+    return int(row["paise"])
+
+
+def coverage(balance: int, reserve: int, count: int) -> dict:
+    """What the credit covers (Phase 10d): at least `covers` calls of `count`, each up to `reserve`."""
+    covers = min(count, balance // reserve) if reserve > 0 else count
+    return {"balance": balance, "reserve": reserve, "count": count, "covers": max(0, covers),
+            "all": reserve <= 0 or balance // reserve >= count}
+
+
+def short_of_credit(balance: int, reserve: int) -> str:
+    return (f"Add credit first: one call can cost up to {rupees(reserve)} and you have {rupees(max(balance, 0))}."
+            if balance < reserve else "")
+
+
 async def start(db: Database, session: Session, campaign_id: str, now: datetime, tz: ZoneInfo, ip: str | None,
-                enabled: bool) -> tuple[str, int]:
-    """Starts a draft campaign: ("", how many calls were queued), else (why not, 0)."""
+                enabled: bool, credits_on: bool = False) -> tuple[str, int]:
+    """Starts a draft campaign: ("", how many calls were queued), else (why not, 0). With CREDITS on,
+    only while the balance covers at least one call (its reserve, Phase 10d)."""
     if not enabled:
         return "Campaign calls aren't switched on yet.", 0
     if not can_edit(session):
@@ -675,19 +704,28 @@ async def start(db: Database, session: Session, campaign_id: str, now: datetime,
             if campaign["kind"] in PROMOTIONAL:
                 return "Sales, win-back and offer calls need a 140-series number, which isn't available yet.", 0
             return "No one on the list can be called from your number. Upload a list first.", 0
+        reserve = await campaign_scripts.reserve(q, campaign)
+        if credits_on:
+            if reserve is None:
+                return "Our prices can't be read just now, so nothing was started. Try again in a minute.", 0
+            if why := short_of_credit(await balance_of(q), reserve):
+                return why, 0
         # The calling hours, days and tries are the business's (Calls out): its defaults until changed.
         await q.execute("INSERT INTO callout_settings (workspace_id) VALUES (%(ws)s) ON CONFLICT DO NOTHING")
         queued = (await q.one("SELECT start_campaign(%(ws)s, %(id)s, %(user)s, %(rows)s::jsonb) AS n", id=cid,
                               user=session.user_id, rows=json.dumps(rows)))["n"]
+        await q.execute("UPDATE campaigns SET reserve_paise = %(r)s WHERE workspace_id = %(ws)s AND id = %(id)s",
+                        id=cid, r=reserve or 0)
         await activity.add(q, session, "campaign.started", target=campaign["name"],
                            after=f"{queued} to call", ip=ip)
     return "", queued
 
 
 async def set_state(db: Database, session: Session, campaign_id: str, verb: str, ip: str | None,
-                    enabled: bool) -> str:
+                    enabled: bool, credits_on: bool = False) -> str:
     """Pause, resume or stop a started campaign; "" when done, else why not. Stopping cancels the
-    calls still waiting (one being made now ends as it would)."""
+    calls still waiting (one being made now ends as it would). With CREDITS on, resuming needs credit
+    for one more call (its reserve, worked out again: Phase 10d)."""
     if verb not in STATE_VERBS:
         return "Nothing to do."
     if verb == "resume" and not enabled:
@@ -704,9 +742,19 @@ async def set_state(db: Database, session: Session, campaign_id: str, verb: str,
         if campaign["status"] not in STATE_VERBS[verb]:
             return f"This campaign is {campaign['status']}: it can't be {verb}d now." if verb != "stop" \
                 else f"This campaign is {campaign['status']}: there is nothing to stop."
+        reserve = campaign["reserve_paise"]
+        if verb == "resume":
+            fresh = await campaign_scripts.reserve(q, campaign)
+            if credits_on and fresh is None:
+                return "Our prices can't be read just now. Try again in a minute."
+            reserve = fresh if fresh is not None else reserve
+            if credits_on and (why := short_of_credit(await balance_of(q), reserve)):
+                return why
         status = {"pause": "paused", "resume": "running", "stop": "stopped"}[verb]
-        await q.execute("UPDATE campaigns SET status = %(s)s, finished_at = CASE WHEN %(s)s = 'stopped' THEN now()"
-                        " ELSE finished_at END WHERE workspace_id = %(ws)s AND id = %(id)s", s=status, id=cid)
+        await q.execute("UPDATE campaigns SET status = %(s)s, paused_reason = %(why)s, reserve_paise = %(r)s,"
+                        " finished_at = CASE WHEN %(s)s = 'stopped' THEN now() ELSE finished_at END"
+                        " WHERE workspace_id = %(ws)s AND id = %(id)s", s=status, id=cid, r=reserve,
+                        why="owner" if verb == "pause" else "")
         cancelled = 0
         if verb == "stop":
             rows = await q.all("UPDATE outbound_calls SET status = 'cancelled', closed_at = now(), closed_by = %(user)s,"

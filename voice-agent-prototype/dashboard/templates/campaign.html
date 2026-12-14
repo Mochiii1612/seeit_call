@@ -31,8 +31,11 @@
   <div class="campaign-calls-head">
     <div>
       <h2 id="calls-heading">Calls</h2>
-      <p class="card-sub">{% if c.status == "running" %}Calling{% elif c.status == "paused" %}Paused: nobody is called until you resume{% elif c.status == "stopped" %}Stopped{% else %}Finished{% endif %}{% if c.started_at %} · started {{ when(c.started_at, tz) }}{% endif %}{% if c.finished_at %} · ended {{ when(c.finished_at, tz) }}{% endif %}</p>
+      <p class="card-sub">{% if c.status == "running" %}Calling{% elif c.status == "paused" and c.paused_reason == "credit" %}Paused: out of credit{% elif c.status == "paused" %}Paused: nobody is called until you resume{% elif c.status == "stopped" %}Stopped{% else %}Finished{% endif %}{% if c.started_at %} · started {{ when(c.started_at, tz) }}{% endif %}{% if c.finished_at %} · ended {{ when(c.finished_at, tz) }}{% endif %}</p>
       {% if c.status in ("running", "paused") %}<p class="card-sub">{{ hours }}. Callbacks and reminders go first.</p>{% endif %}
+      {% if money and money.reserve and c.status in ("running", "paused") and money.count %}
+      <p class="card-sub campaign-credit{% if not money.covers %} is-short{% endif %}">{% if not money.covers %}Your {{ money.balance | rupees }} of credit doesn't cover another call (up to {{ money.reserve | rupees }} each). Add credit, then resume.{% elif money.all %}Your {{ money.balance | rupees }} of credit covers the {{ money.count }} {{ "call" if money.count == 1 else "calls" }} left.{% else %}Your {{ money.balance | rupees }} of credit covers at least {{ money.covers }} of the {{ money.count }} calls left (up to {{ money.reserve | rupees }} each). The campaign pauses when it runs short.{% endif %}</p>
+      {% endif %}
     </div>
     {% if can_edit and c.status in ("running", "paused") %}
     <div class="campaign-calls-actions">
@@ -73,6 +76,7 @@
    else "Read the script through and save it first (under Script)." if not script.script.saved
    else "Sales, win-back and offer calls need a 140-series number, which isn't available yet." if c.promotional
    else "No one on the list can be called from your number yet." if not counts.ready
+   else ("Add credit first: one call can cost up to " ~ (money.reserve | rupees) ~ " and you have " ~ ([money.balance, 0] | max | rupees) ~ ".") if money and money.reserve and not money.covers
    else "" %}
 <section class="card campaign-calls" aria-labelledby="calls-heading" id="calls">
   <div class="campaign-calls-head">
@@ -84,6 +88,9 @@
       <p class="card-sub">{{ emp.name }} calls the <strong>{{ counts.ready }}</strong> {{ "person" if counts.ready == 1 else "people" }} who can be called from your number ({{ line }}), one at a time: {{ hours }}. Callbacks and reminders go first.</p>
       {% if counts.needs_140 %}<p class="card-sub">{{ counts.needs_140 }} {{ "needs" if counts.needs_140 == 1 else "need" }} a 140 number and won't be called.</p>{% endif %}
       {% if c.list_source == "enquiries" %}<p class="card-sub">Anyone not reached within {{ CONSENT_DAYS }} days of their enquiry isn't called after that.</p>{% endif %}
+      {% if money and money.reserve %}
+      <p class="card-sub campaign-credit">{% if money.all %}Your {{ money.balance | rupees }} of credit covers all of them, even if every call runs the full {{ script.script.max_minutes + 1 }} minutes ({{ money.reserve | rupees }} a call at most).{% else %}Your {{ money.balance | rupees }} of credit covers at least {{ money.covers }} of them ({{ money.reserve | rupees }} a call at most; calls that aren't answered cost nothing). When credit runs short, the campaign pauses: add credit, then resume.{% endif %}</p>
+      {% endif %}
       {% endif %}
     </div>
     {% if not blocker %}

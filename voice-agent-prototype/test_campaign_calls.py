@@ -15,7 +15,11 @@ nothing is dialled, nothing paid, nothing on the network.
     campaign with nothing left marked finished;
   - pausing to change the employee moves the calls still waiting to the new one;
   - the agent: outbound_answered returns the campaign's script and the contact's row; the call opens
-    and is noted from them and is cut a minute after the script's length.
+    and is noted from them and is cut a minute after the script's length;
+  - credit (Phase 10d, CREDITS=1): a campaign's reserve (the most one call can cost), what the
+    balance covers before Start and while it runs, Start and Resume refused without credit for a
+    call, the claim pausing a campaign the balance can't cover (logged as Callvilo), the reserve
+    following the voice and the script.
 
 Needs the laptop's Postgres (dev/compose.yaml).
 
@@ -36,14 +40,14 @@ import psycopg  # noqa: E402
 warnings.filterwarnings("ignore", message="Using `httpx` with `starlette.testclient`")
 from fastapi.testclient import TestClient  # noqa: E402
 
-from dashboard import campaigns, leads  # noqa: E402
+from dashboard import campaign_scripts, campaigns, leads  # noqa: E402
 from dashboard.config import ConfigError, load_dashboard_settings  # noqa: E402
 from dashboard.otp import FakeSender  # noqa: E402
 from dashboard.testdb import throwaway_database  # noqa: E402
 from dashboard.web import create_app  # noqa: E402
 from test_campaigns import multipart  # noqa: E402
 from test_dashboard_auth import ORIGIN, post, settings, sign_in  # noqa: E402
-from voice_agent import campaign_script, outbound, telephony  # noqa: E402
+from voice_agent import campaign_script, outbound, pricing, telephony  # noqa: E402
 
 failures = 0
 IST = ZoneInfo("Asia/Kolkata")
@@ -62,9 +66,11 @@ def db(urls, sql: str, *args):
         return cursor.fetchall() if cursor.description else []
 
 
-def claim(urls, now: datetime) -> list:
+def claim(urls, now: datetime, credit: bool = False) -> list:
+    """The dialer's claim; `credit`: as with CREDITS=1 (a call needs 2 minutes at ₹7, dialer.min_balance)."""
     with psycopg.connect(urls.dashboard, autocommit=True) as conn:
-        return [r[0] for r in conn.execute("SELECT id FROM claim_due_callbacks(%s, 5, 0, false)", (now,)).fetchall()]
+        return [r[0] for r in conn.execute("SELECT id FROM claim_due_callbacks(%s, 5, %s, %s)",
+                                           (now, 1400 if credit else 0, credit)).fetchall()]
 
 
 def upload(client: TestClient, cid: str, data: bytes):
@@ -362,10 +368,110 @@ def pages(urls) -> None:
                   and db(urls, "SELECT status FROM campaigns WHERE id = %s", cid) == [("finished",)], got)
 
 
+def credit(urls) -> None:
+    print("\ncredit (Phase 10d): the reserve")
+    prices = pricing.load_pricing()
+    three = campaign_script.Script(**{**campaign_script.playbook("follow_up").__dict__, "max_minutes": 3})
+    check("a 3-minute script: up to 4 minutes (the grace), ₹20 in a Starter voice, ₹28 in a Premium one",
+          campaign_scripts.reserve_of(prices, three, "sarvam") == 4 * prices.per_minute["standard"] == 2000
+          and campaign_scripts.reserve_of(prices, three, "cartesia") == 4 * prices.per_minute["premium"] == 2800)
+    check("what ₹30 covers of 3 calls at ₹20: at least 1, not all; ₹0: none; no reserve known: all",
+          campaigns.coverage(3000, 2000, 3) == {"balance": 3000, "reserve": 2000, "count": 3, "covers": 1, "all": False}
+          and campaigns.coverage(-500, 2000, 3)["covers"] == 0 and campaigns.coverage(0, 0, 3)["all"])
+
+    sender = FakeSender()
+    app = create_app(settings(urls.dashboard, CALLS_OUT="1", CAMPAIGNS="1", CAMPAIGN_CALLS="1", CREDITS="1"),
+                     sender=sender, watch_notices=False)
+    with TestClient(app, follow_redirects=False) as client:
+        sign_in(client, sender, "9800000094")
+        ws = db(urls, "SELECT workspace_id FROM memberships m JOIN users u ON u.id = m.user_id"
+                      " WHERE u.phone = '+919800000094'")[0][0]
+        emp = db(urls, "INSERT INTO employees (workspace_id, name, status, voice) VALUES"
+                       " (%s, 'Swathi', 'live', '{\"backend\": \"sarvam\", \"speaker\": \"x\"}') RETURNING id", ws)[0][0]
+        db(urls, "INSERT INTO phone_numbers (workspace_id, e164, employee_id) VALUES (%s, '+918047090094', %s)", ws, emp)
+        r = post(client, "/calls-out/campaigns", {"name": "Feedback", "kind": "feedback", "list_source": "customers",
+                                                  "declare": "1", "employee_id": str(emp)})
+        cid = r.headers["location"].rsplit("/", 1)[-1]
+        upload(client, cid, b"Name,Mobile\nGopal,9876500011\nLatha,9876500012\nRavi,9876500013\n")
+        db(urls, "UPDATE campaigns SET script = %s WHERE id = %s",
+           json.dumps({**campaign_script.playbook("feedback").as_json(), "max_minutes": 3}), cid)
+
+        print("\ncredit: before Start")
+        page = client.get(f"/calls-out/campaigns/{cid}").text
+        check("no credit: Start says so, and isn't offered",
+              "Add credit first: one call can cost up to ₹20 and you have ₹0." in page
+              and f"/calls-out/campaigns/{cid}/start" not in page, page[page.find('id="calls"'):][:900])
+        r = post(client, f"/calls-out/campaigns/{cid}/start", {})
+        check("  posted anyway: refused, nothing queued", r.status_code == 400 and "Add credit first" in r.text
+              and db(urls, "SELECT status FROM campaigns WHERE id = %s", cid) == [("draft",)])
+        db(urls, "INSERT INTO credit_ledger (workspace_id, kind, amount_paise, note) VALUES (%s, 'topup', 3000, 'test')", ws)
+        page = client.get(f"/calls-out/campaigns/{cid}").text
+        check("₹30: covers at least 1 of the 3, and says it pauses when short",
+              "Your ₹30 of credit covers at least 1 of them (₹20 a call at most" in page
+              and "the campaign pauses" in page, page[page.find('id="calls"'):][:1500])
+        r = post(client, f"/calls-out/campaigns/{cid}/start", {})
+        check("started, its reserve stored", r.status_code == 303
+              and db(urls, "SELECT status, reserve_paise, paused_reason FROM campaigns WHERE id = %s", cid)
+              == [("running", 2000, "")])
+        page = client.get(f"/calls-out/campaigns/{cid}").text
+        check("  its page: what the credit covers of the calls left",
+              "covers at least 1 of the 3 calls left (up to ₹20 each)" in page)
+
+        print("\ncredit: running short")
+        when = working_day(1)
+        first = claim(urls, when, credit=True)
+        check("₹30: a call placed", len(first) == 1)
+        db(urls, "UPDATE outbound_calls SET status = 'done', closed_at = now() WHERE id = %s", first[0])
+        db(urls, "INSERT INTO credit_ledger (workspace_id, kind, amount_paise, note) VALUES (%s, 'adjustment', -1500, 'that call')", ws)
+        check("₹15 left, under the ₹20 a call can cost: nothing placed", claim(urls, when, credit=True) == [])
+        check("  the campaign paused for credit, and logged as Callvilo",
+              db(urls, "SELECT status, paused_reason FROM campaigns WHERE id = %s", cid) == [("paused", "credit")]
+              and db(urls, "SELECT actor, target, after FROM activity_log WHERE action = 'campaign.paused' AND workspace_id = %s", ws)
+              == [("Callvilo", "Feedback", "Out of credit (a call can cost up to ₹20.00)")])
+        check("  its calls still waiting, no tries used",
+              db(urls, "SELECT count(*) FROM outbound_calls WHERE campaign_id = %s AND status = 'queued' AND attempts = 0", cid)
+              == [(2,)])
+        page = client.get(f"/calls-out/campaigns/{cid}").text
+        check("  its page: paused, out of credit; add credit, then resume",
+              "Paused: out of credit" in page and "Your ₹15 of credit doesn't cover another call (up to ₹20 each)" in page
+              and "/resume" in page, page[page.find('id="calls"'):][:1200])
+        r = post(client, f"/calls-out/campaigns/{cid}/resume", {})
+        check("  resumed with ₹15: refused", r.status_code == 400 and "Add credit first: one call can cost up to ₹20 and you have ₹15." in r.text
+              and db(urls, "SELECT status FROM campaigns WHERE id = %s", cid) == [("paused",)])
+        db(urls, "INSERT INTO credit_ledger (workspace_id, kind, amount_paise, note) VALUES (%s, 'topup', 5000, 'test')", ws)
+        r = post(client, f"/calls-out/campaigns/{cid}/resume", {})
+        check("₹65: resumed", r.status_code == 303
+              and db(urls, "SELECT status, paused_reason FROM campaigns WHERE id = %s", cid) == [("running", "")])
+        check("  and covers both calls left", "covers the 2 calls left" in client.get(f"/calls-out/campaigns/{cid}").text)
+
+        print("\ncredit: the reserve follows the voice and the script")
+        check("paused by the owner: paused_reason 'owner', never paused for credit while ₹65 covers a call",
+              post(client, f"/calls-out/campaigns/{cid}/pause", {}).status_code == 303
+              and db(urls, "SELECT paused_reason FROM campaigns WHERE id = %s", cid) == [("owner",)])
+        db(urls, "UPDATE employees SET voice = '{\"backend\": \"cartesia\", \"speaker\": \"x\"}' WHERE id = %s", emp)
+        post(client, f"/calls-out/campaigns/{cid}/resume", {})
+        check("a Premium voice: resumed at ₹28 a call", db(urls, "SELECT status, reserve_paise FROM campaigns WHERE id = %s", cid)
+              == [("running", 2800)])
+        post(client, f"/calls-out/campaigns/{cid}/pause", {})
+        fields = {**{k: v for k, v in campaign_script.playbook("feedback").as_json().items()
+                     if k in ("close", "opening", "language")}, "offer": "our service", "max_minutes": "5"}
+        r = post(client, f"/calls-out/campaigns/{cid}/script", fields)
+        check("  paused, a 5-minute script saved: ₹42 a call (6 minutes at ₹7)", r.status_code == 303
+              and db(urls, "SELECT reserve_paise FROM campaigns WHERE id = %s", cid) == [(4200,)], r.text[:300])
+        db(urls, "UPDATE campaigns SET status = 'running', paused_reason = '' WHERE id = %s", cid)
+        db(urls, "INSERT INTO credit_ledger (workspace_id, kind, amount_paise, note) VALUES (%s, 'adjustment', -3000, 'calls')", ws)
+        check("  ₹35 left, under ₹42: paused for credit at the next claim", claim(urls, when, credit=True) == []
+              and db(urls, "SELECT status, paused_reason FROM campaigns WHERE id = %s", cid) == [("paused", "credit")])
+        db(urls, "UPDATE campaigns SET status = 'running', paused_reason = '' WHERE id = %s", cid)
+        check("CREDITS off (no check): never paused for credit, its calls placed", len(claim(urls, when)) == 1
+              and db(urls, "SELECT status FROM campaigns WHERE id = %s", cid) == [("running",)])
+
+
 def main() -> None:
     pure()
     with throwaway_database() as urls:
         pages(urls)
+        credit(urls)
     print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")
     sys.exit(1 if failures else 0)
 

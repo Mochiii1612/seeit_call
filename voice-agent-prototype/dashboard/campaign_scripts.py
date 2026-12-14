@@ -28,6 +28,8 @@ from dashboard.auth import Session
 from dashboard.db import Database
 from dashboard.grounding import unsupported_numbers
 from voice_agent import campaign_script as cs
+from voice_agent import pricing
+from voice_agent.outbound import CAMPAIGN_GRACE_S
 
 MAX_FACTS = 40  # sent with an AI draft
 WORDS_CHARS = 600
@@ -60,6 +62,25 @@ async def _employee(q, campaign: dict) -> dict | None:
     row["business"] = compose.business_name(row, {"name": row["workspace"]})
     row["languages"] = tuple(code for code in (row["languages"] or ["en"]) if code in cs.LANGUAGES) or ("en",)
     return row
+
+
+def reserve_of(prices: pricing.Pricing, script: cs.Script, voice_backend: str) -> int:
+    """The most one call of this script can cost (paise): its longest call plus the minute's grace
+    before the agent cuts it (voice_agent/outbound.py campaign_limit_s), at the voice's rate."""
+    return pricing.call_charge(prices, script.max_minutes * 60 + CAMPAIGN_GRACE_S, voice_backend)
+
+
+async def reserve(q, campaign: dict) -> int | None:
+    """A campaign's reserve with its script and employee as they are now (Phase 10d); None when
+    pricing.json can't be read."""
+    try:
+        prices = pricing.load_pricing()
+    except (pricing.PricingError, OSError, ValueError):
+        return None
+    row = await q.one("SELECT voice FROM employees WHERE workspace_id = %(ws)s AND id = %(e)s",
+                      e=campaign["employee_id"]) if campaign.get("employee_id") else None
+    backend = str(((row or {}).get("voice") or {}).get("backend", ""))
+    return reserve_of(prices, cs.from_json(campaign.get("script") or {}, campaign["kind"]), backend)
 
 
 async def _sample(q, campaign: dict) -> cs.Contact:
@@ -115,6 +136,16 @@ async def _store(q, session: Session, campaign: dict, script: cs.Script, action:
     await q.execute("UPDATE campaigns SET script = %(script)s::jsonb WHERE workspace_id = %(ws)s AND id = %(id)s",
                     id=campaign["id"], script=json.dumps(script.as_json(), ensure_ascii=False))
     await activity.add(q, session, action, target=campaign["name"], after=cs.CLOSES[script.close], ip=ip)
+    await _refresh_reserve(q, campaign["id"])
+
+
+async def _refresh_reserve(q, campaign_id) -> None:
+    """A started campaign's reserve follows its script and employee as they change (Phase 10d)."""
+    fresh = await q.one("SELECT * FROM campaigns WHERE workspace_id = %(ws)s AND id = %(id)s", id=campaign_id)
+    if fresh is None or fresh["status"] == "draft" or (paise := await reserve(q, fresh)) is None:
+        return
+    await q.execute("UPDATE campaigns SET reserve_paise = %(r)s WHERE workspace_id = %(ws)s AND id = %(id)s",
+                    id=campaign_id, r=paise)
 
 
 async def save(db: Database, session: Session, campaign_id: str, fields, ip: str | None) -> str:
@@ -151,6 +182,7 @@ async def reset(db: Database, session: Session, campaign_id: str, ip: str | None
         await q.execute("UPDATE campaigns SET script = '{}' WHERE workspace_id = %(ws)s AND id = %(id)s",
                         id=campaign["id"])
         await activity.add(q, session, "campaign.script", target=campaign["name"], after="Starting script", ip=ip)
+        await _refresh_reserve(q, campaign["id"])
     return ""
 
 
