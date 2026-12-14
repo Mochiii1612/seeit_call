@@ -2,17 +2,18 @@
    now (dashboard/test_calls.py). Works with static/test_call.js; without script it says so. #}
 {# save_form: the id of the page's form to save first (the review page's), so the call is of what
    is on the screen, typed or not. #}
-{% macro try_card(employee, recent=None, save_form="") %}
+{# start, heading, lead, button, recent_label: a campaign's practice call (campaign.html) says its own. #}
+{% macro try_card(employee, recent=None, save_form="", start="", heading="", lead="", button="", recent_label="") %}
 <section class="try-card test-call" aria-labelledby="try-heading" data-test-call
-         data-start="/employees/{{ employee.id }}/test-call" data-result="/employees/{{ employee.id }}/test-calls/"
+         data-start="{{ start or '/employees/' ~ employee.id ~ '/test-call' }}" data-result="/employees/{{ employee.id }}/test-calls/"
          data-socket="{{ test_call_socket }}" data-csrf="{{ csrf }}" data-name="{{ employee.name }}"
          data-worklet="{{ asset['test_call_worklet.js'] }}"{% if save_form %} data-save-form="{{ save_form }}"{% endif %}>
   <span class="side-eyebrow">Try it</span>
-  <h3 id="try-heading">Talk to {{ employee.name }} in your browser</h3>
-  <p class="try-note">Call {{ employee.name }} as a caller would and hear how it answers, with every change you've made, published or not. Up to 3 minutes a call and 10 minutes a day, at no cost to you.</p>
+  <h3 id="try-heading">{{ heading or "Talk to " ~ employee.name ~ " in your browser" }}</h3>
+  <p class="try-note">{{ lead or "Call " ~ employee.name ~ " as a caller would and hear how it answers, with every change you've made, published or not. Up to 3 minutes a call and 10 minutes a day, at no cost to you." }}</p>
   {% if editable %}
   <div class="test-call-controls">
-    <button class="btn btn-primary" type="button" data-test-call-start disabled>Start a test call</button>
+    <button class="btn btn-primary" type="button" data-test-call-start disabled>{{ button or "Start a test call" }}</button>
     <button class="btn btn-danger" type="button" data-test-call-end hidden>End call</button>
     <span class="test-call-timer" data-test-call-timer hidden></span>
   </div>
@@ -27,7 +28,7 @@
   {% endif %}
   {% if recent %}
   <details class="test-call-recent">
-    <summary>Recent test calls ({{ recent | count }})</summary>
+    <summary>{{ recent_label or "Recent test calls" }} ({{ recent | count }})</summary>
     <ul>
       {% for call in recent %}
       <li><a class="btn-link" href="/employees/{{ employee.id }}/test-calls/{{ call.id }}">{{ when(call.at, tz) }}{% if call.length %} · {{ call.length }}{% endif %} · {{ call.turns | count }} turn{{ "" if call.turns | count == 1 else "s" }}</a></li>

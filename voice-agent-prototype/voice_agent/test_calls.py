@@ -10,6 +10,10 @@ with it (exotel_app.py), behind Caddy on the dashboard's own address. Here:
     ...the call runs, as on a phone line (telephony.BrowserTelephony)...
     await finish(url, call, seconds, reason, transcript_of(bus.calls[...]))
 
+A campaign practice call (Phase 10b) is a test call that carries the campaign's script and a
+sample contact (test_calls.campaign): the agent opens and notes it as it will the campaign's calls
+(voice_agent/outbound.py, purpose 'campaign'), with the same END_CALL ending.
+
 A test call is not a call: no record in calls or leads, no recording, no credit, no calendar,
 no caller memory. It ends after its max_seconds (3 minutes, or what the workspace has left of
 its 10 a day), as a phone call ends after MAX_CALL_MINUTES.
@@ -24,7 +28,8 @@ import logging
 from dataclasses import dataclass, replace
 from urllib.parse import urlsplit
 
-from voice_agent import agent_db
+from voice_agent import agent_db, campaign_script
+from voice_agent.outbound import Outbound
 from voice_agent.call_records import Route
 from voice_agent.routing import Picked, Router
 
@@ -43,6 +48,7 @@ class TestCall:
     max_seconds: int
     version: dict  # as employee_versions has it: settings, system_prompt, fact_ids, greeting_clip, n
     facts: list[dict]
+    placed: Outbound | None = None  # a campaign practice call: its script and sample contact
 
     @property
     def short(self) -> str:
@@ -74,9 +80,32 @@ async def claim(url: str, token: str) -> TestCall | None:
             await conn.close()
         version = {"id": None, "n": 0, "settings": row["settings"], "system_prompt": row["system_prompt"],
                    "fact_ids": row["fact_ids"], "greeting_clip": row["greeting_clip"]}
-        return TestCall(str(row["id"]), row["workspace_id"], row["employee_id"], row["max_seconds"], version, facts)
+        return TestCall(str(row["id"]), row["workspace_id"], row["employee_id"], row["max_seconds"], version, facts,
+                        practice(row))
 
     return await asyncio.wait_for(look(), TIMEOUT_S)
+
+
+def practice(row: dict) -> Outbound | None:
+    """A campaign practice call's script and sample contact, as a campaign call; None for an ordinary
+    test call, or one whose campaign part can't be read (it runs as an ordinary test call)."""
+    data = row.get("campaign")
+    if not isinstance(data, dict) or not isinstance(data.get("script"), dict):
+        return None
+    kind = data.get("kind") if data.get("kind") in campaign_script.PLAYBOOKS else "sales"
+    try:
+        script = campaign_script.from_json(data["script"], kind)
+        who = data.get("contact") if isinstance(data.get("contact"), dict) else {}
+        fields = who.get("fields") if isinstance(who.get("fields"), dict) else {}
+        contact = campaign_script.Contact(name=campaign_script.spoken_name(who.get("name")),
+                                          related_on=str(who.get("related_on") or "")[:40],
+                                          fields={str(k)[:40]: str(v)[:120] for k, v in list(fields.items())[:15]})
+    except Exception as exc:  # noqa: BLE001 - a bad script must not stop the call
+        log.warning("test call %s: its campaign script was not read (%s)", str(row.get("id"))[:8], type(exc).__name__)
+        return None
+    return Outbound(id="", workspace_id=row["workspace_id"], employee_id=row["employee_id"], to_number="",
+                    purpose="campaign", consent_at=None, name=contact.name, language=script.language,
+                    script=script, contact=contact)
 
 
 class TestRouter:

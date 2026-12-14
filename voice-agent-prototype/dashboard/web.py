@@ -47,7 +47,7 @@ from email.policy import HTTP
 
 from markupsafe import Markup, escape
 
-from dashboard import activity, auth, calls_out, campaigns, catalogue, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, performance, recording, rent_notices, schedule, test_calls, wallets
+from dashboard import activity, auth, calls_out, campaign_scripts, campaigns, catalogue, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, performance, recording, rent_notices, schedule, test_calls, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -1248,7 +1248,11 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     # ------------------------------------------------------------------ campaigns (Phase 10a, CAMPAIGNS)
 
     CAMPAIGN_DONE = {"uploaded": "List uploaded and checked.", "columns": "Columns changed; the list was checked again.",
-                     "deleted": "Campaign deleted, with its list."}
+                     "deleted": "Campaign deleted, with its list.", "script": "Script saved.",
+                     "reset": "Script back to the starting one for this kind of campaign.",
+                     "drafted": "Script drafted with AI and saved. Read it through, change what you like, and save.",
+                     "drafted_checked": "Script drafted with AI and saved. Lines with a number that isn't in your "
+                                        "facts were left out. Read it through and save."}
 
     async def campaign_session(request: Request):
         """(session, None) for a Campaigns page, or (None, the Response to send instead)."""
@@ -1275,8 +1279,14 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         found = await campaigns.page(db, session, campaign_id, datetime.now(context["tz"]).date())
         if found is None:
             return Response("No such campaign.\n", status_code=404, media_type="text/plain")
+        employee = found["script"]["employee"]
+        practice = {"editable": campaigns.can_edit(session),
+                    "test_calls_on": settings.test_calls_on and recorder.mode != "off" and employee is not None,
+                    "test_call_socket": settings.test_call_socket or test_calls.PATH,
+                    "practised": await test_calls.of_campaign(db, session, found["campaign"]["id"])
+                    if employee is not None else []}
         return render(request, "campaign.html", {
-            **context, **found, "ROLES": campaigns.ROLES, "ROLE_LABELS": campaigns.ROLE_LABELS,
+            **context, **found, **practice, "ROLES": campaigns.ROLES, "ROLE_LABELS": campaigns.ROLE_LABELS,
             "MAX_CONTACTS": campaigns.MAX_CONTACTS, "CONSENT_DAYS": campaigns.CONSENT_DAYS,
             "outbound_mode": settings.outbound, "when": leads.when,
             "done": CAMPAIGN_DONE.get(request.query_params.get("done", ""), ""), **(extra or {})}, status)
@@ -1339,6 +1349,55 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return await campaign_page_of(request, session, campaign_id, {"columns_error": error},
                                           403 if not campaigns.can_edit(session) else 400)
         return RedirectResponse(f"/calls-out/campaigns/{campaign_id}?done=columns", status_code=303)
+
+    @app.post("/calls-out/campaigns/{campaign_id}/script")
+    async def campaign_script(campaign_id: str, request: Request) -> Response:
+        """The Script card: save it, go back to the starting one, or draft it with AI (Phase 10b)."""
+        session, other = await campaign_session(request)
+        if session is None:
+            return other
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        action, done, ip = fields.get("action", "save"), "script", client_ip(request)
+        try:
+            if action == "reset":
+                error, done = await campaign_scripts.reset(db, session, campaign_id, ip), "reset"
+            elif action == "draft":
+                error, dropped = await campaign_scripts.draft(db, session, campaign_id, fields, assistant,
+                                                              meter(session), ip)
+                done = "drafted_checked" if dropped else "drafted"
+            else:
+                error = await campaign_scripts.save(db, session, campaign_id, fields, ip)
+        except (NotAvailable, LimitReached) as exc:
+            error = str(exc)
+        if error:
+            # What was typed stays on the page, with why it wasn't saved.
+            return await campaign_page_of(request, session, campaign_id, {"script_error": error,
+                                                                         "typed": {k: fields.get(k, "") for k in fields.keys()}},
+                                          403 if not campaigns.can_edit(session) else 400)
+        return RedirectResponse(f"/calls-out/campaigns/{campaign_id}?done={done}#script", status_code=303)
+
+    @app.post("/calls-out/campaigns/{campaign_id}/practice")
+    async def campaign_practice(campaign_id: str, request: Request) -> Response:
+        """The Script card's "Practise a call": JSON with the one-use token, as an employee's test call."""
+        if not settings.campaigns_on or not settings.test_calls_on:
+            return JSONResponse({"error": "Practice calls are off."}, status_code=404)
+        fields = await form(request)
+        if fields is None:
+            return JSONResponse({"error": "This page is out of date. Reload it and try again."}, status_code=403)
+        session = await app_session(request)
+        if session is None:
+            return JSONResponse({"error": "Sign in again."}, status_code=401)
+        try:
+            started = await campaign_scripts.practice(db, session, campaign_id, recorder=recorder,
+                                                      meter=meter(session))
+        except employees.Refused as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
+        log.info("practice call %s started for campaign %s (at most %d s)", started.id[:8], campaign_id[:8],
+                 started.max_seconds)
+        return JSONResponse({"id": started.id, "token": started.token, "seconds": started.max_seconds,
+                             "socket": settings.test_call_socket or test_calls.PATH})
 
     @app.post("/calls-out/campaigns/{campaign_id}/delete")
     async def campaign_delete(campaign_id: str, request: Request) -> Response:

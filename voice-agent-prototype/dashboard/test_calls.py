@@ -74,9 +74,12 @@ async def left_today(db: Database, session: Session) -> int:
 
 
 async def start(db: Database, session: Session, employee_id: str, *, recorder: Recorder,
-                meter: Meter | None = None) -> Started:
+                meter: Meter | None = None, campaign: dict | None = None, campaign_id=None,
+                longest: int = TEST_SECONDS_A_CALL) -> Started:
     """A test call of the employee as it is now, ready for the agent. Refused, saying why: not
-    an editor, not ready, one already running, nothing left today, or its greeting can't be had."""
+    an editor, not ready, one already running, nothing left today, or its greeting can't be had.
+    With `campaign` ({"kind", "script", "contact"}: dashboard/campaign_scripts.py), a practice call
+    of that campaign, at most `longest` seconds."""
     eid = employees._editable(session, employee_id)
     if recorder.mode == "off":
         raise employees.Refused("Test calls are off here: greetings aren't recorded (GREETING_CLIPS).")
@@ -102,14 +105,17 @@ async def start(db: Database, session: Session, employee_id: str, *, recorder: R
         if left < MIN_SECONDS:
             raise employees.Refused(f"Today's {TEST_SECONDS_A_DAY // 60} minutes of test calls are used up. They"
                                     " start again at midnight.")
-        seconds = min(TEST_SECONDS_A_CALL, left)
+        seconds = min(TEST_SECONDS_A_CALL, longest, left)
         row = await q.one("INSERT INTO test_calls (workspace_id, employee_id, started_by, token_hash, expires_at,"
-                          " max_seconds, settings, system_prompt, fact_ids, greeting_clip) VALUES (%(ws)s, %(id)s,"
-                          " %(user)s, %(hash)s, now() + make_interval(secs => %(life)s), %(seconds)s, %(settings)s,"
-                          " %(prompt)s, %(facts)s, %(clip)s) RETURNING id",
+                          " max_seconds, settings, system_prompt, fact_ids, greeting_clip, campaign, campaign_id)"
+                          " VALUES (%(ws)s, %(id)s, %(user)s, %(hash)s, now() + make_interval(secs => %(life)s),"
+                          " %(seconds)s, %(settings)s, %(prompt)s, %(facts)s, %(clip)s, %(campaign)s::jsonb,"
+                          " %(campaign_id)s) RETURNING id",
                           id=eid, user=session.user_id, hash=token_hash(token), life=TOKEN_LIFE_S, seconds=seconds,
                           settings=json.dumps(version["settings"]), prompt=version["prompt"],
-                          facts=[f["id"] for f in facts], clip=clip)
+                          facts=[f["id"] for f in facts], clip=clip,
+                          campaign=json.dumps(campaign, ensure_ascii=False) if campaign is not None else None,
+                          campaign_id=campaign_id)
     return Started(str(row["id"]), token, seconds)
 
 
@@ -134,6 +140,15 @@ async def one(db: Database, session: Session, employee_id: str, call_id: str) ->
                           " FROM test_calls WHERE workspace_id = %(ws)s AND employee_id = %(id)s AND id = %(call)s",
                           id=eid, call=cid)
     return shown(row) if row else None
+
+
+async def of_campaign(db: Database, session: Session, campaign_id) -> list[dict]:
+    """A campaign's latest practice calls that were answered, newest first, with what was said."""
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        rows = await q.all("SELECT id, created_at, claimed_at, ended_at, seconds, end_reason, transcript"
+                           " FROM test_calls WHERE workspace_id = %(ws)s AND campaign_id = %(id)s"
+                           " AND claimed_at IS NOT NULL ORDER BY created_at DESC LIMIT %(n)s", id=campaign_id, n=SHOWN)
+    return [shown(r) for r in rows]
 
 
 def shown(row: dict) -> dict:

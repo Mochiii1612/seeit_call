@@ -1,4 +1,5 @@
 {% extends "app.html" %}
+{% import "_test_call.html" as test_call with context %}
 {% block title %}Callvilo · {{ campaign.name }}{% endblock %}
 {% block inner_class %} main-wide{% endblock %}
 {% block main %}
@@ -71,6 +72,131 @@
 {% endif %}
 </div>
 {% endif %}
+
+{% set sc = script.script %}
+{% set emp = script.employee %}
+{# The form shows what was typed when a save was refused, else the saved script (or the kind's starting one). #}
+{% macro typed_or(name, value) %}{% if typed is defined %}{{ typed.get(name, "") }}{% else %}{{ value }}{% endif %}{% endmacro %}
+<section class="callout-section" aria-labelledby="script-heading" id="script">
+  <div class="section-head"><h2 id="script-heading" class="section-title">Script</h2></div>
+  <p class="page-sub">What {{ emp.name if emp else "your AI employee" }} says and aims for on these calls. {% if not sc.saved %}This is the starting script for {{ c.kind_name | lower }}: say what the calls are about, change what you like, and save.{% endif %}</p>
+  {% if script_error %}<div class="alert alert-error" role="alert">{{ script_error }}</div>{% endif %}
+  <div class="script-layout">
+  <section class="card script-card" aria-label="The script">
+    {% if can_edit and script.editable %}
+    <form method="post" action="/calls-out/campaigns/{{ c.id }}/script" class="callout-form" id="campaign-script">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <div class="callout-row">
+        <label class="field-label" for="script-employee">Who makes the calls
+          <select id="script-employee" class="field" name="employee_id" required>
+            {% if not emp %}<option value="">Choose an AI employee</option>{% endif %}
+            {% for e in script.staff %}<option value="{{ e.id }}"{% if (typed.get('employee_id') if typed is defined else (emp.id | string if emp else "")) == e.id | string %} selected{% endif %}>{{ e.name }}</option>{% endfor %}
+          </select>
+        </label>
+        <label class="field-label" for="script-close">The goal of each call
+          <select id="script-close" class="field" name="close">
+            {% set chosen = typed.get('close') if typed is defined else sc.close %}
+            {% for key, label in script.closes.items() %}<option value="{{ key }}"{% if chosen == key %} selected{% endif %}>{{ label }}</option>{% endfor %}
+          </select>
+        </label>
+      </div>
+      <label class="field-label" for="script-offer">What the calls are about
+        <textarea id="script-offer" class="field" name="offer" rows="2" maxlength="{{ script.limits.offer }}" required
+                  placeholder="The product, service, offer, booking or payment, in a sentence">{{ typed_or("offer", sc.offer) }}</textarea>
+        <span class="check-note">Only what's true and in your facts: your AI employee repeats it, and never adds a price or offer of its own.</span>
+      </label>
+      <label class="field-label" for="script-opening">After it says who it is
+        <textarea id="script-opening" class="field" name="opening" rows="2" maxlength="{{ script.limits.text }}" required>{{ typed_or("opening", sc.opening) }}</textarea>
+        <span class="check-note">It always starts with its name, your business and that it's an AI. Then this: why you're calling, and whether it's a good time. {name} is the person's name, {offer} what the calls are about.</span>
+      </label>
+      <fieldset class="script-list">
+        <legend class="field-label">Questions it asks, one at a time</legend>
+        {% for i in range(script.limits.questions) %}
+        <input class="field" name="question_{{ i }}" maxlength="200" aria-label="Question {{ i + 1 }}"
+               value="{{ typed_or('question_' ~ i, sc.questions[i] if i < sc.questions | count else '') }}">
+        {% endfor %}
+      </fieldset>
+      <fieldset class="script-list">
+        <legend class="field-label">If they say… it answers</legend>
+        {% set shown_pairs = [sc.objections | count + 2, 4] | max %}
+        {% for i in range([shown_pairs, script.limits.objections] | min) %}
+        <div class="script-pair">
+          <input class="field" name="if_{{ i }}" maxlength="120" aria-label="If they say ({{ i + 1 }})" placeholder="If they say"
+                 value="{{ typed_or('if_' ~ i, sc.objections[i][0] if i < sc.objections | count else '') }}">
+          <input class="field" name="say_{{ i }}" maxlength="{{ script.limits.text }}" aria-label="It answers ({{ i + 1 }})" placeholder="It answers"
+                 value="{{ typed_or('say_' ~ i, sc.objections[i][1] if i < sc.objections | count else '') }}">
+        </div>
+        {% endfor %}
+      </fieldset>
+      <fieldset class="script-list">
+        <legend class="field-label">Your rules for these calls</legend>
+        {% for i in range([sc.rules | count + 2, script.limits.rules] | min) %}
+        <input class="field" name="rule_{{ i }}" maxlength="200" aria-label="Rule {{ i + 1 }}"
+               value="{{ typed_or('rule_' ~ i, sc.rules[i] if i < sc.rules | count else '') }}">
+        {% endfor %}
+        <span class="check-note">Always kept, whatever you write: no price, discount or date that isn't in your facts, no pushing after a no, and anyone who doesn't want calls is told they won't get more.</span>
+      </fieldset>
+      <div class="callout-row">
+        <label class="field-label" for="script-minutes">Longest call
+          <select id="script-minutes" class="field" name="max_minutes">
+            {% set mins = (typed.get('max_minutes') | int if typed is defined else sc.max_minutes) %}
+            {% for m in script.minutes %}<option value="{{ m }}"{% if mins == m %} selected{% endif %}>{{ m }} minutes</option>{% endfor %}
+          </select>
+        </label>
+        <label class="field-label" for="script-language">Language it starts in
+          <select id="script-language" class="field" name="language">
+            {% set lang = typed.get('language') if typed is defined else sc.language %}
+            {% for code, label in script.languages.items() %}<option value="{{ code }}"{% if lang == code %} selected{% endif %}>{{ label }}</option>{% endfor %}
+          </select>
+        </label>
+      </div>
+      <div class="script-actions">
+        <button class="btn btn-primary" type="submit" name="action" value="save">Save the script</button>
+        {% if sc.saved %}<button class="btn btn-quiet" type="submit" name="action" value="reset" formnovalidate>Back to the starting script</button>{% endif %}
+      </div>
+      {% if assistant_mode != "off" %}
+      <details class="script-draft"{% if typed is defined and typed.get("words") %} open{% endif %}>
+        <summary class="btn-link">Draft it with AI</summary>
+        <p class="page-sub">From the goal, what the calls are about and {{ emp.name if emp else "your employee" }}'s facts, AI writes the opening, questions, answers and rules, and saves them. Lines with a number that isn't in your facts are left out. Uses one AI action.</p>
+        <label class="field-label" for="script-words">Anything it should say or avoid (optional)
+          <textarea id="script-words" class="field" name="words" rows="2" maxlength="600">{{ typed_or("words", "") }}</textarea>
+        </label>
+        <div><button class="btn btn-quiet" type="submit" name="action" value="draft">Draft and save</button></div>
+      </details>
+      {% endif %}
+    </form>
+    {% else %}
+    <dl class="script-read">
+      <dt>Goal</dt><dd>{{ script.closes[sc.close] }}</dd>
+      <dt>What the calls are about</dt><dd>{{ sc.offer or "Not said yet" }}</dd>
+      {% if sc.questions %}<dt>Questions</dt><dd><ol>{% for q in sc.questions %}<li>{{ q }}</li>{% endfor %}</ol></dd>{% endif %}
+      {% if sc.objections %}<dt>If they say… it answers</dt><dd><ul>{% for a, b in sc.objections %}<li><strong>{{ a }}</strong>: {{ b }}</li>{% endfor %}</ul></dd>{% endif %}
+      {% if sc.rules %}<dt>Rules</dt><dd><ul>{% for r in sc.rules %}<li>{{ r }}</li>{% endfor %}</ul></dd>{% endif %}
+      <dt>Longest call</dt><dd>{{ sc.max_minutes }} minutes</dd>
+    </dl>
+    {% if not can_edit %}<p class="page-sub">Only the owner or a manager can change the script.</p>{% else %}<p class="page-sub">Pause the campaign to change its script.</p>{% endif %}
+    {% endif %}
+  </section>
+
+  <div class="script-side">
+    <section class="card script-hears" aria-labelledby="hears-heading">
+      <h3 id="hears-heading">What {{ script.contact.name or "they" }} hear{{ "s" if script.contact.name else "" }} first</h3>
+      <blockquote class="script-opening" lang="{{ sc.language }}">{{ script.opening }}</blockquote>
+      <p class="check-note">{% if script.contact.name %}With the first name on your list. {% endif %}Said live, in {{ script.languages.get(sc.language, "English") }}.{% if not sc.saved %} Saved scripts only.{% endif %}</p>
+      <details class="script-note">
+        <summary class="btn-link">What {{ emp.name if emp else "your AI employee" }} is told on each call</summary>
+        <pre>{{ script.note }}</pre>
+      </details>
+    </section>
+    {% if test_calls_on and emp %}
+    {{ test_call.try_card(emp, practised, save_form="campaign-script" if can_edit and script.editable else "",
+                          start="/calls-out/campaigns/" ~ c.id ~ "/practice", heading="Practise a call",
+                          lead="Play " ~ (script.contact.name or "the person called") ~ " and hear " ~ emp.name ~ " open and run the call with this script. The script is saved first. Up to " ~ ([sc.max_minutes, 3] | min) ~ " minutes, from your 10 free test minutes a day.",
+                          button="Start a practice call", recent_label="Practice calls") }}
+    {% endif %}
+  </div>
+  </div>
+</section>
 
 <section aria-labelledby="contacts-heading" class="callout-section">
   <div class="section-head"><h2 id="contacts-heading" class="section-title">Contacts</h2></div>

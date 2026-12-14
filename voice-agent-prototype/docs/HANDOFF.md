@@ -2,6 +2,27 @@
 
 Short notes for whoever works on the other part. Newest first.
 
+## 14 Dec 2026 (evening): Phase 10b, a campaign's script, drafted with AI and practised in the browser → still nothing dials
+
+- Each campaign page has a Script card: who makes the calls, the goal (book, quote, call back, confirm,
+  pay date, renew, score, interest), what the calls are about, the line after the AI says who it is,
+  up to 5 questions, up to 8 "if they say… it answers", the owner's rules, the longest call and the
+  language. It starts from a script per kind (voice_agent/campaign_script.py PLAYBOOKS: no prices,
+  no numbers). Beside it: what the first person on the list hears first, and the note the AI gets.
+- Always kept, whatever the owner writes: the opening starts with the AI's name, the business and
+  that it is an AI; no price, discount or date that isn't in the facts; a no is accepted after one
+  try; anyone who doesn't want calls is told they won't get more; END_CALL ends the call.
+- "Draft it with AI" (ASSISTANT; one AI action, counted like the hire screens'): writes the opening,
+  questions, answers and rules from the goal, the offer and the employee's facts; a line with a number
+  that isn't in the facts or the owner's words is left out (dashboard/grounding.py).
+- "Practise a call": a browser test call (TEST_CALLS, same 10 free minutes a day) that carries the
+  script and the list's first contact. The agent opens it live with the campaign's opening and adds the
+  campaign's note to every request (voice_agent/outbound.py, purpose 'campaign'). Listed on the
+  campaign page; never in Conversations or Leads.
+- migrations/0030_campaign_scripts.sql: campaigns.script, test_calls.campaign and campaign_id,
+  test_call_claim returns campaign (dropped and made again). The agent restarts with this deploy.
+  Next: 10c (placing the campaign's calls), after Vobiz answers.
+
 ## 14 Dec 2026 (afternoon): Phase 10a, Campaigns: lists of people to call, uploaded and checked (CAMPAIGNS, off in production) → nothing dials
 
 - Calls out now has tabs: "Callbacks and reminders" (CALLS_OUT) and "Campaigns" (CAMPAIGNS; `./deploy.sh campaigns on|off`).

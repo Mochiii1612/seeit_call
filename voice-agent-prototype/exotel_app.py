@@ -957,13 +957,15 @@ class LoopbackCall:
         if self.router is not None and self.mode == "agent":
             await self.pick_employee(i.to_number)
         if self.placed is not None:
-            if self.placed.reminder:
-                self.diary = None  # a reminder never books: no free times offered (Phase 9d)
+            if not self.placed.books:
+                self.diary = None  # a reminder never books, nor a campaign whose goal isn't a booking
             language = outbound.language_of(self.placed, self.employee.languages)
             self.opening_text, language = outbound.opening(self.placed, self.employee.agent_name,
                                                             self.employee.business, language)
             self.languages.default = language
-            self.say(f"outbound: {'reminding' if self.placed.reminder else 'calling back'} {outbound_who(self.placed)} "
+            doing = ("reminding" if self.placed.reminder else "campaign call to" if self.placed.campaign
+                     else "calling back")
+            self.say(f"outbound: {doing} {outbound_who(self.placed)} "
                      f"for {self.employee.business}; "
                      f"opening in {language}: {self.opening_text!r}")
         if self.mode == "agent" and self.employee.details and checklist_on():
@@ -2145,7 +2147,8 @@ class LoopbackCall:
         if self.past_note:
             notes.append(self.past_note)  # the same all call, so with the notes that stay (CALLER_MEMORY)
         if self.placed is not None:
-            notes.append(outbound.note(self.placed, self.employee.business))  # why we called (Phase 9c)
+            notes.append(outbound.note(self.placed, self.employee.business,  # why we called (Phase 9c)
+                                       books=self.diary is not None))
         if read_back_on():
             notes.append(caller_details.read_back_note(self.employee.details))
         messages = self.conversation.messages(transcript, notes) \
@@ -3238,6 +3241,7 @@ def build_app(mode: str = "loopback") -> FastAPI:
         loop = LoopbackCall(ws, state["prompt"], mode, state["nudge"], employee=state["employee"], telephony=provider,
                             nudges=state["nudges"], records=None, router=test_calls.TestRouter(router, call))
         loop.max_seconds = call.max_seconds
+        loop.placed = call.placed  # a campaign practice call: opened and noted as the campaign's calls are
         await ws.accept()
         state["live"] += 1
         forward = asyncio.create_task(test_calls.forward_turns(provider.call_id, ws.send_text, bus))

@@ -18,6 +18,10 @@ A reminder (Phase 9d, purpose 'reminder'; migrations/0027) is the same call with
 note: the visit is tomorrow at <time>, does it still work? The agent never books on it (no free times
 are offered): a change or a cancellation is the team's, and its record writes no lead.
 
+A campaign call (Phase 10, purpose 'campaign'; voice_agent/campaign_script.py) opens and is noted
+from the campaign's script and the contact's row; it books only if the script's goal is a booking.
+For now only the browser practice call makes one (voice_agent/test_calls.py).
+
 The openings in Hindi and Telugu want a native speaker's check before real calls.
 """
 
@@ -30,7 +34,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from voice_agent import agent_db
+from voice_agent import agent_db, campaign_script
 from voice_agent.spoken_times import english_times
 
 END_CALL = "<<END_CALL>>"
@@ -57,10 +61,24 @@ class Outbound:
     summary: str = ""
     language: str = ""
     appointment_at: datetime | None = None  # a reminder (Phase 9d): the visit it is for
+    script: campaign_script.Script | None = None  # a campaign call (Phase 10): what it says and aims for
+    contact: campaign_script.Contact | None = None  # and who it is to, as the campaign's list has them
 
     @property
     def reminder(self) -> bool:
         return self.purpose == "reminder"
+
+    @property
+    def campaign(self) -> bool:
+        return self.purpose == "campaign" and self.script is not None
+
+    @property
+    def books(self) -> bool:
+        """Whether the call may offer the diary's free times and book one: a callback may; a reminder
+        never; a campaign call only when its goal is a booking."""
+        if self.campaign:
+            return campaign_script.books(self.script)
+        return not self.reminder
 
 
 def queue_id(raw: str) -> str:
@@ -141,6 +159,9 @@ def clock_words(at: datetime) -> str:
 
 def opening(ctx: Outbound, agent_name: str, business: str, language: str) -> tuple[str, str]:
     """(the opening line, the language it is in): in `language` if there is one for it, else English."""
+    if ctx.campaign:
+        return campaign_script.opening(ctx.script, ctx.contact or campaign_script.Contact(), agent_name,
+                                       business), ctx.script.language
     lang = language if language in OPENING else "en"
     name_q = NAME_QUESTION[lang].format(name=ctx.name) if ctx.name else ""
     agent = agent_name.strip() or NO_AGENT_NAME[lang]
@@ -175,8 +196,11 @@ you are an AI, and why you are calling, and asked if the time still works.
   anywhere else, and never say it."""
 
 
-def note(ctx: Outbound, business: str) -> str:
-    """The note on every request of the call: what they asked, and when."""
+def note(ctx: Outbound, business: str, *, books: bool = False) -> str:
+    """The note on every request of the call: what they asked, and when. `books`: the diary is on
+    this call (a campaign's note says to offer its free times only then)."""
+    if ctx.campaign:
+        return campaign_script.note(ctx.script, ctx.contact or campaign_script.Contact(), business, books=books)
     when = f"{ctx.consent_at.astimezone(INDIA):%A %d %B}" if ctx.consent_at else "an earlier day"
     if ctx.reminder and ctx.appointment_at is not None:
         return REMINDER_NOTE.format(when=when, who=ctx.name or "this person", business=business,

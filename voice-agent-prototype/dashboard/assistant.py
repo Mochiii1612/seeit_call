@@ -126,6 +126,10 @@ class RulesAssistant:
         """None: the rules draft (dashboard/drafting.py rules_draft), with no request."""
         return None
 
+    async def draft_campaign(self, brief: dict, meter=None) -> dict:
+        raise NotAvailable("Drafting a script with AI needs the assistant, which is not turned on yet. Start from "
+                           "the script shown, and change it in your own words.")
+
 
 class FakeAssistant(RulesAssistant):
     """ASSISTANT=fake: answers by fixed rules, so the screens work with no request anywhere."""
@@ -163,6 +167,18 @@ class FakeAssistant(RulesAssistant):
         """Counted like the real request, then None: the rules draft it, as with the assistant off."""
         await self._count(meter, "draft")
         return None
+
+    async def draft_campaign(self, brief: dict, meter=None) -> dict:
+        """Counted like the real request; the kind's starting script with the owner's words as its
+        first question, and the first fact as the answer to "tell me more"."""
+        await self._count(meter, "draft")
+        draft = dict(brief["start"])
+        if brief.get("words"):
+            draft["questions"] = [clean_line(brief["words"], 200)] + list(draft.get("questions") or [])
+        if brief.get("facts"):
+            draft["objections"] = [{"if": "Tell me more", "say": clean_line(brief["facts"][0], 300)}] \
+                + list(draft.get("objections") or [])
+        return draft
 
     async def rewrite(self, steps: list[dict], instruction: str, meter=None) -> tuple[list[dict], str]:
         await self._count(meter, "rewrite")
@@ -240,6 +256,25 @@ Rules:
 - topic: one of TOPICS.
 
 Answer with JSON only: {"facts": [{"topic": "...", "text": "...", "quote": "...", "from": 1, "risk": ""}]}"""
+
+
+CAMPAIGN_PROMPT = """You help a small business write the script its AI phone assistant follows on outgoing calls
+of one campaign. The assistant has already said who it is and that it is an AI; you write what comes next.
+
+Rules:
+- "opening": one or two short sentences, at most 30 words: why we are calling, then ask if it is a good time.
+  It may use {name} for the person's name and {offer} for what the calls are about.
+- "questions": 0 to 4 short questions that find out if the person needs this and what matters to them. One idea
+  each. None that ask for money, card, bank or ID details.
+- "objections": 2 to 5 things people commonly say on such calls, each with a short, polite answer (at most 30
+  words) that acknowledges it and moves to the goal or accepts the no.
+- "rules": 0 to 3 things this business's assistant must never say or promise on these calls.
+- Use only the business's facts and the owner's words. Never add a price, discount, number, date, guarantee or
+  offer that they do not state. Never pressure, never exaggerate.
+- Write the opening and the answers in the language asked for (in its own script); questions and rules in the
+  same language.
+
+Answer with JSON only: {"opening": "...", "questions": ["..."], "objections": [{"if": "...", "say": "..."}], "rules": ["..."]}"""
 
 
 def json_object(text: str) -> dict | None:
@@ -322,6 +357,21 @@ class LlmAssistant:
         never = [clean_line(str(r), catalogue.LIMITS["rule"]) for r in (found.get("never_say") or [])[:6]]
         return catalogue.Draft(steps=steps, fields=fields or [dict(f) for f in start.fields],
                                never_say=[r for r in never if r] or list(start.never_say))
+
+    async def draft_campaign(self, brief: dict, meter=None) -> dict:
+        """The script as the model wrote it (dashboard/campaigns.py checks it against the facts)."""
+        facts = "\n".join(f"- {clean_line(f, 300)}" for f in brief.get("facts") or [])
+        user = (f"Business: {brief['business']}\nCampaign: {brief['kind']}\nGoal of the calls: {brief['goal']}\n"
+                f"What the calls are about: {brief['offer']}\n"
+                + (f"The owner's notes: {clean_line(brief['words'], 600)}\n" if brief.get("words") else "")
+                + f"Language of the opening and answers: {brief['language']}\n"
+                + f"The business's facts:\n{facts or '(none yet)'}\n"
+                + f"A starting script for this kind of campaign: {json.dumps(brief['start'], ensure_ascii=False)}")
+        found = await self._ask(CAMPAIGN_PROMPT, user, 1500, "draft", meter)
+        if found is None:
+            raise NotAvailable("The assistant could not draft the script just now. Try again, or change the script "
+                               "shown in your own words.")
+        return found
 
     async def rewrite(self, steps: list[dict], instruction: str, meter=None) -> tuple[list[dict], str]:
         current = json.dumps({"steps": steps}, ensure_ascii=False)

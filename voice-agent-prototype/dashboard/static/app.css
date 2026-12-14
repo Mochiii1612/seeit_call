@@ -1668,6 +1668,32 @@ a:hover { color: var(--teal-dark); }
 .campaign-reasons strong { color: var(--ink); }
 .cell-fields span { display: block; font-size: 12px; }
 .campaign-facts { max-width: 760px; }
+/* A campaign's script (Phase 10b): the form, and beside it what is heard first and the practice call. */
+.script-layout { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; align-items: start; }
+.script-card { max-width: none; }
+.script-list { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.script-list legend { margin-bottom: 8px; }
+.script-pair { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 8px; }
+.script-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.script-draft summary, .script-note summary { cursor: pointer; font-size: 14px; }
+.script-draft { border-top: 1px solid var(--line); padding-top: 12px; }
+.script-draft > * + * { margin-top: 10px; }
+.script-side { display: flex; flex-direction: column; gap: 16px; }
+.script-hears { max-width: none; display: flex; flex-direction: column; gap: 10px; }
+.script-hears h3 { font-size: 16px; margin: 0; }
+.script-opening { margin: 0; padding: 12px 14px; border-left: 3px solid var(--teal); background: var(--teal-tint);
+  border-radius: 0 10px 10px 0; font-size: 15px; line-height: 1.5; color: var(--ink); }
+.script-note pre { white-space: pre-wrap; font-family: inherit; font-size: 12.5px; line-height: 1.5; color: var(--ink);
+  background: var(--white); border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin: 10px 0 0;
+  max-height: 420px; overflow: auto; }
+.script-read { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 8px 16px; font-size: 14px; }
+.script-read dt { color: var(--muted); }
+.script-read dd { margin: 0; }
+.script-read ol, .script-read ul { margin: 0; padding-left: 18px; }
+@media (max-width: 1000px) {
+  .script-layout { grid-template-columns: 1fr; }
+  .script-pair { grid-template-columns: 1fr; }
+}
 @media (max-width: 900px) {
   .kind-pick { grid-template-columns: 1fr; }
 }

@@ -51,6 +51,8 @@ ACTIONS = {
     "campaign.uploaded": "Uploaded a campaign's list",
     "campaign.columns": "Changed which columns a campaign's list uses",
     "campaign.deleted": "Deleted a campaign",
+    "campaign.script": "Changed a campaign's script",
+    "campaign.drafted": "Drafted a campaign's script with AI",
     "dnc.added": "Put a number on the do-not-call list",
     "dnc.removed": "Took a number off the do-not-call list",
 }

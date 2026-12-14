@@ -4,7 +4,9 @@
     cid, error = await campaigns.create(db, session, fields, ip)      # name, kind, employee, the list's source
     error = await campaigns.upload(db, session, cid, name, data, ip)  # a .csv or .xlsx of up to 500 contacts
     error = await campaigns.set_columns(db, session, cid, fields, ip) # which column is the phone, name, date
-    page = await campaigns.page(db, session, cid, today)              # a campaign and its contacts
+    page = await campaigns.page(db, session, cid, today)              # a campaign, its contacts, its script
+
+The script (what the calls say and aim for, Phase 10b) is dashboard/campaign_scripts.py.
 
 Nothing here calls anyone (placing the calls is Phase 10c). An upload is read, each line checked and
 kept (migrations/0029): a line whose phone is not an Indian mobile number, a number already on the
@@ -32,7 +34,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from datetime import date, datetime, timedelta
 
-from dashboard import activity
+from dashboard import activity, campaign_scripts
 from dashboard.auth import Session
 from dashboard.db import Database
 from dashboard.leads import mask
@@ -535,6 +537,7 @@ async def page(db: Database, session: Session, campaign_id: str, today: date) ->
         contacts = await q.all(
             "SELECT row_n, name, number, raw_number, related_on, fields, skipped FROM campaign_contacts"
             " WHERE workspace_id = %(ws)s AND campaign_id = %(id)s ORDER BY row_n", id=cid)
+        script = await campaign_scripts.view(q, campaign)
     counts = {"total": len(contacts), "ready": 0, "needs_140": 0, "skipped": 0}
     reasons: dict[str, int] = {}
     for c in contacts:
@@ -555,4 +558,4 @@ async def page(db: Database, session: Session, campaign_id: str, today: date) ->
     campaign["source_text"] = SOURCES[campaign["list_source"]]
     return {"campaign": campaign, "contacts": contacts, "counts": counts, "reasons": reasons,
             "header": table.get("header") or [], "columns": campaign["columns"] or {},
-            "can_edit": can_edit(session)}
+            "can_edit": can_edit(session), "script": script}

@@ -184,8 +184,11 @@ class NotingLLM(EchoLLM):
         return json.dumps({"name": "Example Ravi"})
 
 
+LLMS: list = []  # every LLM the agent made, for what it was asked
+
+
 def patch_app() -> None:
-    exotel_app.make_llm = lambda settings, **kw: NotingLLM()
+    exotel_app.make_llm = lambda settings, **kw: LLMS.append(NotingLLM()) or LLMS[-1]
     tts_backend.make_tts = make_tts
     exotel_app.LoopbackCall._transcribe_loop = stand_in_stt
 
@@ -296,7 +299,7 @@ def whole(urls, clips_dir: Path) -> None:
 
     def app(**extra):
         return create_app(settings(urls.dashboard, ASSISTANT="fake", CLIPS_DIR=str(clips_dir), GREETING_CLIPS="fake",
-                                   **{"NUMBERS": "0", "HIRE_V2": "1", "TEST_CALLS": "1", **extra}),
+                                   **{"NUMBERS": "0", "HIRE_V2": "1", "TEST_CALLS": "1", "CAMPAIGNS": "1", **extra}),
                           sender=sender, fetch=fixture_fetch)
 
     os.environ.update({"AGENT_DATABASE_URL": urls.agent, "CALLS_TO_PG": "1", "ROUTING": "db"})
@@ -412,8 +415,10 @@ def whole(urls, clips_dir: Path) -> None:
         check("  yesterday's don't count (and a waiting token from yesterday doesn't block)", status == 200
               and fresh.get("seconds") == 180, (status, fresh))
 
-        print("\nwho may")
         ws_id = db(urls, "SELECT workspace_id FROM employees WHERE id = %s", eid)[0][0]
+        practice(urls, client, server.port, eid, ws_id)
+
+        print("\nwho may")
         db(urls, "UPDATE test_calls SET expires_at = now() - interval '1 minute' WHERE workspace_id = %s", ws_id)
         db(urls, "UPDATE memberships SET role = 'viewer' WHERE workspace_id = %s", ws_id)
         status, viewer = start(client, eid)
@@ -445,6 +450,66 @@ def whole(urls, clips_dir: Path) -> None:
               and "microphone=()" in text.headers["permissions-policy"]
               and "connect-src" not in text.headers["content-security-policy"], text.status_code)
         check("  and no starting one", post(client, f"/employees/{eid}/test-call", {}).status_code == 404)
+
+
+def practice(urls, client: TestClient, port: int, eid: str, ws_id) -> None:
+    """A campaign's practice call (Phase 10b): a test call carrying the script and the list's first
+    contact, opened and noted by the agent as the campaign's calls will be."""
+    print("\na campaign's practice call")
+    db(urls, "UPDATE test_calls SET expires_at = now() - interval '1 minute', created_at = now() - interval '1 day'"
+             " WHERE workspace_id = %s", ws_id)  # yesterday's: today's minutes free, nothing waiting
+    r = post(client, "/calls-out/campaigns", {"name": "Follow-ups", "kind": "follow_up", "list_source": "enquiries",
+                                              "declare": "1", "employee_id": eid})
+    cid = r.headers["location"].rsplit("/", 1)[-1]
+    body = b"Name,Mobile,City\nRavi Kumar,9876543210,Nellore\n"
+    boundary = "----practice"
+    data = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"csrf\"\r\n\r\n{client.cookies.get('cv_csrf')}\r\n"
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"l.csv\"\r\n\r\n").encode() \
+        + body + f"\r\n--{boundary}--\r\n".encode()
+    client.post(f"/calls-out/campaigns/{cid}/upload", content=data, headers={
+        "content-type": f"multipart/form-data; boundary={boundary}", "origin": "http://testserver"})
+    page = client.get(f"/calls-out/campaigns/{cid}").text
+    check("the campaign's page: Practise a call, its own start address, the script form saved first",
+          "Practise a call" in page and f'data-start="/calls-out/campaigns/{cid}/practice"' in page
+          and 'data-save-form="campaign-script"' in page and f'data-result="/employees/{eid}/test-calls/"' in page)
+    r = post(client, f"/calls-out/campaigns/{cid}/practice", {})
+    check("before the script is saved: refused, saying so", r.status_code == 409
+          and "Save the script first" in r.json().get("error", ""), r.text[:200])
+    script = {"action": "save", "employee_id": eid, "close": "callback", "offer": "rooftop solar for homes",
+              "opening": "You asked us about {offer}. Is now a good time?", "question_0": "Is it for your home?",
+              "if_0": "Too costly", "say_0": "The team can explain the options.", "max_minutes": "2", "language": "en"}
+    r = post(client, f"/calls-out/campaigns/{cid}/script", script)
+    check("the script saved", r.status_code == 303, r.status_code)
+    r = post(client, f"/calls-out/campaigns/{cid}/practice", {})
+    started = r.json()
+    check("started: a token, and the script's 2 minutes, not 3", r.status_code == 200
+          and started.get("seconds") == 120, started)
+    row = db(urls, "SELECT campaign, campaign_id, employee_id FROM test_calls WHERE id = %s", started["id"])[0]
+    check("  the script and the list's first contact frozen with it", row[0]["script"]["offer"] == "rooftop solar for homes"
+          and row[0]["contact"]["name"] == "Ravi Kumar" and row[0]["contact"]["fields"] == {"City": "Nellore"}
+          and str(row[1]) == cid and str(row[2]) == eid, row)
+    asked_before = len(LLMS)
+    browser = Browser(port, started["token"])
+    asyncio.run(browser.run())
+    check("the call: its opening played, and the caller answered", browser.greeted.is_set() and any(
+        t["caller"] == CALLER_WORDS for t in browser.turns), browser.turns)
+    said = [m["content"] for llm in LLMS[asked_before:] for req in llm.requests for m in req["messages"]
+            if m["role"] == "assistant"]
+    check("  the opening, its first line: who, that it is an AI, then the owner's line with the offer",
+          "Hello, am I speaking with Ravi Kumar? This is Asha from Example Solar, an AI assistant. You asked us about "
+          "rooftop solar for homes. Is now a good time?" in said, said[:2])
+    asked = [m["content"] for llm in LLMS[asked_before:] for req in llm.requests for m in req["messages"]]
+    check("  every request carried the campaign's note: who, the goal, the questions, the concerns, END_CALL",
+          any("campaign of Example Solar" in m and "Ravi Kumar" in m and "City: Nellore" in m
+              and "agree a time for the team to call them" in m and "Is it for your home?" in m
+              and '"Too costly"' in m and "<<END_CALL>>" in m for m in asked), [m[:120] for m in asked][-4:])
+    time.sleep(1.5)
+    page = client.get(f"/calls-out/campaigns/{cid}").text
+    check("  listed on the campaign's page, linked to its transcript", "Practice calls (1)" in page
+          and f"/employees/{eid}/test-calls/{started['id']}" in page)
+    check("  and not a call: nothing in calls or leads", db(urls, "SELECT (SELECT count(*) FROM calls)"
+                                                                  " + (SELECT count(*) FROM leads)")[0][0] == 0)
+    db(urls, "UPDATE test_calls SET created_at = now() - interval '1 day' WHERE id = %s", started["id"])
 
 
 def main() -> None:
