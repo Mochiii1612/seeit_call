@@ -593,6 +593,7 @@ async def page(db: Database, session: Session, campaign_id: str, today: date,
         calls = await calls_of(q, campaign) if campaign["status"] != "draft" else None
         line = await _line_of(q, campaign["employee_id"]) if campaign["employee_id"] else None
         hours = await hours_of(q)
+        optouts = await optouts_of(q)
         # What the credit covers, for those who see money (Phase 10d): drafts priced as they stand.
         money = None
         if credits_on and can_edit(session) and campaign["status"] in ("draft", "running", "paused"):
@@ -625,7 +626,8 @@ async def page(db: Database, session: Session, campaign_id: str, today: date,
             "line": mask(line["e164"]) if line else "", "hours": hours,
             "money": coverage(money["balance"], money["reserve"],
                               calls["counts"]["queued"] + calls["counts"]["calling"] if calls else counts["ready"])
-            if money else None}
+            if money else None,
+            "optouts": {"count": optouts, "over": optouts >= OPTOUT_LIMIT, "limit": OPTOUT_LIMIT, "days": OPTOUT_DAYS}}
 
 
 # ------------------------------------------------------------------ calling (Phase 10c)
@@ -662,13 +664,35 @@ def coverage(balance: int, reserve: int, count: int) -> dict:
             "all": reserve <= 0 or balance // reserve >= count}
 
 
+OPTOUT_LIMIT, OPTOUT_DAYS = 5, 10  # as migrations/0034 campaign_optouts and the claim count them (TRAI's bar)
+OPTOUT_WHY = (f"{OPTOUT_LIMIT} people your campaigns reached asked not to be called in the last {OPTOUT_DAYS} days. "
+              "Read your scripts and lists through, then tick the box to confirm you have.")
+
+
+async def optouts_of(q) -> int:
+    """People reached by the business's campaign calls who asked not to be called (Phase 10e): in the
+    last 10 days, since the owner last confirmed reviewing them."""
+    return int((await q.one("SELECT campaign_optouts(%(ws)s, now()) AS n"))["n"])
+
+
+async def _reviewed(q, ticked: bool) -> str:
+    """At the opt-out limit: "" once the owner ticks that they reviewed (the count starts again), else why not."""
+    if await optouts_of(q) < OPTOUT_LIMIT:
+        return ""
+    if not ticked:
+        return OPTOUT_WHY
+    await q.execute("INSERT INTO callout_settings (workspace_id, optouts_reviewed_at) VALUES (%(ws)s, now())"
+                    " ON CONFLICT (workspace_id) DO UPDATE SET optouts_reviewed_at = now()")
+    return ""
+
+
 def short_of_credit(balance: int, reserve: int) -> str:
     return (f"Add credit first: one call can cost up to {rupees(reserve)} and you have {rupees(max(balance, 0))}."
             if balance < reserve else "")
 
 
 async def start(db: Database, session: Session, campaign_id: str, now: datetime, tz: ZoneInfo, ip: str | None,
-                enabled: bool, credits_on: bool = False) -> tuple[str, int]:
+                enabled: bool, credits_on: bool = False, reviewed: bool = False) -> tuple[str, int]:
     """Starts a draft campaign: ("", how many calls were queued), else (why not, 0). With CREDITS on,
     only while the balance covers at least one call (its reserve, Phase 10d)."""
     if not enabled:
@@ -704,6 +728,8 @@ async def start(db: Database, session: Session, campaign_id: str, now: datetime,
             if campaign["kind"] in PROMOTIONAL:
                 return "Sales, win-back and offer calls need a 140-series number, which isn't available yet.", 0
             return "No one on the list can be called from your number. Upload a list first.", 0
+        if why := await _reviewed(q, reviewed):
+            return why, 0
         reserve = await campaign_scripts.reserve(q, campaign)
         if credits_on:
             if reserve is None:
@@ -722,7 +748,7 @@ async def start(db: Database, session: Session, campaign_id: str, now: datetime,
 
 
 async def set_state(db: Database, session: Session, campaign_id: str, verb: str, ip: str | None,
-                    enabled: bool, credits_on: bool = False) -> str:
+                    enabled: bool, credits_on: bool = False, reviewed: bool = False) -> str:
     """Pause, resume or stop a started campaign; "" when done, else why not. Stopping cancels the
     calls still waiting (one being made now ends as it would). With CREDITS on, resuming needs credit
     for one more call (its reserve, worked out again: Phase 10d)."""
@@ -749,6 +775,8 @@ async def set_state(db: Database, session: Session, campaign_id: str, verb: str,
                 return "Our prices can't be read just now. Try again in a minute."
             reserve = fresh if fresh is not None else reserve
             if credits_on and (why := short_of_credit(await balance_of(q), reserve)):
+                return why
+            if why := await _reviewed(q, reviewed):  # after the credit check: a refused resume keeps the count
                 return why
         status = {"pause": "paused", "resume": "running", "stop": "stopped"}[verb]
         await q.execute("UPDATE campaigns SET status = %(s)s, paused_reason = %(why)s, reserve_paise = %(r)s,"
@@ -785,6 +813,10 @@ async def calls_of(q, campaign: dict) -> dict:
         r["state_text"] = state
         if r["contact_id"]:
             by_contact[r["contact_id"]] = r
+    counts["optouts"] = (await q.one(
+        "SELECT count(*) AS n FROM do_not_call d JOIN outbound_calls o ON o.workspace_id = d.workspace_id"
+        " AND o.result_call_id = d.call_id WHERE d.workspace_id = %(ws)s AND d.source = 'caller'"
+        " AND o.campaign_id = %(id)s", id=campaign["id"]))["n"]
     counts["left"] = counts["queued"] + counts["calling"]
     counts["finished"] = counts["done"] + counts["gave_up"] + counts["cancelled"]
     return {"by_contact": by_contact, "counts": counts, "outcomes": outcomes}

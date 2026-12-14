@@ -1773,3 +1773,6 @@ a:hover { color: var(--teal-dark); }
 .cell-call .check-note { display: block; white-space: normal; }
 .campaign-credit { color: var(--ink); }
 .campaign-credit.is-short { color: var(--saffron-ink); }
+.campaign-review { display: flex; gap: 8px; align-items: flex-start; max-width: 320px; font-size: 13px; line-height: 1.4; color: var(--ink); cursor: pointer; }
+.campaign-review input { margin-top: 2px; flex: none; }
+.campaign-resume { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }

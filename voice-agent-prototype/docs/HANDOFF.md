@@ -2,6 +2,26 @@
 
 Short notes for whoever works on the other part. Newest first.
 
+## 15 Dec 2026 (late night): Phase 10e, campaigns pause when people ask not to be called → anything that reads campaigns or do_not_call
+
+- **Why:** TRAI bars a sender after 5 complaints in 10 days. We never see complaints made to TRAI.
+  The nearest signal we have is people asking us not to call them, so we stop at that count.
+- **What counts:** `campaign_optouts(ws, now)` (migration 0034) counts `do_not_call` rows with
+  source `'caller'` whose call was a campaign call's result.
+  - Only the last 10 days count, and only since the owner last confirmed a review
+    (`callout_settings.optouts_reviewed_at`).
+  - Inbound callers' opt-outs and numbers the team adds don't count.
+- **At 5, the dialler's claim pauses every running campaign of that business** (`paused_reason =
+  'optouts'`) and logs each pause as Callvilo. This doesn't depend on CREDITS.
+- **To resume, or to start another campaign, while at 5:** the owner ticks that they've read the
+  scripts and lists through. That sets `optouts_reviewed_at`, so the count starts again.
+- **The campaign page shows:**
+  - a warning;
+  - the pause reason;
+  - the campaign's own "Asked not to be called" count.
+- **Not built: the 140-number part.** It waits for Vobiz's answers (user, 15 Dec). Promotional
+  campaigns still can't start, and contacts who need a 140 number are still never queued.
+
 ## 15 Dec 2026 (night): Phase 10d, a campaign calls only what its credit covers → anything that reads campaigns or activity
 
 - **Each campaign has a reserve:** `campaigns.reserve_paise` (migration 0033) is the most one of its

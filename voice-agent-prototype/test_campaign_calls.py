@@ -19,7 +19,11 @@ nothing is dialled, nothing paid, nothing on the network.
   - credit (Phase 10d, CREDITS=1): a campaign's reserve (the most one call can cost), what the
     balance covers before Start and while it runs, Start and Resume refused without credit for a
     call, the claim pausing a campaign the balance can't cover (logged as Callvilo), the reserve
-    following the voice and the script.
+    following the voice and the script;
+  - opt-outs (Phase 10e): 5 people reached by a business's campaign calls asking not to be called
+    within 10 days pause all its running campaigns (logged); inbound callers' and the team's
+    additions don't count; Start and Resume then need the owner's tick that they reviewed, which
+    starts the count again.
 
 Needs the laptop's Postgres (dev/compose.yaml).
 
@@ -467,11 +471,103 @@ def credit(urls) -> None:
               and db(urls, "SELECT status FROM campaigns WHERE id = %s", cid) == [("running",)])
 
 
+def optouts(urls) -> None:
+    print("\nopt-outs (Phase 10e)")
+    sender = FakeSender()
+    app = create_app(settings(urls.dashboard, CALLS_OUT="1", CAMPAIGNS="1", CAMPAIGN_CALLS="1"), sender=sender,
+                     watch_notices=False)
+    with TestClient(app, follow_redirects=False) as client:
+        sign_in(client, sender, "9800000096")
+        ws = db(urls, "SELECT workspace_id FROM memberships m JOIN users u ON u.id = m.user_id"
+                      " WHERE u.phone = '+919800000096'")[0][0]
+        emp = db(urls, "INSERT INTO employees (workspace_id, name, status) VALUES (%s, 'Swathi', 'live') RETURNING id", ws)[0][0]
+        db(urls, "INSERT INTO phone_numbers (workspace_id, e164, employee_id) VALUES (%s, '+918047090096', %s)", ws, emp)
+
+        def campaign(name: str, first: int) -> str:
+            r = post(client, "/calls-out/campaigns", {"name": name, "kind": "feedback", "list_source": "customers",
+                                                      "declare": "1", "employee_id": str(emp)})
+            cid = r.headers["location"].rsplit("/", 1)[-1]
+            upload(client, cid, ("Name,Mobile\n" + "".join(f"P{n},98765{n:05d}\n" for n in range(first, first + 8))).encode())
+            db(urls, "UPDATE campaigns SET script = %s WHERE id = %s",
+               json.dumps(campaign_script.playbook("feedback").as_json()), cid)
+            return cid
+
+        def count() -> int:
+            with psycopg.connect(urls.dashboard, autocommit=True) as conn:
+                conn.execute("SELECT set_config('app.workspace_id', %s, false)", (str(ws),))
+                return conn.execute("SELECT campaign_optouts(%s, now())", (ws,)).fetchone()[0]
+
+        def opted_out(cid: str, n: int) -> None:
+            """The n-th contact of a campaign reached, and asked not to be called again."""
+            number = db(urls, "SELECT o.to_number FROM outbound_calls o JOIN campaign_contacts k ON k.id = o.contact_id"
+                              " WHERE o.campaign_id = %s ORDER BY k.row_n OFFSET %s LIMIT 1", cid, n)[0][0]
+            call = db(urls, "INSERT INTO calls (workspace_id, provider, provider_call_id, direction, from_number, started_at)"
+                            " VALUES (%s, 'vobiz', gen_random_uuid()::text, 'outbound', %s, now()) RETURNING id", ws, number)[0][0]
+            db(urls, "UPDATE outbound_calls SET status = 'done', closed_at = now(), result_call_id = %s"
+                     " WHERE campaign_id = %s AND to_number = %s", call, cid, number)
+            db(urls, "INSERT INTO do_not_call (workspace_id, number, source, call_id) VALUES (%s, %s, 'caller', %s)",
+               ws, number, call)
+
+        first, second = campaign("First", 100), campaign("Second", 200)
+        post(client, f"/calls-out/campaigns/{first}/start", {})
+        post(client, f"/calls-out/campaigns/{second}/start", {})
+        third = campaign("Third", 300)
+        when = working_day(1)
+        for n in range(3):
+            opted_out(first, n)
+        opted_out(second, 0)
+        inbound = db(urls, "INSERT INTO calls (workspace_id, provider, provider_call_id, direction, from_number, started_at)"
+                           " VALUES (%s, 'vobiz', 'in-1', 'inbound', '+919811100001', now()) RETURNING id", ws)[0][0]
+        db(urls, "INSERT INTO do_not_call (workspace_id, number, source, call_id) VALUES (%s, '+919811100001', 'caller', %s)",
+           ws, inbound)
+        db(urls, "INSERT INTO do_not_call (workspace_id, number, source) VALUES (%s, '+919811100002', 'team')", ws)
+        check("4 from campaign calls; an inbound caller's and the team's don't count", count() == 4, count())
+        claim(urls, when)
+        check("  at 4: still running", db(urls, "SELECT DISTINCT status FROM campaigns WHERE id IN (%s, %s)", first, second)
+              == [("running",)])
+        opted_out(second, 1)
+        claim(urls, when)
+        check("the 5th: both running campaigns paused, each logged as Callvilo",
+              db(urls, "SELECT status, paused_reason FROM campaigns WHERE id IN (%s, %s)", first, second)
+              == [("paused", "optouts")] * 2
+              and db(urls, "SELECT actor, after FROM activity_log WHERE action = 'campaign.paused' AND workspace_id = %s", ws)
+              == [("Callvilo", "5 people asked not to be called in 10 days")] * 2)
+        page = client.get(f"/calls-out/campaigns/{first}").text
+        check("  its page: why, the warning, its own 3, and Resume asks for the review",
+              "Paused: 5 people asked not to be called" in page and "Campaigns that were running are paused" in page
+              and "<dt>Asked not to be called</dt><dd>3</dd>" in page and 'name="reviewed"' in page,
+              page[page.find('id="calls"'):][:1500])
+        r = post(client, f"/calls-out/campaigns/{third}/start", {})
+        check("starting another without the tick: refused", r.status_code == 400 and "Read your scripts and lists through" in r.text
+              and 'name="reviewed"' in client.get(f"/calls-out/campaigns/{third}").text)
+        r = post(client, f"/calls-out/campaigns/{first}/resume", {})
+        check("resuming without the tick: refused", r.status_code == 400 and "5 people your campaigns reached" in r.text
+              and db(urls, "SELECT status FROM campaigns WHERE id = %s", first) == [("paused",)])
+        r = post(client, f"/calls-out/campaigns/{first}/resume", {"reviewed": "1"})
+        check("with it: resumed, the review noted, the count starts again", r.status_code == 303
+              and db(urls, "SELECT status, paused_reason FROM campaigns WHERE id = %s", first) == [("running", "")]
+              and db(urls, "SELECT optouts_reviewed_at IS NOT NULL FROM callout_settings WHERE workspace_id = %s", ws) == [(True,)]
+              and count() == 0)
+        claim(urls, when)
+        check("  not paused again by the same 5", db(urls, "SELECT status FROM campaigns WHERE id = %s", first) == [("running",)])
+        check("  the other campaign resumes without a tick now, and the third starts",
+              post(client, f"/calls-out/campaigns/{second}/resume", {}).status_code == 303
+              and post(client, f"/calls-out/campaigns/{third}/start", {}).status_code == 303
+              and "Campaigns that were running are paused" not in client.get(f"/calls-out/campaigns/{first}").text)
+        opted_out(first, 4)
+        db(urls, "UPDATE callout_settings SET optouts_reviewed_at = NULL WHERE workspace_id = %s", ws)
+        db(urls, "UPDATE do_not_call SET added_at = now() - interval '11 days' WHERE workspace_id = %s AND number <> %s",
+           ws, db(urls, "SELECT to_number FROM outbound_calls o JOIN campaign_contacts k ON k.id = o.contact_id"
+                        " WHERE o.campaign_id = %s ORDER BY k.row_n OFFSET 4 LIMIT 1", first)[0][0])
+        check("only the last 10 days count", count() == 1, count())
+
+
 def main() -> None:
     pure()
     with throwaway_database() as urls:
         pages(urls)
         credit(urls)
+        optouts(urls)
     print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")
     sys.exit(1 if failures else 0)
 

@@ -1436,7 +1436,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return forbidden()
         tz = (await shell(request, session, "/calls-out"))["tz"]
         error, queued = await campaigns.start(db, session, campaign_id, datetime.now(tz), tz, client_ip(request),
-                                              settings.campaign_calls_on, settings.credits_on)
+                                              settings.campaign_calls_on, settings.credits_on,
+                                              reviewed=fields.get("reviewed") == "1")
         if error:
             return await campaign_page_of(request, session, campaign_id, {"start_error": error},
                                           403 if not campaigns.can_edit(session) else 400)
@@ -1451,7 +1452,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if fields is None:
             return forbidden()
         error = await campaigns.set_state(db, session, campaign_id, verb, client_ip(request), settings.campaign_calls_on,
-                                          settings.credits_on)
+                                          settings.credits_on, reviewed=fields.get("reviewed") == "1")
         if error:
             return await campaign_page_of(request, session, campaign_id, {"start_error": error},
                                           403 if not campaigns.can_edit(session) else 400)
