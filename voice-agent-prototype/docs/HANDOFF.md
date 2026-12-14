@@ -2,6 +2,20 @@
 
 Short notes for whoever works on the other part. Newest first.
 
+## 14 Dec 2026 (afternoon): Phase 10a, Campaigns: lists of people to call, uploaded and checked (CAMPAIGNS, off in production) → nothing dials
+
+- Calls out now has tabs: "Callbacks and reminders" (CALLS_OUT) and "Campaigns" (CAMPAIGNS; `./deploy.sh campaigns on|off`).
+- A campaign: a name, what the calls are for (8 kinds: sales, follow up enquiries, reminders, payment due,
+  renewal, win-back, feedback, offers), the employee who calls, and who is on the list, with the owner's
+  word that they may call them (stored: who and when). Then a .csv or .xlsx of up to 500 contacts
+  (.xlsx read with the standard library). Columns found from their contents; the owner can change them.
+  Left out: not an Indian mobile number, the same number again, on the do-not-call list.
+- Which contacts need a 140-series number (TRAI press release 11/2025): sales, win-back and offers; a list
+  that isn't the business's own; enquiries older than 7 days or undated. Shown only: the dialer comes in 10c,
+  and the rule is enforced in 10e. Vobiz is to confirm the details (9a).
+- migrations/0029_campaigns.sql (campaigns, campaign_contacts; RLS; the dashboard only). Privacy page: a line on
+  uploaded lists, kept until the business deletes the campaign. Next: 10b (the script for each kind).
+
 ## 14 Dec 2026 (after the first test call): calls no longer cut at 45 s; only agreed times are booked; Outgoing on Conversations
 
 - The outbound test call (./deploy.sh outbound-test) was cut 38 s after it was answered. Vobiz's record:

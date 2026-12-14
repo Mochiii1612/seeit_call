@@ -1,0 +1,558 @@
+"""Campaigns (Phase 10a): the lists of people a business asks its AI employee to call (CAMPAIGNS).
+
+    found = await campaigns.listing(db, session)                     # the Campaigns tab
+    cid, error = await campaigns.create(db, session, fields, ip)      # name, kind, employee, the list's source
+    error = await campaigns.upload(db, session, cid, name, data, ip)  # a .csv or .xlsx of up to 500 contacts
+    error = await campaigns.set_columns(db, session, cid, fields, ip) # which column is the phone, name, date
+    page = await campaigns.page(db, session, cid, today)              # a campaign and its contacts
+
+Nothing here calls anyone (placing the calls is Phase 10c). An upload is read, each line checked and
+kept (migrations/0029): a line whose phone is not an Indian mobile number, a number already on the
+list, or one on the do-not-call list is left out, with the reason shown.
+
+Which calls need a 140-series number. TRAI's amendment of the TCCCPR (press release 11/2025, 12 Feb
+2025) bars ordinary 10-digit numbers from telemarketing: promotional calls come from the 140 series.
+Its consent rules: consent for an ongoing transaction lasts 7 days; a customer's, for as long as the
+contract or service lasts. So a contact needs a 140-series number (needs_140) if the campaign sells or
+promotes (sales, win-back, offers: PROMOTIONAL), if the owner says the list is not their own enquiries
+or customers ("other"), or if it is their enquiries and the enquiry is older than CONSENT_DAYS or
+undated. The rest (reminders, payment due, renewals, feedback, recent enquiries, current customers)
+may come from the business's ordinary number. Our carrier is confirming the details in writing; until
+then the dialer (10c, 10e) calls neither kind, and this is only shown.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import re
+import uuid
+import xml.etree.ElementTree as ET
+import zipfile
+from datetime import date, datetime, timedelta
+
+from dashboard import activity
+from dashboard.auth import Session
+from dashboard.db import Database
+from dashboard.leads import mask
+from dashboard.phones import normalize_phone
+
+MAX_CONTACTS = 500
+MAX_FILE_BYTES = 2 * 1024 * 1024
+MAX_XLSX_UNPACKED = 25 * 1024 * 1024  # what a 2 MB .xlsx may unpack to (a zip bomb is refused)
+MAX_COLUMNS = 30
+MAX_CELL_CHARS = 200
+MAX_FIELDS = 15  # the other columns kept with each contact, for the agent to use later
+MAX_FIELD_KEY = 40
+MAX_FIELD_VALUE = 120
+CONSENT_DAYS = 7
+NAME_CHARS = 80
+
+# What a campaign is for: (its name, what the calls do, PROMOTIONAL or not). In this order on the page.
+KINDS = {
+    "sales": ("Sales", "Call people about what you sell. Your AI employee asks a few questions and books a visit, "
+                       "demo or quote for your team to close."),
+    "follow_up": ("Follow up enquiries", "Call people who enquired in the last 7 days and turn the enquiry into a "
+                                         "booking."),
+    "reminder": ("Reminders and confirmations", "Confirm, move or cancel bookings your customers already have."),
+    "payment": ("Payment due", "Remind customers politely of a payment due, and note when they'll pay."),
+    "renewal": ("Renewal or re-order", "Ask current customers to renew, or to order again."),
+    "win_back": ("Win back past customers", "Call customers who stopped buying, and invite them back."),
+    "feedback": ("Feedback", "Ask customers how it went: a score from 0 to 10, and why."),
+    "offer": ("Offers and events", "Tell people about an offer or an event, and note who's interested."),
+}
+PROMOTIONAL = frozenset({"sales", "win_back", "offer"})
+SOURCES = {
+    "enquiries": "People who enquired with us",
+    "customers": "Our current customers",
+    "opted_in": "People who agreed to get calls from us",
+    "other": "Another list (bought, collected elsewhere, or not sure)",
+}
+SKIPPED = {"bad_number": "Not a mobile number", "duplicate": "Same number again", "do_not_call": "On the do-not-call list"}
+# Column roles, and the header words that suggest each (lower case, matched as parts of the header).
+ROLES = ("number", "name", "date")
+ROLE_LABELS = {"number": "Phone number", "name": "Name", "date": "Last dealt with you (enquiry, purchase or visit)"}
+HEADER_WORDS = {
+    "number": ("phone", "mobile", "mob", "number", "contact", "cell", "whatsapp", "ph no", "ph.", "no."),
+    "name": ("name",),
+    "date": ("date", "enquir", "inquir", "visit", "purchase", "bought", "joined", "created", "booked", "last"),
+}
+
+
+class TableError(ValueError):
+    """An upload that can't be read as a list of contacts; the message is for the owner."""
+
+
+def can_edit(session: Session) -> bool:
+    return session.can("owner", "manager")
+
+
+# ------------------------------------------------------------------ reading the file
+
+def read_table(filename: str, data: bytes) -> tuple[list[str], list[list[str]]]:
+    """(the header, the rows) of an uploaded .csv or .xlsx, each cell trimmed text; blank rows dropped.
+    A first row that holds a phone number is data, not a header: the columns are then "Column 1" on."""
+    name = (filename or "").lower()
+    if not data:
+        raise TableError("That file is empty.")
+    if len(data) > MAX_FILE_BYTES:
+        raise TableError("That file is over 2 MB. A list of 500 contacts is far smaller: check it's the right file.")
+    if name.endswith(".xls"):
+        raise TableError("Old Excel files (.xls) can't be read. In Excel, choose Save As, then .xlsx or CSV.")
+    if name.endswith(".xlsx") or data[:4] == b"PK\x03\x04":
+        table = _xlsx_rows(data)
+    elif name.endswith((".csv", ".txt")) or not name:
+        table = _csv_rows(data)
+    else:
+        raise TableError("Upload a .csv or .xlsx file (from Excel or Google Sheets: File, then Download or Save As).")
+    rows = [[" ".join(str(c or "").split())[:MAX_CELL_CHARS] for c in row[:MAX_COLUMNS]] for row in table]
+    rows = [row for row in rows if any(row)]
+    if not rows:
+        raise TableError("No contacts found in that file.")
+    width = max(len(row) for row in rows)
+    rows = [row + [""] * (width - len(row)) for row in rows]
+    if any(normalize_phone(cell) for cell in rows[0]):
+        header = [f"Column {i + 1}" for i in range(width)]
+    else:
+        header, rows = [cell or f"Column {i + 1}" for i, cell in enumerate(rows[0])], rows[1:]
+    if not rows:
+        raise TableError("That file has a header row but no contacts under it.")
+    if len(rows) > MAX_CONTACTS:
+        raise TableError(f"That file has {len(rows)} contacts. A campaign takes up to {MAX_CONTACTS}: split the list "
+                         "into smaller files, one campaign each.")
+    return header, rows
+
+
+def _csv_rows(data: bytes) -> list[list[str]]:
+    for encoding in ("utf-8-sig", "cp1252"):
+        try:
+            text = data.decode(encoding)
+            break
+        except UnicodeDecodeError:
+            continue
+    else:  # pragma: no cover - cp1252 decodes nearly anything; latin-1 decodes everything
+        text = data.decode("latin-1")
+    sample = text[:4096]
+    try:
+        dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")
+    except csv.Error:
+        dialect = csv.excel
+    try:
+        return list(csv.reader(io.StringIO(text), dialect))
+    except csv.Error:
+        raise TableError("That CSV file couldn't be read. Open it in Excel or Google Sheets and save it again.") from None
+
+
+_NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+_REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+
+
+def _xml(zf: zipfile.ZipFile, name: str) -> ET.Element:
+    raw = zf.read(name)
+    if b"<!DOCTYPE" in raw[:2048].upper():
+        raise TableError("That Excel file couldn't be read. Save it again as .xlsx or CSV.")
+    return ET.fromstring(raw)
+
+
+def _xlsx_rows(data: bytes) -> list[list[str]]:
+    """The first sheet of an .xlsx, read with the standard library: shared and inline text, numbers
+    (a phone number stored as a number keeps all its digits), booleans and formulas' results."""
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+        if sum(info.file_size for info in zf.infolist()) > MAX_XLSX_UNPACKED:
+            raise TableError("That Excel file is too big once opened. Save the list as CSV and upload that.")
+        names = set(zf.namelist())
+        sheet = _first_sheet(zf, names)
+        shared = []
+        if "xl/sharedStrings.xml" in names:
+            for item in _xml(zf, "xl/sharedStrings.xml").findall("m:si", _NS):
+                shared.append("".join(t.text or "" for t in item.iter(f"{{{_NS['m']}}}t")))
+        rows: list[list[str]] = []
+        for row in _xml(zf, sheet).iter(f"{{{_NS['m']}}}row"):
+            cells: dict[int, str] = {}
+            for cell in row.findall("m:c", _NS):
+                col = _column_index(cell.get("r", ""), len(cells))
+                kind, value = cell.get("t", ""), cell.find("m:v", _NS)
+                if kind == "s" and value is not None:
+                    text = shared[int(value.text)] if (value.text or "").isdigit() and int(value.text) < len(shared) else ""
+                elif kind == "inlineStr":
+                    text = "".join(t.text or "" for t in cell.iter(f"{{{_NS['m']}}}t"))
+                elif kind == "b":
+                    text = "yes" if (value is not None and value.text == "1") else "no"
+                else:
+                    text = _number_text(value.text if value is not None else "")
+                if col < MAX_COLUMNS:
+                    cells[col] = text
+            if cells:
+                rows.append([cells.get(i, "") for i in range(max(cells) + 1)])
+            if len(rows) > MAX_CONTACTS + 50:
+                break  # read_table says how many is too many; no need to read them all
+        return rows
+    except TableError:
+        raise
+    except (zipfile.BadZipFile, KeyError, ET.ParseError, ValueError):
+        raise TableError("That Excel file couldn't be read. Save it again as .xlsx or CSV.") from None
+
+
+def _first_sheet(zf: zipfile.ZipFile, names: set[str]) -> str:
+    try:
+        book = _xml(zf, "xl/workbook.xml")
+        first = book.find("m:sheets/m:sheet", _NS)
+        rels = _xml(zf, "xl/_rels/workbook.xml.rels")
+        for rel in rels:
+            if first is not None and rel.get("Id") == first.get(_REL):
+                target = rel.get("Target", "").lstrip("/")
+                target = target if target.startswith("xl/") else f"xl/{target}"
+                if target in names:
+                    return target
+    except KeyError:
+        pass
+    sheets = sorted(n for n in names if n.startswith("xl/worksheets/") and n.endswith(".xml"))
+    if not sheets:
+        raise TableError("That Excel file has no sheet in it.")
+    return sheets[0]
+
+
+def _column_index(ref: str, fallback: int) -> int:
+    letters = re.match(r"[A-Z]+", ref or "")
+    if not letters:
+        return fallback
+    n = 0
+    for ch in letters.group():
+        n = n * 26 + ord(ch) - 64
+    return n - 1
+
+
+def _number_text(text: str) -> str:
+    """Excel's stored number as people wrote it: 9876543210.0 and 9.87654321E9 are 9876543210."""
+    text = (text or "").strip()
+    try:
+        value = float(text)
+    except ValueError:
+        return text
+    if value.is_integer() and abs(value) < 1e15:
+        return str(int(value))
+    return text
+
+
+# ------------------------------------------------------------------ what each column is
+
+DATE_FORMATS = ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%d.%m.%Y", "%d/%m/%y", "%d-%m-%y", "%d %b %Y", "%d %B %Y",
+                "%d-%b-%Y", "%d-%b-%y", "%b %d, %Y", "%B %d, %Y", "%b %d %Y", "%d %b, %Y", "%Y/%m/%d")
+
+
+def parse_date(text: str) -> date | None:
+    """A date as Indian lists write it (day first: 05/12/2026 is 5 December), with or without a time
+    after it, or an Excel date number (a serial day, as an .xlsx stores dates)."""
+    text = " ".join((text or "").replace(",", ", ").split()).replace(" ,", ",")
+    if not text:
+        return None
+    if re.fullmatch(r"\d{5}(\.\d+)?", text):
+        serial = float(text)
+        if 20000 <= serial <= 80000:  # 1954 to 2119
+            return date(1899, 12, 30) + timedelta(days=int(serial))
+        return None
+    candidates = [text]
+    if " " in text:
+        candidates.append(text.split(" ")[0])  # "05/12/2026 10:30"
+        candidates.append(" ".join(text.split(" ")[:3]))  # "5 Dec 2026 10:30 am"
+    if "T" in text:
+        candidates.append(text.split("T")[0])
+    for candidate in candidates:
+        for fmt in DATE_FORMATS:
+            try:
+                return datetime.strptime(candidate, fmt).date()
+            except ValueError:
+                continue
+    return None
+
+
+def _share(rows: list[list[str]], col: int, test) -> float:
+    values = [row[col] for row in rows if col < len(row) and row[col]]
+    return sum(1 for v in values if test(v)) / len(values) if values else 0.0
+
+
+def detect_columns(header: list[str], rows: list[list[str]]) -> dict[str, int | None]:
+    """Which column holds the phone number, the name and the date, from what is in them and their
+    headers: the phone, the column most of whose values are Indian mobile numbers; the date, the one
+    most of whose values are dates (one named like a date first); the name, one with "name" in its
+    header and no numbers or dates in it. None where none fits."""
+    def named(col: int, role: str) -> bool:
+        words = header[col].lower()
+        return any(w in words for w in HEADER_WORDS[role])
+
+    cols = range(len(header))
+    phones = {c: _share(rows, c, normalize_phone) for c in cols}
+    number = max(cols, key=lambda c: (phones[c], named(c, "number")), default=None)
+    if number is not None and phones[number] < 0.5:
+        number = None
+    dates = {c: _share(rows, c, parse_date) for c in cols if c != number}
+    dated = [c for c in dates if dates[c] >= 0.5]
+    when = max(dated, key=lambda c: (named(c, "date") and header[c].lower() != "name", dates[c]), default=None)
+    names = [c for c in cols if c not in (number, when) and named(c, "name") and phones[c] < 0.2
+             and _share(rows, c, parse_date) < 0.2]
+    # A person's name before a company's or a shop's ("Customer name" before "Company name"), then the first.
+    name = min(names, key=lambda c: (any(w in header[c].lower() for w in ("company", "business", "firm", "shop")), c),
+               default=None)
+    return {"number": number, "name": name, "date": when}
+
+
+def columns_from_form(fields, width: int) -> dict[str, int | None] | None:
+    """The column chosen for each role in a form ("" for none); None if a choice isn't a column, the
+    phone has none, or two roles share one."""
+    out: dict[str, int | None] = {}
+    for role in ROLES:
+        raw = (fields.get(f"col_{role}") or "").strip()
+        if raw == "":
+            out[role] = None
+            continue
+        if not raw.isdigit() or int(raw) >= width:
+            return None
+        out[role] = int(raw)
+    chosen = [c for c in out.values() if c is not None]
+    if out["number"] is None or len(chosen) != len(set(chosen)):
+        return None
+    return out
+
+
+def contacts_from(header: list[str], rows: list[list[str]], cols: dict[str, int | None],
+                  blocked: set[str]) -> list[dict]:
+    """One contact for each row, numbered from 1 in the list's order: its number (None if not a mobile
+    number), name, date, the other columns, and why it is left out ("" if it isn't)."""
+    out, seen = [], set()
+    others = [c for c in range(len(header)) if c not in cols.values()][:MAX_FIELDS]
+    for n, row in enumerate(rows, start=1):
+        raw = row[cols["number"]] if cols["number"] is not None else ""
+        number = normalize_phone(raw)
+        if number is None:
+            skipped = "bad_number"
+        elif number in seen:
+            skipped = "duplicate"
+        elif number in blocked:
+            skipped = "do_not_call"
+        else:
+            skipped = ""
+        if number is not None:
+            seen.add(number)
+        fields = {header[c][:MAX_FIELD_KEY]: row[c][:MAX_FIELD_VALUE] for c in others if row[c]}
+        out.append({"row_n": n, "number": number, "raw_number": raw[:40],
+                    "name": (row[cols["name"]] if cols["name"] is not None else "")[:NAME_CHARS],
+                    "related_on": parse_date(row[cols["date"]]) if cols["date"] is not None else None,
+                    "fields": fields, "skipped": skipped})
+    return out
+
+
+def needs_140(kind: str, source: str, related_on: date | None, today: date) -> str:
+    """Why a contact can only be called from a 140-series number; "" if the business's ordinary number
+    may call them (see the module's notes)."""
+    if kind in PROMOTIONAL:
+        return "A sales or promotional call"
+    if source == "other":
+        return "Not your own enquiries or customers"
+    if source == "enquiries":
+        if related_on is None:
+            return "No enquiry date in the list"
+        if (today - related_on).days > CONSENT_DAYS:
+            return f"Enquired more than {CONSENT_DAYS} days ago"
+    return ""
+
+
+# ------------------------------------------------------------------ the database
+
+async def employees_of(q) -> list[dict]:
+    return await q.all("SELECT id, name, status FROM employees WHERE workspace_id = %(ws)s ORDER BY lower(name)")
+
+
+async def listing(db: Database, session: Session) -> dict:
+    """The Campaigns tab: the workspace's campaigns, newest first, with their contact counts, and the
+    employees one may be given to."""
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        rows = await q.all(
+            "SELECT c.id, c.name, c.kind, c.status, c.list_source, c.created_at, c.file_name, e.name AS employee_name,"
+            " count(k.id) AS contacts, count(k.id) FILTER (WHERE k.skipped = '') AS usable"
+            " FROM campaigns c LEFT JOIN employees e ON e.workspace_id = c.workspace_id AND e.id = c.employee_id"
+            " LEFT JOIN campaign_contacts k ON k.campaign_id = c.id"
+            " WHERE c.workspace_id = %(ws)s GROUP BY c.id, e.name ORDER BY c.created_at DESC")
+        staff = await employees_of(q)
+    for row in rows:
+        row["kind_name"] = KINDS[row["kind"]][0]
+        row["promotional"] = row["kind"] in PROMOTIONAL
+    return {"campaigns": rows, "employees": staff, "can_edit": can_edit(session)}
+
+
+async def create(db: Database, session: Session, fields, ip: str | None) -> tuple[str | None, str]:
+    """A new campaign, with the owner's word about the list; (its id, "") or (None, why not)."""
+    if not can_edit(session):
+        return None, "Only the workspace's owner or a manager can make a campaign."
+    name = " ".join((fields.get("name") or "").split())[:NAME_CHARS]
+    kind, source = fields.get("kind", ""), fields.get("list_source", "")
+    if not name:
+        return None, "Give the campaign a name, so your team can tell it from others."
+    if kind not in KINDS:
+        return None, "Choose what the calls are for."
+    if source not in SOURCES:
+        return None, "Say where the list of contacts comes from."
+    if fields.get("declare") != "1":
+        return None, "Tick the box to confirm you may call these people about this."
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        employee = None
+        if fields.get("employee_id"):
+            try:
+                wanted = uuid.UUID(fields["employee_id"])
+            except ValueError:
+                return None, "Choose one of your AI employees."
+            found = await q.one("SELECT id FROM employees WHERE workspace_id = %(ws)s AND id = %(id)s", id=wanted)
+            if found is None:
+                return None, "Choose one of your AI employees."
+            employee = found["id"]
+        row = await q.one(
+            "INSERT INTO campaigns (workspace_id, name, kind, employee_id, list_source, declared_by, declared_at,"
+            " created_by) VALUES (%(ws)s, %(name)s, %(kind)s, %(emp)s, %(source)s, %(user)s, now(), %(user)s)"
+            " RETURNING id", name=name, kind=kind, emp=employee, source=source, user=session.user_id)
+        await activity.add(q, session, "campaign.created", target=name,
+                           after=f"{KINDS[kind][0]}; list: {SOURCES[source]}", ip=ip)
+    return str(row["id"]), ""
+
+
+def _id(campaign_id: str) -> uuid.UUID | None:
+    try:
+        return uuid.UUID(campaign_id)
+    except ValueError:
+        return None
+
+
+async def _campaign(q, cid: uuid.UUID) -> dict | None:
+    return await q.one("SELECT * FROM campaigns WHERE workspace_id = %(ws)s AND id = %(id)s", id=cid)
+
+
+async def _store(q, campaign: dict, header: list[str], rows: list[list[str]], cols: dict[str, int | None]) -> list[dict]:
+    """Replaces the campaign's contacts with the file's, read with `cols`."""
+    blocked = {r["number"] for r in await q.all("SELECT number FROM do_not_call WHERE workspace_id = %(ws)s")}
+    contacts = contacts_from(header, rows, cols, blocked)
+    await q.execute("DELETE FROM campaign_contacts WHERE workspace_id = %(ws)s AND campaign_id = %(id)s",
+                    id=campaign["id"])
+    await q.execute(
+        "INSERT INTO campaign_contacts (workspace_id, campaign_id, row_n, name, number, raw_number, related_on,"
+        " fields, skipped)"
+        " SELECT %(ws)s, %(id)s, r.row_n, r.name, r.number, r.raw_number, r.related_on, r.fields, r.skipped"
+        " FROM jsonb_to_recordset(%(rows)s::jsonb) AS r(row_n int, name text, number text, raw_number text,"
+        " related_on date, fields jsonb, skipped text)",
+        id=campaign["id"],
+        rows=json.dumps([{**c, "related_on": c["related_on"].isoformat() if c["related_on"] else None}
+                         for c in contacts], ensure_ascii=False))
+    return contacts
+
+
+def summary_of(contacts: list[dict]) -> str:
+    left = sum(1 for c in contacts if c["skipped"])
+    return f"{len(contacts) - left} contacts kept" + (f", {left} left out" if left else "")
+
+
+async def upload(db: Database, session: Session, campaign_id: str, filename: str, data: bytes,
+                 ip: str | None) -> str:
+    """Reads an uploaded list into a draft campaign (its contacts replaced); "" when done, else why not."""
+    if not can_edit(session):
+        return "Only the workspace's owner or a manager can change a campaign."
+    cid = _id(campaign_id)
+    if cid is None:
+        return "That campaign doesn't exist."
+    try:
+        header, rows = read_table(filename, data)
+    except TableError as exc:
+        return str(exc)
+    cols = detect_columns(header, rows)
+    if cols["number"] is None:
+        return ("No column of mobile numbers found in that file. Check the list has a phone number column "
+                "(10-digit Indian mobile numbers), then upload it again.")
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        campaign = await _campaign(q, cid)
+        if campaign is None:
+            return "That campaign doesn't exist."
+        if campaign["status"] != "draft":
+            return "This campaign has started, so its list can't be changed."
+        contacts = await _store(q, campaign, header, rows, cols)
+        await q.execute(
+            "UPDATE campaigns SET file_name = %(file)s, file_rows = %(table)s::jsonb, columns = %(cols)s::jsonb"
+            " WHERE workspace_id = %(ws)s AND id = %(id)s",
+            id=cid, file=(filename or "list")[-120:], table=json.dumps({"header": header, "rows": rows}, ensure_ascii=False),
+            cols=json.dumps(cols))
+        await activity.add(q, session, "campaign.uploaded", target=campaign["name"], after=summary_of(contacts), ip=ip)
+    return ""
+
+
+async def set_columns(db: Database, session: Session, campaign_id: str, fields, ip: str | None) -> str:
+    """Reads the kept file again with the columns the owner chose; "" when done, else why not."""
+    if not can_edit(session):
+        return "Only the workspace's owner or a manager can change a campaign."
+    cid = _id(campaign_id)
+    if cid is None:
+        return "That campaign doesn't exist."
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        campaign = await _campaign(q, cid)
+        if campaign is None or not campaign["file_rows"]:
+            return "Upload the list first."
+        if campaign["status"] != "draft":
+            return "This campaign has started, so its list can't be changed."
+        header, rows = campaign["file_rows"]["header"], campaign["file_rows"]["rows"]
+        cols = columns_from_form(fields, len(header))
+        if cols is None:
+            return "Choose the phone number's column, and a different column for each."
+        contacts = await _store(q, campaign, header, rows, cols)
+        await q.execute("UPDATE campaigns SET columns = %(cols)s::jsonb WHERE workspace_id = %(ws)s AND id = %(id)s",
+                        id=cid, cols=json.dumps(cols))
+        await activity.add(q, session, "campaign.columns", target=campaign["name"], after=summary_of(contacts), ip=ip)
+    return ""
+
+
+async def delete(db: Database, session: Session, campaign_id: str, ip: str | None) -> bool:
+    """Deletes a campaign that hasn't started, with its list; logged. False if it may not."""
+    cid = _id(campaign_id)
+    if cid is None or not can_edit(session):
+        return False
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        campaign = await _campaign(q, cid)
+        if campaign is None or campaign["status"] not in ("draft", "finished", "stopped"):
+            return False
+        await q.execute("DELETE FROM campaigns WHERE workspace_id = %(ws)s AND id = %(id)s", id=cid)
+        await activity.add(q, session, "campaign.deleted", target=campaign["name"], ip=ip)
+    return True
+
+
+async def page(db: Database, session: Session, campaign_id: str, today: date) -> dict | None:
+    """A campaign, its contacts (numbers masked) with what each may be called from, the counts, and
+    the file's columns; None if there is no such campaign here."""
+    cid = _id(campaign_id)
+    if cid is None:
+        return None
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        campaign = await q.one(
+            "SELECT c.*, e.name AS employee_name FROM campaigns c"
+            " LEFT JOIN employees e ON e.workspace_id = c.workspace_id AND e.id = c.employee_id"
+            " WHERE c.workspace_id = %(ws)s AND c.id = %(id)s", id=cid)
+        if campaign is None:
+            return None
+        contacts = await q.all(
+            "SELECT row_n, name, number, raw_number, related_on, fields, skipped FROM campaign_contacts"
+            " WHERE workspace_id = %(ws)s AND campaign_id = %(id)s ORDER BY row_n", id=cid)
+    counts = {"total": len(contacts), "ready": 0, "needs_140": 0, "skipped": 0}
+    reasons: dict[str, int] = {}
+    for c in contacts:
+        c["shown"] = mask(c["number"]) if c["number"] else (c["raw_number"] or "(empty)")
+        if c["skipped"]:
+            c["state"], c["why"] = "skipped", SKIPPED[c["skipped"]]
+            counts["skipped"] += 1
+            reasons[c["why"]] = reasons.get(c["why"], 0) + 1
+            continue
+        why = needs_140(campaign["kind"], campaign["list_source"], c["related_on"], today)
+        c["state"], c["why"] = ("needs_140", why) if why else ("ready", "")
+        counts[c["state"]] += 1
+        if why:
+            reasons[why] = reasons.get(why, 0) + 1
+    table = campaign["file_rows"] or {}
+    campaign["kind_name"], campaign["kind_text"] = KINDS[campaign["kind"]]
+    campaign["promotional"] = campaign["kind"] in PROMOTIONAL
+    campaign["source_text"] = SOURCES[campaign["list_source"]]
+    return {"campaign": campaign, "contacts": contacts, "counts": counts, "reasons": reasons,
+            "header": table.get("header") or [], "columns": campaign["columns"] or {},
+            "can_edit": can_edit(session)}

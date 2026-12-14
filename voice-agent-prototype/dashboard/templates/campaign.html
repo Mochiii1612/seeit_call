@@ -1,0 +1,115 @@
+{% extends "app.html" %}
+{% block title %}Callvilo · {{ campaign.name }}{% endblock %}
+{% block inner_class %} main-wide{% endblock %}
+{% block main %}
+{% set c = campaign %}
+<a class="back" href="/calls-out/campaigns">‹ All campaigns</a>
+<div class="page-head page-head-row">
+  <div>
+    <h1>{{ c.name }}</h1>
+    <p class="page-sub">{{ c.kind_name }}{% if c.promotional %} <span class="chip chip-140">Needs a 140 number</span>{% endif %}
+      · {% if c.employee_name %}called by {{ c.employee_name }}{% else %}no employee chosen{% endif %}
+      · list: {{ c.source_text | lower }} · {% if c.status == "draft" %}not started{% else %}{{ c.status }}{% endif %}</p>
+  </div>
+</div>
+
+<div class="alert alert-pending" role="note">
+  <strong>No calls are made yet.</strong> Calling starts in a later update. For now, upload the list and see who could be called.
+</div>
+{% if done %}<div class="alert alert-notice" role="status">{{ done }}</div>{% endif %}
+
+<section class="stats" aria-label="The list at a glance">
+  <div class="stat"><span class="stat-label">Contacts</span><span class="stat-value">{{ counts.total }}</span>{% if c.file_name %}<span class="stat-sub">from {{ c.file_name }}</span>{% endif %}</div>
+  <div class="stat"><span class="stat-label">Can be called from your number</span><span class="stat-value" id="count-ready">{{ counts.ready }}</span></div>
+  <div class="stat"><span class="stat-label">Need a 140 number</span><span class="stat-value" id="count-140">{{ counts.needs_140 }}</span></div>
+  <div class="stat"><span class="stat-label">Left out</span><span class="stat-value" id="count-skipped">{{ counts.skipped }}</span></div>
+</section>
+
+{% if reasons %}
+<ul class="campaign-reasons" aria-label="Why">
+  {% for why, n in reasons.items() %}<li><strong>{{ n }}</strong> {{ why | lower }}</li>{% endfor %}
+</ul>
+{% endif %}
+
+{% if can_edit and c.status == "draft" %}
+<div class="callout-cards">
+<section class="card" aria-labelledby="upload-heading" id="upload">
+  <div>
+    <h2 id="upload-heading">{{ "Upload a new list" if c.file_name else "Upload the list" }}</h2>
+    <p class="card-sub">A .csv or .xlsx file from Excel or Google Sheets, up to {{ MAX_CONTACTS }} contacts, with a column of 10-digit mobile numbers. A name column, and a date they last dealt with you (an enquiry, a purchase or a visit), help: {% if c.list_source == "enquiries" %}enquiries need the date, as only those from the last {{ CONSENT_DAYS }} days can be called from your number.{% else %}your AI employee can use any other column on the call.{% endif %}{% if c.file_name %} A new file replaces this list.{% endif %}</p>
+  </div>
+  <form method="post" action="/calls-out/campaigns/{{ c.id }}/upload" enctype="multipart/form-data" class="callout-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label class="field-label" for="list-file">The list
+      <input id="list-file" class="field" type="file" name="file" accept=".csv,.xlsx,text/csv" required>
+    </label>
+    {% if upload_error %}<span class="field-error" role="alert">{{ upload_error }}</span>{% endif %}
+    <div><button class="btn btn-primary" type="submit">Upload and check</button></div>
+  </form>
+</section>
+
+{% if header %}
+<section class="card" aria-labelledby="columns-heading" id="columns">
+  <div>
+    <h2 id="columns-heading">Columns used</h2>
+    <p class="card-sub">Picked from what's in the file. If one is wrong, change it: the list is checked again.</p>
+  </div>
+  <form method="post" action="/calls-out/campaigns/{{ c.id }}/columns" class="callout-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {% for role in ROLES %}
+    <label class="field-label" for="col-{{ role }}">{{ ROLE_LABELS[role] }}
+      <select id="col-{{ role }}" class="field" name="col_{{ role }}"{% if role == "number" %} required{% endif %}>
+        {% if role != "number" %}<option value="">None</option>{% endif %}
+        {% for h in header %}<option value="{{ loop.index0 }}"{% if columns[role] == loop.index0 %} selected{% endif %}>{{ h }}</option>{% endfor %}
+      </select>
+    </label>
+    {% endfor %}
+    {% if columns_error %}<span class="field-error" role="alert">{{ columns_error }}</span>{% endif %}
+    <div><button class="btn btn-quiet" type="submit">Use these columns</button></div>
+  </form>
+</section>
+{% endif %}
+</div>
+{% endif %}
+
+<section aria-labelledby="contacts-heading" class="callout-section">
+  <div class="section-head"><h2 id="contacts-heading" class="section-title">Contacts</h2></div>
+  {% if contacts %}
+  <div class="table-wrap">
+  <table class="table">
+    <thead><tr><th scope="col">#</th><th scope="col">Name</th><th scope="col">Phone</th><th scope="col">Last dealt with you</th><th scope="col">Can be called?</th><th scope="col">Other details</th></tr></thead>
+    <tbody>
+    {% for k in contacts %}
+    <tr{% if k.state == "skipped" %} class="is-done"{% endif %}>
+      <td class="cell-muted">{{ k.row_n }}</td>
+      <td class="cell-name">{{ k.name or "" }}{% if not k.name %}<span class="not-given">No name</span>{% endif %}</td>
+      <td class="cell-phone">{{ k.shown }}</td>
+      <td class="cell-when">{% if k.related_on %}{{ k.related_on.strftime("%d %b %Y") }}{% endif %}</td>
+      <td>{% if k.state == "ready" %}<span class="chip chip-live">From your number</span>{% elif k.state == "needs_140" %}<span class="chip chip-140">Needs a 140 number</span><span class="check-note">{{ k.why }}</span>{% else %}<span class="chip">Left out</span><span class="check-note">{{ k.why }}</span>{% endif %}</td>
+      <td class="cell-muted cell-fields">{% for key, value in k.fields.items() %}<span>{{ key }}: {{ value }}</span>{% endfor %}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="empty-note">No list yet.{% if can_edit and c.status == "draft" %} Upload one above.{% endif %}</p>
+  {% endif %}
+</section>
+
+<section class="callout-section campaign-facts" aria-labelledby="facts-heading">
+  <h2 id="facts-heading" class="section-title">About this campaign</h2>
+  <p class="page-sub">{{ c.kind_text }}</p>
+  <p class="page-sub">Made {{ when(c.created_at, tz) }}. Who is on the list: {{ c.source_text | lower }}, confirmed {{ when(c.declared_at, tz) }}, with the promise that anyone who asks not to be called won't be.</p>
+  {% if can_edit and c.status in ("draft", "finished", "stopped") %}
+  <details class="campaign-delete">
+    <summary class="btn-link">Delete this campaign</summary>
+    <form method="post" action="/calls-out/campaigns/{{ c.id }}/delete">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <p class="page-sub">This deletes the campaign and its list of contacts. It can't be undone.</p>
+      <button class="btn btn-danger" type="submit">Delete the campaign and its list</button>
+    </form>
+  </details>
+  {% endif %}
+</section>
+{% endblock %}

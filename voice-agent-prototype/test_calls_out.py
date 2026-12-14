@@ -320,7 +320,7 @@ def main() -> None:
               gone == 1 and db(urls, "SELECT count(*) FROM outbound_calls")[0][0] == before - 1, gone)
 
         print("\nthe flag off (CALLS_OUT=0)")
-        with TestClient(app(CALLS_OUT="0"), follow_redirects=False) as client:
+        with TestClient(app(CALLS_OUT="0", CAMPAIGNS="0"), follow_redirects=False) as client:
             sign_in(client, sender, "9800000071")
             check("no page, no link, no forms", client.get("/calls-out").status_code == 404
                   and 'href="/calls-out"' not in client.get("/").text

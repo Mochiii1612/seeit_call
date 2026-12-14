@@ -1,0 +1,89 @@
+{% extends "app.html" %}
+{% block title %}Callvilo · Campaigns{% endblock %}
+{% block inner_class %} main-wide{% endblock %}
+{% block main %}
+<div class="page-head">
+  <h1>Calls out</h1>
+  <p class="page-sub">Give your AI employee a list of people to call, and what the calls are for.</p>
+</div>
+{% with tab="/calls-out/campaigns" %}{% include "_callout_tabs.html" %}{% endwith %}
+
+<div class="alert alert-pending" role="note">
+  <strong>No calls are made yet.</strong> You can make a campaign and upload its list now: each contact is checked, and you see who could be called. Calling starts in a later update, once our carrier confirms the phone rules in writing.
+</div>
+{% if done %}<div class="alert alert-notice" role="status">{{ done }}</div>{% endif %}
+
+<section aria-labelledby="list-heading" class="callout-section">
+  <div class="section-head"><h2 id="list-heading" class="section-title">Your campaigns</h2></div>
+  {% if campaigns %}
+  <div class="table-wrap">
+  <table class="table">
+    <thead><tr><th scope="col">Campaign</th><th scope="col">For</th><th scope="col">Contacts</th><th scope="col">Status</th><th scope="col">Made</th></tr></thead>
+    <tbody>
+    {% for c in campaigns %}
+    <tr>
+      <td class="cell-name"><a href="/calls-out/campaigns/{{ c.id }}"><strong>{{ c.name }}</strong></a><span class="check-note">{% if c.employee_name %}{{ c.employee_name }}{% else %}No employee chosen{% endif %}</span></td>
+      <td>{{ c.kind_name }}{% if c.promotional %} <span class="chip chip-140" title="Sales and promotional calls must come from a 140-series number">140</span>{% endif %}</td>
+      <td class="cell-when">{% if c.file_name %}{{ c.usable }} of {{ c.contacts }}{% else %}<span class="not-given">No list yet</span>{% endif %}</td>
+      <td class="cell-muted">{% if c.status == "draft" %}Not started{% else %}{{ c.status | capitalize }}{% endif %}</td>
+      <td class="cell-when">{{ when(c.created_at, tz) }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="empty-note">No campaigns yet.{% if can_edit %} Make one below.{% endif %}</p>
+  {% endif %}
+</section>
+
+{% if can_edit %}
+<section class="card campaign-new" aria-labelledby="new-heading" id="new">
+  <div>
+    <h2 id="new-heading">New campaign</h2>
+    <p class="card-sub">Then upload its list of contacts: a .csv or .xlsx of up to {{ MAX_CONTACTS }}, from Excel or Google Sheets.</p>
+  </div>
+  <form method="post" action="/calls-out/campaigns" class="callout-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label class="field-label" for="campaign-name">Name
+      <input id="campaign-name" class="field" name="name" maxlength="80" required placeholder="December follow-ups"
+             value="{{ draft.name or '' }}">
+    </label>
+    <fieldset class="kind-pick">
+      <legend class="field-label">What are the calls for?</legend>
+      {% for key, (label, text) in KINDS.items() %}
+      <label class="kind-option">
+        <input type="radio" name="kind" value="{{ key }}" required{% if draft.kind == key %} checked{% endif %}>
+        <span><strong>{{ label }}</strong>{% if key in PROMOTIONAL %} <span class="chip chip-140">Needs a 140 number</span>{% endif %}<span class="kind-text">{{ text }}</span></span>
+      </label>
+      {% endfor %}
+    </fieldset>
+    <div class="callout-row">
+      <label class="field-label" for="campaign-employee">Who calls
+        <select id="campaign-employee" class="field" name="employee_id">
+          <option value="">Choose later</option>
+          {% for e in employees %}<option value="{{ e.id }}"{% if draft.employee_id == e.id | string %} selected{% endif %}>{{ e.name }}{% if e.status != "live" %} ({{ e.status }}){% endif %}</option>{% endfor %}
+        </select>
+      </label>
+      <label class="field-label" for="campaign-source">Who is on the list
+        <select id="campaign-source" class="field" name="list_source" required>
+          <option value="">Choose…</option>
+          {% for key, label in SOURCES.items() %}<option value="{{ key }}"{% if draft.list_source == key %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select>
+      </label>
+    </div>
+    <label class="tool-check campaign-declare">
+      <input type="checkbox" name="declare" value="1" required{% if draft.declare == "1" %} checked{% endif %}>
+      <span>I confirm we may call these people about this, and that anyone who asks not to be called will not be called again.</span>
+    </label>
+    {% if create_error %}<span class="field-error" role="alert">{{ create_error }}</span>{% endif %}
+    <div><button class="btn btn-primary" type="submit">Make the campaign</button></div>
+  </form>
+  <details class="campaign-rules">
+    <summary>Which calls need a 140 number?</summary>
+    <p>India's rules for business calls (TRAI) say sales and promotional calls must come from a 140-series number registered for your business, not an ordinary number. Calls to your own customers about their service, and to people who enquired in the last 7 days, can come from your ordinary number.</p>
+    <p>So sales, win-back and offer campaigns, lists that aren't your own enquiries or customers, and enquiries older than 7 days need a 140 number. We're confirming the details with our carrier, and will help you get one.</p>
+  </details>
+</section>
+{% endif %}
+{% endblock %}

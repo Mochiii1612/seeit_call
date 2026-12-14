@@ -87,6 +87,8 @@
 #                        kept, and a "numbers alert:" in the dashboard's journal; dashboard only
 #   ./deploy.sh calls-out on|off  the Calls out page: AI callbacks for callers who asked for one, their
 #                        hours, the do-not-call list; dashboard only
+#   ./deploy.sh campaigns on|off  the Campaigns tab of Calls out: lists of contacts to call, uploaded
+#                        and checked (nothing dials from it yet); dashboard only
 #   ./deploy.sh outbound-url  sets the dashboard's OUTBOUND_ANSWER_URL from the agent's own .env
 #                        (https://callvilo.tech/vobiz/answer/<VOBIZ_STREAM_SECRET>), on the server: the
 #                        secret never passes through here. Restarts the dashboard
@@ -184,7 +186,8 @@ LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashbo
              test_dashboard_performance
              test_employee_import test_call_records test_routing test_two_calls test_assign_number test_credits
              test_dashboard_calendar test_numbers test_number_buy test_finance test_wallets
-             test_grounding test_hire_v2 test_employee_page test_test_calls test_number_requests test_rent_notices test_legal_pages test_calls_out test_outbound test_reminders)
+             test_grounding test_hire_v2 test_employee_page test_test_calls test_number_requests test_rent_notices test_legal_pages test_calls_out test_outbound test_reminders
+             test_campaigns)
 DRAIN_MAX_S=900   # how long push and env wait for live calls to end
 
 # What push copies: the files git tracks in this directory, as they are on disk (the files
@@ -203,7 +206,7 @@ FORCE=0
 case "${1:-}" in
   owners|fingerprints) ;;  # take paths, for the tests
   # Take an argument of their own (on|off, a number, an employee id); each checks it itself.
-  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|max-call|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|calls-out|outbound|vobiz-numbers|numbers-admin|email)
+  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|max-call|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|calls-out|campaigns|outbound|vobiz-numbers|numbers-admin|email)
      [ -z "${3:-}" ] || { echo "unexpected ${3}: ./deploy.sh $1 takes one argument" >&2; exit 1; } ;;
   # Take two of their own (wallets floor 50, finance losses 7).
   wallets|finance)
@@ -707,12 +710,12 @@ case "${1:-status}" in
       echo "  VOBIZ_APP_ID saved in $DASHBOARD_ENV; the dashboard restarted (the agent did not). Not used until purchases are built"
     fi
     ;;
-  vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|calls-out)
+  vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|calls-out|campaigns)
     if [ "$1" = numbers ] || [ "$1" = hire-v2 ] || [ "$1" = test-calls ] || [ "$1" = number-requests ] \
-       || [ "$1" = calls-out ]; then
+       || [ "$1" = calls-out ] || [ "$1" = campaigns ]; then
       case "${2:-}" in on|off) ;; *) echo "  usage: ./deploy.sh $1 on|off" >&2; exit 1 ;; esac
       case "$1" in numbers) key=NUMBERS ;; hire-v2) key=HIRE_V2 ;; test-calls) key=TEST_CALLS ;;
-        calls-out) key=CALLS_OUT ;; *) key=NUMBER_REQUESTS ;; esac
+        calls-out) key=CALLS_OUT ;; campaigns) key=CAMPAIGNS ;; *) key=NUMBER_REQUESTS ;; esac
       value="$([ "$2" = on ] && echo 1 || echo 0)"
     elif [ "$1" = vobiz-api ]; then
       case "${2:-}" in live|mock) ;; *) echo "  usage: ./deploy.sh vobiz-api live|mock" >&2; exit 1 ;; esac

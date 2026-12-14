@@ -196,6 +196,7 @@ class DashboardSettings:
     test_call_socket: str = ""
     number_requests_on: bool = False
     calls_out_on: bool = False
+    campaigns_on: bool = False  # CAMPAIGNS: the Campaigns tab of Calls out (Phase 10a); nothing dials from it yet
     outbound: str = "off"  # OUTBOUND: off, mock or live
     outbound_answer_url: str = field(default="", repr=False)  # has the agent's Vobiz secret in it
     outbound_max_live: int = 2
@@ -346,6 +347,9 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
     calls_out = (e.get("CALLS_OUT") or ("0" if production else "1")).strip()
     if calls_out not in ("0", "1"):
         raise ConfigError("CALLS_OUT must be 1 or 0")
+    campaigns_flag = (e.get("CAMPAIGNS") or ("0" if production else "1")).strip()
+    if campaigns_flag not in ("0", "1"):
+        raise ConfigError("CAMPAIGNS must be 1 or 0")
     socket = (e.get("TEST_CALL_SOCKET") or "").strip()
     if socket and not re.fullmatch(r"wss?://[A-Za-z0-9.:\[\]-]+/[A-Za-z0-9/_.-]*", socket):
         raise ConfigError("TEST_CALL_SOCKET must be a ws:// or wss:// URL, or empty")
@@ -415,7 +419,7 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
                              numbers_on=numbers == "1", hire_v2=hire_v2 == "1",
                              test_calls_on=test_calls == "1", test_call_socket=socket,
                              number_requests_on=number_requests == "1",
-                             calls_out_on=calls_out == "1", outbound=outbound, outbound_answer_url=answer_url,
+                             calls_out_on=calls_out == "1", campaigns_on=campaigns_flag == "1", outbound=outbound, outbound_answer_url=answer_url,
                              outbound_max_live=int(max_live), vobiz_inventory=inventory, vobiz_api=vobiz_api,
                              vobiz_auth_id=auth_id, vobiz_auth_token=auth_token, vobiz_app_id=app_id,
                              **wallet,

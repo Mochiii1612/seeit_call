@@ -87,6 +87,9 @@ def main() -> None:
                   and "at most 3 times for each request" in privacy and "at most 3 times in 7 days" in privacy)
             check("  reminder calls: the day before a visit, says it is an AI, never changes the booking (Phase 9d)",
                   "check the time still works" in privacy and "never changes the booking itself" in privacy)
+            check("  campaigns: a business's own uploaded list, kept until it deletes it (Phase 10a)",
+                  "upload a list of people it wants its AI employee to call" in privacy
+                  and "A campaign’s list of people to call: kept until the business deletes the campaign." in privacy)
             check("  who else handles it, and no selling or training", all(
                   w in privacy for w in ("Hostinger", "Vobiz", "Sarvam AI", "Cartesia", "Google", "Mumbai, India",
                                          "don’t sell personal data", "don’t use calls to train AI models")))

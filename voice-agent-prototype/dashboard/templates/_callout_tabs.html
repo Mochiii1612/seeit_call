@@ -1,0 +1,6 @@
+{#- The tabs of Calls out (Callbacks and reminders, Campaigns): those switched on. Needs: tab (the path shown). -#}
+{% if callout_tabs | count > 1 %}
+<nav class="callout-tabs" aria-label="Calls out">
+  {% for path, label in callout_tabs %}<a href="{{ path }}"{% if path == tab %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
+</nav>
+{% endif %}

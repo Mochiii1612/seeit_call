@@ -47,7 +47,7 @@ from email.policy import HTTP
 
 from markupsafe import Markup, escape
 
-from dashboard import activity, auth, calls_out, catalogue, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, performance, recording, rent_notices, schedule, test_calls, wallets
+from dashboard import activity, auth, calls_out, campaigns, catalogue, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, performance, recording, rent_notices, schedule, test_calls, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -620,7 +620,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                   "/calendar": (counts["due"], f"{counts['due']} call-back{'' if counts['due'] == 1 else 's'} due today")}
         nav = tuple((group, tuple((*link, *badges.get(link[0], (0, ""))) for link in links
                                   if (link[0] not in OWNER_ONLY or session.can("owner"))
-                                  and (link[0] != "/calls-out" or settings.calls_out_on)))
+                                  and (link[0] != "/calls-out" or settings.calls_out_on or settings.campaigns_on)))
                     for group, links in NAV)
         money = credits.can_see_money(session)
         rent_warning = None
@@ -1083,6 +1083,10 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     templates.env.filters["outcome"] = leads.outcome_label
     templates.env.globals["OUTCOMES"] = leads.OUTCOMES
     templates.env.globals["DIRECTIONS"] = leads.DIRECTIONS
+    # The tabs of Calls out (Phase 10a): the ones switched on, in order.
+    templates.env.globals["callout_tabs"] = tuple(
+        tab for tab, on in ((("/calls-out", "Callbacks and reminders"), settings.calls_out_on),
+                            (("/calls-out/campaigns", "Campaigns"), settings.campaigns_on)) if on)
     templates.env.filters["why_called"] = leads.why_called
     templates.env.globals["when"] = leads.when
     templates.env.globals["check_note"] = leads.check_note
@@ -1183,6 +1187,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     @app.get("/calls-out")
     async def calls_out_page(request: Request) -> Response:
         if not settings.calls_out_on:
+            if settings.campaigns_on:
+                return RedirectResponse("/calls-out/campaigns", status_code=303)
             return Response(status_code=404)
         session = await app_session(request)
         if session is None:
@@ -1238,6 +1244,113 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return fields
         await calls_out.unblock(db, session, fields.get("number", ""), client_ip(request))
         return RedirectResponse("/calls-out?done=unblocked#do-not-call", status_code=303)
+
+    # ------------------------------------------------------------------ campaigns (Phase 10a, CAMPAIGNS)
+
+    CAMPAIGN_DONE = {"uploaded": "List uploaded and checked.", "columns": "Columns changed; the list was checked again.",
+                     "deleted": "Campaign deleted, with its list."}
+
+    async def campaign_session(request: Request):
+        """(session, None) for a Campaigns page, or (None, the Response to send instead)."""
+        if not settings.campaigns_on:
+            return None, Response(status_code=404)
+        session = await app_session(request)
+        if session is None:
+            return None, RedirectResponse("/login", status_code=303)
+        return session, None
+
+    async def campaigns_page_of(request: Request, session: auth.Session, extra: dict | None = None,
+                                status: int = 200) -> Response:
+        context = await shell(request, session, "/calls-out")
+        found = await campaigns.listing(db, session)
+        return render(request, "campaigns.html", {
+            **context, **found, "KINDS": campaigns.KINDS, "PROMOTIONAL": campaigns.PROMOTIONAL,
+            "SOURCES": campaigns.SOURCES, "MAX_CONTACTS": campaigns.MAX_CONTACTS, "outbound_mode": settings.outbound,
+            "done": CAMPAIGN_DONE.get(request.query_params.get("done", ""), ""), "draft": {},
+            **(extra or {})}, status)
+
+    async def campaign_page_of(request: Request, session: auth.Session, campaign_id: str, extra: dict | None = None,
+                               status: int = 200) -> Response:
+        context = await shell(request, session, "/calls-out")
+        found = await campaigns.page(db, session, campaign_id, datetime.now(context["tz"]).date())
+        if found is None:
+            return Response("No such campaign.\n", status_code=404, media_type="text/plain")
+        return render(request, "campaign.html", {
+            **context, **found, "ROLES": campaigns.ROLES, "ROLE_LABELS": campaigns.ROLE_LABELS,
+            "MAX_CONTACTS": campaigns.MAX_CONTACTS, "CONSENT_DAYS": campaigns.CONSENT_DAYS,
+            "outbound_mode": settings.outbound, "when": leads.when,
+            "done": CAMPAIGN_DONE.get(request.query_params.get("done", ""), ""), **(extra or {})}, status)
+
+    @app.get("/calls-out/campaigns")
+    async def campaigns_page(request: Request) -> Response:
+        session, other = await campaign_session(request)
+        if session is None:
+            return other
+        return await campaigns_page_of(request, session)
+
+    @app.post("/calls-out/campaigns")
+    async def campaigns_create(request: Request) -> Response:
+        session, other = await campaign_session(request)
+        if session is None:
+            return other
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        cid, error = await campaigns.create(db, session, fields, client_ip(request))
+        if cid is None:
+            return await campaigns_page_of(request, session, {"create_error": error, "draft": {
+                k: fields.get(k, "")[:100] for k in ("name", "kind", "employee_id", "list_source", "declare")}},
+                403 if not campaigns.can_edit(session) else 400)
+        return RedirectResponse(f"/calls-out/campaigns/{cid}", status_code=303)
+
+    @app.get("/calls-out/campaigns/{campaign_id}")
+    async def campaign_page(campaign_id: str, request: Request) -> Response:
+        session, other = await campaign_session(request)
+        if session is None:
+            return other
+        return await campaign_page_of(request, session, campaign_id)
+
+    @app.post("/calls-out/campaigns/{campaign_id}/upload")
+    async def campaign_upload(campaign_id: str, request: Request) -> Response:
+        session, other = await campaign_session(request)
+        if session is None:
+            return other
+        got = await upload(request)
+        if got is None:
+            return refused("That upload was refused: the file may be over 2 MB, or the form expired. Go back, reload "
+                           "the page and try again.", 400)
+        _, filename, data = got
+        error = await campaigns.upload(db, session, campaign_id, filename, data, client_ip(request))
+        if error:
+            return await campaign_page_of(request, session, campaign_id, {"upload_error": error},
+                                          403 if not campaigns.can_edit(session) else 400)
+        return RedirectResponse(f"/calls-out/campaigns/{campaign_id}?done=uploaded", status_code=303)
+
+    @app.post("/calls-out/campaigns/{campaign_id}/columns")
+    async def campaign_columns(campaign_id: str, request: Request) -> Response:
+        session, other = await campaign_session(request)
+        if session is None:
+            return other
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        error = await campaigns.set_columns(db, session, campaign_id, fields, client_ip(request))
+        if error:
+            return await campaign_page_of(request, session, campaign_id, {"columns_error": error},
+                                          403 if not campaigns.can_edit(session) else 400)
+        return RedirectResponse(f"/calls-out/campaigns/{campaign_id}?done=columns", status_code=303)
+
+    @app.post("/calls-out/campaigns/{campaign_id}/delete")
+    async def campaign_delete(campaign_id: str, request: Request) -> Response:
+        session, other = await campaign_session(request)
+        if session is None:
+            return other
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        if not await campaigns.delete(db, session, campaign_id, client_ip(request)):
+            return refused("Only the workspace's owner or a manager can delete a campaign that hasn't started.")
+        return RedirectResponse("/calls-out/campaigns?done=deleted", status_code=303)
 
     @app.get("/conversations")
     async def conversations_page(request: Request) -> Response:

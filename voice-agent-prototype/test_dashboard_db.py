@@ -78,6 +78,10 @@ def make_workspace(conn, name: str, phone: str) -> dict:
     conn.execute("INSERT INTO do_not_call (workspace_id, number, source) VALUES (%s, %s, 'team')", (ws, "+9198" + phone[-8:]))
     conn.execute("INSERT INTO outbound_calls (workspace_id, lead_id, to_number, due_at, consent_call_id, consent_at)"
                  " VALUES (%s, %s, %s, now(), %s, now())", (ws, ids["lead"], "+9197" + phone[-8:], ids["call"]))
+    ids["campaign"] = q("INSERT INTO campaigns (workspace_id, name, kind, employee_id, list_source, declared_at)"
+                        " VALUES (%s, %s, 'follow_up', %s, 'enquiries', now()) RETURNING id", ws, f"{name} list", ids["employee"])
+    conn.execute("INSERT INTO campaign_contacts (workspace_id, campaign_id, row_n, number) VALUES (%s, %s, 1, %s)",
+                 (ws, ids["campaign"], "+9196" + phone[-8:]))
     ids["question"] = q("INSERT INTO unanswered_questions (workspace_id, employee_id, call_id, question) "
                         "VALUES (%s, %s, %s, 'parking?') RETURNING id", ws, ids["employee"], ids["call"])
     conn.execute("INSERT INTO credit_ledger (workspace_id, kind, amount_paise) VALUES (%s, 'topup', 50000)", (ws,))

@@ -7,6 +7,7 @@
   <h1>Calls out</h1>
   <p class="page-sub">Your AI employee calls back the callers who asked for a call back, inside the hours you set.</p>
 </div>
+{% with tab="/calls-out" %}{% include "_callout_tabs.html" %}{% endwith %}
 
 {% if outbound_mode == "mock" %}
 <div class="alert alert-pending" role="note">

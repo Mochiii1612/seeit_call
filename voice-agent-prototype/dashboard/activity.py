@@ -47,6 +47,10 @@ ACTIONS = {
     "reminders.on": "Turned on reminder calls",
     "reminders.off": "Turned off reminder calls",
     "callout.cancelled": "Took a callback off the queue",
+    "campaign.created": "Made a campaign",
+    "campaign.uploaded": "Uploaded a campaign's list",
+    "campaign.columns": "Changed which columns a campaign's list uses",
+    "campaign.deleted": "Deleted a campaign",
     "dnc.added": "Put a number on the do-not-call list",
     "dnc.removed": "Took a number off the do-not-call list",
 }
