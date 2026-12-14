@@ -85,6 +85,8 @@ def main() -> None:
             check("  AI callbacks: only when asked, says it is an AI, the limits as built (Phase 9c)",
                   "call them back from the business’s number" in privacy and "that it is an AI" in privacy
                   and "at most 3 times for each request" in privacy and "at most 3 times in 7 days" in privacy)
+            check("  reminder calls: the day before a visit, says it is an AI, never changes the booking (Phase 9d)",
+                  "check the time still works" in privacy and "never changes the booking itself" in privacy)
             check("  who else handles it, and no selling or training", all(
                   w in privacy for w in ("Hostinger", "Vobiz", "Sarvam AI", "Cartesia", "Google", "Mumbai, India",
                                          "don’t sell personal data", "don’t use calls to train AI models")))

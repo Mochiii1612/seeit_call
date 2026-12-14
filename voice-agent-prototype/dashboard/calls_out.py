@@ -10,6 +10,9 @@ nothing here or in the agent can skip the checks. Their own call is the consent:
 which call, when, and the time they gave. Callers from before callbacks were on were told the team
 would call, so they never join it.
 
+Reminders (Phase 9d) have their own switch: once on, each booking made from then on whose visit is
+tomorrow gets a reminder call (queue_reminders, migrations/0027), in the same hours, with the same tries.
+
 Placing the calls is the dialer's (dashboard/dialer.py, OUTBOUND): off, this shows what would be called
 and when; live, calls go out inside the hours. Each try's result is on the row.
 
@@ -31,13 +34,15 @@ from dashboard.leads import mask
 
 EARLIEST, LATEST = time(9, 0), time(20, 30)  # the last call starts by 8:30 PM, so a 10-minute one ends by 9 PM
 MIN_HOURS = timedelta(hours=1)
-DEFAULTS = {"callbacks_on": False, "on_since": None, "from_time": time(10, 0), "to_time": time(19, 0),
+DEFAULTS = {"callbacks_on": False, "on_since": None, "reminders_on": False, "reminders_since": None, "from_time": time(10, 0), "to_time": time(19, 0),
             "days": [1, 2, 3, 4, 5, 6], "max_attempts": 3, "retry_gap_min": 120}
 DAY_NAMES = {1: "Mon", 2: "Tue", 3: "Wed", 4: "Thu", 5: "Fri", 6: "Sat", 7: "Sun"}
 GAPS = {30: "30 minutes", 60: "1 hour", 120: "2 hours", 240: "4 hours", 1440: "1 day"}
 ATTEMPTS = (1, 2, 3)
 STATUSES = {"queued": "Waiting", "calling": "Calling", "done": "Called back", "gave_up": "Gave up",
             "cancelled": "Cancelled"}
+REMINDER_STATUSES = {**STATUSES, "done": "Reminded"}
+KINDS = ("callbacks", "reminders")
 FINISHED_LIMIT = 50
 WAITING_LIMIT = 200
 
@@ -134,7 +139,8 @@ def when(at: datetime | None, tz: ZoneInfo, now: datetime) -> str:
 
 
 async def _settings(q) -> dict:
-    row = await q.one("SELECT callbacks_on, on_since, from_time, to_time, days, max_attempts, retry_gap_min"
+    row = await q.one("SELECT callbacks_on, on_since, reminders_on, reminders_since, from_time, to_time, days,"
+                      " max_attempts, retry_gap_min"
                       " FROM callout_settings WHERE workspace_id = %(ws)s")
     return {**DEFAULTS, **(row or {})}
 
@@ -147,7 +153,7 @@ async def overview(db: Database, session: Session, tz: ZoneInfo, now: datetime |
         s = await _settings(q)
         rows = await q.all(
             "SELECT o.id, o.to_number, o.status, o.due_at, o.attempts, o.last_try_at, o.consent_call_id,"
-            " o.consent_at, o.consent_said, o.result, o.closed_at, o.created_at, o.result_call_id,"
+            " o.consent_at, o.consent_said, o.purpose, o.appointment_at, o.result, o.closed_at, o.created_at, o.result_call_id,"
             " l.fields->>'name' AS name, e.name AS employee_name"
             " FROM outbound_calls o LEFT JOIN leads l ON l.id = o.lead_id"
             " LEFT JOIN employees e ON e.workspace_id = o.workspace_id AND e.id = o.employee_id"
@@ -155,7 +161,7 @@ async def overview(db: Database, session: Session, tz: ZoneInfo, now: datetime |
             " ORDER BY o.due_at LIMIT %(limit)s", limit=WAITING_LIMIT)
         finished = await q.all(
             "SELECT o.id, o.to_number, o.status, o.due_at, o.attempts, o.consent_call_id, o.consent_at,"
-            " o.consent_said, o.result, o.closed_at, o.result_call_id, l.fields->>'name' AS name,"
+            " o.consent_said, o.purpose, o.appointment_at, o.result, o.closed_at, o.result_call_id, l.fields->>'name' AS name,"
             " e.name AS employee_name"
             " FROM outbound_calls o LEFT JOIN leads l ON l.id = o.lead_id"
             " LEFT JOIN employees e ON e.workspace_id = o.workspace_id AND e.id = o.employee_id"
@@ -168,7 +174,8 @@ async def overview(db: Database, session: Session, tz: ZoneInfo, now: datetime |
             " AND NOT l.done AND l.created_at > now() - interval '30 days'"
             " AND NOT EXISTS (SELECT 1 FROM outbound_calls o WHERE o.workspace_id = %(ws)s AND o.lead_id = l.id)")
     for row in rows:
-        row["next"] = next_try(row, s, now, tz) if s["callbacks_on"] else None
+        row["paused"] = not s["reminders_on" if row["purpose"] == "reminder" else "callbacks_on"]
+        row["next"] = next_try(row, s, now, tz) if not row["paused"] else None
         row["next_text"] = when(row["next"], tz, now)
         row["due_text"] = when(row["due_at"], tz, now)
         row["overdue"] = row["due_at"] < now - timedelta(hours=1)
@@ -176,7 +183,8 @@ async def overview(db: Database, session: Session, tz: ZoneInfo, now: datetime |
         row["who"] = row["name"] or mask(row["to_number"])
         row["number"] = mask(row["to_number"])
         row["asked_text"] = when(row["consent_at"], tz, now)
-        row["status_text"] = STATUSES.get(row["status"], row["status"])
+        row["status_text"] = (REMINDER_STATUSES if row["purpose"] == "reminder" else STATUSES).get(row["status"], row["status"])
+        row["visit_text"] = when(row["appointment_at"], tz, now) if row["appointment_at"] else ""
     for row in finished:
         row["closed_text"] = when(row["closed_at"], tz, now)
     for row in blocked:
@@ -188,11 +196,22 @@ async def overview(db: Database, session: Session, tz: ZoneInfo, now: datetime |
             "can_edit": can_edit(session)}
 
 
-async def switch(db: Database, session: Session, on: bool, ip: str | None) -> bool:
-    """Turns callbacks on or off; logged. False if the user may not."""
-    if not can_edit(session):
+async def switch(db: Database, session: Session, on: bool, ip: str | None, kind: str = "callbacks") -> bool:
+    """Turns callbacks (or reminders, Phase 9d) on or off; logged. False if the user may not."""
+    if not can_edit(session) or kind not in KINDS:
         return False
     async with db.workspace(session.workspace_id, session.user_id) as q:
+        if kind == "reminders":
+            await q.execute(
+                "INSERT INTO callout_settings (workspace_id, reminders_on, reminders_since, updated_by)"
+                " VALUES (%(ws)s, %(on)s, CASE WHEN %(on)s THEN now() END, %(user)s)"
+                " ON CONFLICT (workspace_id) DO UPDATE SET reminders_on = EXCLUDED.reminders_on,"
+                " reminders_since = CASE WHEN EXCLUDED.reminders_on"
+                " THEN coalesce(callout_settings.reminders_since, now()) END,"
+                " updated_at = now(), updated_by = EXCLUDED.updated_by",
+                on=on, user=session.user_id)
+            await activity.add(q, session, "reminders.on" if on else "reminders.off", ip=ip)
+            return True
         await q.execute(
             "INSERT INTO callout_settings (workspace_id, callbacks_on, on_since, updated_by)"
             " VALUES (%(ws)s, %(on)s, CASE WHEN %(on)s THEN now() END, %(user)s)"

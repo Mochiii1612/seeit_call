@@ -70,6 +70,10 @@ OUTCOMES = ("booked", "call_back", "just_asking", "not_interested", "wrong_numbe
 # What a callback we placed came to, on the dashboard's Calls out page (outbound_calls.result).
 RESULTS = {"booked": "booked", "call_back": "wants another call back", "just_asking": "just asking",
            "not_interested": "not interested", "wrong_number": "wrong number", "": "no outcome noted"}
+# What a reminder call came to (Phase 9d). Its record writes no lead: the booking is the lead.
+REMINDER_RESULTS = {"booked": "Confirmed the visit", "call_back": "Wants another time: call them",
+                    "not_interested": "Wants to cancel: call them", "wrong_number": "Wrong number",
+                    "just_asking": "Talked; no change noted", "": "Talked; no change noted"}
 NO_CREDIT = "no_credit"  # the workspace had no credit: the caller heard the busy line (migrations/0012)
 PHONE = re.compile(r"^\+[1-9][0-9]{7,14}$")  # a number the do-not-call list takes
 CONFIRMED = ("confirmed", "corrected")  # the caller said yes to it
@@ -137,6 +141,7 @@ class CallRecord:
     no_credit: bool = False  # the workspace had no credit: the busy line played, the call ended
     do_not_call: bool = False  # the caller asked not to be called: their number goes on the list (0024)
     outbound_id: str = ""  # a callback we placed: its queue row, closed with this record (0025)
+    outbound_purpose: str = ""  # its purpose: "callback", or "reminder" (0027: no lead written)
 
 
 def record_from(call: dict, *, provider: str, greeting: str, language: str, end_reason: str,
@@ -144,7 +149,7 @@ def record_from(call: dict, *, provider: str, greeting: str, language: str, end_
                 version_used: bool = False, direction: str = "inbound", usage: tuple = (),
                 failure: str = "", callback_at: float | None = None, voice_backend: str = "",
                 charge: bool = False, no_credit: bool = False, do_not_call: bool = False,
-                outbound_id: str = "") -> CallRecord:
+                outbound_id: str = "", outbound_purpose: str = "") -> CallRecord:
     """The record of a finished call, from its ops dict (OpsBus.calls[call_id])."""
     started = float(call.get("started") or time.time())
     turns: list[Turn] = [Turn("agent", greeting, at_ms=0)] if greeting else []
@@ -186,7 +191,7 @@ def record_from(call: dict, *, provider: str, greeting: str, language: str, end_
         caller_spoke=any(t.speaker == "caller" for t in turns), questions=tuple(questions), route=route,
         version_used=version_used, usage=tuple(usage), failure=failure[:80], callback_at=callback_at,
         voice_backend=voice_backend, charge=charge, no_credit=no_credit, do_not_call=do_not_call,
-        outbound_id=outbound_id)
+        outbound_id=outbound_id, outbound_purpose=outbound_purpose)
 
 
 def charge_of(record: CallRecord) -> tuple[int, str]:
@@ -291,9 +296,12 @@ async def write(url: str, record: CallRecord) -> str:
                 if record.outbound_id:  # before the lead: "call me later" on it queues a new callback
                     await cur.execute("SELECT outbound_finished(%s, %s, %s, %s) AS s",
                                       (record.outbound_id, call_id, record.caller_spoke,
-                                       f"Talked: {RESULTS.get(outcome, 'no outcome noted')}"))
+                                       REMINDER_RESULTS.get(outcome, REMINDER_RESULTS[""])
+                                       if record.outbound_purpose == "reminder"
+                                       else f"Talked: {RESULTS.get(outcome, 'no outcome noted')}"))
                     closed = (await cur.fetchone())["s"]
-                lead = is_lead(record)
+                # A reminder's answer is on its queue row; the booking it was about stays the lead.
+                lead = is_lead(record) and record.outbound_purpose != "reminder"
                 if lead:
                     await cur.execute(
                         "INSERT INTO leads (workspace_id, call_id, employee_id, caller_number, fields, outcome,"
@@ -323,6 +331,7 @@ async def write(url: str, record: CallRecord) -> str:
                     await cur.execute(finance.INSERT, finance.insert_params(
                         route.workspace_id, call_id, _ts(record.started_at), money))
         why = ("" if lead or not record.caller_spoke
+               else " (a reminder: its answer is on the queue row)" if record.outbound_purpose == "reminder"
                else f" ({record.outcome.replace('_', ' ')}, no name or area confirmed)")
         return (f"written: {len(record.turns)} turn(s), "
                 f"{'a lead (missed: no credit)' if record.no_credit else 'a lead' if lead else 'no lead' + why}, "

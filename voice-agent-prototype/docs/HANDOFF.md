@@ -2,6 +2,25 @@
 
 Short notes for whoever works on the other part. Newest first.
 
+## 14 Dec 2026 (later): Phase 9d, reminder calls the day before a visit (OUTBOUND off) → nobody is dialled
+
+- **What it is.** A business turns on "Reminder calls" on the Calls out page; this switch is separate
+  from callbacks. Before each claim, the dialer runs `queue_reminders` (migrations/0027), which queues
+  a reminder (`outbound_calls.purpose = 'reminder'`, with `appointment_at`) for each booked lead that
+  meets all of these:
+  - its visit is tomorrow, in the business's time zone;
+  - it was booked at least a day ahead, after reminders were turned on;
+  - it's the number's latest lead (a later call may have changed or cancelled it);
+  - it isn't done, and the number isn't on the do-not-call list.
+  Reminders use the same hours, tries and dialer as callbacks. One not made before the visit's day is
+  given up.
+- **On the call** the AI asks whether the time still works, and never books or offers a new time.
+  Its record writes **no lead**: the booking stays the lead and stays open. What they answered goes
+  on the reminder's row: "Confirmed the visit", "Wants another time: call them" or "Wants to cancel:
+  call them". Only a callback that reached them marks its lead done.
+- **If your admin area or a payment touches leads:** a booked lead marked done before the day gets
+  no reminder (and a waiting one is cancelled).
+
 ## 14 Dec 2026: Phase 9c, placing the callbacks (OUTBOUND, off in production) → nobody is dialled yet
 
 - **What it is.** The dashboard's dialer (dashboard/dialer.py) looks every 30 s for queued callbacks that

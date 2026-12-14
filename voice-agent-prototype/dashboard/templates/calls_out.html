@@ -21,7 +21,7 @@
 
 <section class="stats" aria-label="Calls out at a glance">
   <div class="stat"><span class="stat-label">Waiting to be called</span><span class="stat-value">{{ waiting | count }}</span></div>
-  <div class="stat"><span class="stat-label">Callbacks</span><span class="stat-value callout-state">{{ "On" if s.callbacks_on else "Off" }}</span></div>
+  <div class="stat"><span class="stat-label">Callbacks · Reminders</span><span class="stat-value callout-state">{{ "On" if s.callbacks_on else "Off" }} · {{ "On" if s.reminders_on else "Off" }}</span></div>
   <div class="stat"><span class="stat-label">Calling hours</span><span class="stat-value callout-hours">{{ hours_text }}</span></div>
   <div class="stat"><span class="stat-label">Do not call</span><span class="stat-value">{{ blocked | count }}</span></div>
 </section>
@@ -94,6 +94,28 @@
   <p class="read-only">{{ hours_text }}; {{ s.max_attempts }} {{ "try" if s.max_attempts == 1 else "tries" }}, {{ GAPS[s.retry_gap_min] }} apart</p>
   {% endif %}
 </section>
+
+<section class="card" aria-labelledby="reminders-heading" id="reminders">
+  <div>
+    <h2 id="reminders-heading">Reminder calls {% if s.reminders_on %}<span class="chip chip-live">On</span>{% else %}<span class="chip chip-paused">Off</span>{% endif %}</h2>
+    <p class="card-sub">The day before a visit booked on a call, your AI employee calls to check the time still works. It says who it is and that it's an AI.</p>
+  </div>
+  <ul class="callout-rules">
+    <li>Only visits booked at least a day ahead, after you turn this on. Calls go out in the hours above, with the same tries.</li>
+    <li>It never changes a booking. If they want another time or to cancel, it says your team will call, and the answer shows under Finished.</li>
+    <li>Numbers on the do-not-call list are never called.</li>
+  </ul>
+  {% if can_edit %}
+  <form method="post" action="/calls-out/switch">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="kind" value="reminders">
+    <input type="hidden" name="on" value="{{ '0' if s.reminders_on else '1' }}">
+    <button class="btn {{ 'btn-quiet' if s.reminders_on else 'btn-primary' }}" type="submit">{{ "Turn off reminder calls" if s.reminders_on else "Turn on reminder calls" }}</button>
+  </form>
+  {% else %}
+  <p class="card-sub">Only the workspace's owner or a manager can turn this on or off.</p>
+  {% endif %}
+</section>
 </div>
 
 <section aria-labelledby="waiting-heading" class="callout-section">
@@ -105,10 +127,10 @@
     <tbody>
     {% for c in waiting %}
     <tr>
-      <td class="cell-name"><strong>{{ c.who }}</strong><span class="check-note">{{ c.number }}{% if c.employee_name %} · {{ c.employee_name }}{% endif %}</span></td>
+      <td class="cell-name"><strong>{{ c.who }}</strong>{% if c.purpose == "reminder" %} <span class="chip">Reminder</span>{% endif %}<span class="check-note">{{ c.number }}{% if c.employee_name %} · {{ c.employee_name }}{% endif %}</span>{% if c.visit_text %}<span class="check-note">Visit: {{ c.visit_text }}</span>{% endif %}</td>
       <td class="cell-when">{% if c.consent_call_id %}<a class="btn-link" href="/conversations/{{ c.consent_call_id }}">{{ c.asked_text }}</a>{% else %}{{ c.asked_text }}{% endif %}{% if c.consent_said %}<span class="check-note">Said: “{{ c.consent_said }}”</span>{% endif %}</td>
       <td class="cell-when">{{ c.due_text }}{% if c.overdue %} <span class="chip chip-overdue">Past due</span>{% endif %}</td>
-      <td class="cell-when">{% if c.status == "calling" %}<span class="chip chip-live">Calling</span>{% elif not s.callbacks_on %}Paused{% else %}{{ c.next_text or "Not in the hours" }}{% endif %}</td>
+      <td class="cell-when">{% if c.status == "calling" %}<span class="chip chip-live">Calling</span>{% elif c.paused %}Paused{% else %}{{ c.next_text or "Not in the hours" }}{% endif %}</td>
       <td class="cell-when">{{ c.attempts }} of {{ s.max_attempts }}{% if c.result %}<span class="check-note">Last: {{ c.result }}</span>{% endif %}</td>
       {% if can_edit %}<td>{% if c.status == "queued" %}
         <form method="post" action="/calls-out/{{ c.id }}/cancel">
@@ -134,7 +156,7 @@
     <tbody>
     {% for c in finished %}
     <tr class="is-done">
-      <td class="cell-name"><strong>{{ c.who }}</strong><span class="check-note">{{ c.number }}</span></td>
+      <td class="cell-name"><strong>{{ c.who }}</strong>{% if c.purpose == "reminder" %} <span class="chip">Reminder</span>{% endif %}<span class="check-note">{{ c.number }}</span>{% if c.visit_text %}<span class="check-note">Visit: {{ c.visit_text }}</span>{% endif %}</td>
       <td class="cell-when">{% if c.consent_call_id %}<a class="btn-link" href="/conversations/{{ c.consent_call_id }}">{{ c.asked_text }}</a>{% else %}{{ c.asked_text }}{% endif %}</td>
       <td><span class="chip{% if c.status == 'done' %} chip-live{% endif %}">{{ c.status_text }}</span>{% if c.result %}<span class="check-note">{{ c.result }}</span>{% endif %}{% if c.result_call_id %}<a class="btn-link check-note" href="/conversations/{{ c.result_call_id }}">Open the call</a>{% endif %}</td>
       <td class="cell-when">{{ c.closed_text }}</td>

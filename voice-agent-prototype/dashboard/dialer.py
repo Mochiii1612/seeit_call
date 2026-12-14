@@ -22,6 +22,9 @@ once ("Make a Call", https://www.vobiz.ai/docs/call/make-call.md, read 13 Dec 20
     other 4xx gives it up. No answer at all, or a 5xx: whether the call went out is unknown, so it is
     never sent again; the hang-up callback, or the 20-minute sweep, settles it.
 
+Before each look, queue_reminders (migrations/0027) queues a reminder for each booked visit tomorrow,
+in the businesses that turned reminders on; they are then claimed and placed like callbacks.
+
 OUTBOUND=mock (a laptop only) places nothing: each try is answered "no answer" at once, so the queue
 can be watched going through its tries.
 
@@ -137,6 +140,8 @@ async def dial_once(db: Database, calls, settings, prices: pricing.Pricing | Non
     now = now or datetime.now(timezone.utc)
     if settings.credits_on and prices is None:  # no rate, so no credit check: better nobody is called
         raise RuntimeError("pricing.json is unusable, so credit can't be checked; nobody dialled")
+    async with db.identity() as q:
+        await q.one("SELECT queue_reminders(%(now)s) AS n", now=now)  # tomorrow's visits (Phase 9d)
     async with db.identity() as q:
         due = await q.all("SELECT * FROM claim_due_callbacks(%(now)s, %(live)s, %(min)s, %(check)s)",
                           now=now, live=settings.outbound_max_live, min=min_balance(prices),

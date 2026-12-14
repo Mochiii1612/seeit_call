@@ -14,6 +14,10 @@ agent's answer URL with our queue id on it (?oc=<id>), and the call runs like an
   - its record closes the queue row (outbound_finished, voice_agent/call_records.py): done if they
     spoke, else a try used.
 
+A reminder (Phase 9d, purpose 'reminder'; migrations/0027) is the same call with its own opening and
+note: the visit is tomorrow at <time>, does it still work? The agent never books on it (no free times
+are offered): a change or a cancellation is the team's, and its record writes no lead.
+
 The openings in Hindi and Telugu want a native speaker's check before real calls.
 """
 
@@ -27,6 +31,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from voice_agent import agent_db
+from voice_agent.spoken_times import english_times
 
 END_CALL = "<<END_CALL>>"
 # Never spoken: the marker, the bare word if the model drops the brackets, and what is left of
@@ -51,6 +56,11 @@ class Outbound:
     name: str = ""
     summary: str = ""
     language: str = ""
+    appointment_at: datetime | None = None  # a reminder (Phase 9d): the visit it is for
+
+    @property
+    def reminder(self) -> bool:
+        return self.purpose == "reminder"
 
 
 def queue_id(raw: str) -> str:
@@ -77,7 +87,8 @@ async def answered(url: str, outbound_id: str, call_uuid: str) -> Outbound | Non
         return Outbound(id=outbound_id, workspace_id=row["workspace_id"], employee_id=row["employee_id"],
                         to_number=row["to_number"], purpose=row["purpose"], consent_at=row["consent_at"],
                         consent_said=row["consent_said"] or "", name=_name(row["name"] or ""),
-                        summary=row["summary"] or "", language=(row["language"] or "").split("-")[0])
+                        summary=row["summary"] or "", language=(row["language"] or "").split("-")[0],
+                        appointment_at=row.get("appointment_at"))
 
     return await asyncio.wait_for(look(), LOOKUP_TIMEOUT_S)
 
@@ -108,11 +119,34 @@ NAME_QUESTION = {"en": ", am I speaking with {name}", "hi": ", क्या म�
 NO_AGENT_NAME = {"en": "the assistant", "hi": "असिस्टेंट", "te": "అసిస్టెంట్"}
 
 
+# A reminder (Phase 9d), the day before a booked visit. {at} is the time in English words
+# (SPOKEN_TIMES: "ten thirty AM"), as the agent says times in every language.
+REMINDER_OPENING = {
+    "en": ("Hello{name_q}? This is {agent} from {business}, an AI assistant. I'm calling to remind you of "
+           "your appointment with us tomorrow at {at}. Will that still work for you?"),
+    "hi": ("नमस्ते{name_q}? मैं {business} से {agent}, एक AI असिस्टेंट। आपको याद दिलाने के लिए कॉल किया है "
+           "कि कल {at} पर हमारे साथ आपका अपॉइंटमेंट है। क्या वह समय अब भी ठीक है?"),
+    "te": ("నమస్కారం{name_q}? నేను {business} నుండి {agent}, ఒక AI అసిస్టెంట్. రేపు {at} కి మాతో మీ "
+           "అపాయింట్‌మెంట్ ఉందని గుర్తు చేయడానికి కాల్ చేశాను. ఆ సమయం మీకు ఇంకా వీలవుతుందా?"),
+}
+
+
+def clock_words(at: datetime) -> str:
+    """10:30 India time -> "ten thirty AM", as the voice says it (voice_agent/spoken_times.py)."""
+    local = at.astimezone(INDIA)
+    hour = local.hour % 12 or 12
+    text = (f"{hour}" if local.minute == 0 else f"{hour}:{local.minute:02d}") + (" am" if local.hour < 12 else " pm")
+    return english_times(text)
+
+
 def opening(ctx: Outbound, agent_name: str, business: str, language: str) -> tuple[str, str]:
     """(the opening line, the language it is in): in `language` if there is one for it, else English."""
     lang = language if language in OPENING else "en"
     name_q = NAME_QUESTION[lang].format(name=ctx.name) if ctx.name else ""
     agent = agent_name.strip() or NO_AGENT_NAME[lang]
+    if ctx.reminder and ctx.appointment_at is not None:
+        return REMINDER_OPENING[lang].format(name_q=name_q, agent=agent, business=business,
+                                             at=clock_words(ctx.appointment_at)), lang
     return OPENING[lang].format(name_q=name_q, agent=agent, business=business), lang
 
 
@@ -128,9 +162,28 @@ calling, and asked if it is a good time.
   anywhere else, and never say it."""
 
 
+REMINDER_NOTE = """This is a call you are making, not one you received: a reminder. On {when} {who} booked
+an appointment with {business} for tomorrow, {visit}.{wanted} You have already said who you are, that
+you are an AI, and why you are calling, and asked if the time still works.
+- If it still works: thank them, say they will be expected, and end the call.
+- If they want another time, or to cancel: do not book or offer any time yourself. Say the team will
+  call them to arrange it, thank them and end the call.
+- If they did not book anything, or do not want calls: say sorry, say you will not call them again,
+  and end the call.
+- Answer a short question from the facts you have; keep the call short.
+- To end the call, say goodbye and put {marker} at the very end of that reply. Never write {marker}
+  anywhere else, and never say it."""
+
+
 def note(ctx: Outbound, business: str) -> str:
     """The note on every request of the call: what they asked, and when."""
     when = f"{ctx.consent_at.astimezone(INDIA):%A %d %B}" if ctx.consent_at else "an earlier day"
+    if ctx.reminder and ctx.appointment_at is not None:
+        return REMINDER_NOTE.format(when=when, who=ctx.name or "this person", business=business,
+                                    visit=f"{ctx.appointment_at.astimezone(INDIA):%A %d %B} at "
+                                          f"{clock_words(ctx.appointment_at)}",
+                                    wanted=f" What they wanted then: {ctx.summary}" if ctx.summary else "",
+                                    marker=END_CALL)
     return NOTE.format(who=ctx.name or "This person", business=business, when=when,
                        said=f' ("{ctx.consent_said}")' if ctx.consent_said else "",
                        wanted=f" What they wanted then: {ctx.summary}" if ctx.summary else "",

@@ -957,11 +957,14 @@ class LoopbackCall:
         if self.router is not None and self.mode == "agent":
             await self.pick_employee(i.to_number)
         if self.placed is not None:
+            if self.placed.reminder:
+                self.diary = None  # a reminder never books: no free times offered (Phase 9d)
             language = outbound.language_of(self.placed, self.employee.languages)
             self.opening_text, language = outbound.opening(self.placed, self.employee.agent_name,
                                                             self.employee.business, language)
             self.languages.default = language
-            self.say(f"outbound: calling back {outbound_who(self.placed)} for {self.employee.business}; "
+            self.say(f"outbound: {'reminding' if self.placed.reminder else 'calling back'} {outbound_who(self.placed)} "
+                     f"for {self.employee.business}; "
                      f"opening in {language}: {self.opening_text!r}")
         if self.mode == "agent" and self.employee.details and checklist_on():
             self.checklist = Checklist(self.employee.details)
@@ -2713,7 +2716,8 @@ class LoopbackCall:
                 failure=self.failure.headline if self.failure else "", callback_at=self.callback_at,
                 voice_backend=self.employee.voice.backend, charge=self.credits_on, no_credit=self.no_credit,
                 do_not_call=self.do_not_call, direction="outbound" if self.placed else "inbound",
-                outbound_id=self.placed.id if self.placed else ""))
+                outbound_id=self.placed.id if self.placed else "",
+                outbound_purpose=self.placed.purpose if self.placed else ""))
         except Exception as exc:  # noqa: BLE001
             self.say(f"call record: could not be made ({type(exc).__name__}: {exc}); not written to Postgres")
 

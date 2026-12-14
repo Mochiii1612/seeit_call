@@ -1148,6 +1148,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         return Response("ok\n", media_type="text/plain")
 
     CALLS_OUT_DONE = {"on": "AI callbacks are on.", "off": "AI callbacks are off. Calls waiting stay in the queue, paused.",
+                      "reminders-on": "Reminder calls are on.",
+                      "reminders-off": "Reminder calls are off. Reminders waiting stay in the queue, paused.",
                       "hours": "Hours saved.", "cancelled": "Taken off the queue.",
                       "blocked": "Number put on the do-not-call list.", "unblocked": "Number taken off the list."}
 
@@ -1191,8 +1193,11 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if session is None:
             return fields
         on = fields.get("on") == "1"
-        await calls_out.switch(db, session, on, client_ip(request))
-        return RedirectResponse(f"/calls-out?done={'on' if on else 'off'}", status_code=303)
+        kind = fields.get("kind") or "callbacks"
+        if not await calls_out.switch(db, session, on, client_ip(request), kind=kind):
+            return Response("Not allowed", status_code=403)
+        done = ("on" if on else "off") if kind == "callbacks" else ("reminders-on" if on else "reminders-off")
+        return RedirectResponse(f"/calls-out?done={done}", status_code=303)
 
     @app.post("/calls-out/hours")
     async def calls_out_hours(request: Request) -> Response:
