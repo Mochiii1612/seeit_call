@@ -47,7 +47,7 @@ from email.policy import HTTP
 
 from markupsafe import Markup, escape
 
-from dashboard import activity, auth, calls_out, campaign_scripts, campaigns, catalogue, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, performance, recording, rent_notices, schedule, test_calls, wallets
+from dashboard import activity, auth, calls_out, campaign_scripts, campaign_tests, campaigns, catalogue, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, performance, recording, rent_notices, schedule, test_calls, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -156,7 +156,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                calendar_api: gcal.GoogleCalendarApi | None = None, sync_calendars: bool = True,
                vobiz: Vobiz | None = None, watch_numbers: bool = True,
                watch_losses: bool = True, watch_wallets: bool | None = None,
-               watch_notices: bool = True, calls=None, watch_dialer: bool = True) -> FastAPI:
+               watch_notices: bool = True, calls=None, watch_dialer: bool = True, test_calls_dialer=None) -> FastAPI:
     db = db or Database(settings.database_url)
     vobiz = vobiz or make_vobiz(settings)
     assistant = assistant or make_assistant(settings.assistant, api_key=settings.sarvam_api_key,
@@ -247,6 +247,22 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     wallet_guard = dialer.WalletGuard(
         reader=vobiz.reader if vobiz.inventory_mode == "live" else None, rules=wallets.rules_of(settings),
         gst=lambda: 1 + finance.gst_percent(call_cost.load_rates()) / 100) if calls.mode == "live" else None
+
+    # Test calls from a campaign's page (dashboard/campaign_tests.py): Vobiz when the dashboard has its keys
+    # and the agent's answer URL (as ./deploy.sh outbound-test needs), a mock that dials nobody on a laptop.
+    if test_calls_dialer is not None:
+        test_dialer = test_calls_dialer
+    elif settings.vobiz_auth_id and settings.vobiz_auth_token and settings.outbound_answer_url:
+        test_dialer = dialer.LiveCalls(settings.vobiz_auth_id, settings.vobiz_auth_token)
+    else:
+        test_dialer = None if settings.production else dialer.MockCalls()
+    campaign_test_placer = campaign_tests.Placer(
+        calls=test_dialer, answer_url=settings.outbound_answer_url or "https://mock.invalid/vobiz/answer/x",
+        dashboard_url=settings.dashboard_url, secret=settings.secret,
+        guard=dialer.WalletGuard(reader=vobiz.reader, rules=wallets.rules_of(settings),
+                                 gst=lambda: 1 + finance.gst_percent(call_cost.load_rates()) / 100)
+        if getattr(test_dialer, "mode", "") == "live" and vobiz.inventory_mode == "live" else None) \
+        if test_dialer is not None else None
 
     async def dial_forever() -> None:
         """OUTBOUND (mock or live): every DIAL_EVERY_S, places the callbacks due (dashboard/dialer.py).
@@ -1289,7 +1305,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if found is None:
             return Response("No such campaign.\n", status_code=404, media_type="text/plain")
         employee = found["script"]["employee"]
-        practice = {"editable": campaigns.can_edit(session),
+        tests = await campaign_tests.view(db, session, found["campaign"]["id"]) if campaigns.can_edit(session) else None
+        practice = {"tests": tests, "editable": campaigns.can_edit(session),
                     "test_calls_on": settings.test_calls_on and recorder.mode != "off" and employee is not None,
                     "test_call_socket": settings.test_call_socket or test_calls.PATH,
                     "practised": await test_calls.of_campaign(db, session, found["campaign"]["id"])
@@ -1301,6 +1318,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             "outbound_mode": settings.outbound, "when": leads.when, "OUTCOMES": leads.OUTCOMES,
             "campaign_calls_on": settings.campaign_calls_on,
             "started": request.query_params.get("started", ""),
+            "tested": request.query_params.get("tested", ""),
             "done": CAMPAIGN_DONE.get(request.query_params.get("done", ""), ""), **(extra or {})}, status)
 
     @app.get("/calls-out/campaigns")
@@ -1466,6 +1484,23 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
 
     for _verb in campaigns.STATE_VERBS:
         app.post(f"/calls-out/campaigns/{{campaign_id}}/{_verb}")(campaign_state_route(_verb))
+
+    @app.post("/calls-out/campaigns/{campaign_id}/test")
+    async def campaign_test(campaign_id: str, request: Request) -> Response:
+        """Real test calls to the first few people on the list (workspaces switched on only)."""
+        session, other = await campaign_session(request)
+        if session is None:
+            return other
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        tz = (await shell(request, session, "/calls-out"))["tz"]
+        error, n = await campaign_tests.start(db, session, campaign_id, campaign_test_placer, datetime.now(tz), tz,
+                                              client_ip(request))
+        if error:
+            return await campaign_page_of(request, session, campaign_id, {"test_error": error},
+                                          403 if not campaigns.can_edit(session) else 400)
+        return RedirectResponse(f"/calls-out/campaigns/{campaign_id}?tested={n}#tests", status_code=303)
 
     @app.post("/calls-out/campaigns/{campaign_id}/delete")
     async def campaign_delete(campaign_id: str, request: Request) -> Response:

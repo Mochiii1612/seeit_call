@@ -20,7 +20,9 @@ are offered): a change or a cancellation is the team's, and its record writes no
 
 A campaign call (Phase 10, purpose 'campaign'; voice_agent/campaign_script.py) opens and is noted
 from the campaign's script and the contact's row; it books only if the script's goal is a booking,
-and it ends a minute after the script's length (campaign_limit_s). The dialer places them once a
+and it ends a minute after the script's length (campaign_limit_s). After it, the answers to its
+questions are noted with the employee's own details (campaign_details: campaign_q1...), and a campaign
+call the person spoke on is always a lead (voice_agent/call_records.py is_lead). The dialer places them once a
 campaign is started (Phase 10c, CAMPAIGN_CALLS); the browser practice call is one too
 (voice_agent/test_calls.py).
 
@@ -37,6 +39,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from voice_agent import agent_db, campaign_script
+from voice_agent.details import Detail
 from voice_agent.spoken_times import english_times
 
 END_CALL = "<<END_CALL>>"
@@ -131,6 +134,18 @@ def _campaign_part(row: dict) -> dict:
         related_on=f"{on.day} {on:%B %Y}" if on else "",
         fields={str(k)[:40]: str(v)[:120] for k, v in list(fields.items())[:15] if v})
     return {"script": script, "contact": contact, "language": script.language}
+
+
+CAMPAIGN_KEY = "campaign_q"  # campaign_q1, campaign_q2...: a lead's answer to its campaign's question n
+
+
+def campaign_details(ctx: Outbound | None) -> tuple[Detail, ...]:
+    """A campaign call's questions, as details noted after the call with the employee's own: each
+    answer goes with the lead (campaign_q1...), and the dashboard labels it with the question."""
+    if ctx is None or not ctx.campaign:
+        return ()
+    return tuple(Detail(key=f"{CAMPAIGN_KEY}{n}", label=q[:80], ask=f"their answer to the question: {q}")
+                 for n, q in enumerate(ctx.script.questions, 1))
 
 
 CAMPAIGN_GRACE_S = 60  # past the script's minutes before a campaign call is ended: time to say goodbye

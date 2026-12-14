@@ -89,6 +89,8 @@
 #                        hours, the do-not-call list; dashboard only
 #   ./deploy.sh campaigns on|off  the Campaigns tab of Calls out: lists of contacts to call, uploaded
 #                        and checked, and their scripts; dashboard only
+#   ./deploy.sh campaign-tests on|off  for one workspace (asks the owner's email): the "Make test calls" button
+#                        on its campaigns' pages, real calls to the first 5 on a list, paid by us, not charged
 #   ./deploy.sh campaign-calls on|off  a campaign can be started, and its calls queued for the dialer
 #                        (Phase 10c-e; needs campaigns on; asks first). With outbound live they go to
 #                        real people; dashboard only
@@ -209,7 +211,7 @@ FORCE=0
 case "${1:-}" in
   owners|fingerprints) ;;  # take paths, for the tests
   # Take an argument of their own (on|off, a number, an employee id); each checks it itself.
-  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|max-call|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|calls-out|campaigns|campaign-calls|outbound|vobiz-numbers|numbers-admin|email)
+  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|max-call|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|calls-out|campaigns|campaign-calls|campaign-tests|outbound|vobiz-numbers|numbers-admin|email)
      [ -z "${3:-}" ] || { echo "unexpected ${3}: ./deploy.sh $1 takes one argument" >&2; exit 1; } ;;
   # Take two of their own (wallets floor 50, finance losses 7).
   wallets|finance)
@@ -989,6 +991,23 @@ case "${1:-status}" in
     [[ "$number" =~ ^[+0-9\ -]{8,20}$ ]] || { echo "  not a phone number; nothing changed" >&2; exit 1; }
     printf '%s\n%s\n%s\n' "$owner_email" "$employee" "$number" | ssh "$HOST" "cd $APP && sudo -u postgres env \
       PYTHONDONTWRITEBYTECODE=1 venv/bin/python -m dashboard.assign_number assign"
+    ;;
+  campaign-tests)
+    # One workspace's test-call button (dashboard/campaign_tests.py). Typed here, sent over SSH on stdin.
+    case "${2:-}" in on|off) ;; *) echo "  usage: ./deploy.sh campaign-tests on|off" >&2; exit 1 ;; esac
+    dashboard_ready || { echo "  set the dashboard up first (./deploy.sh setup-dashboard)" >&2; exit 1; }
+    read -r -p "  Workspace owner's email: " owner_email
+    [[ "$owner_email" =~ ^[^@[:space:]]+@[^@[:space:]]+$ ]] || { echo "  not an email address; nothing changed" >&2; exit 1; }
+    echo "  Their workspaces:"
+    printf '%s\n' "$owner_email" | ssh "$HOST" "cd $APP && sudo -u postgres env PYTHONDONTWRITEBYTECODE=1 \
+      venv/bin/python -m dashboard.add_credits list" || exit 1
+    read -r -p "  Which workspace (its name; Enter if there is only one): " workspace
+    if [ "$2" = on ]; then
+      read -r -p "  Test calls are real calls we pay for, not charged to them. Switch on for ${workspace:-their workspace}? [y/N] " sure
+      [[ "$sure" =~ ^[Yy]$ ]] || { echo "  nothing changed"; exit 0; }
+    fi
+    printf '%s\n%s\n%s\n' "$owner_email" "${workspace:--}" "$2" | ssh "$HOST" "cd $APP && sudo -u postgres env \
+      PYTHONDONTWRITEBYTECODE=1 venv/bin/python -m dashboard.campaign_tests"
     ;;
   add-credits)
     # A manual top-up, until there is a payment gateway (dashboard/add_credits.py). Typed here,

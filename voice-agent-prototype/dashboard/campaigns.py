@@ -797,9 +797,10 @@ async def set_state(db: Database, session: Session, campaign_id: str, verb: str,
 async def calls_of(q, campaign: dict) -> dict:
     """A started campaign's calls: each contact's (by contact id) and the counts."""
     rows = await q.all(
-        "SELECT o.contact_id, o.status, o.attempts, o.result, o.result_call_id, o.closed_at, l.outcome"
+        "SELECT o.contact_id, o.status, o.attempts, o.result, o.result_call_id, o.closed_at, l.outcome, l.fields"
         " FROM outbound_calls o LEFT JOIN leads l ON l.workspace_id = o.workspace_id AND l.call_id = o.result_call_id"
-        " WHERE o.workspace_id = %(ws)s AND o.campaign_id = %(id)s", id=campaign["id"])
+        " WHERE o.workspace_id = %(ws)s AND o.campaign_id = %(id)s AND o.consent_said NOT LIKE 'Test call%%'",
+        id=campaign["id"])
     by_contact = {}
     counts = {"queued": 0, "calling": 0, "done": 0, "gave_up": 0, "cancelled": 0, "total": len(rows)}
     outcomes: dict[str, int] = {}

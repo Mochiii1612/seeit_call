@@ -2,6 +2,7 @@
 {% import "_test_call.html" as test_call with context %}
 {% block title %}Callvilo · {{ campaign.name }}{% endblock %}
 {% block inner_class %} main-wide{% endblock %}
+{% block head %}{{ super() }}{% if tests and tests.running %}<meta http-equiv="refresh" content="6">{% endif %}{% endblock %}
 {% block main %}
 {% set c = campaign %}
 <a class="back" href="/calls-out/campaigns">‹ All campaigns</a>
@@ -25,11 +26,53 @@
 {% if start_error is defined %}<div class="alert alert-error" role="alert">{{ start_error }}</div>{% endif %}
 
 {% set emp = script.employee %}
+{% set questions = script.script.questions %}
+{# A question's answer, from a call's lead (campaign_q1...: voice_agent/outbound.py campaign_details). #}
+{% macro answers(fields) %}{% for q in questions %}<td class="cell-answer">{{ (fields or {}).get("campaign_q" ~ loop.index) or "" }}</td>{% endfor %}{% endmacro %}
+{% macro question_heads() %}{% for q in questions %}<th scope="col" class="col-question">{{ q }}</th>{% endfor %}{% endmacro %}
 {# At the opt-out limit (Phase 10e) Start and Resume need the owner's word that they reviewed. #}
 {% macro review_box() %}{% if optouts.over %}<label class="campaign-review"><input type="checkbox" name="reviewed" value="1" required> I've read the scripts and lists through after {{ optouts.count }} people asked not to be called in {{ optouts.days }} days.</label>{% endif %}{% endmacro %}
 {% if optouts.over and can_edit and c.status in ("draft", "running", "paused") %}
 <div class="alert alert-pending" role="note"><strong>{{ optouts.count }} people your campaigns reached asked not to be called in the last {{ optouts.days }} days.</strong> Campaigns that were running are paused. Too many of these can get calls from your number barred, so read the scripts and lists through before calling again.</div>
 {% endif %}
+{% if tests %}
+<section class="card campaign-tests" aria-labelledby="tests-heading" id="tests">
+  <div class="campaign-calls-head">
+    <div>
+      <h2 id="tests-heading">Test calls</h2>
+      <p class="card-sub">Real phone calls, with this script, to the first {{ tests.max }} people on the list who can be called from your number, one at a time. Use it for people who agreed to test. Each shows in Conversations as a test call; what they said goes with it, and a time they agree goes on the Calendar.</p>
+      {% if tests.running %}<p class="card-sub campaign-credit">Calls are being made now. This page refreshes itself until they finish.</p>{% endif %}
+    </div>
+    {% if not tests.running %}
+    <form method="post" action="/calls-out/campaigns/{{ c.id }}/test" class="campaign-calls-actions">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="btn btn-primary" type="submit">Make test calls</button>
+    </form>
+    {% endif %}
+  </div>
+  {% if tested %}<div class="alert alert-notice" role="status">Test calls started: {{ tested }} {{ "person" if tested == "1" else "people" }}, one at a time.</div>{% endif %}
+  {% if test_error is defined %}<div class="alert alert-error" role="alert">{{ test_error }}</div>{% endif %}
+  {% if tests.rows %}
+  <div class="table-wrap">
+  <table class="table">
+    <thead><tr><th scope="col">Who</th><th scope="col">Phone</th><th scope="col">Call</th>{{ question_heads() }}<th scope="col">When</th></tr></thead>
+    <tbody>
+    {% for t in tests.rows %}
+    <tr>
+      <td class="cell-name">{{ t.name or "" }}{% if not t.name %}<span class="not-given">No name</span>{% endif %}</td>
+      <td class="cell-phone">{{ t.shown }}</td>
+      <td class="cell-call">{% if t.result_call_id %}<a href="/conversations/{{ t.result_call_id }}">{{ t.state }}</a>{% else %}{{ t.state }}{% endif %}{% if t.outcome %}<span class="check-note">{{ OUTCOMES.get(t.outcome) or t.outcome }}</span>{% elif t.result and t.status != "done" %}<span class="check-note">{{ t.result }}</span>{% endif %}</td>
+      {{ answers(t.fields) }}
+      <td class="cell-when">{{ when(t.created_at, tz) }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+</section>
+{% endif %}
+
 {% if calls %}
 {% set n = calls.counts %}
 <section class="card campaign-calls" aria-labelledby="calls-heading" id="calls">
@@ -293,9 +336,12 @@
 <section aria-labelledby="contacts-heading" class="callout-section">
   <div class="section-head"><h2 id="contacts-heading" class="section-title">Contacts</h2></div>
   {% if contacts %}
+  {# A column per question only once someone has answered one: empty, they only crowd the table. #}
+  {% set ns = namespace(answered=false) %}
+  {% for k in contacts if k.call and k.call.fields %}{% for key in k.call.fields if key.startswith("campaign_q") %}{% set ns.answered = true %}{% endfor %}{% endfor %}
   <div class="table-wrap">
   <table class="table">
-    <thead><tr><th scope="col">#</th><th scope="col">Name</th><th scope="col">Phone</th><th scope="col">Last dealt with you</th><th scope="col">Can be called?</th>{% if calls %}<th scope="col">Call</th>{% endif %}<th scope="col">Other details</th></tr></thead>
+    <thead><tr><th scope="col">#</th><th scope="col">Name</th><th scope="col">Phone</th><th scope="col">Last dealt with you</th><th scope="col">Can be called?</th>{% if calls %}<th scope="col">Call</th>{% if ns.answered %}{{ question_heads() }}{% endif %}{% endif %}<th scope="col">Other details</th></tr></thead>
     <tbody>
     {% for k in contacts %}
     <tr{% if k.state == "skipped" %} class="is-done"{% endif %}>
@@ -304,7 +350,7 @@
       <td class="cell-phone">{{ k.shown }}</td>
       <td class="cell-when">{% if k.related_on %}{{ k.related_on.strftime("%d %b %Y") }}{% endif %}</td>
       <td>{% if k.state == "ready" %}<span class="chip chip-live">From your number</span>{% elif k.state == "needs_140" %}<span class="chip chip-140">Needs a 140 number</span><span class="check-note">{{ k.why }}</span>{% else %}<span class="chip">Left out</span><span class="check-note">{{ k.why }}</span>{% endif %}</td>
-      {% if calls %}<td class="cell-call">{% if k.call %}{% if k.call.result_call_id %}<a href="/conversations/{{ k.call.result_call_id }}">{{ k.call.state_text }}</a>{% else %}{{ k.call.state_text }}{% endif %}{% if k.call.outcome %}<span class="check-note">{{ (OUTCOMES.get(k.call.outcome) or k.call.outcome) }}</span>{% elif k.call.result and k.call.status != "done" %}<span class="check-note">{{ k.call.result }}</span>{% endif %}{% elif k.state == "ready" %}<span class="cell-muted">Not queued</span>{% endif %}</td>{% endif %}
+      {% if calls %}<td class="cell-call">{% if k.call %}{% if k.call.result_call_id %}<a href="/conversations/{{ k.call.result_call_id }}">{{ k.call.state_text }}</a>{% else %}{{ k.call.state_text }}{% endif %}{% if k.call.outcome %}<span class="check-note">{{ (OUTCOMES.get(k.call.outcome) or k.call.outcome) }}</span>{% elif k.call.result and k.call.status != "done" %}<span class="check-note">{{ k.call.result }}</span>{% endif %}{% elif k.state == "ready" %}<span class="cell-muted">Not queued</span>{% endif %}</td>{% if ns.answered %}{{ answers(k.call.fields if k.call else None) }}{% endif %}{% endif %}
       <td class="cell-muted cell-fields">{% for key, value in k.fields.items() %}<span>{{ key }}: {{ value }}</span>{% endfor %}</td>
     </tr>
     {% endfor %}

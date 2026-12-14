@@ -1776,3 +1776,7 @@ a:hover { color: var(--teal-dark); }
 .campaign-review { display: flex; gap: 8px; align-items: flex-start; max-width: 320px; font-size: 13px; line-height: 1.4; color: var(--ink); cursor: pointer; }
 .campaign-review input { margin-top: 2px; flex: none; }
 .campaign-resume { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.table th.col-question { min-width: 160px; max-width: 240px; white-space: normal; text-transform: none; letter-spacing: 0;
+  font-family: inherit; font-size: 12px; line-height: 1.35; }
+.cell-answer { min-width: 120px; max-width: 220px; font-size: 13px; }
+.campaign-tests { margin: 18px 0; }

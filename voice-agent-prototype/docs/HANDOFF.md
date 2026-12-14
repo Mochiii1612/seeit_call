@@ -2,6 +2,32 @@
 
 Short notes for whoever works on the other part. Newest first.
 
+## 15 Dec 2026 (night, later): test calls from a campaign's page, and a campaign's answers kept with the lead → anything that reads outbound_calls, leads.fields or note_details
+
+- **Test calls (`dashboard/campaign_tests.py`, migration 0035):** the "Make test calls" button on a
+  campaign's page makes real calls with that campaign's script.
+  - It calls the first 5 people on the list who can be called from the business's number, one at a time.
+  - It needs neither OUTBOUND nor CAMPAIGN_CALLS. The button only shows for a workspace switched
+    on with `./deploy.sh campaign-tests on|off` (`workspaces.campaign_tests`).
+  - Calls go out between `calls_out.EARLIEST` and `LATEST` only, at most 20 a day per business.
+  - It refuses a promotional campaign or one with no saved script.
+  - It checks our Vobiz wallet first, as the dialler does.
+  - `place_campaign_test` puts each call in `outbound_calls` as a campaign row that is already
+    'calling', with `consent_said` 'Test call from the campaign's page'. It gets one try, like
+    `place_test_call`.
+  - The dashboard places the call itself through Vobiz, so it needs the Vobiz keys and
+    OUTBOUND_ANSWER_URL; on a laptop a mock dials nobody. The agent answers it like any campaign call.
+  - The campaign's own Calls counts and the dialler leave test rows out. Conversations labels them
+    "test call".
+- **A campaign's answers (`outbound.campaign_details`):** on a campaign call, the agent notes each
+  of the script's questions as an extra detail, `campaign_q1`, `campaign_q2` and so on, along with
+  the employee's own details.
+  - They are saved in `leads.fields`.
+  - The conversation page shows each answer under its question, read from the campaign's script.
+  - The campaign's tables get a column per question. Contacts only gets these columns once
+    someone has answered.
+  - A campaign call the person spoke on is always a lead (`is_lead`), even one marked 'not interested'.
+
 ## 15 Dec 2026 (late night): Phase 10e, campaigns pause when people ask not to be called → anything that reads campaigns or do_not_call
 
 - **Why:** TRAI bars a sender after 5 complaints in 10 days. We never see complaints made to TRAI.

@@ -24,6 +24,7 @@ from zoneinfo import ZoneInfo
 from dashboard import activity
 from dashboard.auth import Session
 from dashboard.db import Database
+from voice_agent import campaign_script
 from voice_agent.style import LANGUAGE_NAMES
 
 OUTCOMES = {"booked": "Booked", "call_back": "Call back", "just_asking": "Just asking",
@@ -227,9 +228,12 @@ async def conversation(db: Database, session: Session, call_id: str) -> dict | N
     except ValueError:
         return None
     async with db.workspace(session.workspace_id, session.user_id) as q:
-        call = await q.one(f"SELECT c.*, e.name AS employee_name, {WHY_CALLED} AS why_called, o.appointment_at"
+        call = await q.one(f"SELECT c.*, e.name AS employee_name, {WHY_CALLED} AS why_called, o.appointment_at,"
+                           " g.kind AS campaign_kind, g.script AS campaign_script, g.name AS campaign_name,"
+                           " g.id AS campaign_id"
                            " FROM calls c LEFT JOIN employees e ON e.id = c.employee_id"
                            " LEFT JOIN outbound_calls o ON o.workspace_id = c.workspace_id AND o.result_call_id = c.id"
+                           " LEFT JOIN campaigns g ON g.workspace_id = o.workspace_id AND g.id = o.campaign_id"
                            " WHERE c.workspace_id = %(ws)s AND c.id = %(id)s", id=call_uuid)
         if call is None:
             return None
@@ -238,7 +242,7 @@ async def conversation(db: Database, session: Session, call_id: str) -> dict | N
         lead = await q.one("SELECT * FROM leads WHERE workspace_id = %(ws)s AND call_id = %(id)s", id=call_uuid)
         asked = await q.all("SELECT turn_n FROM unanswered_questions WHERE workspace_id = %(ws)s AND call_id = %(id)s",
                             id=call_uuid)
-        fields = await fields_of(q)
+        fields = await fields_of(q) + campaign_fields(call)
         charged = await q.one("SELECT -amount_paise AS paise, note FROM credit_ledger WHERE workspace_id = %(ws)s"
                               " AND call_id = %(id)s AND kind = 'call_charge'", id=call_uuid)
     unanswered = {row["turn_n"] for row in asked}
@@ -252,6 +256,15 @@ async def conversation(db: Database, session: Session, call_id: str) -> dict | N
         else:
             turn["note"] = ""
     return {"call": call, "turns": turns, "lead": lead, "fields": fields, "charge": charge_of(charged)}
+
+
+def campaign_fields(call: dict) -> list[dict]:
+    """A campaign call's questions, as fields: its lead's answers are campaign_q1... (voice_agent/outbound.py
+    campaign_details), labelled with the campaign's questions as they are now."""
+    if not call.get("campaign_kind"):
+        return []
+    script = campaign_script.from_json(call.get("campaign_script") or {}, call["campaign_kind"])
+    return [{"key": f"campaign_q{n}", "label": q} for n, q in enumerate(script.questions, 1)]
 
 
 def charge_of(row: dict | None) -> dict | None:

@@ -2730,7 +2730,8 @@ class LoopbackCall:
         """After the call, what the caller told an employee that collects details (name, area,
         bill...), noted for the team: one LLM request on the transcript (voice_agent/details.py),
         stored with the call and shown on /ops. Nothing for Trana, or if the caller said nothing."""
-        if not (self.mode == "agent" and self.employee.details and self.llm is not None and self.call_id):
+        wanted = tuple(self.employee.details) + outbound.campaign_details(self.placed)  # a campaign's questions too
+        if not (self.mode == "agent" and wanted and self.llm is not None and self.call_id):
             return
         if self.failure is not None:  # the LLM, or its key, may be what failed: not asked again
             return
@@ -2738,7 +2739,7 @@ class LoopbackCall:
         if not call or not caller_details.caller_spoke(call):
             return
         if self.records is not None:  # CALLS_TO_PG=1: the same request, with a summary and an outcome
-            notes = await caller_details.extract_notes(self.llm, self.employee.details, self.employee.business,
+            notes = await caller_details.extract_notes(self.llm, wanted, self.employee.business,
                                                        call, greeting=self.first_line)
             if notes:
                 self.call_summary, self.outcome = notes.summary, notes.outcome
@@ -2749,7 +2750,7 @@ class LoopbackCall:
                     self.do_not_call = True
                     self.say("details: the caller asked not to be called; their number goes on the do-not-call list")
         else:
-            notes = await caller_details.extract_checked(self.llm, self.employee.details, self.employee.business,
+            notes = await caller_details.extract_checked(self.llm, wanted, self.employee.business,
                                                          call, greeting=self.first_line)
         if notes is None:
             self.errors.append("details: could not be noted after the call (see the warning above)")
@@ -2758,7 +2759,7 @@ class LoopbackCall:
         # "check": whether the caller said yes to it when read back (details.CHECKS); "" for a
         # detail that is not read back, or not given.
         self.details_noted = [{"key": d.key, "label": d.label, "value": found.get(d.key),
-                               "check": notes.checks.get(d.key, "")} for d in self.employee.details]
+                               "check": notes.checks.get(d.key, "")} for d in wanted]
         bus.call_details(self.call_id, self.details_noted)
         usage = self.llm.last_usage
         self.say(f"details: {sum(d['value'] is not None for d in self.details_noted)} of "

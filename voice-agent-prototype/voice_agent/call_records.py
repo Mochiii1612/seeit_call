@@ -82,11 +82,14 @@ NO_LEAD_UNCONFIRMED = ("just_asking", "not_interested")  # outcomes that need a 
 
 def is_lead(record: "CallRecord") -> bool:
     """Whether the call goes on the Leads page: the caller spoke, and, if they were only asking
-    or not interested, confirmed their name or their area."""
+    or not interested, confirmed their name or their area. A campaign call they spoke on always
+    does (its answers, its outcome)."""
     if record.no_credit:
         return True  # who called while there was no credit: the owner calls them back
     if not record.caller_spoke:
         return False
+    if record.outbound_purpose == "campaign":
+        return True  # someone on the owner's own list: what they said is the campaign's result
     return (record.outcome not in NO_LEAD_UNCONFIRMED
             or any(record.checks.get(key) in CONFIRMED for key in READ_BACK_KEYS))
 

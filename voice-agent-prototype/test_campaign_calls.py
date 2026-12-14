@@ -23,7 +23,14 @@ nothing is dialled, nothing paid, nothing on the network.
   - opt-outs (Phase 10e): 5 people reached by a business's campaign calls asking not to be called
     within 10 days pause all its running campaigns (logged); inbound callers' and the team's
     additions don't count; Start and Resume then need the owner's tick that they reviewed, which
-    starts the count again.
+    starts the count again;
+  - test calls (15 Dec): the button only for a workspace switched on (campaign_tests.switch, as
+    ./deploy.sh campaign-tests does), the first 5 callable contacts called one at a time (a mock
+    dials nobody here: each comes back unanswered, on its one try), 20 a day, only between 9 AM and
+    8:30 PM; kept out of a started campaign's counts;
+  - a campaign call's answers: its questions noted as details (campaign_q1...), a campaign call the
+    person spoke on always a lead, the answers on the conversation page under the questions and in
+    the campaign's tables.
 
 Needs the laptop's Postgres (dev/compose.yaml).
 
@@ -44,14 +51,15 @@ import psycopg  # noqa: E402
 warnings.filterwarnings("ignore", message="Using `httpx` with `starlette.testclient`")
 from fastapi.testclient import TestClient  # noqa: E402
 
-from dashboard import campaign_scripts, campaigns, leads  # noqa: E402
+from dashboard import calls_out, campaign_scripts, campaign_tests, campaigns, dialer, leads  # noqa: E402
 from dashboard.config import ConfigError, load_dashboard_settings  # noqa: E402
 from dashboard.otp import FakeSender  # noqa: E402
 from dashboard.testdb import throwaway_database  # noqa: E402
 from dashboard.web import create_app  # noqa: E402
 from test_campaigns import multipart  # noqa: E402
 from test_dashboard_auth import ORIGIN, post, settings, sign_in  # noqa: E402
-from voice_agent import campaign_script, outbound, pricing, telephony  # noqa: E402
+from voice_agent import call_records, campaign_script, outbound, pricing, telephony  # noqa: E402
+from voice_agent.call_records import Route, record_from  # noqa: E402
 
 failures = 0
 IST = ZoneInfo("Asia/Kolkata")
@@ -562,12 +570,137 @@ def optouts(urls) -> None:
         check("only the last 10 days count", count() == 1, count())
 
 
+def tests_and_answers(urls) -> None:
+    import time as clock
+
+    print("\ntest calls: who has them")
+    sender = FakeSender()
+    mock = dialer.MockCalls()
+    app = create_app(settings(urls.dashboard, CALLS_OUT="1", CAMPAIGNS="1", CAMPAIGN_CALLS="1"), sender=sender,
+                     watch_notices=False, test_calls_dialer=mock)
+    campaign_tests.GAP_S = 0.0
+    hours = calls_out.EARLIEST, calls_out.LATEST
+    with TestClient(app, follow_redirects=False) as client:
+        sign_in(client, sender, "9800000097")
+        ws = db(urls, "SELECT workspace_id FROM memberships m JOIN users u ON u.id = m.user_id"
+                      " WHERE u.phone = '+919800000097'")[0][0]
+        db(urls, "UPDATE users SET email = 'tester@example.com' WHERE phone = '+919800000097'")
+        emp = db(urls, "INSERT INTO employees (workspace_id, name, status) VALUES (%s, 'Swathi', 'live') RETURNING id", ws)[0][0]
+        db(urls, "INSERT INTO phone_numbers (workspace_id, e164, employee_id) VALUES (%s, '+918047090097', %s)", ws, emp)
+        db(urls, "INSERT INTO do_not_call (workspace_id, number, source) VALUES (%s, '+919876500102', 'team')", ws)
+        r = post(client, "/calls-out/campaigns", {"name": "Feedback test", "kind": "feedback", "list_source": "opted_in",
+                                                  "declare": "1", "employee_id": str(emp)})
+        cid = r.headers["location"].rsplit("/", 1)[-1]
+        upload(client, cid, ("Name,Mobile\n" + "".join(f"T{n},98765{n:05d}\n" for n in range(100, 108))).encode())
+        script = {**campaign_script.playbook("feedback").as_json(), "offer": "our installation",
+                  "questions": ["How would you rate us from 0 to 10?", "What could we do better?"]}
+        db(urls, "UPDATE campaigns SET script = %s WHERE id = %s", json.dumps(script), cid)
+        page = client.get(f"/calls-out/campaigns/{cid}").text
+        check("not switched on: no Test calls card, and a post refused",
+              'id="tests"' not in page and post(client, f"/calls-out/campaigns/{cid}/test", {}).status_code == 400)
+        name = campaign_tests.switch(urls.admin, "tester@example.com", "-", True)
+        check("switched on (as ./deploy.sh campaign-tests does): logged",
+              db(urls, "SELECT campaign_tests FROM workspaces WHERE id = %s", ws) == [(True,)] and name
+              and db(urls, "SELECT actor, after FROM activity_log WHERE action = 'campaign.tests'") == [("Callvilo", "on")])
+        page = client.get(f"/calls-out/campaigns/{cid}").text
+        check("  the card and its button", 'id="tests"' in page and f"/calls-out/campaigns/{cid}/test" in page
+              and "Make test calls" in page)
+        calls_out.EARLIEST, calls_out.LATEST = time(23, 59), time(23, 59, 59)
+        try:
+            r = post(client, f"/calls-out/campaigns/{cid}/test", {})
+            check("outside 9 AM to 8:30 PM: refused", r.status_code == 400 and "Test calls go out between" in r.text)
+        finally:
+            calls_out.EARLIEST, calls_out.LATEST = time(0, 0), time(23, 59, 59)
+
+        print("\ntest calls: a run")
+        try:
+            r = post(client, f"/calls-out/campaigns/{cid}/test", {})
+            check("started: the first 5 (the do-not-call number left out at upload)", r.status_code == 303
+                  and r.headers["location"].endswith("?tested=5#tests"), (r.status_code, r.text[:300]))
+            for _ in range(100):
+                if not campaign_tests.running(ws):
+                    break
+                clock.sleep(0.1)
+            rows = db(urls, "SELECT o.to_number, o.status, o.purpose, o.consent_said, o.campaign_id::text FROM outbound_calls o"
+                            " JOIN campaign_contacts k ON k.id = o.contact_id WHERE o.campaign_id = %s ORDER BY k.row_n", cid)
+            check("  each placed once, one at a time, and closed on its one try (nobody answers a mock)",
+                  [r[0] for r in rows] == ["+919876500100", "+919876500101", "+919876500103", "+919876500104", "+919876500105"]
+                  and {r[1:] for r in rows} == {("gave_up", "campaign", "Test call from the campaign's page", cid)}
+                  and len(mock.placed) == 5, rows)
+            check("  logged", db(urls, "SELECT after FROM activity_log WHERE action = 'campaign.tested'") == [("5 to call",)])
+            page = client.get(f"/calls-out/campaigns/{cid}?tested=5").text
+            check("  the card: started, each call, a column per question",
+                  "Test calls started: 5 people" in page and page.count(">Not answered<") == 5
+                  and '<th scope="col" class="col-question">What could we do better?</th>' in page)
+            for _ in range(3):
+                post(client, f"/calls-out/campaigns/{cid}/test", {})
+                for _ in range(100):
+                    if not campaign_tests.running(ws):
+                        break
+                    clock.sleep(0.1)
+            post(client, f"/calls-out/campaigns/{cid}/test", {})
+            for _ in range(100):
+                if not campaign_tests.running(ws):
+                    break
+                clock.sleep(0.1)
+            check("20 in 24 hours, then no more", db(urls, "SELECT count(*) FROM outbound_calls WHERE consent_said LIKE 'Test call%%'")
+                  == [(20,)] and len(mock.placed) == 20)
+
+            print("\na campaign call's answers")
+            with psycopg.connect(urls.dashboard, autocommit=True) as conn:
+                conn.execute("SELECT set_config('app.workspace_id', %s, false)", (str(ws),))
+                db(urls, "DELETE FROM outbound_calls WHERE consent_said LIKE 'Test call%%' AND created_at > now() - interval '1 day'"
+                         " AND to_number <> '+919876500100'")
+                db(urls, "UPDATE outbound_calls SET created_at = now() - interval '2 days'")
+                first = db(urls, "SELECT id FROM campaign_contacts WHERE campaign_id = %s ORDER BY row_n LIMIT 1", cid)[0][0]
+                oid = conn.execute("SELECT id FROM place_campaign_test(%s, %s, %s)", (ws, cid, first)).fetchone()[0]
+            placed = asyncio.run(outbound.answered(urls.agent, str(oid), "u-9"))
+            check("the agent notes its questions with the employee's details",
+                  [(d.key, d.label) for d in outbound.campaign_details(placed)]
+                  == [("campaign_q1", "How would you rate us from 0 to 10?"), ("campaign_q2", "What could we do better?")]
+                  and outbound.campaign_details(None) == ())
+            t0 = float(int(clock.time()) - 60)
+            record = record_from({"id": "CALL-T-1", "caller": "919876500100", "callee": "918047090097", "started": t0,
+                                  "ended": t0 + 50, "turns": [{"n": 1, "at": t0 + 5, "transcript": "Eight. Faster replies.",
+                                                              "language": "en", "reply": "Thank you."}],
+                                  "details": [{"key": "campaign_q1", "value": "8", "check": ""},
+                                              {"key": "campaign_q2", "value": "Faster replies", "check": ""}]},
+                                 provider="vobiz", greeting="Hello?", language="en", end_reason="agent hung up",
+                                 summary="Rated 8; wants faster replies.", outcome="not_interested",
+                                 route=Route(ws, employee_id=emp), direction="outbound", outbound_id=str(oid),
+                                 outbound_purpose="campaign")
+            asyncio.run(call_records.write(urls.agent, record))
+            call = db(urls, "SELECT result_call_id FROM outbound_calls WHERE id = %s", oid)[0][0]
+            check("'not interested', name unconfirmed: still a lead, with the answers",
+                  db(urls, "SELECT fields, outcome FROM leads WHERE call_id = %s", call)
+                  == [({"campaign_q1": "8", "campaign_q2": "Faster replies"}, "not_interested")])
+            convo = client.get(f"/conversations/{call}").text
+            check("  its conversation: each answer under its question, a test call",
+                  "<dt>How would you rate us from 0 to 10?</dt><dd>8</dd>" in convo
+                  and "<dt>What could we do better?</dt><dd>Faster replies</dd>" in convo and "test call" in convo,
+                  convo[convo.find('id="lead"'):][:1200])
+            page = client.get(f"/calls-out/campaigns/{cid}").text
+            check("  the Test calls card: Reached, with the answers in their columns",
+                  f'<a href="/conversations/{call}">Reached</a>' in page
+                  and '<td class="cell-answer">8</td><td class="cell-answer">Faster replies</td>' in page)
+            post(client, f"/calls-out/campaigns/{cid}/start", {})
+            page = client.get(f"/calls-out/campaigns/{cid}").text
+            check("started: the test calls stay out of its counts",
+                  "<dt>Reached</dt><dd>0</dd>" in page and db(urls, "SELECT status FROM campaigns WHERE id = %s", cid)
+                  == [("running",)], page[page.find('id="calls"'):][:1000])
+            check("switched off: no card", campaign_tests.switch(urls.admin, "tester@example.com", "-", False)
+                  and 'id="tests"' not in client.get(f"/calls-out/campaigns/{cid}").text)
+        finally:
+            calls_out.EARLIEST, calls_out.LATEST = hours
+
+
 def main() -> None:
     pure()
     with throwaway_database() as urls:
         pages(urls)
         credit(urls)
         optouts(urls)
+        tests_and_answers(urls)
     print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")
     sys.exit(1 if failures else 0)
 
