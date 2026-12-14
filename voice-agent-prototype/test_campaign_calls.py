@@ -605,6 +605,8 @@ def tests_and_answers(urls) -> None:
         page = client.get(f"/calls-out/campaigns/{cid}").text
         check("  the card and its button", 'id="tests"' in page and f"/calls-out/campaigns/{cid}/test" in page
               and "Make test calls" in page)
+        check("  Campaigns says only test calls are made yet",
+              "Only test calls are made yet." in client.get("/calls-out/campaigns").text)
         calls_out.EARLIEST, calls_out.LATEST = time(23, 59), time(23, 59, 59)
         try:
             r = post(client, f"/calls-out/campaigns/{cid}/test", {})

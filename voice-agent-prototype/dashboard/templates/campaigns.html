@@ -9,7 +9,8 @@
 {% with tab="/calls-out/campaigns" %}{% include "_callout_tabs.html" %}{% endwith %}
 
 <div class="alert alert-pending" role="note">
-  <strong>No calls are made yet.</strong> You can make a campaign and upload its list now: each contact is checked, and you see who could be called. Calling starts in a later update, once our carrier confirms the phone rules in writing.
+  {% if tests_on %}<strong>Only test calls are made yet.</strong> You can make a campaign, upload its list and make test calls from its page. Starting a campaign comes in a later update, once our carrier confirms the phone rules in writing.
+  {% else %}<strong>No calls are made yet.</strong> You can make a campaign and upload its list now: each contact is checked, and you see who could be called. Calling starts in a later update, once our carrier confirms the phone rules in writing.{% endif %}
 </div>
 {% if done %}<div class="alert alert-notice" role="status">{{ done }}</div>{% endif %}
 
@@ -36,6 +37,8 @@
   <p class="empty-note">No campaigns yet.{% if can_edit %} Make one below.{% endif %}</p>
   {% endif %}
 </section>
+
+{% with hours_back="campaigns" %}{% include "_calling_hours.html" %}{% endwith %}
 
 {% if can_edit %}
 <section class="card campaign-new" aria-labelledby="new-heading" id="new">

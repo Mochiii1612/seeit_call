@@ -240,6 +240,27 @@ def pages() -> None:
                   'href="/calls-out"' in only.get("/").text
                   and only.get("/calls-out").headers.get("location") == "/calls-out/campaigns"
                   and "callout-tabs" not in only.get("/calls-out/campaigns").text)
+            text = only.get("/calls-out/campaigns").text
+            check("  the Calling hours card is on Campaigns, saving back to it",
+                  'id="hours-heading">Calling hours<' in text and 'name="back" value="campaigns"' in text
+                  and "Test calls go out when you press the button." in text)
+            hours = {"from_time": "11:00", "to_time": "18:00", "day_1": "1", "day_3": "1", "max_attempts": "2",
+                     "retry_gap_min": "60"}
+            r = post(only, "/calls-out/hours", {**hours, "back": "campaigns"})
+            ws_only = db(urls, "SELECT workspace_id FROM memberships m JOIN users u ON u.id = m.user_id"
+                               " WHERE u.phone = '+919800000084'")[0][0]
+            saved = db(urls, "SELECT to_char(from_time, 'HH24:MI'), to_char(to_time, 'HH24:MI'), days, max_attempts,"
+                             " retry_gap_min FROM callout_settings WHERE workspace_id = %s", ws_only)
+            check("  saved from there: back on Campaigns, and kept", r.status_code == 303
+                  and r.headers["location"] == "/calls-out/campaigns?done=hours#hours"
+                  and saved == [("11:00", "18:00", [1, 3], 2, 60)], (r.status_code, r.headers.get("location"), saved))
+            text = only.get("/calls-out/campaigns?done=hours").text
+            check("  shown as saved", "Calling hours saved." in text and 'value="11:00"' in text)
+            r = post(only, "/calls-out/hours", {**hours, "to_time": "23:30", "back": "campaigns"})
+            check("  outside the allowed hours: refused on the Campaigns page", r.status_code == 400
+                  and 'id="list-heading"' in r.text and 'class="field-error"' in r.text)
+            check("  the callbacks tab's own form stays off while callbacks are off",
+                  post(only, "/calls-out/hours", hours).status_code == 404)
 
         with TestClient(app(), follow_redirects=False) as client:
             sign_in(client, sender, "9800000081")

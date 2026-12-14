@@ -1,0 +1,51 @@
+{# The Calling hours card: on Calls out's callbacks tab, and on its Campaigns tab (hours_back = "campaigns"). #}
+<section class="card{% if hours_back %} campaign-hours{% endif %}" aria-labelledby="hours-heading" id="hours">
+  <div>
+    <h2 id="hours-heading">Calling hours</h2>
+    {% if hours_back == "campaigns" %}
+    <p class="card-sub">When a started campaign's calls go out, somewhere between {{ clock(earliest) }} and {{ clock(latest) }}, and how often someone who doesn't answer is tried again. Test calls go out when you press the button.</p>
+    {% else %}
+    <p class="card-sub">Calls are only made inside these hours, between {{ clock(earliest) }} and {{ clock(latest) }}. A caller who gave a time outside them is called when the hours next open.</p>
+    {% endif %}
+  </div>
+  {% if can_edit %}
+  <form method="post" action="/calls-out/hours" class="callout-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {% if hours_back %}<input type="hidden" name="back" value="{{ hours_back }}">{% endif %}
+    <div class="callout-row">
+      <label class="field-label" for="from-time">From
+        <input id="from-time" class="field" type="time" name="from_time" required step="900"
+               min="{{ '%02d:%02d' % (earliest.hour, earliest.minute) }}" max="{{ '%02d:%02d' % (latest.hour, latest.minute) }}"
+               value="{{ '%02d:%02d' % (calls_settings.from_time.hour, calls_settings.from_time.minute) }}">
+      </label>
+      <label class="field-label" for="to-time">To
+        <input id="to-time" class="field" type="time" name="to_time" required step="900"
+               min="{{ '%02d:%02d' % (earliest.hour, earliest.minute) }}" max="{{ '%02d:%02d' % (latest.hour, latest.minute) }}"
+               value="{{ '%02d:%02d' % (calls_settings.to_time.hour, calls_settings.to_time.minute) }}">
+      </label>
+    </div>
+    <fieldset class="callout-days">
+      <legend class="field-label">Days</legend>
+      {% for n, name in DAY_NAMES.items() %}
+      <label class="day-pick"><input type="checkbox" name="day_{{ n }}" value="1"{% if n in calls_settings.days %} checked{% endif %}><span>{{ name }}</span></label>
+      {% endfor %}
+    </fieldset>
+    <div class="callout-row">
+      <label class="field-label" for="max-attempts">Tries if there's no answer
+        <select id="max-attempts" class="field" name="max_attempts">
+          {% for n in ATTEMPTS %}<option value="{{ n }}"{% if n == calls_settings.max_attempts %} selected{% endif %}>{{ n }} {{ "try" if n == 1 else "tries" }}</option>{% endfor %}
+        </select>
+      </label>
+      <label class="field-label" for="retry-gap">Apart
+        <select id="retry-gap" class="field" name="retry_gap_min">
+          {% for m, label in GAPS.items() %}<option value="{{ m }}"{% if m == calls_settings.retry_gap_min %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select>
+      </label>
+    </div>
+    {% if hours_error %}<span class="field-error" role="alert">{{ hours_error }}</span>{% endif %}
+    <div><button class="btn btn-primary" type="submit">Save hours</button></div>
+  </form>
+  {% else %}
+  <p class="read-only">{{ hours_text }}; {{ calls_settings.max_attempts }} {{ "try" if calls_settings.max_attempts == 1 else "tries" }}, {{ GAPS[calls_settings.retry_gap_min] }} apart</p>
+  {% endif %}
+</section>

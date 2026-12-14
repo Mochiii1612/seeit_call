@@ -196,6 +196,13 @@ async def overview(db: Database, session: Session, tz: ZoneInfo, now: datetime |
             "can_edit": can_edit(session)}
 
 
+async def hours(db: Database, session: Session) -> dict:
+    """The Calling hours card on its own (Calls out's Campaigns tab shows it too)."""
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        s = await _settings(q)
+    return {"calls_settings": s, "hours_text": f"{days_text(s['days'])}, {clock(s['from_time'])} to {clock(s['to_time'])}"}
+
+
 async def switch(db: Database, session: Session, on: bool, ip: str | None, kind: str = "callbacks") -> bool:
     """Turns callbacks (or reminders, Phase 9d) on or off; logged. False if the user may not."""
     if not can_edit(session) or kind not in KINDS:

@@ -1646,7 +1646,7 @@ a:hover { color: var(--teal-dark); }
 .callout-tabs a:hover { color: var(--ink); }
 .callout-tabs a[aria-current="page"] { color: var(--teal-dark); border-bottom-color: var(--teal); font-weight: 600; }
 .chip-140 { background: #FBEFE3; color: #8A4B14; }
-.campaign-new { max-width: 860px; }
+.campaign-new, .campaign-hours { max-width: 860px; }
 .kind-pick { border: 0; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .kind-pick legend { margin-bottom: 8px; }
 .kind-option { position: relative; display: block; cursor: pointer; }

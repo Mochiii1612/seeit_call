@@ -1231,12 +1231,28 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
 
     @app.post("/calls-out/hours")
     async def calls_out_hours(request: Request) -> Response:
-        session, fields = await calls_out_post(request)
+        # Saved from the callbacks tab or, with back=campaigns, from the Campaigns tab (which shows the
+        # card while callbacks are off too).
+        if not (settings.calls_out_on or settings.campaigns_on):
+            return Response(status_code=404)
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
         if session is None:
-            return fields
+            return RedirectResponse("/login", status_code=303)
+        to_campaigns = fields.get("back") == "campaigns" and settings.campaigns_on
+        if not to_campaigns and not settings.calls_out_on:
+            return Response(status_code=404)
+        if not calls_out.can_edit(session):
+            return refused("Only the workspace's owner or a manager can change calls out.")
         error = await calls_out.save_hours(db, session, fields, client_ip(request))
         if error:
+            if to_campaigns:
+                return await campaigns_page_of(request, session, {"hours_error": error}, 400)
             return await calls_out_page_of(request, session, {"hours_error": error}, 400)
+        if to_campaigns:
+            return RedirectResponse("/calls-out/campaigns?done=hours#hours", status_code=303)
         return RedirectResponse("/calls-out?done=hours#hours", status_code=303)
 
     @app.post("/calls-out/{call_id}/cancel")
@@ -1269,7 +1285,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
 
     # ------------------------------------------------------------------ campaigns (Phase 10a, CAMPAIGNS)
 
-    CAMPAIGN_DONE = {"uploaded": "List uploaded and checked.", "columns": "Columns changed; the list was checked again.",
+    CAMPAIGN_DONE = {"uploaded": "List uploaded and checked.", "hours": "Calling hours saved.", "columns": "Columns changed; the list was checked again.",
                      "deleted": "Campaign deleted, with its list.", "script": "Script saved.",
                      "edited": "Campaign changed.",
                      "paused": "Calls paused. Nobody is called until you resume.",
@@ -1292,8 +1308,12 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                                 status: int = 200) -> Response:
         context = await shell(request, session, "/calls-out")
         found = await campaigns.listing(db, session)
+        async with db.workspace(session.workspace_id, session.user_id) as q:
+            tests_on = await campaign_tests.enabled(q)
         return render(request, "campaigns.html", {
-            **context, **found, "KINDS": campaigns.KINDS, "PROMOTIONAL": campaigns.PROMOTIONAL,
+            **context, **await calls_out.hours(db, session), **found, "tests_on": tests_on,
+            "DAY_NAMES": calls_out.DAY_NAMES, "GAPS": calls_out.GAPS, "ATTEMPTS": calls_out.ATTEMPTS,
+            "earliest": calls_out.EARLIEST, "latest": calls_out.LATEST, "clock": calls_out.clock, "KINDS": campaigns.KINDS, "PROMOTIONAL": campaigns.PROMOTIONAL,
             "SOURCES": campaigns.SOURCES, "MAX_CONTACTS": campaigns.MAX_CONTACTS, "outbound_mode": settings.outbound,
             "done": CAMPAIGN_DONE.get(request.query_params.get("done", ""), ""), "draft": {},
             **(extra or {})}, status)
