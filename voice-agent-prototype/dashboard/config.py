@@ -89,7 +89,7 @@ dev/run_dashboard.sh sets them.
                      places (Phase 10c, dashboard/campaigns.py start). Off (0) by default in production, on
                      on a laptop. With CREDITS=1 a campaign's calls are placed only while the credit
                      covers them, and it pauses for credit (10d). 5 people asking not to be called in 10
-                     days pause a business's campaigns (10e). No command turns it on yet. Promotional
+                     days pause a business's campaigns (10e). ./deploy.sh campaign-calls on|off. Promotional
                      campaigns can't start: the 140-number part waits for Vobiz's answers.
     OUTBOUND        the dialer, which places the queued callbacks (Phase 9c, dashboard/dialer.py): off (the
                      default), mock (laptop only: nobody is dialled, every try comes back "no answer") or

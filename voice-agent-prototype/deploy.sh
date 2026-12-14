@@ -88,7 +88,10 @@
 #   ./deploy.sh calls-out on|off  the Calls out page: AI callbacks for callers who asked for one, their
 #                        hours, the do-not-call list; dashboard only
 #   ./deploy.sh campaigns on|off  the Campaigns tab of Calls out: lists of contacts to call, uploaded
-#                        and checked (nothing dials from it yet); dashboard only
+#                        and checked, and their scripts; dashboard only
+#   ./deploy.sh campaign-calls on|off  a campaign can be started, and its calls queued for the dialer
+#                        (Phase 10c-e; needs campaigns on; asks first). With outbound live they go to
+#                        real people; dashboard only
 #   ./deploy.sh outbound-url  sets the dashboard's OUTBOUND_ANSWER_URL from the agent's own .env
 #                        (https://callvilo.tech/vobiz/answer/<VOBIZ_STREAM_SECRET>), on the server: the
 #                        secret never passes through here. Restarts the dashboard
@@ -206,7 +209,7 @@ FORCE=0
 case "${1:-}" in
   owners|fingerprints) ;;  # take paths, for the tests
   # Take an argument of their own (on|off, a number, an employee id); each checks it itself.
-  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|max-call|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|calls-out|campaigns|outbound|vobiz-numbers|numbers-admin|email)
+  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|max-call|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|calls-out|campaigns|campaign-calls|outbound|vobiz-numbers|numbers-admin|email)
      [ -z "${3:-}" ] || { echo "unexpected ${3}: ./deploy.sh $1 takes one argument" >&2; exit 1; } ;;
   # Take two of their own (wallets floor 50, finance losses 7).
   wallets|finance)
@@ -710,13 +713,26 @@ case "${1:-status}" in
       echo "  VOBIZ_APP_ID saved in $DASHBOARD_ENV; the dashboard restarted (the agent did not). Not used until purchases are built"
     fi
     ;;
-  vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|calls-out|campaigns)
+  vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|calls-out|campaigns|campaign-calls)
     if [ "$1" = numbers ] || [ "$1" = hire-v2 ] || [ "$1" = test-calls ] || [ "$1" = number-requests ] \
-       || [ "$1" = calls-out ] || [ "$1" = campaigns ]; then
+       || [ "$1" = calls-out ] || [ "$1" = campaigns ] || [ "$1" = campaign-calls ]; then
       case "${2:-}" in on|off) ;; *) echo "  usage: ./deploy.sh $1 on|off" >&2; exit 1 ;; esac
       case "$1" in numbers) key=NUMBERS ;; hire-v2) key=HIRE_V2 ;; test-calls) key=TEST_CALLS ;;
-        calls-out) key=CALLS_OUT ;; campaigns) key=CAMPAIGNS ;; *) key=NUMBER_REQUESTS ;; esac
+        calls-out) key=CALLS_OUT ;; campaigns) key=CAMPAIGNS ;; campaign-calls) key=CAMPAIGN_CALLS ;;
+        *) key=NUMBER_REQUESTS ;; esac
       value="$([ "$2" = on ] && echo 1 || echo 0)"
+      if [ "$1" = campaign-calls ] && [ "$2" = on ]; then
+        # Only flags are read here (grep -q), never a value.
+        ssh "$HOST" "grep -q '^CAMPAIGNS=1' $DASHBOARD_ENV" \
+          || { echo "  campaigns are off: run ./deploy.sh campaigns on first; nothing changed" >&2; exit 1; }
+        if ssh "$HOST" "grep -q '^OUTBOUND=live' $DASHBOARD_ENV"; then
+          echo "  OUTBOUND is live: a started campaign's calls go to real people, from the business's number."
+        else
+          echo "  OUTBOUND is not live: campaigns can be started, but the dialer places none of their calls."
+        fi
+        read -r -p "  Owners and managers can then start campaigns (promotional ones still can't). Switch on? [y/N] " sure
+        [[ "$sure" =~ ^[Yy]$ ]] || { echo "  nothing changed"; exit 0; }
+      fi
     elif [ "$1" = vobiz-api ]; then
       case "${2:-}" in live|mock) ;; *) echo "  usage: ./deploy.sh vobiz-api live|mock" >&2; exit 1 ;; esac
       key=VOBIZ_API; value="$2"
