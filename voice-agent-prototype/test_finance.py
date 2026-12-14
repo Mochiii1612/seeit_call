@@ -350,8 +350,10 @@ def reported(urls, ids) -> None:
     check("the dashboard's greeting recording: Rs 3 + GST", m["ai_cost"] == Decimal("354"), m["ai_cost"])
     check("the margin: everything earned less everything spent",
           m["margin"] == m["revenue"] + m["numbers_earned"] - m["cost"] - m["numbers_cost"] - m["ai_cost"])
+    # Within a millionth of a paisa: the prorated number rent has 28 digits, summed in another order here.
     check("the workspaces' profits add up to the 30 days' margin",
-          sum(w["profit"] for w in r["workspaces"]) == m["margin"], [w["profit"] for w in r["workspaces"]])
+          abs(sum(w["profit"] for w in r["workspaces"]) - m["margin"]) < Decimal("0.000001"),
+          ([w["profit"] for w in r["workspaces"]], m["margin"]))
     check("today is within 7 days, within 30", r["periods"]["today"]["calls"] <= r["periods"]["7d"]["calls"]
           <= m["calls"] and r["periods"]["7d"]["calls"] < m["calls"])
     text = out.getvalue()

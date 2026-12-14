@@ -362,7 +362,10 @@ def pages() -> None:
                   and "2 of 2" in listing_page)
 
             print("\nchanging its name or type (15 Dec 2026)")
-            check("the page offers it", "Change name or type" in client.get(f"/calls-out/campaigns/{cid}").text)
+            page = client.get(f"/calls-out/campaigns/{cid}").text
+            check("the page offers it; the head's button opens the form, which is folded otherwise",
+                  'href="?edit=1#edit">Change name or type</a>' in page and '<details class="campaign-edit" id="edit">' in page
+                  and '<details class="campaign-edit" id="edit" open>' in client.get(f"/calls-out/campaigns/{cid}?edit=1").text)
             declared = db(urls, "SELECT declared_at FROM campaigns WHERE id = %s", cid)[0][0]
             db(urls, "UPDATE campaigns SET script = '{\"goal\": \"x\"}' WHERE id = %s", cid)
             same = {"name": "  December   follow-ups (2) ", "kind": "follow_up", "list_source": "enquiries"}

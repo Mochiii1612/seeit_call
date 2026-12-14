@@ -1339,6 +1339,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             "campaign_calls_on": settings.campaign_calls_on,
             "started": request.query_params.get("started", ""),
             "tested": request.query_params.get("tested", ""),
+            "open_edit": request.query_params.get("edit") == "1",  # the head's "Change name or type" opens the form
             "done": CAMPAIGN_DONE.get(request.query_params.get("done", ""), ""), **(extra or {})}, status)
 
     @app.get("/calls-out/campaigns")

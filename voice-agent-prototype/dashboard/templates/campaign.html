@@ -13,12 +13,13 @@
       · {% if c.employee_name %}called by {{ c.employee_name }}{% else %}no employee chosen{% endif %}
       · list: {{ c.source_text | lower }} · {% if c.status == "draft" %}not started{% else %}{{ c.status }}{% endif %}</p>
   </div>
-  {% if can_edit and c.status == "draft" %}<div class="head-actions"><a class="btn btn-quiet btn-small" href="#edit">Change name or type</a></div>{% endif %}
+  {% if can_edit and c.status == "draft" %}<div class="head-actions"><a class="btn btn-quiet btn-small" href="?edit=1#edit">Change name or type</a></div>{% endif %}
 </div>
 
 {% if not campaign_calls_on and c.status == "draft" %}
 <div class="alert alert-pending" role="note">
-  <strong>No calls are made yet.</strong> Calling isn't switched on for your account yet. For now, upload the list and see who could be called.
+  {% if tests %}<strong>Only test calls are made yet.</strong> Starting this campaign comes in a later update, once our carrier confirms the phone rules in writing. Until then, use Make test calls below for people who agreed to try it.
+  {% else %}<strong>No calls are made yet.</strong> Calling isn't switched on for your account yet. For now, upload the list and see who could be called.{% endif %}
 </div>
 {% endif %}
 {% if done %}<div class="alert alert-notice" role="status">{{ done }}</div>{% endif %}
@@ -368,7 +369,7 @@
   <p class="page-sub">Made {{ when(c.created_at, tz) }}. Who is on the list: {{ c.source_text | lower }}, confirmed {{ when(c.declared_at, tz) }}, with the promise that anyone who asks not to be called won't be.</p>
   {% if can_edit and c.status == "draft" %}
   {% set et = edit_typed if edit_typed is defined else {} %}
-  <details class="campaign-edit" id="edit"{% if edit_error is defined %} open{% endif %}>
+  <details class="campaign-edit" id="edit"{% if edit_error is defined or open_edit %} open{% endif %}>
     <summary class="btn btn-quiet btn-small">Change name or type</summary>
     <form method="post" action="/calls-out/campaigns/{{ c.id }}/edit" class="callout-form">
       <input type="hidden" name="csrf" value="{{ csrf }}">

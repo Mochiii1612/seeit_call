@@ -199,6 +199,11 @@ def pages(urls) -> None:
             check("CAMPAIGN_CALLS off: the banner, no Start, and a post refused",
                   "No calls are made yet." in page and "Start calling" not in page
                   and post(off, f"/calls-out/campaigns/{cid}/start", {}).status_code == 400)
+            db(urls, "UPDATE workspaces SET campaign_tests = true WHERE id = %s", ws)
+            page = off.get(f"/calls-out/campaigns/{cid}").text
+            check("  with test calls on: the banner says only test calls are made yet",
+                  "Only test calls are made yet." in page and "No calls are made yet." not in page)
+            db(urls, "UPDATE workspaces SET campaign_tests = false WHERE id = %s", ws)
         db(urls, "UPDATE memberships SET role = 'viewer' WHERE workspace_id = %s", ws)
         check("a viewer: no Start, and a post refused", "Start calling" not in client.get(f"/calls-out/campaigns/{cid}").text
               and post(client, f"/calls-out/campaigns/{cid}/start", {}).status_code == 403)
