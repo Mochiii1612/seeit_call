@@ -685,6 +685,37 @@ def tests_and_answers(urls) -> None:
             check("  the Test calls card: Reached, with the answers in their columns",
                   f'<a href="/conversations/{call}">Reached</a>' in page
                   and '<td class="cell-answer">8</td><td class="cell-answer">Faster replies</td>' in page)
+            print("\ntest calls from the terminal (./deploy.sh campaign-tests call)")
+
+            async def terminal(campaign):
+                from dashboard.db import Database
+                d = Database(urls.dashboard)
+                await d.open()
+                said = []
+                try:
+                    placer = campaign_tests.Placer(calls=dialer.MockCalls(), answer_url="https://mock.invalid/vobiz/answer/x",
+                                                   dashboard_url="https://mock.invalid", secret=b"s" * 32)
+                    code = await campaign_tests.call_now(d, ws, campaign, placer,
+                                                         datetime.combine(TODAY, time(22, 30), IST), say=said.append)
+                    return code, said
+                finally:
+                    await d.close()
+            before = db(urls, "SELECT count(*) FROM outbound_calls WHERE consent_said LIKE 'Test call%%'")[0][0]
+            calls_out.EARLIEST, calls_out.LATEST = time(23, 59), time(23, 59, 59)  # the button's hours shut
+            try:
+                code, said = asyncio.run(terminal(cid))
+            finally:
+                calls_out.EARLIEST, calls_out.LATEST = time(0, 0), time(23, 59, 59)
+            after = db(urls, "SELECT count(*) FROM outbound_calls WHERE consent_said LIKE 'Test call%%'")[0][0]
+            check("at 10:30 PM: the same 5 calls, one at a time, each followed to its end", code == 0
+                  and after - before == 5 and said[0] == "  Feedback test: calling 5, one at a time"
+                  and said.count("  1. T100 (+91 98••• ••100): ringing") == 1 and sum("Not answered" in x for x in said) == 5,
+                  (code, after - before, said))
+            check("  logged as Callvilo, from the terminal", db(urls, "SELECT actor, after FROM activity_log WHERE"
+                  " action = 'campaign.tested' ORDER BY at DESC LIMIT 1") == [("Callvilo", "5 to call, from the terminal")])
+            code, said = asyncio.run(terminal("not-an-id"))
+            check("  not a campaign's id: refused", code == 1 and said == ["  that isn't a campaign's id"], said)
+
             post(client, f"/calls-out/campaigns/{cid}/start", {})
             page = client.get(f"/calls-out/campaigns/{cid}").text
             check("started: the test calls stay out of its counts",

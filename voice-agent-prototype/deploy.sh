@@ -91,6 +91,8 @@
 #                        and checked, and their scripts; dashboard only
 #   ./deploy.sh campaign-tests on|off  for one workspace (asks the owner's email): the "Make test calls" button
 #                        on its campaigns' pages, real calls to the first 5 on a list, paid by us, not charged
+#   ./deploy.sh campaign-tests call  the same calls now, from here, at any hour (asks the campaign's page
+#                        address, then asks first): only for testers who agreed to be called now
 #   ./deploy.sh campaign-calls on|off  a campaign can be started, and its calls queued for the dialer
 #                        (Phase 10c-e; needs campaigns on; asks first). With outbound live they go to
 #                        real people; dashboard only
@@ -994,8 +996,27 @@ case "${1:-status}" in
     ;;
   campaign-tests)
     # One workspace's test-call button (dashboard/campaign_tests.py). Typed here, sent over SSH on stdin.
-    case "${2:-}" in on|off) ;; *) echo "  usage: ./deploy.sh campaign-tests on|off" >&2; exit 1 ;; esac
+    case "${2:-}" in on|off|call) ;; *) echo "  usage: ./deploy.sh campaign-tests on|off|call" >&2; exit 1 ;; esac
     dashboard_ready || { echo "  set the dashboard up first (./deploy.sh setup-dashboard)" >&2; exit 1; }
+    if [ "$2" = call ]; then
+      read -r -p "  The campaign's page address (or its id): " page
+      campaign_id="$(grep -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' <<<"$page" | head -1)"
+      [ -n "$campaign_id" ] || { echo "  no campaign id in that; nothing done" >&2; exit 1; }
+      found="$(ssh "$HOST" "sudo -u postgres psql -d callvilo -tA -F '|' -c \"SELECT c.workspace_id, w.name, c.name, \
+        w.campaign_tests, (SELECT count(*) FROM campaign_contacts k WHERE k.campaign_id = c.id AND k.skipped = '') \
+        FROM campaigns c JOIN workspaces w ON w.id = c.workspace_id WHERE c.id = '$campaign_id'\"")"
+      [ -n "$found" ] || { echo "  no such campaign; nothing done" >&2; exit 1; }
+      IFS='|' read -r ws_id ws_name c_name tests_on n_contacts <<<"$found"
+      [ "$tests_on" = t ] || { echo "  test calls are off for $ws_name (./deploy.sh campaign-tests on); nothing done" >&2; exit 1; }
+      echo "  $c_name, in $ws_name: $n_contacts on the list; the first 5 who can be called from its number are called."
+      echo "  At any hour: only for people who agreed to be called now (your own testers), never customers."
+      read -r -p "  Place up to 5 real calls now, one at a time (paid by us)? [y/N] " sure
+      [[ "$sure" =~ ^[Yy]$ ]] || { echo "  nothing done"; exit 0; }
+      printf '%s\n%s\n' "$ws_id" "$campaign_id" | ssh "$HOST" "systemd-run --quiet --pipe --wait --collect \
+        --uid=callvilo --gid=callvilo -p EnvironmentFile=$DASHBOARD_ENV -p WorkingDirectory=$APP \
+        -E PYTHONDONTWRITEBYTECODE=1 $APP/venv/bin/python -m dashboard.campaign_tests call"
+      exit $?
+    fi
     read -r -p "  Workspace owner's email: " owner_email
     [[ "$owner_email" =~ ^[^@[:space:]]+@[^@[:space:]]+$ ]] || { echo "  not an email address; nothing changed" >&2; exit 1; }
     echo "  Their workspaces:"
