@@ -28,6 +28,7 @@ import time as clock_time
 import uuid
 import warnings
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
@@ -43,7 +44,8 @@ from dashboard import dialer  # noqa: E402
 from dashboard.config import ConfigError, load_dashboard_settings  # noqa: E402
 from dashboard.db import Database  # noqa: E402
 from dashboard.testdb import throwaway_database  # noqa: E402
-from dashboard.vobiz_api import Unclear  # noqa: E402
+from dashboard.vobiz_api import MockVobiz, Unclear  # noqa: E402
+from dashboard.wallets import WalletRules  # noqa: E402
 from dashboard.web import create_app  # noqa: E402
 from test_dashboard_auth import settings  # noqa: E402
 from voice_agent import call_records, outbound, telephony, vobiz  # noqa: E402
@@ -436,6 +438,56 @@ async def dialing(urls) -> None:
               and dialer.min_balance(None) == 0)
         await dialer.dial_once(db_, dialer.MockCalls(), credit, prices, now=mon(18))
         check("  without it: not called", row(urls, third)[1] == 1)
+
+        print("\nour Vobiz wallet comes first (15 Dec 2026: below Rs 0 Vobiz fails outgoing calls)")
+        gws, gemp = business(urls, "Guard Solar", "+918047090019")
+        _, _, fourth = lead(urls, gws, gemp, "+919800000404", mon(10))
+        today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+        wallet = MockVobiz(wallet_rupees=Decimal("639.99"))  # ₹50 floor + a ₹500 renewal in 2 days with GST = ₹640
+        wallet.owned["+918047090019"] = {"app_id": "x", "status": "active", "fee": Decimal("500"),
+                                         "next_billing": today + timedelta(days=2)}
+        ticks = [1000.0]
+        guard = dialer.WalletGuard(reader=wallet, rules=WalletRules(), gst=lambda: Decimal("1.18"), clock=lambda: ticks[0])
+        alerts.clear()
+        calls = dialer.MockCalls()
+        calls.mode = "live"
+        out = await dialer.dial_once(db_, calls, s, None, now=mon(16), alert=alert, guard=guard)
+        check("₹0.01 short of the floor and the renewals due: nobody claimed or dialled, no try used",
+              out[0][0] == "wallet" and calls.placed == [] and row(urls, fourth)[:2] == ("queued", 0), (out, row(urls, fourth)))
+        check("  we are told why, with the amounts", len(alerts) == 1 and "outbound calls held" in alerts[0]
+              and "₹639.99" in alerts[0] and "₹640.00" in alerts[0] and "renewals due in 5 days" in alerts[0], alerts)
+        wallet.wallet_rupees = Decimal("10000")
+        reads = len(wallet.calls)
+        ticks[0] += 60
+        out = await dialer.dial_once(db_, calls, s, None, now=mon(16), alert=alert, guard=guard)
+        check("a reading is kept 5 minutes: still held, Vobiz not asked again, no second alert",
+              out[0][0] == "wallet" and len(wallet.calls) == reads and len(alerts) == 1, (out, wallet.calls))
+        ticks[0] += dialer.WALLET_CHECK_S
+        out = await dialer.dial_once(db_, calls, s, None, now=mon(16), alert=alert, guard=guard)
+        check("topped up: read again, and the call goes out", out and out[0][0] == str(fourth)
+              and "placed" in out[0][1] and len(calls.placed) == 1, out)
+        db(urls, "UPDATE outbound_calls SET status = 'cancelled', closed_at = now() WHERE id = %s", fourth)
+        _, _, fifth = lead(urls, gws, gemp, "+919800000405", mon(10))
+        wallet.fail["wallet"] = dialer.VobizError("Vobiz is down")
+        ticks[0] += dialer.WALLET_CHECK_S
+        out = await dialer.dial_once(db_, calls, s, None, now=mon(16), alert=alert, guard=guard)
+        check("Vobiz unreadable: nobody dialled, and we are told", out[0][0] == "wallet" and "could not be read" in out[0][1]
+              and row(urls, fifth)[:2] == ("queued", 0) and len(alerts) == 2 and "Vobiz is down" in alerts[1], (out, alerts))
+        ticks[0] += dialer.WALLET_CHECK_S
+        wallet.fail["owned"] = dialer.VobizError("still down")
+        await dialer.dial_once(db_, calls, s, None, now=mon(16), alert=alert, guard=guard)
+        check("  still held a few minutes later: no new alert yet", len(alerts) == 2, alerts)
+        ticks[0] += dialer.WALLET_ALERT_S
+        wallet.fail["owned"] = dialer.VobizError("still down")
+        await dialer.dial_once(db_, calls, s, None, now=mon(16), alert=alert, guard=guard)
+        check("  an hour on: told again", len(alerts) == 3, alerts)
+        nowhere = dialer.WalletGuard(reader=None, rules=WalletRules(), gst=lambda: Decimal("1.18"))
+        out = await dialer.dial_once(db_, calls, s, None, now=mon(16), guard=nowhere)
+        check("Vobiz not readable here (VOBIZ_INVENTORY mock): nobody dialled", out[0][0] == "wallet"
+              and "can't be read here" in out[0][1] and row(urls, fifth)[:2] == ("queued", 0), out)
+        bad_rates = dialer.WalletGuard(reader=MockVobiz(), rules=WalletRules(), gst=lambda: 1 / 0)
+        out = await dialer.dial_once(db_, calls, s, None, now=mon(16), guard=bad_rates)
+        check("  nor when the GST rate can't be read", out[0][0] == "wallet" and "could not be read" in out[0][1], out)
     finally:
         await db_.close()
 

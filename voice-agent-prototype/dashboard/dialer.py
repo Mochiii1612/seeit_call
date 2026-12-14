@@ -22,6 +22,13 @@ once ("Make a Call", https://www.vobiz.ai/docs/call/make-call.md, read 13 Dec 20
     other 4xx gives it up. No answer at all, or a 5xx: whether the call went out is unknown, so it is
     never sent again; the hang-up callback, or the 20-minute sweep, settles it.
 
+Our Vobiz wallet comes first (WalletGuard, with OUTBOUND=live). Below Rs 0 Vobiz fails outgoing calls
+(support, 15 Dec 2026), and calls must never eat what our numbers' renewals need. So before claiming
+anything, the wallet must hold what a number purchase must leave in it (wallets.purchase_floor: the
+WALLET_FLOOR_RUPEES floor plus our renewals due in the next WALLET_RENEWAL_DAYS). If it doesn't, or it
+can't be read, nothing is claimed: the calls wait in the queue with no try used, and we are alerted
+(when it starts, then hourly). A reading is kept WALLET_CHECK_S.
+
 Before each look, queue_reminders (migrations/0027) queues a reminder for each booked visit tomorrow,
 in the businesses that turned reminders on; they are then claimed and placed like callbacks.
 
@@ -36,11 +43,15 @@ from __future__ import annotations
 
 import hmac
 import logging
+import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from decimal import Decimal
 from hashlib import sha256
+from typing import Callable
 
+from dashboard import wallets
 from dashboard.db import Database
 from dashboard.vobiz_api import E164_RE, Unclear, VobizError, _Http
 from voice_agent import pricing
@@ -54,6 +65,54 @@ RING_LIMIT_S = 45  # stop ringing if they have not answered by then
 # ring, Vobiz's record "Scheduled Hangup", hangup_source Vobiz).
 MIN_MINUTES = 2  # a business needs credit for this many minutes at the dearer rate to be called for
 HANGUP_PATH = "/vobiz/outbound-hangup"
+WALLET_CHECK_S = 300  # a reading of our Vobiz wallet is used this long (two GETs: balance, our numbers)
+WALLET_ALERT_S = 3600  # while dialling is held for the wallet, we are told again this often
+
+
+@dataclass
+class WalletGuard:
+    """Says whether our Vobiz wallet lets us dial now: "" if so, else why not. `reader`: Vobiz's
+    read-only client (wallet(), owned_numbers()), None when Vobiz can't be read here; `gst`: the GST
+    multiplier for renewals (1.18), a function so a bad rates file fails the check, not the start."""
+    reader: object | None
+    rules: wallets.WalletRules
+    gst: Callable[[], Decimal]
+    clock: Callable[[], float] = time.monotonic
+    read_at: float | None = None
+    why: str = ""
+    alerted_at: float | None = None
+
+    async def blocked(self) -> str:
+        now = self.clock()
+        if self.read_at is not None and now - self.read_at < WALLET_CHECK_S:
+            return self.why
+        self.read_at, self.why = now, await self._read()
+        if not self.why:
+            self.alerted_at = None
+        return self.why
+
+    async def _read(self) -> str:
+        if self.reader is None:
+            return "our Vobiz wallet can't be read here (VOBIZ_INVENTORY is mock)"
+        try:
+            balance = Decimal((await self.reader.wallet()).available)
+            renewals = wallets.renewals_of(await self.reader.owned_numbers(), self.gst())
+            keep = wallets.purchase_floor(self.rules, renewals, datetime.now(wallets.INDIA).date())
+        except Exception as exc:  # noqa: BLE001 - unreadable: nobody is dialled
+            return f"our Vobiz wallet could not be read ({type(exc).__name__}: {str(exc)[:120]})"
+        if balance < keep:
+            return (f"our Vobiz wallet holds {wallets.money(balance)}, under the {wallets.money(keep)} it must keep "
+                    f"(the {wallets.money(Decimal(self.rules.floor_rupees))} floor and our number renewals due in "
+                    f"{self.rules.renewal_days} days)")
+        return ""
+
+    def alert_due(self) -> bool:
+        """True once when dialling is first held, then every WALLET_ALERT_S while it stays held."""
+        now = self.clock()
+        if self.alerted_at is None or now - self.alerted_at >= WALLET_ALERT_S:
+            self.alerted_at = now
+            return True
+        return False
 
 
 class NotPlaced(VobizError):
@@ -138,13 +197,19 @@ def min_balance(prices: pricing.Pricing | None) -> int:
 
 
 async def dial_once(db: Database, calls, settings, prices: pricing.Pricing | None,
-                    now: datetime | None = None, alert=None) -> list[tuple[str, str]]:
-    """One look: claims the calls due and places each. Returns (queue id, what happened) per call."""
+                    now: datetime | None = None, alert=None, guard: WalletGuard | None = None) -> list[tuple[str, str]]:
+    """One look: claims the calls due and places each. Returns (queue id, what happened) per call;
+    ("wallet", why) when our Vobiz wallet held every call back (`guard`, given with OUTBOUND=live)."""
     now = now or datetime.now(timezone.utc)
     if settings.credits_on and prices is None:  # no rate, so no credit check: better nobody is called
         raise RuntimeError("pricing.json is unusable, so credit can't be checked; nobody dialled")
     async with db.identity() as q:
         await q.one("SELECT queue_reminders(%(now)s) AS n", now=now)  # tomorrow's visits (Phase 9d)
+    if guard is not None and (why := await guard.blocked()):
+        if alert is not None and guard.alert_due():
+            await alert(f"outbound calls held: {why}. Calls wait in the queue, no tries used; dialling "
+                        f"resumes by itself within {WALLET_CHECK_S // 60} minutes of a top-up.")
+        return [("wallet", f"nobody dialled: {why}")]
     async with db.identity() as q:
         due = await q.all("SELECT * FROM claim_due_callbacks(%(now)s, %(live)s, %(min)s, %(check)s)",
                           now=now, live=settings.outbound_max_live, min=min_balance(prices),

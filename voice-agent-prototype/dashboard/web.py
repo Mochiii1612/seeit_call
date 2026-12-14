@@ -243,12 +243,18 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             dialer_alerted[text] = now
             await admin_alert("outbound", text)
 
+    # OUTBOUND=live: nobody is dialled while our Vobiz wallet is short or unreadable (dialer.WalletGuard).
+    wallet_guard = dialer.WalletGuard(
+        reader=vobiz.reader if vobiz.inventory_mode == "live" else None, rules=wallets.rules_of(settings),
+        gst=lambda: 1 + finance.gst_percent(call_cost.load_rates()) / 100) if calls.mode == "live" else None
+
     async def dial_forever() -> None:
         """OUTBOUND (mock or live): every DIAL_EVERY_S, places the callbacks due (dashboard/dialer.py).
         Finished ones older than 90 days go with the daily notices prune."""
         while True:
             try:
-                for oid, what in await dialer.dial_once(db, calls, settings, prices(), alert=dialer_alert):
+                for oid, what in await dialer.dial_once(db, calls, settings, prices(), alert=dialer_alert,
+                                                        guard=wallet_guard):
                     log.info("outbound %s: %s", oid[:8], what)
             except asyncio.CancelledError:
                 raise

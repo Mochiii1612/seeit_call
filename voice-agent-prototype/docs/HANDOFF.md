@@ -2,6 +2,18 @@
 
 Short notes for whoever works on the other part. Newest first.
 
+## 15 Dec 2026 (later): the dialler waits for our Vobiz wallet → the admin area
+
+- **With OUTBOUND=live, nobody is dialled while our Vobiz wallet is short.** "Short" means under what
+  a number purchase must leave: the ₹50 floor plus our number renewals due in the next 5 days.
+  Below ₹0, Vobiz fails outgoing calls.
+  - The same applies while the wallet can't be read.
+  - The calls wait in the queue, and no tries are used.
+  - Dialling resumes by itself within 5 minutes of a top-up.
+  - Each look reuses one reading for 5 minutes (`dashboard/dialer.py` `WalletGuard`).
+- **The alert:** `outbound alert: outbound calls held: ...` in the journal, emailed to ALERT_EMAIL
+  once a sender is on. It comes when dialling is first held, then hourly while it stays held.
+
 ## 15 Dec 2026: dashboard edit and delete, plus polish → anything that reads leads
 
 - **Leads can now be deleted** (owner or manager, from a lead's page). Migration 0031 grants `DELETE`
