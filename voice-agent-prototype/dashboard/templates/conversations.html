@@ -20,7 +20,7 @@
   <div class="stat">
     <span class="stat-top"><span class="stat-label">Calls</span><span class="stat-icon">{{ icon("phone", 17) }}</span></span>
     <span class="stat-value">{{ summary.calls }}</span>
-    <span class="stat-sub">{{ RANGES[filters.range] }}{% if is_filtered and (filters.q or filters.outcome or filters.employee) %}, filtered{% endif %}</span>
+    <span class="stat-sub">{{ RANGES[filters.range] }}{% if is_filtered and (filters.q or filters.outcome or filters.employee or filters.dir) %}, filtered{% endif %}</span>
   </div>
   <div class="stat stat-teal">
     <span class="stat-top"><span class="stat-label">Became leads</span><span class="stat-icon">{{ icon("leads", 17) }}</span></span>
@@ -42,7 +42,7 @@
 </section>
 
 {% if calls or is_filtered %}
-{% with base="/conversations", views=False, open_filter=False, noun="conversation", shown=calls | count, search_hint="Search name, phone or what was said" %}{% include "_list_tools.html" %}{% endwith %}
+{% with base="/conversations", views=False, open_filter=False, directions=True, noun="conversation", shown=calls | count, search_hint="Search name, phone or what was said" %}{% include "_list_tools.html" %}{% endwith %}
 {% endif %}
 
 {% if calls %}
@@ -55,7 +55,8 @@
   {% for c in calls %}{% set name = c.name or (c.from_number | mask) or "Unknown number" %}
   <tr>
     <td class="cell-name"><span class="name-with-avatar"><span class="avatar-sm{% if not c.name %} avatar-quiet{% endif %}" aria-hidden="true">{% if c.name %}{{ c.name | initials }}{% else %}{{ icon("phone", 15) }}{% endif %}</span>
-      <span class="name-stack"><a href="/conversations/{{ c.id }}{{ list_query }}">{{ name }}</a>{% if c.name and c.from_number %}<span class="name-sub">{{ c.from_number | mask }}</span>{% endif %}</span></span></td>
+      <span class="name-stack"><a href="/conversations/{{ c.id }}{{ list_query }}">{{ name }}</a>{% if c.name and c.from_number %}<span class="name-sub">{{ c.from_number | mask }}</span>{% endif %}
+        {% if c.direction == "outbound" %}<span class="chip chip-out" title="We called them{% if c.why_called %}: {{ c.why_called | why_called }}{% endif %}">{{ icon("callout", 12) }}Outgoing{% if c.why_called == "test" %} · test{% endif %}</span>{% endif %}</span></span></td>
     <td class="cell-summary">{{ c.summary }}{% if not c.summary %}<span class="not-given">No summary</span>{% endif %}</td>
     {% if show_who %}<td class="cell-muted">{{ c.employee_name or "" }}</td>{% endif %}
     <td class="cell-muted">{{ c.duration_s | length }}</td>

@@ -2,6 +2,20 @@
 
 Short notes for whoever works on the other part. Newest first.
 
+## 14 Dec 2026 (after the first test call): calls no longer cut at 45 s; only agreed times are booked; Outgoing on Conversations
+
+- The outbound test call (./deploy.sh outbound-test) was cut 38 s after it was answered. Vobiz's record:
+  "Scheduled Hangup", hangup_source Vobiz. `hangup_on_ring` counts from the start of ringing and ends
+  the call then even once answered. The dialer now sends `ring_timeout` (45 s) instead, and a test
+  makes sure `hangup_on_ring` is never sent. (`ring_timeout` is in Vobiz's request example but not in
+  its parameter list; if it is ignored, an unanswered call rings for Vobiz's default time.)
+- The same call's notes said "booked" with 11:00 on the Calendar, though the agent had only asked and
+  the line was cut before the caller answered. voice_agent/details.py (AGREED_ONLY, on by default) now
+  asks for the caller's words saying yes and the assistant's offer, and keeps "booked" and the time
+  only if the transcript has the caller's words after the offer (or the caller naming the time).
+- Conversations marks outgoing calls (callback, reminder or test), has an Incoming / Outgoing filter,
+  and its CSV has a Direction column; a call's page says why we called.
+
 ## 14 Dec 2026 (later): Phase 9d, reminder calls the day before a visit (OUTBOUND off) → nobody is dialled
 
 - **What it is.** A business turns on "Reminder calls" on the Calls out page; this switch is separate

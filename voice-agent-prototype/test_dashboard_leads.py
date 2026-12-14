@@ -390,6 +390,59 @@ def pages(urls, root: Path, ids: dict) -> None:
         check("signed out: the recording is refused", nobody.get(f"/conversations/{anil}/recording.wav").status_code == 401)
     failing_calls(urls, app, {"owner": owner, **signed_in})
     calendar_page(app, {"owner": owner, **signed_in})
+    outgoing(urls, app, {"owner": owner, **signed_in})
+
+
+def outgoing(urls, app, cookies: dict) -> None:
+    """14 Dec 2026: the calls we made (Phase 9) are marked Outgoing on Conversations, with why we
+    called on the call's page, and the list can show only incoming or only outgoing calls."""
+    print("\nConversations: outgoing calls")
+    stamp = time.time()
+    for cid, minutes_ago in (("CALL-OUT-REMIND", 2), ("CALL-OUT-TEST", 1)):
+        asyncio.run(call_records.write(urls.agent, record_from(
+            call(cid, "+919800000777", minutes_ago, [{"at": 3, "transcript": "Yes, tomorrow is fine.", "language": "en",
+                                                      "reply": "Thank you, see you then."}], {}),
+            provider="vobiz", greeting="Hello, this is Example Solar.", language="en", end_reason="hung up")))
+    with psycopg.connect(urls.admin, autocommit=True) as admin:
+        ws = admin.execute("SELECT workspace_id FROM calls WHERE provider_call_id = 'CALL-OUT-TEST'").fetchone()[0]
+        admin.execute("UPDATE calls SET direction = 'outbound' WHERE provider_call_id LIKE 'CALL-OUT-%%'")
+        for cid, purpose, said in (("CALL-OUT-REMIND", "reminder", "Booked on a call"),
+                                   ("CALL-OUT-TEST", "callback", "Test call (./deploy.sh outbound-test)")):
+            admin.execute(
+                "INSERT INTO outbound_calls (workspace_id, to_number, purpose, status, due_at, consent_at, consent_said,"
+                " closed_at, result_call_id, appointment_at) SELECT %s, '+919800000777', %s, 'done', now(), now(), %s,"
+                " now(), id, CASE WHEN %s = 'reminder' THEN to_timestamp(%s) END FROM calls WHERE provider_call_id = %s",
+                (ws, purpose, said, purpose, stamp + 86400, cid))
+        ids = dict(admin.execute("SELECT provider_call_id, id FROM calls WHERE provider_call_id LIKE 'CALL-OUT-%%'"))
+        incoming = admin.execute("SELECT count(*) FROM calls WHERE workspace_id = %s AND direction = 'inbound'",
+                                 (ws,)).fetchone()[0]
+        inbound_id = admin.execute("SELECT id FROM calls WHERE provider_call_id = 'CALL-ANIL'").fetchone()[0]
+    client = TestClient(app(), follow_redirects=False)
+    client.cookies.update(cookies["owner"])
+    with client:
+        text = client.get("/conversations").text
+        check("the list marks the two outgoing calls, the test one as a test",
+              text.count('class="chip chip-out"') == 2 and "Outgoing · test" in text
+              and 'title="We called them: a reminder of their visit"' in text, text.count("chip-out"))
+        check("a filter for incoming or outgoing", '<select name="dir">' in text and ">Outgoing</option>" in text)
+        out = client.get("/conversations", params={"dir": "out"}).text
+        check("only outgoing: the two, and the cards say filtered", out.count('class="cell-name"') == 2
+              and ", filtered" in out, out.count('class="cell-name"'))
+        inn = client.get("/conversations", params={"dir": "in"}).text
+        check("only incoming: all the others, none marked", inn.count('class="cell-name"') == incoming
+              and "chip-out" not in inn.split("<table", 1)[-1], (inn.count('class="cell-name"'), incoming))
+        check("an unknown value is ignored", client.get("/conversations", params={"dir": "x"}).text
+              .count('class="cell-name"') == incoming + 2)
+        page = client.get(f"/conversations/{ids['CALL-OUT-REMIND']}").text
+        check("the call's page says why we called: a reminder, with the visit's time",
+              "Outgoing</span>: a reminder of their visit (" in page, page[page.find("page-sub"):][:400])
+        check("and the test call says so", "Outgoing</span>: a test call" in
+              client.get(f"/conversations/{ids['CALL-OUT-TEST']}").text)
+        check("an incoming call's page says Incoming, with no Outgoing tag",
+              "Incoming ·" in (got := client.get(f"/conversations/{inbound_id}").text) and "chip-out" not in got)
+        rows = list(csv.reader(io.StringIO(client.get("/conversations.csv", params={"dir": "out"}).text)))
+        check("the CSV has a Direction column, and keeps the filter",
+              rows[0][-1] == "Direction" and len(rows) == 3 and {r[-1] for r in rows[1:]} == {"Outgoing"}, rows[:3])
 
 
 def calendar_page(app, cookies: dict) -> None:

@@ -61,13 +61,13 @@ NOTES_MAX_TOKENS = 750  # with the summary (~40 tokens) and the outcome
 MAX_SUMMARY_CHARS = 300
 # The outcome of a call, as the dashboard filters leads by it. Values, then what they mean.
 OUTCOMES = {
-    "booked": "a site survey, visit or appointment was booked",
+    "booked": "the caller said yes to a time for a site survey, visit or appointment",
     "call_back": "the caller wants the team to call them back",
     "just_asking": "the caller only wanted information",
     "not_interested": "the caller said they are not interested",
     "wrong_number": "the caller meant to call someone else",
 }
-RESERVED = ("summary", "outcome", "read_back", "callback_at", "do_not_call")
+RESERVED = ("summary", "outcome", "read_back", "callback_at", "do_not_call", "agreed_words", "offered_words")
 # The details the agent reads back to the caller during the call, and whose read-back the
 # post-call request reports: the ones the STT gets wrong (see above), by key, so a dashboard
 # employee's own fields named so are read back too.
@@ -93,14 +93,9 @@ caller agreed to it. Return only the JSON object."""
 
 def transcript_of(call: dict, greeting: str = "") -> str:
     """The call as lines of "Caller:" and "Assistant:", from its ops record."""
-    lines = [f"Assistant: {greeting}"] if greeting else []
-    for turn in call.get("turns") or []:
-        if turn.get("transcript"):
-            lines.append(f"Caller: {turn['transcript']}")
-        reply = turn.get("reply") or ""
-        if reply and not reply.startswith("("):  # "(cached goodbye clip)" and the like
-            lines.append(f"Assistant: {reply}")
-    text = "\n".join(lines)
+    # A reply that starts "(" ("(cached goodbye clip)" and the like) is left out (lines_of).
+    text = "\n".join(f"{'Caller' if who == 'caller' else 'Assistant'}: {said}"
+                     for who, said in lines_of(call, greeting))
     if len(text) > MAX_TRANSCRIPT_CHARS:
         head = MAX_TRANSCRIPT_CHARS // 4
         text = f"{text[:head]}\n[...]\n{text[-(MAX_TRANSCRIPT_CHARS - head):]}"
@@ -109,9 +104,14 @@ def transcript_of(call: dict, greeting: str = "") -> str:
 
 NOTES = """
 
-Two more keys, never null, for the team's list of calls:
+More keys, for the team's list of calls ("summary" and "outcome" are never null):
 - "summary": one sentence in English, at most 25 words: what the caller wanted and what was agreed.
-- "outcome": exactly one of {outcomes}."""
+- "outcome": exactly one of {outcomes}. A time the assistant offered or asked about is not
+  booked unless the caller said yes to it; if the call ended before they answered, it is not.
+- "agreed_words": the caller's own words in which they said yes to the visit's or call back's
+  time, or named it, copied exactly as the Caller line has them (not translated); null if none.
+- "offered_words": the assistant's words that proposed that time, copied exactly as the
+  Assistant line has them; null if the caller named the time themselves."""
 
 # The do-not-call list (Phase 9b, 13 Dec 2026): with the notes, the request also says whether the
 # caller asked not to be called again. The number then goes on the business's do-not-call list
@@ -147,7 +147,7 @@ CALLBACK = """
   "YYYY-MM-DDTHH:MM" in India time. The call was on {when}. Morning is 10:00, afternoon 14:00,
   evening 18:00, night 20:00. A day with no time: 11:00. A time with no day: the same day if that
   time is still ahead of the call, else the next day. null if no time was agreed, or only "any
-  time"."""
+  time". A time only the assistant said, that the caller never said yes to, is not agreed: null."""
 CALLBACK_MAX_DAYS = 60  # a date further ahead than this is a misreading, not a callback
 
 
@@ -241,6 +241,8 @@ class CallNotes:
     checks: dict[str, str] = field(default_factory=dict)
     callback_at: datetime | None = None  # when the team is to call back (CALLBACK), if agreed
     do_not_call: bool = False  # the caller asked not to be called (DO_NOT_CALL)
+    agreed_words: str = ""  # the caller's words saying yes to the time (AGREED_ONLY), as the model quoted them
+    offered_words: str = ""  # the assistant's words that offered it
 
 
 def parse_checks(text: str, details, found: dict) -> dict[str, str]:
@@ -291,6 +293,97 @@ def verified(call: dict, found: dict, checks: dict[str, str]) -> dict[str, str]:
     return out
 
 
+# Only what the caller agreed (14 Dec 2026). On the first outbound test call the agent asked "Would you
+# like to confirm the site survey for today at eleven AM?", the line was cut before the caller
+# answered, and the notes still said "booked" with 11:00 on the Calendar. The prompt says a time
+# must be agreed, but the model's word is not taken alone (as with the read-backs): "booked" and the
+# callback's time stand only if the caller's words saying yes (agreed_words) are in a Caller line
+# that comes after the Assistant line that offered the time (offered_words). If the caller named
+# the time themselves (no offered_words), their line must name one: a digit, a time word, or Indian
+# script (not checked further). Otherwise the time is dropped and "booked" becomes no outcome.
+# AGREED_ONLY=off: the model's word is taken, as before.
+TIME_WORDS = frozenset(
+    "am pm morning afternoon evening night tonight today tomorrow monday tuesday wednesday thursday friday"
+    " saturday sunday week weekend oclock baje subah dopahar shaam raat kal aaj parso repu ellundi ivala"
+    " eeroju udayam madhyahnam sayantram ratri".split())
+QUOTE_CHARS = 300
+
+
+def agreed_only_on() -> bool:
+    """AGREED_ONLY: a booking or callback time stands only if the transcript has the caller saying
+    yes to it. On unless AGREED_ONLY=off."""
+    return (os.getenv("AGREED_ONLY") or "on").strip().lower() not in ("off", "0", "no", "false")
+
+
+def _quote(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    value = " ".join(value.split())[:QUOTE_CHARS]
+    return "" if value.lower().strip(".") in NOT_GIVEN else value
+
+
+def _plain(text: str) -> str:
+    return " ".join(re.findall(r"\w+", (text or "").casefold()))
+
+
+def lines_of(call: dict, greeting: str = "") -> list[tuple[str, str]]:
+    """The call as ("caller" | "assistant", text), in order: what transcript_of writes out."""
+    lines = [("assistant", greeting)] if greeting else []
+    for turn in call.get("turns") or []:
+        if turn.get("transcript"):
+            lines.append(("caller", turn["transcript"]))
+        reply = turn.get("reply") or ""
+        if reply and not reply.startswith("("):
+            lines.append(("assistant", reply))
+    return lines
+
+
+def _where(lines: list[tuple[str, str]], who: str, quote: str) -> list[int]:
+    """The indexes of `who`'s lines that hold `quote` (words only, case ignored)."""
+    wanted = _plain(quote)
+    if not wanted:
+        return []
+    return [i for i, (w, text) in enumerate(lines) if w == who and wanted in _plain(text)]
+
+
+def names_a_time(text: str) -> bool:
+    words = set(re.findall(r"\w+", (text or "").casefold()))
+    return (any(c.isdigit() for c in text or "") or bool(words & TIME_WORDS)
+            or any(c.isalpha() and ord(c) > 0x24F for c in text or ""))
+
+
+def caller_agreed(lines: list[tuple[str, str]], agreed: str, offered: str) -> tuple[bool, str]:
+    """(whether the transcript bears out that the caller agreed the time, why not if it does not)."""
+    said = _where(lines, "caller", agreed)
+    if not said:
+        return False, ("no words of the caller's saying yes" if not agreed
+                       else "the caller's words quoted for it are not in the transcript")
+    if offered:
+        offers = _where(lines, "assistant", offered)
+        if not offers:
+            return False, "the assistant's offer quoted for it is not in the transcript"
+        if not any(i > offers[0] for i in said):
+            return False, "the caller's words come before the time was offered, not after"
+        return True, ""
+    if not any(names_a_time(lines[i][1]) for i in said):
+        return False, "the caller's words quoted for it name no time"
+    return True, ""
+
+
+def agreed(call: dict, greeting: str, outcome: str, callback_at: datetime | None,
+           agreed_words: str, offered_words: str) -> tuple[str, datetime | None]:
+    """`outcome` and `callback_at`, without "booked" and the time if the caller never agreed it."""
+    if not agreed_only_on() or (outcome != "booked" and callback_at is None):
+        return outcome, callback_at
+    ok, why = caller_agreed(lines_of(call, greeting), agreed_words, offered_words)
+    if ok:
+        return outcome, callback_at
+    log.info("details: %s%s dropped: %s (AGREED_ONLY)",
+             "'booked'" if outcome == "booked" else "the callback time",
+             f" and {callback_at:%a %d %b %H:%M}" if outcome == "booked" and callback_at else "", why)
+    return ("" if outcome == "booked" else outcome), None
+
+
 def parse_notes(text: str, details, called: datetime | None = None) -> CallNotes | None:
     """The details as parse() finds them, the read-back checks, the summary and outcome, and the
     callback's time when `called` is given; None if no JSON."""
@@ -306,7 +399,8 @@ def parse_notes(text: str, details, called: datetime | None = None) -> CallNotes
     asked = data.get("do_not_call")
     blocked = asked is True or (isinstance(asked, str) and asked.strip().lower() == "true")
     return CallNotes(found, summary, outcome if outcome in OUTCOMES else "", parse_checks(text, details, found),
-                     callback, blocked and do_not_call_on())
+                     callback, blocked and do_not_call_on(), _quote(data.get("agreed_words")),
+                     _quote(data.get("offered_words")))
 
 
 def caller_spoke(call: dict) -> bool:
@@ -359,5 +453,7 @@ async def _request(llm, details, business: str, call: dict, greeting: str, notes
         return None
     if not notes:
         found = CallNotes(found.details, checks=found.checks)
-    return CallNotes(found.details, found.summary, found.outcome, verified(call, found.details, found.checks),
-                     found.callback_at, found.do_not_call)
+    outcome, callback_at = agreed(call, greeting, found.outcome, found.callback_at, found.agreed_words,
+                                  found.offered_words)
+    return CallNotes(found.details, found.summary, outcome, verified(call, found.details, found.checks),
+                     callback_at, found.do_not_call, found.agreed_words, found.offered_words)

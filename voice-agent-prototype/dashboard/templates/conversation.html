@@ -36,7 +36,7 @@
   <div>
     <h1>{{ name }}</h1>
     <p class="page-sub">
-      {{ "Incoming" if call.direction == "inbound" else "Outgoing" }} · {{ when(call.started_at, tz) }}
+      {% if call.direction == "inbound" %}Incoming{% else %}<span class="chip chip-out">{{ icon("callout", 12) }}Outgoing</span>{% if call.why_called %}: {{ call.why_called | why_called }}{% if call.why_called == "reminder" and call.appointment_at %} ({{ when(call.appointment_at, tz) }}){% endif %}{% endif %}{% endif %} · {{ when(call.started_at, tz) }}
       {% if call.duration_s is not none %} · {{ call.duration_s | length }}{% endif %}
       {% if call.language %} · {{ call.language | language }}{% endif %}
       {% if call.employee_name %} · answered by {{ call.employee_name }}{% endif %}

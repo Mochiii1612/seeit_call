@@ -113,8 +113,12 @@ async def summary_and_outcome() -> None:
     check("with notes it asks for both, and names every outcome",
           '"summary"' in noted[0]["content"] and all(f'"{k}"' in noted[0]["content"] for k in details.OUTCOMES))
     model = Model('{"name": "Ravi", "locality": null, "monthly_bill": "3000", "subsidy_interest": "yes",'
-                  ' "summary": "Wants rooftop solar  for his home; agreed to a site survey.", "outcome": "booked"}')
-    notes = await details.extract_notes(model, FIELDS, "Example Solar", CALL)
+                  ' "summary": "Wants rooftop solar  for his home; agreed to a site survey.", "outcome": "booked",'
+                  ' "agreed_words": "Yes, Saturday works", "offered_words": "Shall I book the survey for Saturday at 11?"}')
+    booked_call = {"id": "c1", "turns": CALL["turns"][:2] + [
+        {"n": 3, "transcript": "Can someone come and see the roof?", "reply": "Shall I book the survey for Saturday at 11?"},
+        {"n": 4, "transcript": "Yes, Saturday works.", "reply": "Booked for Saturday at 11."}]}
+    notes = await details.extract_notes(model, FIELDS, "Example Solar", booked_call)
     check("one request; the details, the summary and the outcome come back",
           len(model.asked) == 1 and notes.details["name"] == "Ravi" and notes.details["locality"] is None
           and notes.summary == "Wants rooftop solar for his home; agreed to a site survey." and notes.outcome == "booked",
@@ -289,8 +293,11 @@ async def callback_times() -> None:
               .callback_at is None)
     check("a callback earlier the same hour still counts (\"call me now\")",
           details.parse_callback("2026-12-10T09:00", called) is not None)
-    model = Model('{"name": "Ravi", "summary": "Wants solar.", "outcome": "call_back", "callback_at": "2026-12-11T18:00"}')
-    notes = await details.extract_notes(model, FIELDS, "Example Solar", {**CALL, "started": called.timestamp()})
+    model = Model('{"name": "Ravi", "summary": "Wants solar.", "outcome": "call_back", "callback_at": "2026-12-11T18:00",'
+                  ' "agreed_words": "call me tomorrow evening at six", "offered_words": null}')
+    asked_for = {"id": "c1", "started": called.timestamp(), "turns": CALL["turns"][:2] + [
+        {"n": 3, "transcript": "Please call me tomorrow evening at six.", "reply": "Sure, the team will call you then."}]}
+    notes = await details.extract_notes(model, FIELDS, "Example Solar", asked_for)
     check("one request, and the callback comes back with the notes",
           len(model.asked) == 1 and notes.callback_at == datetime(2026, 12, 11, 18, 0, tzinfo=IST), notes)
     check("callback_at is not a detail", "callback_at" not in notes.details)
@@ -304,8 +311,80 @@ async def callback_times() -> None:
         del os.environ["CALLBACK_TIMES"]
 
 
+# The outbound test call of 14 Dec 2026 (the name made up): the agent offered a survey time, and the
+# line was cut before the caller answered. The notes said "booked", with 11:00 on the Calendar.
+CUT_OFF = turns(("Yeah yeah, tell me.", "Hi Ravi, this is Swathi from Example Solar. Is now a good time?"),
+                ("Yeah, okay, tell me.", "We have your details for the 3kW system. Would you like to confirm the "
+                                         "site survey for today at 11:00 am?"),
+                ("Example Solar.", "Sure. Would you like to confirm the site survey for today at eleven AM?"))
+AGREED = turns(("Can someone come and see my roof?", "I can book a site survey. Is Saturday at 11 AM okay?"),
+               ("Yes, Saturday is fine.", "Booked for Saturday at 11 AM. The team will call you then."))
+TELUGU = turns(("రేపు సాయంత్రం ఆరు గంటలకు కాల్ చేయండి", "సరే, రేపు సాయంత్రం ఆరు గంటలకు మా టీమ్ కాల్ చేస్తుంది."),)
+
+
+async def only_agreed() -> None:
+    import os
+    from datetime import datetime
+    from voice_agent.clock import IST
+    print("\nonly what the caller agreed is booked (AGREED_ONLY, 14 Dec 2026)")
+    called = datetime(2026, 12, 14, 9, 43, tzinfo=IST)
+    asked = details.messages(FIELDS, "Example Solar", "T", True, called)[0]["content"]
+    check("the request asks for the caller's words saying yes, and the assistant's offer",
+          '"agreed_words"' in asked and '"offered_words"' in asked and "unless the caller said yes to it" in asked)
+    plain = details.messages(FIELDS, "Example Solar", "T", True)[0]["content"]
+    check("asked for with notes even without callback times (CALLBACK_TIMES=off still books)",
+          '"agreed_words"' in plain and '"callback_at"' not in plain)
+    lines = details.lines_of(CUT_OFF)
+    offer = "Would you like to confirm the site survey for today at 11:00 am?"
+    for agreed, why in (("", "no words of the caller's saying yes"),
+                        ("Yeah, okay, tell me.", "the caller's words come before the time was offered, not after"),
+                        ("Yes, today at 11 is fine", "the caller's words quoted for it are not in the transcript")):
+        ok, said = details.caller_agreed(lines, agreed, offer)
+        check(f"the cut-off call, the caller's words {agreed!r}: not agreed ({why})", not ok and said == why, said)
+    check("an offer the assistant never made is not one either",
+          details.caller_agreed(lines, "Example Solar.", "Shall I book you for Sunday?") ==
+          (False, "the assistant's offer quoted for it is not in the transcript"))
+    check("a yes after the offer is agreed",
+          details.caller_agreed(details.lines_of(AGREED), "yes saturday is fine", "Is Saturday at 11 AM okay?")
+          == (True, ""))
+    check("the caller naming the time themselves is agreed",
+          details.caller_agreed(details.lines_of(turns(("Call me tomorrow at 6 pm.", "Sure."))), "Call me tomorrow at 6 pm",
+                                "") == (True, ""))
+    check("but a bare 'okay' with no offer quoted is not",
+          details.caller_agreed(details.lines_of(CUT_OFF), "Yeah, okay, tell me.", "")
+          == (False, "the caller's words quoted for it name no time"))
+    check("a Telugu caller naming the time is agreed (Indian script is not checked further)",
+          details.caller_agreed(details.lines_of(TELUGU), "రేపు సాయంత్రం ఆరు గంటలకు", "")[0])
+
+    reply = json.dumps({"name": "Ravi", "summary": "Was offered a site survey today at 11.", "outcome": "booked",
+                        "callback_at": "2026-12-14T11:00", "agreed_words": "Yeah, okay, tell me.",
+                        "offered_words": offer})
+    notes = await details.extract_notes(Model(reply), FIELDS, "Example Solar", {**CUT_OFF, "started": called.timestamp()})
+    check("the cut-off call's notes: no outcome and no time on the Calendar; the summary stays",
+          notes.outcome == "" and notes.callback_at is None and notes.summary.startswith("Was offered"), notes)
+    reply = json.dumps({"name": "Ravi", "outcome": "call_back", "callback_at": "2026-12-14T11:00", "agreed_words": None})
+    notes = await details.extract_notes(Model(reply), FIELDS, "Example Solar", {**CUT_OFF, "started": called.timestamp()})
+    check("a call back with no time agreed stays a call back, without the time",
+          notes.outcome == "call_back" and notes.callback_at is None, notes)
+    reply = json.dumps({"name": "Ravi", "outcome": "booked", "callback_at": "2026-12-19T11:00",
+                        "agreed_words": "Yes, Saturday is fine", "offered_words": "Is Saturday at 11 AM okay?"})
+    notes = await details.extract_notes(Model(reply), FIELDS, "Example Solar", {**AGREED, "started": called.timestamp()})
+    check("an agreed booking keeps its outcome and its time",
+          notes.outcome == "booked" and notes.callback_at == datetime(2026, 12, 19, 11, 0, tzinfo=IST), notes)
+    os.environ["AGREED_ONLY"] = "off"
+    try:
+        reply = json.dumps({"name": "Ravi", "outcome": "booked", "callback_at": "2026-12-14T11:00"})
+        notes = await details.extract_notes(Model(reply), FIELDS, "Example Solar",
+                                            {**CUT_OFF, "started": called.timestamp()})
+        check("AGREED_ONLY=off: the model's word is taken, as before",
+              notes.outcome == "booked" and notes.callback_at is not None, notes)
+    finally:
+        del os.environ["AGREED_ONLY"]
+
+
 def main() -> None:
     parsing()
+    asyncio.run(only_agreed())
     asyncio.run(callback_times())
     transcript()
     asyncio.run(extracting())

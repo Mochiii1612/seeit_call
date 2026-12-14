@@ -301,6 +301,10 @@ h1, h2, h3 { font-family: var(--display); font-weight: 600; margin: 0; }
 .chip-call_back { background: var(--saffron-tint); color: var(--saffron-ink); }
 .chip-wrong_number, .chip-not_interested { background: #EEF3F0; color: #43504B; }
 .chip-just_asking { background: #EBF1F7; color: #33475C; }
+/* An outgoing call (we called them), on Conversations and a call's page. */
+.chip-out { display: inline-flex; align-items: center; gap: 4px; background: #EEEDF8; color: #46407A; }
+.chip-out svg { flex: none; }
+.name-stack .chip-out { align-self: flex-start; margin-top: 3px; font-size: 11px; padding: 2px 8px; }
 .ip { color: #82908A; font-size: 12px; }
 .cell-change { color: var(--muted); }
 

@@ -138,11 +138,12 @@ async def fields_of(q) -> list[dict]:
 
 # The filters the Leads and Conversations lists take (and pass on to a call's page, so the list
 # beside it is the same list): search, outcome, employee, a time range, the order, and for leads
-# only the ones not marked done.
+# only the ones not marked done; for conversations, incoming or outgoing (dir, 14 Dec 2026).
 RANGES = {"": "Any time", "today": "Today", "7d": "Last 7 days", "30d": "Last 30 days", "90d": "Last 90 days"}
 RANGE_DAYS = {"7d": 7, "30d": 30, "90d": 90}
 SORTS = {"": "Newest first", "oldest": "Oldest first", "name": "Name, A to Z"}
-FILTERS = ("q", "outcome", "employee", "range", "sort", "open")
+DIRECTIONS = {"": "Incoming and outgoing", "in": "Incoming", "out": "Outgoing"}
+FILTERS = ("q", "outcome", "employee", "range", "sort", "open", "dir")
 NO_FILTERS = dict.fromkeys(FILTERS, "")
 
 
@@ -159,7 +160,8 @@ def filters_of(params) -> dict:
             "employee": employee,
             "range": get("range") if get("range") in RANGES else "",
             "sort": get("sort") if get("sort") in SORTS else "",
-            "open": "1" if get("open") == "1" else ""}
+            "open": "1" if get("open") == "1" else "",
+            "dir": get("dir") if get("dir") in DIRECTIONS else ""}
 
 
 def since(range_key: str, tz: ZoneInfo, now: datetime | None = None) -> datetime | None:
@@ -222,7 +224,9 @@ async def conversation(db: Database, session: Session, call_id: str) -> dict | N
     except ValueError:
         return None
     async with db.workspace(session.workspace_id, session.user_id) as q:
-        call = await q.one("SELECT c.*, e.name AS employee_name FROM calls c LEFT JOIN employees e ON e.id = c.employee_id"
+        call = await q.one(f"SELECT c.*, e.name AS employee_name, {WHY_CALLED} AS why_called, o.appointment_at"
+                           " FROM calls c LEFT JOIN employees e ON e.id = c.employee_id"
+                           " LEFT JOIN outbound_calls o ON o.workspace_id = c.workspace_id AND o.result_call_id = c.id"
                            " WHERE c.workspace_id = %(ws)s AND c.id = %(id)s", id=call_uuid)
         if call is None:
             return None
@@ -292,17 +296,34 @@ async def calls_list(db: Database, session: Session, filters: dict | None = None
     async with db.workspace(session.workspace_id, session.user_id) as q:
         return await q.all(
             "SELECT c.id, c.from_number, c.started_at, c.duration_s, c.language, c.outcome, c.summary, c.employee_id,"
-            " e.name AS employee_name, l.fields->>'name' AS name, (l.id IS NOT NULL) AS lead"
+            " c.direction, e.name AS employee_name, l.fields->>'name' AS name, (l.id IS NOT NULL) AS lead,"
+            f" {WHY_CALLED} AS why_called"
             " FROM calls c LEFT JOIN leads l ON l.call_id = c.id"
             " LEFT JOIN employees e ON e.workspace_id = c.workspace_id AND e.id = c.employee_id"
+            " LEFT JOIN outbound_calls o ON o.workspace_id = c.workspace_id AND o.result_call_id = c.id"
             " WHERE c.workspace_id = %(ws)s AND (%(outcome)s = '' OR c.outcome = %(outcome)s)"
+            " AND (%(dir)s = '' OR c.direction = %(dir)s)"
             " AND (%(search)s = '' OR c.from_number ILIKE %(like)s OR c.summary ILIKE %(like)s"
             "      OR l.fields::text ILIKE %(like)s)"
             " AND (%(emp)s::uuid IS NULL OR c.employee_id = %(emp)s::uuid)"
             " AND (%(start)s::timestamptz IS NULL OR c.started_at >= %(start)s::timestamptz)"
             f" ORDER BY {order} LIMIT %(limit)s",
             outcome=f["outcome"], search=f["q"], like=_like(f["q"]), emp=f["employee"] or None, start=start,
-            limit=limit)
+            dir={"in": "inbound", "out": "outbound"}.get(f["dir"], ""), limit=limit)
+
+
+# Why an outgoing call was made (14 Dec 2026), from its row in the callback queue (outbound_calls,
+# migrations/0024): 'callback' (the caller asked to be called back), 'reminder' (of a booked
+# visit, 0027) or 'test' (./deploy.sh outbound-test, 0028, which notes itself in consent_said).
+# '' for an incoming call, or an outgoing one with no queue row.
+WHY_CALLED = ("CASE WHEN o.id IS NULL THEN '' WHEN o.consent_said LIKE 'Test call%%' THEN 'test'"
+              " ELSE o.purpose END")
+WHY_CALLED_LABELS = {"callback": "a call back they asked for", "reminder": "a reminder of their visit",
+                     "test": "a test call"}
+
+
+def why_called(code: str) -> str:
+    return WHY_CALLED_LABELS.get(code or "", "")
 
 
 async def calls_summary(db: Database, session: Session, calls: list[dict]) -> dict:
@@ -391,12 +412,13 @@ def csv_text(listing: dict, tz: ZoneInfo) -> str:
 def calls_csv_text(calls: list[dict], tz: ZoneInfo) -> str:
     out = io.StringIO()
     writer = csv.writer(out)
-    writer.writerow(["When", "Phone", "Name", "Employee", "Length (s)", "Language", "Outcome", "Summary"])
+    writer.writerow(["When", "Phone", "Name", "Employee", "Length (s)", "Language", "Outcome", "Summary", "Direction"])
     for c in calls:
         writer.writerow([f"{c['started_at'].astimezone(tz):%Y-%m-%d %H:%M}", c["from_number"], _cell(c["name"] or ""),
                          _cell(c["employee_name"] or ""), "" if c["duration_s"] is None else c["duration_s"],
                          language(c["language"]), outcome_label(c["outcome"]) if c["outcome"] else "",
-                         _cell(c["summary"] or "")])
+                         _cell(c["summary"] or ""),
+                         "Outgoing" if c.get("direction") == "outbound" else "Incoming"])
     return out.getvalue()
 
 

@@ -376,7 +376,8 @@ async def dialing(urls) -> None:
         check("  the hang-up URL on the dashboard, with its token",
               body.get("hangup_url") == f"https://app.example{dialer.HANGUP_PATH}/{oid}/{dialer.token(s.secret, oid)}")
         check("  machine detection hangs up; an 11-minute limit; 45 s of ringing",
-              (body.get("machine_detection"), body.get("time_limit"), body.get("hangup_on_ring")) == ("hangup", 660, 45))
+              (body.get("machine_detection"), body.get("time_limit"), body.get("ring_timeout")) == ("hangup", 660, 45))
+        check("  never hangup_on_ring (it cuts answered calls 45 s after ringing began)", "hangup_on_ring" not in body, body)
         check("  its Vobiz request id kept", db(urls, "SELECT status, provider_call_id LIKE 'mock-%%' FROM outbound_calls"
                                                       " WHERE id = %s", oid) == [("calling", True)])
         check("the token: only for its own id", dialer.token_ok(s.secret, oid, dialer.token(s.secret, oid))

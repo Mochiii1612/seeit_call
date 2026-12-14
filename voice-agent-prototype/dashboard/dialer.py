@@ -12,7 +12,7 @@ once ("Make a Call", https://www.vobiz.ai/docs/call/make-call.md, read 13 Dec 20
     POST /Account/{auth_id}/Call/  {"from": "<our number, digits>", "to": "<theirs>",
                                     "answer_url": OUTBOUND_ANSWER_URL + "?oc=<queue id>",
                                     "hangup_url": DASHBOARD_URL/vobiz/outbound-hangup/<id>/<token>",
-                                    "machine_detection": "hangup", "time_limit": ..., "hangup_on_ring": ...}
+                                    "machine_detection": "hangup", "time_limit": ..., "ring_timeout": ...}
 
   - answered: the agent takes the call (voice_agent/outbound.py), and its record closes the queue row;
   - not answered (busy, no answer, a voicemail Vobiz hung up on): Vobiz's hang-up callback reaches
@@ -48,7 +48,10 @@ from voice_agent import pricing
 log = logging.getLogger(__name__)
 DIAL_EVERY_S = 30
 TIME_LIMIT_S = 11 * 60  # Vobiz ends the call after this; the agent's own limit is 10 minutes
-RING_LIMIT_S = 45  # hang up if they have not answered by then
+RING_LIMIT_S = 45  # stop ringing if they have not answered by then
+# Sent as ring_timeout, never hangup_on_ring: hangup_on_ring counts from the start of ringing and ends
+# the call then even when it was answered (14 Dec test call: answered, then cut 45 s after it began to
+# ring, Vobiz's record "Scheduled Hangup", hangup_source Vobiz).
 MIN_MINUTES = 2  # a business needs credit for this many minutes at the dearer rate to be called for
 HANGUP_PATH = "/vobiz/outbound-hangup"
 
@@ -77,7 +80,7 @@ def token_ok(secret: bytes, outbound_id: str, given: str) -> bool:
 def request_body(*, from_e164: str, to_e164: str, answer_url: str, hangup_url: str) -> dict:
     return {"from": digits(from_e164), "to": digits(to_e164), "answer_url": answer_url, "answer_method": "POST",
             "hangup_url": hangup_url, "hangup_method": "POST", "machine_detection": "hangup",
-            "time_limit": TIME_LIMIT_S, "hangup_on_ring": RING_LIMIT_S}
+            "time_limit": TIME_LIMIT_S, "ring_timeout": RING_LIMIT_S}
 
 
 @dataclass
