@@ -410,7 +410,7 @@ async def calls_list(db: Database, session: Session, filters: dict | None = None
 WHY_CALLED = ("CASE WHEN o.id IS NULL THEN '' WHEN o.consent_said LIKE 'Test call%%' THEN 'test'"
               " ELSE o.purpose END")
 WHY_CALLED_LABELS = {"callback": "a call back they asked for", "reminder": "a reminder of their visit",
-                     "test": "a test call"}
+                     "test": "a test call", "campaign": "a campaign call"}
 
 
 def why_called(code: str) -> str:

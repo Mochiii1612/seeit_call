@@ -1046,6 +1046,8 @@ class LoopbackCall:
         if self.placed is None:
             self.say(f"outbound: REFUSED queue id {i.outbound_id[:8]}: not being called now; hanging up")
             return False
+        if self.max_seconds is None and (limit := outbound.campaign_limit_s(self.placed)) is not None:
+            self.max_seconds = limit  # a campaign call: its script's length (voice_agent/outbound.py)
         return True
 
     async def opening_audio(self, text: str, language: str):

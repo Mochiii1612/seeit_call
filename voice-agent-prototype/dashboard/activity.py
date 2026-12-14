@@ -57,6 +57,10 @@ ACTIONS = {
     "campaign.edited": "Changed a campaign",
     "campaign.script": "Changed a campaign's script",
     "campaign.drafted": "Drafted a campaign's script with AI",
+    "campaign.started": "Started a campaign's calls",
+    "campaign.paused": "Paused a campaign's calls",
+    "campaign.resumed": "Resumed a campaign's calls",
+    "campaign.stopped": "Stopped a campaign's calls",
     "dnc.added": "Put a number on the do-not-call list",
     "dnc.removed": "Took a number off the do-not-call list",
 }

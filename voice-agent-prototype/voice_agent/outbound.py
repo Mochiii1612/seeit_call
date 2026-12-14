@@ -19,8 +19,10 @@ note: the visit is tomorrow at <time>, does it still work? The agent never books
 are offered): a change or a cancellation is the team's, and its record writes no lead.
 
 A campaign call (Phase 10, purpose 'campaign'; voice_agent/campaign_script.py) opens and is noted
-from the campaign's script and the contact's row; it books only if the script's goal is a booking.
-For now only the browser practice call makes one (voice_agent/test_calls.py).
+from the campaign's script and the contact's row; it books only if the script's goal is a booking,
+and it ends a minute after the script's length (campaign_limit_s). The dialer places them once a
+campaign is started (Phase 10c, CAMPAIGN_CALLS); the browser practice call is one too
+(voice_agent/test_calls.py).
 
 The openings in Hindi and Telugu want a native speaker's check before real calls.
 """
@@ -102,13 +104,43 @@ async def answered(url: str, outbound_id: str, call_uuid: str) -> Outbound | Non
             await conn.close()
         if row is None:
             return None
-        return Outbound(id=outbound_id, workspace_id=row["workspace_id"], employee_id=row["employee_id"],
-                        to_number=row["to_number"], purpose=row["purpose"], consent_at=row["consent_at"],
-                        consent_said=row["consent_said"] or "", name=_name(row["name"] or ""),
-                        summary=row["summary"] or "", language=(row["language"] or "").split("-")[0],
-                        appointment_at=row.get("appointment_at"))
+        return Outbound(**{"id": outbound_id, "workspace_id": row["workspace_id"], "employee_id": row["employee_id"],
+                           "to_number": row["to_number"], "purpose": row["purpose"], "consent_at": row["consent_at"],
+                           "consent_said": row["consent_said"] or "", "name": _name(row["name"] or ""),
+                           "summary": row["summary"] or "", "language": (row["language"] or "").split("-")[0],
+                           "appointment_at": row.get("appointment_at"), **_campaign_part(row)})
 
     return await asyncio.wait_for(look(), LOOKUP_TIMEOUT_S)
+
+
+def _campaign_part(row: dict) -> dict:
+    """A campaign call's script and contact (and the script's language), from outbound_answered's
+    row; nothing for other calls. A script that can't be read is the kind's playbook."""
+    if row.get("purpose") != "campaign":
+        return {}
+    kind = row.get("campaign_kind") if row.get("campaign_kind") in campaign_script.PLAYBOOKS else "sales"
+    data = row.get("campaign_script")
+    try:
+        script = campaign_script.from_json(data if isinstance(data, dict) else {}, kind)
+    except Exception:  # noqa: BLE001 - a bad script must not stop the call
+        script = campaign_script.playbook(kind)
+    fields = row.get("contact_fields") if isinstance(row.get("contact_fields"), dict) else {}
+    on = row.get("contact_related_on")
+    contact = campaign_script.Contact(
+        name=campaign_script.spoken_name(row.get("name")),
+        related_on=f"{on.day} {on:%B %Y}" if on else "",
+        fields={str(k)[:40]: str(v)[:120] for k, v in list(fields.items())[:15] if v})
+    return {"script": script, "contact": contact, "language": script.language}
+
+
+CAMPAIGN_GRACE_S = 60  # past the script's minutes before a campaign call is ended: time to say goodbye
+
+
+def campaign_limit_s(ctx: Outbound | None) -> int | None:
+    """The longest a campaign call may run (its script's minutes, plus a minute); None for others."""
+    if ctx is None or not ctx.campaign:
+        return None
+    return ctx.script.max_minutes * 60 + CAMPAIGN_GRACE_S
 
 
 def _name(name: str) -> str:

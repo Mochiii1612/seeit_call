@@ -1,5 +1,5 @@
-"""Campaigns (Phase 10a): lists of people for the AI employee to call, uploaded and checked. Nothing
-dials: placing the calls is 10c.
+"""Campaigns (Phase 10a): lists of people for the AI employee to call, uploaded and checked. Starting
+one and placing its calls (10c) is test_campaign_calls.py.
 
   - reading the upload: .csv (any of , ; tab |, a byte-order mark, Windows text, with or without a
     header row) and .xlsx (read with the standard library: shared and inline text, phone numbers

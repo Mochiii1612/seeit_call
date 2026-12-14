@@ -1,0 +1,374 @@
+"""A campaign's calls (Phase 10c): started from its page, placed by the dialer like callbacks and
+reminders, made by the agent from the campaign's script. Against a throwaway database and fakes:
+nothing is dialled, nothing paid, nothing on the network.
+
+  - CAMPAIGN_CALLS (config.py): 1 or 0, off in production, and nothing without CAMPAIGNS;
+  - call_by: an enquiry may be called from the ordinary number until the end of its 7th day;
+  - Start: refused without the flag, for a viewer, without a live employee, a working number or a
+    saved script, for sales calls (140 numbers), and when started already; queues one call per
+    contact who may be called from the ordinary number (not the do-not-call list, not those needing
+    a 140 number), with the owner's word about the list as its consent; logged;
+  - the page: what Start will do (or why it can't), then the progress, each contact's call, and
+    Pause / Resume / Stop; Calls out's own lists leave campaign calls out;
+  - the claim: callbacks and reminders first, a paused campaign holds its calls, one call at a time
+    per business, calls past their call_by given up, a stopped campaign's late retry cancelled, a
+    campaign with nothing left marked finished;
+  - pausing to change the employee moves the calls still waiting to the new one;
+  - the agent: outbound_answered returns the campaign's script and the contact's row; the call opens
+    and is noted from them and is cut a minute after the script's length.
+
+Needs the laptop's Postgres (dev/compose.yaml).
+
+    python test_campaign_calls.py
+"""
+
+import asyncio
+import json
+import sys
+import warnings
+from datetime import date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
+
+from call_fakes import FakeLLM, end_call, phone_call  # noqa: F401,E402  (sets fake keys first)
+
+import psycopg  # noqa: E402
+
+warnings.filterwarnings("ignore", message="Using `httpx` with `starlette.testclient`")
+from fastapi.testclient import TestClient  # noqa: E402
+
+from dashboard import campaigns, leads  # noqa: E402
+from dashboard.config import ConfigError, load_dashboard_settings  # noqa: E402
+from dashboard.otp import FakeSender  # noqa: E402
+from dashboard.testdb import throwaway_database  # noqa: E402
+from dashboard.web import create_app  # noqa: E402
+from test_campaigns import multipart  # noqa: E402
+from test_dashboard_auth import ORIGIN, post, settings, sign_in  # noqa: E402
+from voice_agent import campaign_script, outbound, telephony  # noqa: E402
+
+failures = 0
+IST = ZoneInfo("Asia/Kolkata")
+TODAY = datetime.now(IST).date()
+
+
+def check(label: str, ok: bool, detail: object = "") -> None:
+    global failures
+    failures += not ok
+    print(f"  {'ok  ' if ok else 'FAIL'} {label}" + (f"  {str(detail)[:400]}" if detail != "" and not ok else ""))
+
+
+def db(urls, sql: str, *args):
+    with psycopg.connect(urls.admin, autocommit=True) as admin:
+        cursor = admin.execute(sql, args)
+        return cursor.fetchall() if cursor.description else []
+
+
+def claim(urls, now: datetime) -> list:
+    with psycopg.connect(urls.dashboard, autocommit=True) as conn:
+        return [r[0] for r in conn.execute("SELECT id FROM claim_due_callbacks(%s, 5, 0, false)", (now,)).fetchall()]
+
+
+def upload(client: TestClient, cid: str, data: bytes):
+    body, kind = multipart({"csrf": client.cookies.get("cv_csrf")}, "list.csv", data)
+    return client.post(f"/calls-out/campaigns/{cid}/upload", content=body, headers={"content-type": kind, "origin": ORIGIN})
+
+
+def working_day(after: int) -> datetime:
+    """11 am India time on the first Monday-to-Saturday at least `after` days from today."""
+    day = TODAY + timedelta(days=after)
+    while day.isoweekday() == 7:
+        day += timedelta(days=1)
+    return datetime.combine(day, time(11, 0), IST)
+
+
+# ---------------------------------------------------------------------------------------- pure
+
+def pure() -> None:
+    print("CAMPAIGN_CALLS")
+    base = {"CALLVILO_ENV": "development", "DATABASE_URL": "postgresql://x@127.0.0.1/x", "CALLVILO_SECRET": "s" * 40,
+            "OTP_SENDER": "dev"}
+    check("a laptop: on with CAMPAIGNS", load_dashboard_settings({**base, "CAMPAIGNS": "1"}).campaign_calls_on)
+    check("  nothing without CAMPAIGNS", not load_dashboard_settings({**base, "CAMPAIGNS": "0"}).campaign_calls_on)
+    check("  0 turns it off", not load_dashboard_settings({**base, "CAMPAIGNS": "1", "CAMPAIGN_CALLS": "0"}).campaign_calls_on)
+    try:
+        load_dashboard_settings({**base, "CAMPAIGN_CALLS": "yes"})
+        check("  'yes' refused", False)
+    except ConfigError as exc:
+        check("  'yes' refused", "CAMPAIGN_CALLS" in str(exc))
+
+    print("\ncall_by: an enquiry's 7 days")
+    by = campaigns.call_by("enquiries", date(2026, 12, 10), IST)
+    check("enquired 10 Dec: callable until midnight starting 18 Dec, India time",
+          by == datetime(2026, 12, 18, 0, 0, tzinfo=IST), by)
+    check("  as needs_140 counts it: on day 7 still ordinary, on day 8 a 140 number",
+          campaigns.needs_140("follow_up", "enquiries", date(2026, 12, 10), date(2026, 12, 17)) == ""
+          and campaigns.needs_140("follow_up", "enquiries", date(2026, 12, 10), date(2026, 12, 18)) != "")
+    check("  customers, people who opted in: no limit", campaigns.call_by("customers", date(2026, 12, 10), IST) is None
+          and campaigns.call_by("opted_in", None, IST) is None)
+    check("why a call was made: 'a campaign call'", leads.why_called("campaign") == "a campaign call")
+
+    print("\nthe agent's side, from outbound_answered's row")
+    script = campaign_script.playbook("follow_up").as_json()
+    row = {"purpose": "campaign", "name": "Ravi 2", "campaign_kind": "follow_up", "campaign_script": {**script, "max_minutes": 4},
+           "contact_related_on": date(2026, 12, 12), "contact_fields": {"City": "Nellore", "Empty": ""}}
+    part = outbound._campaign_part(row)
+    check("its script, and the contact as the list has them (a name with digits not said; empty columns left out)",
+          part["script"].max_minutes == 4 and part["contact"] == campaign_script.Contact(
+              name="", related_on="12 December 2026", fields={"City": "Nellore"}) and part["language"] == "en", part)
+    bad = outbound._campaign_part({**row, "campaign_script": "not json", "campaign_kind": "nonsense", "name": "Ravi"})
+    check("  a script that can't be read: the kind's playbook (an unknown kind: sales); the name said",
+          bad["script"] == campaign_script.playbook("sales") and bad["contact"].name == "Ravi")
+    check("  a callback: nothing of a campaign", outbound._campaign_part({"purpose": "callback"}) == {})
+    ctx = outbound.Outbound(id="x", workspace_id=None, employee_id=None, to_number="", purpose="campaign",
+                            consent_at=None, **part)
+    check("cut a minute after the script's 4 minutes; other calls: no such limit",
+          outbound.campaign_limit_s(ctx) == 300 and outbound.campaign_limit_s(None) is None
+          and outbound.campaign_limit_s(outbound.Outbound(id="x", workspace_id=None, employee_id=None, to_number="",
+                                                          purpose="callback", consent_at=None)) is None)
+
+
+# ---------------------------------------------------------------------------------------- over HTTP and the queue
+
+def pages(urls) -> None:
+    sender = FakeSender()
+
+    def app(**extra):
+        return create_app(settings(urls.dashboard, **{"CALLS_OUT": "1", "CAMPAIGNS": "1", "CAMPAIGN_CALLS": "1", **extra}),
+                          sender=sender, watch_notices=False)
+
+    with TestClient(app(), follow_redirects=False) as client:
+        sign_in(client, sender, "9800000091")
+        ws = db(urls, "SELECT workspace_id FROM memberships m JOIN users u ON u.id = m.user_id"
+                      " WHERE u.phone = '+919800000091'")[0][0]
+        db(urls, "UPDATE workspaces SET timezone = 'Asia/Kolkata' WHERE id = %s", ws)
+        emp = db(urls, "INSERT INTO employees (workspace_id, name, status) VALUES (%s, 'Swathi', 'live') RETURNING id", ws)[0][0]
+        db(urls, "INSERT INTO phone_numbers (workspace_id, e164, employee_id) VALUES (%s, '+918047090091', %s)", ws, emp)
+        db(urls, "INSERT INTO do_not_call (workspace_id, number, source) VALUES (%s, '+919000000095', 'team')", ws)
+
+        print("\nbefore Start")
+        r = post(client, "/calls-out/campaigns", {"name": "December follow-ups", "kind": "follow_up",
+                                                  "list_source": "enquiries", "declare": "1", "employee_id": str(emp)})
+        cid = r.headers["location"].rsplit("/", 1)[-1]
+        d2, d5, d30 = ((TODAY - timedelta(days=n)).strftime("%d/%m/%Y") for n in (2, 5, 30))
+        upload(client, cid, (f"Name,Mobile,Enquiry date,City\nRavi,9876543210,{d2},Nellore\nAsha,9123456789,{d5},Kavali\n"
+                             f"Kiran,9000000093,{d30},\nBlocked,9000000095,{d2},\n").encode())
+        page = client.get(f"/calls-out/campaigns/{cid}").text
+        check("no 'nothing is called' banner with calling on; Start waits for the saved script",
+              "No calls are made yet." not in page and "Start calling" in page
+              and "Read the script through and save it first" in page and 'action="/calls-out/campaigns/' + cid + '/start"' not in page)
+        r = post(client, f"/calls-out/campaigns/{cid}/start", {})
+        check("  posted anyway: refused, with why", r.status_code == 400 and "save it before starting" in r.text)
+        db(urls, "UPDATE campaigns SET script = %s WHERE id = %s",
+           json.dumps(campaign_script.playbook("follow_up").as_json()), cid)
+        page = client.get(f"/calls-out/campaigns/{cid}").text
+        check("script saved: Start says who is called, from which number, when, and who isn't",
+              "calls the <strong>2</strong> people" in page and "+91 80••• ••091" in page
+              and "Mon to Sat, 10 am to 7 pm; up to 3 tries each, 2 hours apart" in page
+              and "1 needs a 140 number and won't be called" in page and "within 7 days of their enquiry" in page, page[page.find('id="calls"'):][:1500])
+
+        for change, undo, why in (
+                ("UPDATE employees SET status = 'draft' WHERE id = %s", "UPDATE employees SET status = 'live' WHERE id = %s",
+                 "Swathi isn&#39;t live"),
+                ("UPDATE phone_numbers SET rent_stopped_at = now() WHERE employee_id = %s",
+                 "UPDATE phone_numbers SET rent_stopped_at = NULL WHERE employee_id = %s", "no working phone number")):
+            db(urls, change, emp)
+            r = post(client, f"/calls-out/campaigns/{cid}/start", {})
+            check(f"refused: {why.replace('&#39;', chr(39))}", r.status_code == 400 and why in r.text
+                  and why in client.get(f"/calls-out/campaigns/{cid}").text)
+            db(urls, undo, emp)
+        with TestClient(app(CAMPAIGN_CALLS="0"), follow_redirects=False) as off:
+            off.cookies = client.cookies
+            page = off.get(f"/calls-out/campaigns/{cid}").text
+            check("CAMPAIGN_CALLS off: the banner, no Start, and a post refused",
+                  "No calls are made yet." in page and "Start calling" not in page
+                  and post(off, f"/calls-out/campaigns/{cid}/start", {}).status_code == 400)
+        db(urls, "UPDATE memberships SET role = 'viewer' WHERE workspace_id = %s", ws)
+        check("a viewer: no Start, and a post refused", "Start calling" not in client.get(f"/calls-out/campaigns/{cid}").text
+              and post(client, f"/calls-out/campaigns/{cid}/start", {}).status_code == 403)
+        db(urls, "UPDATE memberships SET role = 'owner' WHERE workspace_id = %s", ws)
+        check("no CSRF token: refused", post(client, f"/calls-out/campaigns/{cid}/start", {}, csrf=False).status_code == 403)
+        check("nothing queued by any of that", db(urls, "SELECT count(*) FROM outbound_calls") == [(0,)])
+
+        print("\nStart")
+        r = post(client, f"/calls-out/campaigns/{cid}/start", {})
+        check("started: back to its calls", r.status_code == 303 and r.headers["location"].endswith("?started=2#calls"), r.headers)
+        rows = db(urls, "SELECT k.name, o.purpose, o.status, o.employee_id, o.consent_at = g.declared_at, o.consent_said,"
+                        " o.call_by, o.lead_id FROM outbound_calls o JOIN campaign_contacts k ON k.id = o.contact_id"
+                        " JOIN campaigns g ON g.id = o.campaign_id ORDER BY k.row_n")
+        check("Ravi and Asha queued (not Kiran: 30 days; not the do-not-call number), each until its 7 days end",
+              rows == [(n, "campaign", "queued", emp, True, "Campaign list: people who enquired",
+                        datetime.combine(TODAY - timedelta(days=ago) + timedelta(days=8), time(0), IST), None)
+                       for n, ago in (("Ravi", 2), ("Asha", 5))], rows)
+        check("  running, who started it and when, logged",
+              db(urls, "SELECT status, started_at IS NOT NULL, started_by IS NOT NULL FROM campaigns WHERE id = %s", cid)
+              == [("running", True, True)]
+              and db(urls, "SELECT after FROM activity_log WHERE action = 'campaign.started'") == [("2 to call",)])
+        page = client.get(r.headers["location"]).text
+        check("  its page: started, the counts, Pause and Stop; each contact's call",
+              "Campaign started: 2 calls are waiting" in page and 'id="calls-heading">Calls<' in page
+              and "<dt>Waiting</dt><dd>2</dd>" in page and "/pause" in page and "/stop" in page and "/resume" not in page
+              and page.count('<td class="cell-call">Waiting') == 2, page[page.find('id="calls"'):][:1200])
+        check("  Calls out's own lists leave them out", "98••• ••210" not in client.get("/calls-out").text)
+        r = post(client, f"/calls-out/campaigns/{cid}/start", {})
+        check("started again: refused", r.status_code == 400 and "already started" in r.text
+              and db(urls, "SELECT count(*) FROM outbound_calls") == [(2,)])
+        check("its script can't change while it runs", post(client, f"/calls-out/campaigns/{cid}/script", {}).status_code == 400)
+
+        print("\nthe dialer's claim")
+        when = working_day(1)
+        check("(the business's hours: its defaults, written on Start)",
+              db(urls, "SELECT callbacks_on, from_time, max_attempts FROM callout_settings WHERE workspace_id = %s", ws)
+              == [(False, time(10, 0), 3)])
+        check("paused: none", post(client, f"/calls-out/campaigns/{cid}/pause", {}).status_code == 303
+              and db(urls, "SELECT status FROM campaigns WHERE id = %s", cid) == [("paused",)] and claim(urls, when) == [])
+        page = client.get(f"/calls-out/campaigns/{cid}?done=paused").text
+        check("  its page: paused, Resume", "Calls paused." in page and "/resume" in page and "/pause" not in page)
+        check("  pausing again: refused", post(client, f"/calls-out/campaigns/{cid}/pause", {}).status_code == 400)
+        other = db(urls, "INSERT INTO employees (workspace_id, name, status) VALUES (%s, 'Divya', 'live') RETURNING id", ws)[0][0]
+        db(urls, "UPDATE phone_numbers SET employee_id = %s WHERE workspace_id = %s", other, ws)
+        fields = {**{k: v for k, v in campaign_script.playbook("follow_up").as_json().items()
+                     if k in ("close", "offer", "opening", "language")},
+                  "offer": "rooftop solar", "max_minutes": "4", "employee_id": str(other)}
+        r = post(client, f"/calls-out/campaigns/{cid}/script", fields)
+        check("paused, the employee changed with the script: the calls waiting move to Divya",
+              r.status_code == 303 and db(urls, "SELECT DISTINCT employee_id FROM outbound_calls") == [(other,)], r.text[:300])
+        with TestClient(app(CAMPAIGN_CALLS="0"), follow_redirects=False) as off:
+            off.cookies = client.cookies
+            check("  CAMPAIGN_CALLS off: it can't be resumed", post(off, f"/calls-out/campaigns/{cid}/resume", {}).status_code == 400)
+        check("resumed", post(client, f"/calls-out/campaigns/{cid}/resume", {}).status_code == 303
+              and db(urls, "SELECT status FROM campaigns WHERE id = %s", cid) == [("running",)])
+
+        db(urls, "UPDATE callout_settings SET callbacks_on = true, on_since = now() WHERE workspace_id = %s", ws)
+        call = db(urls, "INSERT INTO calls (workspace_id, provider, provider_call_id, direction, from_number, started_at)"
+                        " VALUES (%s, 'vobiz', 'cb-1', 'inbound', '+919800000097', now()) RETURNING id", ws)[0][0]
+        db(urls, "INSERT INTO leads (workspace_id, call_id, employee_id, caller_number, fields, outcome, callback_at)"
+                 " VALUES (%s, %s, %s, '+919800000097', '{\"name\": \"Meena\"}', 'call_back', %s)",
+           ws, call, other, when - timedelta(minutes=30))
+        callback = db(urls, "SELECT id FROM outbound_calls WHERE purpose = 'callback'")[0][0]
+        check("a callback due later than the campaign's calls goes first", claim(urls, when) == [callback])
+        check("  one call at a time per business: nothing more while it is under way", claim(urls, when) == [])
+        db(urls, "UPDATE outbound_calls SET status = 'done', closed_at = now() WHERE id = %s", callback)
+        first = claim(urls, when)
+        ravi_id = db(urls, "SELECT o.id FROM outbound_calls o JOIN campaign_contacts k ON k.id = o.contact_id"
+                           " WHERE k.name = 'Ravi'")[0][0]
+        check("then a campaign call, from Divya's number", len(first) == 1
+              and db(urls, "SELECT purpose, status, from_number FROM outbound_calls WHERE id = %s", first[0])
+              == [("campaign", "calling", "+918047090091")])
+
+        print("\nthe agent answers it")
+        db(urls, "UPDATE outbound_calls SET status = CASE WHEN id = %s THEN 'calling' ELSE 'queued' END,"
+                 " attempts = CASE WHEN id = %s THEN 1 ELSE 0 END WHERE purpose = 'campaign'", ravi_id, ravi_id)
+        placed = asyncio.run(outbound.answered(urls.agent, str(ravi_id), "u-1"))
+        check("Ravi: the campaign's script, and his row of the list",
+              placed is not None and placed.campaign and placed.contact.name == "Ravi"
+              and placed.contact.related_on == f"{(TODAY - timedelta(days=2)).day} {TODAY - timedelta(days=2):%B %Y}"
+              and placed.contact.fields == {"City": "Nellore"} and placed.language == "en"
+              and placed.script.max_minutes == 4 and placed.script.offer == "rooftop solar"
+              and placed.books, placed)  # a follow-up's goal is a booking
+        line, lang = outbound.opening(placed, "Divya", "Example Solar", "en")
+        note = outbound.note(placed, "Example Solar")
+        check("  it opens with who is calling, that it is an AI, and asks for Ravi; noted as a campaign call",
+              "Divya" in line and "Ravi" in line and "AI" in line and lang == "en"
+              and "a call you are making for a campaign of Example Solar" in note and "City: Nellore" in note, (line, note))
+        check("  answered once only", asyncio.run(outbound.answered(urls.agent, str(ravi_id), "u-1")) is None)
+
+        async def agent_claims() -> tuple:
+            phone, wire = phone_call(FakeLLM())
+            phone.router = type("R", (), {"url": urls.agent})()
+            db(urls, "UPDATE outbound_calls SET answered_at = NULL WHERE id = %s", ravi_id)
+            ok = await phone.claim_outbound(telephony.CallStarted(
+                call_id="C-1", stream_id="S", from_number="919876543210", to_number="918047090091", sample_rate=8000,
+                summary="", direction="outbound", outbound_id=str(ravi_id)))
+            got = (ok, phone.max_seconds, phone.length_limit_s())
+            await end_call(phone)
+            return got
+        got = asyncio.run(agent_claims())
+        check("  the call is cut a minute after its 4 minutes", got[0] and got[1] == 300 and got[2] == 300.0, got)
+        page = client.get(f"/calls-out/campaigns/{cid}").text
+        check("  its page: calling now", "<dt>Calling now</dt><dd>1</dd>" in page
+              and '<td class="cell-call">Calling now' in page)
+
+        print("\nending")
+        lead_call = db(urls, "INSERT INTO calls (workspace_id, provider, provider_call_id, direction, from_number, started_at)"
+                             " VALUES (%s, 'vobiz', 'out-1', 'outbound', '+919876543210', now()) RETURNING id", ws)[0][0]
+        db(urls, "INSERT INTO leads (workspace_id, call_id, employee_id, caller_number, fields, outcome)"
+                 " VALUES (%s, %s, %s, '+919876543210', '{}', 'not_interested')", ws, lead_call, other)
+        db(urls, "UPDATE outbound_calls SET status = 'done', closed_at = now(), result_call_id = %s,"
+                 " result = 'Talked: not interested' WHERE id = %s", lead_call, ravi_id)
+        page = client.get(f"/calls-out/campaigns/{cid}").text
+        check("Ravi reached: linked to the conversation, with what he said; counted",
+              f'<a href="/conversations/{lead_call}">Reached</a>' in page and "<dt>Reached</dt><dd>1</dd>" in page
+              and "<strong>1</strong> not interested" in page)
+        asha_by = db(urls, "SELECT call_by FROM outbound_calls o JOIN campaign_contacts k ON k.id = o.contact_id"
+                           " WHERE k.name = 'Asha'")[0][0]
+        late = working_day((asha_by.astimezone(IST).date() - TODAY).days)
+        check("Asha, past her 7 days: given up, not called", claim(urls, late) == []
+              and db(urls, "SELECT o.status, o.result FROM outbound_calls o JOIN campaign_contacts k ON k.id = o.contact_id"
+                           " WHERE k.name = 'Asha'") == [("gave_up", "Not reached while their enquiry was recent (7 days)")])
+        claim(urls, late)
+        check("  nothing left: the campaign is finished", db(
+            urls, "SELECT status, finished_at IS NOT NULL FROM campaigns WHERE id = %s", cid) == [("finished", True)])
+        page = client.get(f"/calls-out/campaigns/{cid}").text
+        check("  its page: finished, no Pause or Stop, Delete offered",
+              "Finished" in page and "/pause" not in page and "/stop" not in page and "Delete this campaign" in page)
+        check("  a finished campaign: nothing to stop, its script fixed",
+              post(client, f"/calls-out/campaigns/{cid}/stop", {}).status_code == 400
+              and post(client, f"/calls-out/campaigns/{cid}/script", fields).status_code == 400)
+
+        print("\nStop")
+        r = post(client, "/calls-out/campaigns", {"name": "Customers", "kind": "feedback", "list_source": "customers",
+                                                  "declare": "1", "employee_id": str(other)})
+        stop_id = r.headers["location"].rsplit("/", 1)[-1]
+        upload(client, stop_id, b"Name,Mobile\nGopal,9876500001\nLatha,9876500002\n")
+        db(urls, "UPDATE campaigns SET script = %s WHERE id = %s",
+           json.dumps(campaign_script.playbook("feedback").as_json()), stop_id)
+        check("a customers list: no 7-day limit", post(client, f"/calls-out/campaigns/{stop_id}/start", {}).status_code == 303
+              and db(urls, "SELECT count(*), count(call_by) FROM outbound_calls WHERE campaign_id = %s", stop_id) == [(2, 0)])
+        busy = claim(urls, when)
+        r = post(client, f"/calls-out/campaigns/{stop_id}/stop", {})
+        check("stopped: the call waiting cancelled, the one under way left to end, logged",
+              r.status_code == 303 and r.headers["location"].endswith("?done=stopped#calls")
+              and db(urls, "SELECT status, result FROM outbound_calls WHERE campaign_id = %s AND id <> %s", stop_id, busy[0])
+              == [("cancelled", "The campaign was stopped")]
+              and db(urls, "SELECT status, finished_at IS NOT NULL FROM campaigns WHERE id = %s", stop_id) == [("stopped", True)]
+              and db(urls, "SELECT after FROM activity_log WHERE action = 'campaign.stopped'") == [("1 calls cancelled",)])
+        db(urls, "UPDATE outbound_calls SET status = 'queued' WHERE id = %s", busy[0])  # its try ended: a retry queued
+        check("  that try's retry: cancelled at the next claim, never placed", claim(urls, when) == []
+              and db(urls, "SELECT status FROM outbound_calls WHERE id = %s", busy[0]) == [("cancelled",)])
+        check("  it can't be resumed or started again", post(client, f"/calls-out/campaigns/{stop_id}/resume", {}).status_code == 400
+              and post(client, f"/calls-out/campaigns/{stop_id}/start", {}).status_code == 400)
+        check("  its page: stopped, Delete offered", "Stopped" in client.get(f"/calls-out/campaigns/{stop_id}").text
+              and "Campaign stopped." in client.get(f"/calls-out/campaigns/{stop_id}?done=stopped").text)
+        check("  deleted: its calls stay in the history, without it",
+              post(client, f"/calls-out/campaigns/{stop_id}/delete", {}).status_code == 303
+              and db(urls, "SELECT count(*), count(campaign_id) FROM outbound_calls WHERE purpose = 'campaign'"
+                           " AND to_number LIKE '+9198765000%%'") == [(2, 0)])
+
+        print("\nsales calls")
+        r = post(client, "/calls-out/campaigns", {"name": "Offer", "kind": "sales", "list_source": "customers",
+                                                  "declare": "1", "employee_id": str(other)})
+        sales = r.headers["location"].rsplit("/", 1)[-1]
+        upload(client, sales, b"Name,Mobile\nGopal,9876500001\n")
+        db(urls, "UPDATE campaigns SET script = %s WHERE id = %s", json.dumps(campaign_script.playbook("sales").as_json()), sales)
+        r = post(client, f"/calls-out/campaigns/{sales}/start", {})
+        check("can't start: a 140-series number is needed", r.status_code == 400 and "140-series number" in r.text
+              and db(urls, "SELECT status FROM campaigns WHERE id = %s", sales) == [("draft",)])
+
+        print("\nanother workspace")
+        with TestClient(app(), follow_redirects=False) as outsider:
+            sign_in(outsider, sender, "9800000092")
+            got = [post(outsider, f"/calls-out/campaigns/{cid}/{verb}", {}).status_code
+                   for verb in ("start", "pause", "resume", "stop")]
+            check("can't start, pause, resume or stop it", all(code in (400, 403, 404) for code in got)
+                  and db(urls, "SELECT status FROM campaigns WHERE id = %s", cid) == [("finished",)], got)
+
+
+def main() -> None:
+    pure()
+    with throwaway_database() as urls:
+        pages(urls)
+    print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")
+    sys.exit(1 if failures else 0)
+
+
+if __name__ == "__main__":
+    main()

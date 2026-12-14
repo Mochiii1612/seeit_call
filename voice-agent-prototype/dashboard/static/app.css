@@ -1751,3 +1751,23 @@ a:hover { color: var(--teal-dark); }
 /* Employee overview: its name and the business's, side by side in one card. */
 .name-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 14px; }
 @media (max-width: 720px) { .name-pair { grid-template-columns: 1fr; } }
+
+/* A campaign's calls (Phase 10c): start, progress, pause / resume / stop. */
+.campaign-calls { display: flex; flex-direction: column; gap: 14px; margin: 18px 0; }
+.campaign-calls-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 12px 24px; }
+.campaign-calls-head > div:first-child { flex: 1 1 360px; }
+.campaign-calls-head .card-sub { margin-top: 4px; }
+.campaign-calls-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; }
+.campaign-stop > summary { list-style: none; cursor: pointer; }
+.campaign-stop > summary::-webkit-details-marker { display: none; }
+.campaign-stop form { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-top: 8px; max-width: 280px; }
+.campaign-progress { appearance: none; width: 100%; height: 8px; border: 0; border-radius: 999px; background: var(--line); overflow: hidden; }
+.campaign-progress::-webkit-progress-bar { background: var(--line); border-radius: 999px; }
+.campaign-progress::-webkit-progress-value { background: var(--teal); border-radius: 999px; }
+.campaign-progress::-moz-progress-bar { background: var(--teal); border-radius: 999px; }
+.campaign-call-counts { display: flex; flex-wrap: wrap; gap: 8px 28px; margin: 0; }
+.campaign-call-counts div { display: flex; flex-direction: column; }
+.campaign-call-counts dt { font-size: 13px; color: var(--muted); }
+.campaign-call-counts dd { margin: 0; font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.cell-call { white-space: nowrap; }
+.cell-call .check-note { display: block; white-space: normal; }

@@ -2,6 +2,40 @@
 
 Short notes for whoever works on the other part. Newest first.
 
+## 15 Dec 2026 (evening): Phase 10c, a campaign's calls → the agent and anything that reads outbound_calls
+
+- **A campaign can be started** from its page (owner or manager) when CAMPAIGN_CALLS=1. CAMPAIGN_CALLS
+  only works with CAMPAIGNS on, and is off (0) by default in production.
+  - Start needs: a live employee with a working number, a saved script, and at least one contact
+    who can be called from the ordinary number.
+  - Sales, win-back and offer campaigns can't start, because they need a 140-series number.
+  - Start queues one `outbound_calls` row per such contact, with purpose `'campaign'` and new
+    columns `campaign_id`, `contact_id` and `call_by` (migration 0032). Contacts on the do-not-call
+    list and contacts who need a 140 number are never queued.
+  - Each row's consent is the owner's word about the list (`campaigns.declared_at`).
+- **The dialler places these calls like callbacks**, using the business's calling hours, days, tries
+  and gap from Calls out:
+  - callbacks and reminders always go first, and it is still one call at a time per business;
+  - a paused campaign holds its calls;
+  - an enquiry is given up after its 7 days (`call_by`);
+  - a stopped or deleted campaign's late retry is cancelled;
+  - a campaign with nothing left is marked `finished`.
+- **Pause, Resume and Stop** are on the campaign's page. Stop cancels the calls still waiting; a
+  call already under way ends normally. A paused campaign's script can be changed, and a new
+  employee takes over the calls still waiting.
+- **The agent:** `outbound_answered` now also returns `campaign_kind`, `campaign_script`,
+  `contact_related_on` and `contact_fields`.
+  - A campaign call opens and is noted from the campaign's script and the contact's row of the list.
+  - It is cut one minute after the script's longest-call setting.
+  - It may book only if the script's goal is a booking.
+  - Its record closes the queue row as for any outgoing call.
+- **Calls out's own lists leave campaign calls out.** Conversations labels them "a campaign call".
+- **Not yet built:**
+  - credit coverage for a whole campaign (10d);
+  - the 140-number path (10e).
+- **Before any real customer is dialled:** the Vobiz answers (9a) and a native-speaker check of the
+  openings.
+
 ## 15 Dec 2026 (later): the dialler waits for our Vobiz wallet → the admin area
 
 - **With OUTBOUND=live, nobody is dialled while our Vobiz wallet is short.** "Short" means under what

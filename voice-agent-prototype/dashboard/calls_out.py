@@ -157,7 +157,7 @@ async def overview(db: Database, session: Session, tz: ZoneInfo, now: datetime |
             " l.fields->>'name' AS name, e.name AS employee_name"
             " FROM outbound_calls o LEFT JOIN leads l ON l.id = o.lead_id"
             " LEFT JOIN employees e ON e.workspace_id = o.workspace_id AND e.id = o.employee_id"
-            " WHERE o.workspace_id = %(ws)s AND o.status IN ('queued', 'calling')"
+            " WHERE o.workspace_id = %(ws)s AND o.status IN ('queued', 'calling') AND o.purpose <> 'campaign'"
             " ORDER BY o.due_at LIMIT %(limit)s", limit=WAITING_LIMIT)
         finished = await q.all(
             "SELECT o.id, o.to_number, o.status, o.due_at, o.attempts, o.consent_call_id, o.consent_at,"
@@ -165,7 +165,7 @@ async def overview(db: Database, session: Session, tz: ZoneInfo, now: datetime |
             " e.name AS employee_name"
             " FROM outbound_calls o LEFT JOIN leads l ON l.id = o.lead_id"
             " LEFT JOIN employees e ON e.workspace_id = o.workspace_id AND e.id = o.employee_id"
-            " WHERE o.workspace_id = %(ws)s AND o.status NOT IN ('queued', 'calling')"
+            " WHERE o.workspace_id = %(ws)s AND o.status NOT IN ('queued', 'calling') AND o.purpose <> 'campaign'"
             " ORDER BY o.closed_at DESC LIMIT %(limit)s", limit=FINISHED_LIMIT)
         blocked = await q.all("SELECT number, source, call_id, added_at FROM do_not_call WHERE workspace_id = %(ws)s"
                               " ORDER BY added_at DESC")

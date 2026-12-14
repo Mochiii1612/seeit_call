@@ -1256,6 +1256,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     CAMPAIGN_DONE = {"uploaded": "List uploaded and checked.", "columns": "Columns changed; the list was checked again.",
                      "deleted": "Campaign deleted, with its list.", "script": "Script saved.",
                      "edited": "Campaign changed.",
+                     "paused": "Calls paused. Nobody is called until you resume.",
+                     "resumed": "Calls resumed.", "stopped": "Campaign stopped. The calls still waiting were cancelled.",
                      "reset": "Script back to the starting one for this kind of campaign.",
                      "drafted": "Script drafted with AI and saved. Read it through, change what you like, and save.",
                      "drafted_checked": "Script drafted with AI and saved. Lines with a number that isn't in your "
@@ -1296,7 +1298,9 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             **context, **found, **practice, "ROLES": campaigns.ROLES, "ROLE_LABELS": campaigns.ROLE_LABELS,
             "KINDS": campaigns.KINDS, "SOURCES": campaigns.SOURCES,
             "MAX_CONTACTS": campaigns.MAX_CONTACTS, "CONSENT_DAYS": campaigns.CONSENT_DAYS,
-            "outbound_mode": settings.outbound, "when": leads.when,
+            "outbound_mode": settings.outbound, "when": leads.when, "OUTCOMES": leads.OUTCOMES,
+            "campaign_calls_on": settings.campaign_calls_on,
+            "started": request.query_params.get("started", ""),
             "done": CAMPAIGN_DONE.get(request.query_params.get("done", ""), ""), **(extra or {})}, status)
 
     @app.get("/calls-out/campaigns")
@@ -1420,6 +1424,46 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return await campaign_page_of(request, session, campaign_id, {"edit_error": error, "edit_typed": fields},
                                           403 if not campaigns.can_edit(session) else 400)
         return RedirectResponse(f"/calls-out/campaigns/{campaign_id}?done=edited", status_code=303)
+
+    @app.post("/calls-out/campaigns/{campaign_id}/start")
+    async def campaign_start(campaign_id: str, request: Request) -> Response:
+        """Phase 10c: the campaign's calls go in the queue (CAMPAIGN_CALLS)."""
+        session, other = await campaign_session(request)
+        if session is None:
+            return other
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        tz = (await shell(request, session, "/calls-out"))["tz"]
+        error, queued = await campaigns.start(db, session, campaign_id, datetime.now(tz), tz, client_ip(request),
+                                              settings.campaign_calls_on)
+        if error:
+            return await campaign_page_of(request, session, campaign_id, {"start_error": error},
+                                          403 if not campaigns.can_edit(session) else 400)
+        return RedirectResponse(f"/calls-out/campaigns/{campaign_id}?started={queued}#calls", status_code=303)
+
+    async def campaign_state(campaign_id: str, verb: str, request: Request) -> Response:
+        """Pause, resume or stop a started campaign's calls."""
+        session, other = await campaign_session(request)
+        if session is None:
+            return other
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        error = await campaigns.set_state(db, session, campaign_id, verb, client_ip(request), settings.campaign_calls_on)
+        if error:
+            return await campaign_page_of(request, session, campaign_id, {"start_error": error},
+                                          403 if not campaigns.can_edit(session) else 400)
+        done = {"pause": "paused", "resume": "resumed", "stop": "stopped"}[verb]
+        return RedirectResponse(f"/calls-out/campaigns/{campaign_id}?done={done}#calls", status_code=303)
+
+    def campaign_state_route(verb: str):
+        async def route(campaign_id: str, request: Request) -> Response:
+            return await campaign_state(campaign_id, verb, request)
+        return route
+
+    for _verb in campaigns.STATE_VERBS:
+        app.post(f"/calls-out/campaigns/{{campaign_id}}/{_verb}")(campaign_state_route(_verb))
 
     @app.post("/calls-out/campaigns/{campaign_id}/delete")
     async def campaign_delete(campaign_id: str, request: Request) -> Response:

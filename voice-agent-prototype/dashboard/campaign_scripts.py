@@ -92,7 +92,7 @@ async def view(q, campaign: dict) -> dict:
             "note": cs.note(script, contact, business, books=False),
             "limits": {"questions": cs.MAX_QUESTIONS, "objections": cs.MAX_OBJECTIONS, "rules": cs.MAX_RULES,
                        "text": cs.TEXT_CHARS, "offer": cs.OFFER_CHARS},
-            "editable": campaign["status"] != "running",
+            "editable": campaign["status"] in ("draft", "paused"),
             "staff": await q.all("SELECT id, name FROM employees WHERE workspace_id = %(ws)s ORDER BY lower(name)")}
 
 
@@ -106,6 +106,8 @@ async def _editable(q, session: Session, campaign_id: str) -> tuple[dict | None,
         return None, "That campaign doesn't exist."
     if campaign["status"] == "running":
         return None, "Pause the campaign before changing its script."
+    if campaign["status"] in ("stopped", "finished"):
+        return None, f"This campaign has {campaign['status']}: its script can't be changed."
     return campaign, ""
 
 
@@ -133,6 +135,9 @@ async def save(db: Database, session: Session, campaign_id: str, fields, ip: str
         if employee is not None and employee["id"] != campaign["employee_id"]:
             await q.execute("UPDATE campaigns SET employee_id = %(emp)s WHERE workspace_id = %(ws)s AND id = %(id)s",
                             id=campaign["id"], emp=employee["id"])
+            # A paused campaign's calls still waiting are made by the new employee (Phase 10c).
+            await q.execute("UPDATE outbound_calls SET employee_id = %(emp)s WHERE workspace_id = %(ws)s"
+                            " AND campaign_id = %(id)s AND status = 'queued'", id=campaign["id"], emp=employee["id"])
         await _store(q, session, campaign, script, "campaign.script", ip)
     return ""
 

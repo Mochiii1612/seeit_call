@@ -15,10 +15,87 @@
   {% if can_edit and c.status == "draft" %}<div class="head-actions"><a class="btn btn-quiet btn-small" href="#edit">Change name or type</a></div>{% endif %}
 </div>
 
+{% if not campaign_calls_on and c.status == "draft" %}
 <div class="alert alert-pending" role="note">
-  <strong>No calls are made yet.</strong> Calling starts in a later update. For now, upload the list and see who could be called.
+  <strong>No calls are made yet.</strong> Calling isn't switched on for your account yet. For now, upload the list and see who could be called.
 </div>
+{% endif %}
 {% if done %}<div class="alert alert-notice" role="status">{{ done }}</div>{% endif %}
+{% if started %}<div class="alert alert-notice" role="status">Campaign started: {{ started }} {{ "call is" if started == "1" else "calls are" }} waiting. They go out during your calling hours, one at a time.</div>{% endif %}
+{% if start_error is defined %}<div class="alert alert-error" role="alert">{{ start_error }}</div>{% endif %}
+
+{% set emp = script.employee %}
+{% if calls %}
+{% set n = calls.counts %}
+<section class="card campaign-calls" aria-labelledby="calls-heading" id="calls">
+  <div class="campaign-calls-head">
+    <div>
+      <h2 id="calls-heading">Calls</h2>
+      <p class="card-sub">{% if c.status == "running" %}Calling{% elif c.status == "paused" %}Paused: nobody is called until you resume{% elif c.status == "stopped" %}Stopped{% else %}Finished{% endif %}{% if c.started_at %} · started {{ when(c.started_at, tz) }}{% endif %}{% if c.finished_at %} · ended {{ when(c.finished_at, tz) }}{% endif %}</p>
+      {% if c.status in ("running", "paused") %}<p class="card-sub">{{ hours }}. Callbacks and reminders go first.</p>{% endif %}
+    </div>
+    {% if can_edit and c.status in ("running", "paused") %}
+    <div class="campaign-calls-actions">
+      {% if c.status == "running" %}
+      <form method="post" action="/calls-out/campaigns/{{ c.id }}/pause"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn btn-quiet btn-small" type="submit">Pause</button></form>
+      {% elif campaign_calls_on %}
+      <form method="post" action="/calls-out/campaigns/{{ c.id }}/resume"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn btn-primary btn-small" type="submit">Resume</button></form>
+      {% endif %}
+      <details class="campaign-stop">
+        <summary class="btn btn-quiet btn-small">Stop</summary>
+        <form method="post" action="/calls-out/campaigns/{{ c.id }}/stop">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <p class="check-note">The {{ n.queued }} {{ "call" if n.queued == 1 else "calls" }} still waiting won't be made. A stopped campaign can't be started again.</p>
+          <button class="btn btn-danger btn-small" type="submit">Stop the campaign</button>
+        </form>
+      </details>
+    </div>
+    {% endif %}
+  </div>
+  <progress class="campaign-progress" max="{{ n.total or 1 }}" value="{{ n.finished }}" aria-label="{{ n.finished }} of {{ n.total }} done">{{ n.finished }} of {{ n.total }}</progress>
+  <dl class="campaign-call-counts">
+    <div><dt>Waiting</dt><dd>{{ n.queued }}</dd></div>
+    <div><dt>Calling now</dt><dd>{{ n.calling }}</dd></div>
+    <div><dt>Reached</dt><dd>{{ n.done }}</dd></div>
+    <div><dt>Not reached</dt><dd>{{ n.gave_up }}</dd></div>
+    {% if n.cancelled %}<div><dt>Not called</dt><dd>{{ n.cancelled }}</dd></div>{% endif %}
+  </dl>
+  {% if calls.outcomes %}
+  <ul class="campaign-reasons" aria-label="What the people reached said">
+    {% for code, count in calls.outcomes.items() %}<li><strong>{{ count }}</strong> {{ (OUTCOMES.get(code) or code) | lower }}</li>{% endfor %}
+  </ul>
+  {% endif %}
+</section>
+{% elif c.status == "draft" and campaign_calls_on and can_edit %}
+{% set blocker = "Choose the AI employee who makes the calls (under Script)." if emp is none
+   else (emp.name ~ " isn't live. Publish " ~ emp.name ~ " first.") if emp.status != "live"
+   else (emp.name ~ " has no working phone number to call from.") if not line
+   else "Read the script through and save it first (under Script)." if not script.script.saved
+   else "Sales, win-back and offer calls need a 140-series number, which isn't available yet." if c.promotional
+   else "No one on the list can be called from your number yet." if not counts.ready
+   else "" %}
+<section class="card campaign-calls" aria-labelledby="calls-heading" id="calls">
+  <div class="campaign-calls-head">
+    <div>
+      <h2 id="calls-heading">Start calling</h2>
+      {% if blocker %}
+      <p class="card-sub">{{ blocker }}</p>
+      {% else %}
+      <p class="card-sub">{{ emp.name }} calls the <strong>{{ counts.ready }}</strong> {{ "person" if counts.ready == 1 else "people" }} who can be called from your number ({{ line }}), one at a time: {{ hours }}. Callbacks and reminders go first.</p>
+      {% if counts.needs_140 %}<p class="card-sub">{{ counts.needs_140 }} {{ "needs" if counts.needs_140 == 1 else "need" }} a 140 number and won't be called.</p>{% endif %}
+      {% if c.list_source == "enquiries" %}<p class="card-sub">Anyone not reached within {{ CONSENT_DAYS }} days of their enquiry isn't called after that.</p>{% endif %}
+      {% endif %}
+    </div>
+    {% if not blocker %}
+    <form method="post" action="/calls-out/campaigns/{{ c.id }}/start" class="campaign-calls-actions">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="btn btn-primary" type="submit">Start calling</button>
+    </form>
+    {% endif %}
+  </div>
+  <p class="check-note">Once started, the list can't be changed. You can pause it to change the script, or stop it, at any time.</p>
+</section>
+{% endif %}
 
 <section class="stats" aria-label="The list at a glance">
   <div class="stat"><span class="stat-label">Contacts</span><span class="stat-value">{{ counts.total }}</span>{% if c.file_name %}<span class="stat-sub">from {{ c.file_name }}</span>{% endif %}</div>
@@ -175,7 +252,7 @@
       {% if sc.rules %}<dt>Rules</dt><dd><ul>{% for r in sc.rules %}<li>{{ r }}</li>{% endfor %}</ul></dd>{% endif %}
       <dt>Longest call</dt><dd>{{ sc.max_minutes }} minutes</dd>
     </dl>
-    {% if not can_edit %}<p class="page-sub">Only the owner or a manager can change the script.</p>{% else %}<p class="page-sub">Pause the campaign to change its script.</p>{% endif %}
+    {% if not can_edit %}<p class="page-sub">Only the owner or a manager can change the script.</p>{% elif c.status == "running" %}<p class="page-sub">Pause the campaign to change its script.</p>{% else %}<p class="page-sub">This campaign has ended.</p>{% endif %}
     {% endif %}
   </section>
 
@@ -204,7 +281,7 @@
   {% if contacts %}
   <div class="table-wrap">
   <table class="table">
-    <thead><tr><th scope="col">#</th><th scope="col">Name</th><th scope="col">Phone</th><th scope="col">Last dealt with you</th><th scope="col">Can be called?</th><th scope="col">Other details</th></tr></thead>
+    <thead><tr><th scope="col">#</th><th scope="col">Name</th><th scope="col">Phone</th><th scope="col">Last dealt with you</th><th scope="col">Can be called?</th>{% if calls %}<th scope="col">Call</th>{% endif %}<th scope="col">Other details</th></tr></thead>
     <tbody>
     {% for k in contacts %}
     <tr{% if k.state == "skipped" %} class="is-done"{% endif %}>
@@ -213,6 +290,7 @@
       <td class="cell-phone">{{ k.shown }}</td>
       <td class="cell-when">{% if k.related_on %}{{ k.related_on.strftime("%d %b %Y") }}{% endif %}</td>
       <td>{% if k.state == "ready" %}<span class="chip chip-live">From your number</span>{% elif k.state == "needs_140" %}<span class="chip chip-140">Needs a 140 number</span><span class="check-note">{{ k.why }}</span>{% else %}<span class="chip">Left out</span><span class="check-note">{{ k.why }}</span>{% endif %}</td>
+      {% if calls %}<td class="cell-call">{% if k.call %}{% if k.call.result_call_id %}<a href="/conversations/{{ k.call.result_call_id }}">{{ k.call.state_text }}</a>{% else %}{{ k.call.state_text }}{% endif %}{% if k.call.outcome %}<span class="check-note">{{ (OUTCOMES.get(k.call.outcome) or k.call.outcome) }}</span>{% elif k.call.result and k.call.status != "done" %}<span class="check-note">{{ k.call.result }}</span>{% endif %}{% elif k.state == "ready" %}<span class="cell-muted">Not queued</span>{% endif %}</td>{% endif %}
       <td class="cell-muted cell-fields">{% for key, value in k.fields.items() %}<span>{{ key }}: {{ value }}</span>{% endfor %}</td>
     </tr>
     {% endfor %}

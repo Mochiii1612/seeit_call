@@ -5,10 +5,19 @@
     error = await campaigns.upload(db, session, cid, name, data, ip)  # a .csv or .xlsx of up to 500 contacts
     error = await campaigns.set_columns(db, session, cid, fields, ip) # which column is the phone, name, date
     page = await campaigns.page(db, session, cid, today)              # a campaign, its contacts, its script
+    error, queued = await campaigns.start(db, session, cid, now, tz, ip, enabled)  # Phase 10c: its calls queued
+    error = await campaigns.set_state(db, session, cid, "pause" | "resume" | "stop", ip, enabled)
 
 The script (what the calls say and aim for, Phase 10b) is dashboard/campaign_scripts.py.
 
-Nothing here calls anyone (placing the calls is Phase 10c). An upload is read, each line checked and
+Calling (Phase 10c, CAMPAIGN_CALLS). Start queues one call per contact that may be called from the
+business's ordinary number (migrations/0032 start_campaign); the dialer (dashboard/dialer.py) places
+them like callbacks, inside the business's calling hours (Calls out), one call at a time, callbacks
+and reminders first, with the same tries and gap. An enquiry's call must be made within its 7 days
+(call_by), else it is given up. Pause holds the calls; Stop cancels those still waiting. A campaign
+with nothing left to call is finished. Contacts that need a 140-series number are never queued.
+
+An upload is read, each line checked and
 kept (migrations/0029): a line whose phone is not an Indian mobile number, a number already on the
 list, or one on the do-not-call list is left out, with the reason shown.
 
@@ -19,8 +28,8 @@ contract or service lasts. So a contact needs a 140-series number (needs_140) if
 promotes (sales, win-back, offers: PROMOTIONAL), if the owner says the list is not their own enquiries
 or customers ("other"), or if it is their enquiries and the enquiry is older than CONSENT_DAYS or
 undated. The rest (reminders, payment due, renewals, feedback, recent enquiries, current customers)
-may come from the business's ordinary number. Our carrier is confirming the details in writing; until
-then the dialer (10c, 10e) calls neither kind, and this is only shown.
+may come from the business's ordinary number. Our carrier is confirming the details in writing.
+Only the second kind is ever queued (start), and only with CAMPAIGN_CALLS on.
 """
 
 from __future__ import annotations
@@ -32,9 +41,10 @@ import re
 import uuid
 import xml.etree.ElementTree as ET
 import zipfile
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
-from dashboard import activity, campaign_scripts
+from dashboard import activity, calls_out, campaign_scripts
 from dashboard.auth import Session
 from dashboard.db import Database
 from dashboard.leads import mask
@@ -575,9 +585,12 @@ async def page(db: Database, session: Session, campaign_id: str, today: date) ->
         if campaign is None:
             return None
         contacts = await q.all(
-            "SELECT row_n, name, number, raw_number, related_on, fields, skipped FROM campaign_contacts"
+            "SELECT id, row_n, name, number, raw_number, related_on, fields, skipped FROM campaign_contacts"
             " WHERE workspace_id = %(ws)s AND campaign_id = %(id)s ORDER BY row_n", id=cid)
         script = await campaign_scripts.view(q, campaign)
+        calls = await calls_of(q, campaign) if campaign["status"] != "draft" else None
+        line = await _line_of(q, campaign["employee_id"]) if campaign["employee_id"] else None
+        hours = await hours_of(q)
     counts = {"total": len(contacts), "ready": 0, "needs_140": 0, "skipped": 0}
     reasons: dict[str, int] = {}
     for c in contacts:
@@ -592,10 +605,148 @@ async def page(db: Database, session: Session, campaign_id: str, today: date) ->
         counts[c["state"]] += 1
         if why:
             reasons[why] = reasons.get(why, 0) + 1
+        if calls is not None:
+            c["call"] = calls["by_contact"].get(c["id"])
     table = campaign["file_rows"] or {}
     campaign["kind_name"], campaign["kind_text"] = KINDS[campaign["kind"]]
     campaign["promotional"] = campaign["kind"] in PROMOTIONAL
     campaign["source_text"] = SOURCES[campaign["list_source"]]
     return {"campaign": campaign, "contacts": contacts, "counts": counts, "reasons": reasons,
             "header": table.get("header") or [], "columns": campaign["columns"] or {},
-            "can_edit": can_edit(session), "script": script}
+            "can_edit": can_edit(session), "script": script, "calls": calls,
+            "line": mask(line["e164"]) if line else "", "hours": hours}
+
+
+# ------------------------------------------------------------------ calling (Phase 10c)
+
+# What became of each contact's call, as the campaign page says it (outbound_calls.status).
+CALL_STATES = {"queued": "Waiting", "calling": "Calling now", "done": "Reached", "gave_up": "Not reached",
+               "cancelled": "Not called"}
+STATE_VERBS = {"pause": ("running",), "resume": ("paused",), "stop": ("running", "paused")}
+
+
+def call_by(source: str, related_on: date | None, tz: ZoneInfo) -> datetime | None:
+    """The last moment an enquiry may be called from the ordinary number: the end of its 7th day
+    (needs_140 counts whole days), in the business's time zone. None for other lists."""
+    if source != "enquiries" or related_on is None:
+        return None
+    return datetime.combine(related_on + timedelta(days=CONSENT_DAYS + 1), time(0), tz)
+
+
+async def _line_of(q, employee_id) -> dict | None:
+    return await q.one("SELECT e164 FROM phone_numbers WHERE workspace_id = %(ws)s AND employee_id = %(e)s"
+                       " AND status = 'active' AND rent_stopped_at IS NULL ORDER BY created_at LIMIT 1",
+                       e=employee_id)
+
+
+async def start(db: Database, session: Session, campaign_id: str, now: datetime, tz: ZoneInfo, ip: str | None,
+                enabled: bool) -> tuple[str, int]:
+    """Starts a draft campaign: ("", how many calls were queued), else (why not, 0)."""
+    if not enabled:
+        return "Campaign calls aren't switched on yet.", 0
+    if not can_edit(session):
+        return "Only the workspace's owner or a manager can start a campaign.", 0
+    cid = _id(campaign_id)
+    if cid is None:
+        return "That campaign doesn't exist.", 0
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        campaign = await q.one("SELECT * FROM campaigns WHERE workspace_id = %(ws)s AND id = %(id)s FOR UPDATE", id=cid)
+        if campaign is None:
+            return "That campaign doesn't exist.", 0
+        if campaign["status"] != "draft":
+            return "This campaign has already started.", 0
+        employee = (await q.one("SELECT id, name, status FROM employees WHERE workspace_id = %(ws)s AND id = %(e)s",
+                                e=campaign["employee_id"])) if campaign["employee_id"] else None
+        if employee is None:
+            return "Choose the AI employee who makes the calls (under Script).", 0
+        if employee["status"] != "live":
+            return f"{employee['name']} isn't live. Publish {employee['name']} first.", 0
+        if await _line_of(q, employee["id"]) is None:
+            return f"{employee['name']} has no working phone number to call from.", 0
+        if not campaign["script"]:
+            return "Read the script through and save it before starting.", 0
+        contacts = await q.all("SELECT id, related_on FROM campaign_contacts WHERE workspace_id = %(ws)s"
+                               " AND campaign_id = %(id)s AND skipped = '' ORDER BY row_n", id=cid)
+        today = now.astimezone(tz).date()
+        rows = [{"contact_id": str(c["id"]),
+                 "call_by": (by.isoformat() if (by := call_by(campaign["list_source"], c["related_on"], tz)) else None)}
+                for c in contacts if not needs_140(campaign["kind"], campaign["list_source"], c["related_on"], today)]
+        if not rows:
+            if campaign["kind"] in PROMOTIONAL:
+                return "Sales, win-back and offer calls need a 140-series number, which isn't available yet.", 0
+            return "No one on the list can be called from your number. Upload a list first.", 0
+        # The calling hours, days and tries are the business's (Calls out): its defaults until changed.
+        await q.execute("INSERT INTO callout_settings (workspace_id) VALUES (%(ws)s) ON CONFLICT DO NOTHING")
+        queued = (await q.one("SELECT start_campaign(%(ws)s, %(id)s, %(user)s, %(rows)s::jsonb) AS n", id=cid,
+                              user=session.user_id, rows=json.dumps(rows)))["n"]
+        await activity.add(q, session, "campaign.started", target=campaign["name"],
+                           after=f"{queued} to call", ip=ip)
+    return "", queued
+
+
+async def set_state(db: Database, session: Session, campaign_id: str, verb: str, ip: str | None,
+                    enabled: bool) -> str:
+    """Pause, resume or stop a started campaign; "" when done, else why not. Stopping cancels the
+    calls still waiting (one being made now ends as it would)."""
+    if verb not in STATE_VERBS:
+        return "Nothing to do."
+    if verb == "resume" and not enabled:
+        return "Campaign calls aren't switched on."
+    if not can_edit(session):
+        return "Only the workspace's owner or a manager can change a campaign."
+    cid = _id(campaign_id)
+    if cid is None:
+        return "That campaign doesn't exist."
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        campaign = await q.one("SELECT * FROM campaigns WHERE workspace_id = %(ws)s AND id = %(id)s FOR UPDATE", id=cid)
+        if campaign is None:
+            return "That campaign doesn't exist."
+        if campaign["status"] not in STATE_VERBS[verb]:
+            return f"This campaign is {campaign['status']}: it can't be {verb}d now." if verb != "stop" \
+                else f"This campaign is {campaign['status']}: there is nothing to stop."
+        status = {"pause": "paused", "resume": "running", "stop": "stopped"}[verb]
+        await q.execute("UPDATE campaigns SET status = %(s)s, finished_at = CASE WHEN %(s)s = 'stopped' THEN now()"
+                        " ELSE finished_at END WHERE workspace_id = %(ws)s AND id = %(id)s", s=status, id=cid)
+        cancelled = 0
+        if verb == "stop":
+            rows = await q.all("UPDATE outbound_calls SET status = 'cancelled', closed_at = now(), closed_by = %(user)s,"
+                               " result = 'The campaign was stopped' WHERE workspace_id = %(ws)s AND campaign_id = %(id)s"
+                               " AND status = 'queued' RETURNING id", id=cid, user=session.user_id)
+            cancelled = len(rows)
+        await activity.add(q, session, f"campaign.{status if verb != 'resume' else 'resumed'}", target=campaign["name"],
+                           after=f"{cancelled} calls cancelled" if verb == "stop" else "", ip=ip)
+    return ""
+
+
+async def calls_of(q, campaign: dict) -> dict:
+    """A started campaign's calls: each contact's (by contact id) and the counts."""
+    rows = await q.all(
+        "SELECT o.contact_id, o.status, o.attempts, o.result, o.result_call_id, o.closed_at, l.outcome"
+        " FROM outbound_calls o LEFT JOIN leads l ON l.workspace_id = o.workspace_id AND l.call_id = o.result_call_id"
+        " WHERE o.workspace_id = %(ws)s AND o.campaign_id = %(id)s", id=campaign["id"])
+    by_contact = {}
+    counts = {"queued": 0, "calling": 0, "done": 0, "gave_up": 0, "cancelled": 0, "total": len(rows)}
+    outcomes: dict[str, int] = {}
+    for r in rows:
+        counts[r["status"]] += 1
+        if r["status"] == "done" and r["outcome"]:
+            outcomes[r["outcome"]] = outcomes.get(r["outcome"], 0) + 1
+        state = CALL_STATES[r["status"]]
+        if r["status"] == "queued" and r["attempts"]:
+            state = ("Tried once" if r["attempts"] == 1 else f"Tried {r['attempts']} times") + ", will try again"
+        r["state_text"] = state
+        if r["contact_id"]:
+            by_contact[r["contact_id"]] = r
+    counts["left"] = counts["queued"] + counts["calling"]
+    counts["finished"] = counts["done"] + counts["gave_up"] + counts["cancelled"]
+    return {"by_contact": by_contact, "counts": counts, "outcomes": outcomes}
+
+
+async def hours_of(q) -> str:
+    """When the business's calls go out and how often each is tried (Calls out's settings, or their
+    defaults): "Mon to Sat, 10 am to 7 pm; up to 3 tries each, 2 hours apart"."""
+    s = await q.one("SELECT from_time, to_time, days, max_attempts, retry_gap_min FROM callout_settings"
+                    " WHERE workspace_id = %(ws)s") or calls_out.DEFAULTS
+    gap = calls_out.GAPS.get(s["retry_gap_min"]) or f"{s['retry_gap_min']} minutes"
+    tries = "1 try each" if s["max_attempts"] == 1 else f"up to {s['max_attempts']} tries each, {gap} apart"
+    return f"{calls_out.days_text(s['days'])}, {calls_out.clock(s['from_time'])} to {calls_out.clock(s['to_time'])}; {tries}"

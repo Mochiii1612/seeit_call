@@ -85,7 +85,11 @@ dev/run_dashboard.sh sets them.
                      for callers who asked for one, set the hours, and keep the do-not-call list. Nothing
                      is dialled yet (Phase 9c). Off (0) by default in production, on on a laptop.
                      ./deploy.sh calls-out on|off
-    OUTBOUND         the dialer, which places the queued callbacks (Phase 9c, dashboard/dialer.py): off (the
+    CAMPAIGN_CALLS   1 (with CAMPAIGNS): a campaign can be started, and its calls go in the queue the dialer
+                     places (Phase 10c, dashboard/campaigns.py start). Off (0) by default in production, on
+                     on a laptop. No command turns it on yet: it waits for credit coverage (10d) and the
+                     140-number gate (10e).
+    OUTBOUND        the dialer, which places the queued callbacks (Phase 9c, dashboard/dialer.py): off (the
                      default), mock (laptop only: nobody is dialled, every try comes back "no answer") or
                      live (Vobiz calls people: needs the Vobiz keys, OUTBOUND_ANSWER_URL and CREDITS=1;
                      ./deploy.sh outbound live|off).
@@ -196,7 +200,8 @@ class DashboardSettings:
     test_call_socket: str = ""
     number_requests_on: bool = False
     calls_out_on: bool = False
-    campaigns_on: bool = False  # CAMPAIGNS: the Campaigns tab of Calls out (Phase 10a); nothing dials from it yet
+    campaigns_on: bool = False  # CAMPAIGNS: the Campaigns tab of Calls out (Phase 10a)
+    campaign_calls_on: bool = False  # CAMPAIGN_CALLS: a campaign can be started, its calls queued (Phase 10c)
     outbound: str = "off"  # OUTBOUND: off, mock or live
     outbound_answer_url: str = field(default="", repr=False)  # has the agent's Vobiz secret in it
     outbound_max_live: int = 2
@@ -350,6 +355,9 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
     campaigns_flag = (e.get("CAMPAIGNS") or ("0" if production else "1")).strip()
     if campaigns_flag not in ("0", "1"):
         raise ConfigError("CAMPAIGNS must be 1 or 0")
+    campaign_calls = (e.get("CAMPAIGN_CALLS") or ("0" if production else "1")).strip()
+    if campaign_calls not in ("0", "1"):
+        raise ConfigError("CAMPAIGN_CALLS must be 1 or 0")
     socket = (e.get("TEST_CALL_SOCKET") or "").strip()
     if socket and not re.fullmatch(r"wss?://[A-Za-z0-9.:\[\]-]+/[A-Za-z0-9/_.-]*", socket):
         raise ConfigError("TEST_CALL_SOCKET must be a ws:// or wss:// URL, or empty")
@@ -419,7 +427,8 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
                              numbers_on=numbers == "1", hire_v2=hire_v2 == "1",
                              test_calls_on=test_calls == "1", test_call_socket=socket,
                              number_requests_on=number_requests == "1",
-                             calls_out_on=calls_out == "1", campaigns_on=campaigns_flag == "1", outbound=outbound, outbound_answer_url=answer_url,
+                             calls_out_on=calls_out == "1", campaigns_on=campaigns_flag == "1",
+                             campaign_calls_on=campaigns_flag == "1" and campaign_calls == "1", outbound=outbound, outbound_answer_url=answer_url,
                              outbound_max_live=int(max_live), vobiz_inventory=inventory, vobiz_api=vobiz_api,
                              vobiz_auth_id=auth_id, vobiz_auth_token=auth_token, vobiz_app_id=app_id,
                              **wallet,
