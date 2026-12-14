@@ -622,6 +622,23 @@ def flow(urls, clips_dir: Path) -> None:
         check("an edited fact, checked again (now a guarantee)", edited[0].endswith("guarantees every job.") and edited[1]
               and edited[2] == "A guarantee", edited)
         check("the unticked saving stays off", off is False)
+        check("each fact has its own Delete", text.count('class="fact-delete"') == len(facts)
+              and text.index('class="sr-only" tabindex="-1"') < text.index('class="fact-delete"'))
+        mine = next(i for t, i in facts.items() if "open 9 to 6" in t)
+        form = {k: v for k, v in form.items() if k != "action"}
+        form[f"text_{about}"] = "The team uses its own trained installers."
+        r = post(client, f"/employees/{eid}/facts", {**form, "delete": str(mine)})
+        with psycopg.connect(urls.admin, autocommit=True) as admin:
+            left = {row[0]: row[1] for row in admin.execute("SELECT id, text FROM facts WHERE employee_id = %s", (eid,))}
+            logged = admin.execute("SELECT target FROM activity_log WHERE action = 'fact.deleted'").fetchall()
+        check("a fact deleted: back on the step, the rest saved with it, and logged",
+              r.status_code == 303 and r.headers["location"].startswith(business) and mine not in left
+              and len(left) == len(facts) - 1 and left[about] == "The team uses its own trained installers."
+              and logged == [("Asha: The office is open 9 to 6, Monday to Saturday.",)], (r.headers.get("location"), logged))
+        r = post(client, f"/employees/{eid}/facts", {**form, "delete": "00000000-0000-0000-0000-000000000000"})
+        with psycopg.connect(urls.admin, autocommit=True) as admin:
+            still = admin.execute("SELECT count(*) FROM facts WHERE employee_id = %s", (eid,)).fetchone()[0]
+        check("  an id that isn't one of its facts: nothing deleted", r.status_code == 303 and still == len(left), still)
 
         print("\nstep 3: review and go live")
         review = f"/hire/{eid}/review"
@@ -685,7 +702,7 @@ def flow(urls, clips_dir: Path) -> None:
         check("the version holds what was chosen", s["name"] == "Asha" and s["voice"]["speaker"] == "kavya"
               and s["languages"][0] == "te" and "monthly_bill" not in [d["key"] for d in s["details"]]
               and "Discounts on old panels" in s["never_say"] and s["greeting"].startswith("నమస్తే"), s)
-        check("only the ticked facts, in order", fact_ids == enabled and len(enabled) >= 5, (len(fact_ids), len(enabled)))
+        check("only the ticked facts, in order", fact_ids == enabled and len(enabled) >= 4, (len(fact_ids), len(enabled)))
         clip_file = Path(clip.replace("{backend}", "sarvam"))
         check("its greeting recorded (the stand-in voice), where the version says", clip.startswith(str(clips_dir / eid))
               and clip_file.is_file(), clip)

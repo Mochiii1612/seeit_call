@@ -232,3 +232,14 @@ if (cardMenus.length) {
     }
   });
 }
+
+// A link to a closed <details> (e.g. a campaign's "Change name or type" at the foot of its page) opens it.
+(function () {
+  function openTarget() {
+    var id = decodeURIComponent(location.hash.slice(1));
+    var el = id && document.getElementById(id);
+    if (el && el.tagName === "DETAILS" && !el.open) { el.open = true; el.scrollIntoView({block: "start"}); }
+  }
+  window.addEventListener("hashchange", openTarget);
+  openTarget();
+})();

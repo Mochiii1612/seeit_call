@@ -507,6 +507,46 @@ async def set_columns(db: Database, session: Session, campaign_id: str, fields, 
     return ""
 
 
+async def update(db: Database, session: Session, campaign_id: str, fields, ip: str | None) -> str:
+    """A campaign's name, kind and list source changed before it starts; "" when saved, else why not.
+    A new list source needs the owner's word again (who and when are stored anew)."""
+    if not can_edit(session):
+        return "Only the workspace's owner or a manager can change a campaign."
+    cid = _id(campaign_id)
+    if cid is None:
+        return "That campaign doesn't exist."
+    name = " ".join((fields.get("name") or "").split())[:NAME_CHARS]
+    kind, source = fields.get("kind", ""), fields.get("list_source", "")
+    if not name:
+        return "Give the campaign a name."
+    if kind not in KINDS:
+        return "Choose what the calls are for."
+    if source not in SOURCES:
+        return "Say where the list of contacts comes from."
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        campaign = await _campaign(q, cid)
+        if campaign is None:
+            return "That campaign doesn't exist."
+        if campaign["status"] != "draft":
+            return "This campaign has started, so only its script can change (pause it first)."
+        new_source = source != campaign["list_source"]
+        if (new_source or kind != campaign["kind"]) and fields.get("declare") != "1":
+            return "Tick the box to confirm you may call these people about this."
+        changed = [w for w, did in (("name", name != campaign["name"]), ("what the calls are for", kind != campaign["kind"]),
+                                    ("who is on the list", new_source)) if did]
+        if not changed:
+            return ""
+        await q.execute(
+            "UPDATE campaigns SET name = %(name)s, kind = %(kind)s, list_source = %(source)s,"
+            " script = CASE WHEN kind = %(kind)s THEN script ELSE '{}' END,"
+            " declared_by = CASE WHEN %(again)s THEN %(user)s ELSE declared_by END,"
+            " declared_at = CASE WHEN %(again)s THEN now() ELSE declared_at END"
+            " WHERE workspace_id = %(ws)s AND id = %(id)s",
+            id=cid, name=name, kind=kind, source=source, again=fields.get("declare") == "1", user=session.user_id)
+        await activity.add(q, session, "campaign.edited", target=name, after=", ".join(changed), ip=ip)
+    return ""
+
+
 async def delete(db: Database, session: Session, campaign_id: str, ip: str | None) -> bool:
     """Deletes a campaign that hasn't started, with its list; logged. False if it may not."""
     cid = _id(campaign_id)

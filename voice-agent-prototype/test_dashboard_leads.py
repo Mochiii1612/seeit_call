@@ -391,6 +391,7 @@ def pages(urls, root: Path, ids: dict) -> None:
     failing_calls(urls, app, {"owner": owner, **signed_in})
     calendar_page(app, {"owner": owner, **signed_in})
     outgoing(urls, app, {"owner": owner, **signed_in})
+    editing(urls, app, {"owner": owner, **signed_in})
 
 
 def outgoing(urls, app, cookies: dict) -> None:
@@ -444,6 +445,78 @@ def outgoing(urls, app, cookies: dict) -> None:
         check("the CSV has a Direction column, and keeps the filter",
               rows[0][-1] == "Direction" and len(rows) == 3 and {r[-1] for r in rows[1:]} == {"Outgoing"}, rows[:3])
 
+
+
+def editing(urls, app, cookies: dict) -> None:
+    """15 Dec 2026: a lead's details, outcome and call-back time corrected on its page, or the lead
+    deleted (the call and its transcript stay; a callback still waiting for it is cancelled)."""
+    print("\na lead corrected, or deleted")
+    with psycopg.connect(urls.admin, autocommit=True) as admin:
+        ids = dict(admin.execute("SELECT provider_call_id, id FROM calls"))
+        anil, meena = str(ids["CALL-ANIL"]), str(ids["CALL-MEENA"])
+        ws, meena_lead = admin.execute("SELECT workspace_id, id FROM leads WHERE call_id = %s", (meena,)).fetchone()
+        admin.execute("UPDATE leads SET field_checks = '{\"name\": \"Unsure\"}'::jsonb WHERE call_id = %s", (anil,))
+        waiting = admin.execute(
+            "INSERT INTO outbound_calls (workspace_id, to_number, purpose, status, due_at, consent_at, consent_said, lead_id)"
+            " VALUES (%s, '+919800000555', 'callback', 'queued', now() + interval '1 day', now(), 'Call me tomorrow', %s)"
+            " RETURNING id", (ws, meena_lead)).fetchone()[0]
+
+    def lead_of(call_id: str):
+        with psycopg.connect(urls.admin, autocommit=True) as admin:
+            return admin.execute("SELECT fields, outcome, callback_at, field_checks FROM leads WHERE call_id = %s",
+                                 (call_id,)).fetchone()
+
+    client = TestClient(app(), follow_redirects=False)
+    client.cookies.update(cookies["owner"])
+    with client:
+        page = client.get(f"/conversations/{anil}").text
+        check("the owner sees Edit this lead and Delete", "Edit this lead" in page and "Delete this lead" in page)
+        before = lead_of(anil)
+        form = {f"field_{k}": v for k, v in before[0].items()}
+        form.update({"field_name": "  Anil   Kumar Rao ", "lead_outcome": "booked", "lead_callback_at": "2026-12-20T15:30",
+                     "from": "leads", "outcome": "call_back"})
+        r = post(client, f"/conversations/{anil}/lead", form)
+        check("saved: back on its page, the list's own filter kept, and Saved shown",
+              r.status_code == 303 and r.headers["location"] == f"/conversations/{anil}?from=leads&outcome=call_back&saved=lead#lead"
+              and "Saved." in client.get(r.headers["location"].split("#")[0]).text, r.headers.get("location"))
+        after = lead_of(anil)
+        check("  the name tidied, the outcome and the time in the workspace's zone",
+              after[0]["name"] == "Anil Kumar Rao" and after[1] == "booked"
+              and after[2].astimezone(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d %H:%M") == "2026-12-20 15:30", after)
+        check("  a corrected detail loses its Check this", "name" not in (after[3] or {}), after[3])
+        check("  the other details unchanged", {k: v for k, v in after[0].items() if k != "name"}
+              == {k: v for k, v in before[0].items() if k != "name"})
+        r = post(client, f"/conversations/{anil}/lead", {**form, "lead_callback_at": "tomorrow"})
+        check("an unreadable time is refused, with why", "lead_error=" in r.headers["location"]
+              and "couldn" in client.get(r.headers["location"].split("#")[0]).text)
+        check("  an unknown outcome too", "lead_error=" in post(client, f"/conversations/{anil}/lead",
+                                                                {**form, "lead_outcome": "sold"}).headers["location"])
+        r = post(client, f"/conversations/{anil}/lead", {**form, "lead_callback_at": ""})
+        check("an empty time takes it off the calendar", r.status_code == 303 and lead_of(anil)[2] is None)
+        check("without the form's token: refused",
+              post(client, f"/conversations/{anil}/lead", form, csrf=False).status_code == 403)
+
+        r = post(client, f"/conversations/{meena}/lead", {"action": "delete", "from": "leads"})
+        check("deleted: back to Leads, where it is gone", r.status_code == 303 and r.headers["location"] == "/leads"
+              and "Meena" not in client.get("/leads").text and lead_of(meena) is None, r.headers.get("location"))
+        check("  the call and its transcript stay", client.get(f"/conversations/{meena}").status_code == 200)
+        with psycopg.connect(urls.admin, autocommit=True) as admin:
+            status = admin.execute("SELECT status, result FROM outbound_calls WHERE id = %s", (waiting,)).fetchone()
+        check("  the callback waiting for it is cancelled", status == ("cancelled", "Its lead was deleted"), status)
+        text = client.get("/activity").text
+        check("  both in Activity", "Changed a lead: Anil Kumar Rao" in text and "Deleted a lead: Meena" in text)
+        check("deleting it again: refused", post(client, f"/conversations/{meena}/lead",
+                                                 {"action": "delete"}).status_code == 403)
+    for who in ("viewer", "outsider"):
+        other = TestClient(app(), follow_redirects=False)
+        other.cookies.update(cookies[who])
+        with other:
+            if who == "viewer":
+                check("a viewer has no Edit or Delete", "Edit this lead" not in other.get(f"/conversations/{anil}").text)
+            r = post(other, f"/conversations/{anil}/lead", {**form, "lead_outcome": "wrong_number"})
+            check(f"{'an' if who == 'outsider' else 'a'} {who} cannot change it", lead_of(anil)[1] == "booked", r.headers.get("location"))
+            check(f"  nor delete it", post(other, f"/conversations/{anil}/lead", {"action": "delete"}).status_code == 403
+                  and lead_of(anil) is not None)
 
 def calendar_page(app, cookies: dict) -> None:
     print("\nthe Calendar: the callbacks the callers agreed")

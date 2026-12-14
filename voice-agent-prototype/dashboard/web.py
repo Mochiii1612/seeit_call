@@ -1249,6 +1249,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
 
     CAMPAIGN_DONE = {"uploaded": "List uploaded and checked.", "columns": "Columns changed; the list was checked again.",
                      "deleted": "Campaign deleted, with its list.", "script": "Script saved.",
+                     "edited": "Campaign changed.",
                      "reset": "Script back to the starting one for this kind of campaign.",
                      "drafted": "Script drafted with AI and saved. Read it through, change what you like, and save.",
                      "drafted_checked": "Script drafted with AI and saved. Lines with a number that isn't in your "
@@ -1287,6 +1288,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                     if employee is not None else []}
         return render(request, "campaign.html", {
             **context, **found, **practice, "ROLES": campaigns.ROLES, "ROLE_LABELS": campaigns.ROLE_LABELS,
+            "KINDS": campaigns.KINDS, "SOURCES": campaigns.SOURCES,
             "MAX_CONTACTS": campaigns.MAX_CONTACTS, "CONSENT_DAYS": campaigns.CONSENT_DAYS,
             "outbound_mode": settings.outbound, "when": leads.when,
             "done": CAMPAIGN_DONE.get(request.query_params.get("done", ""), ""), **(extra or {})}, status)
@@ -1399,6 +1401,20 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         return JSONResponse({"id": started.id, "token": started.token, "seconds": started.max_seconds,
                              "socket": settings.test_call_socket or test_calls.PATH})
 
+    @app.post("/calls-out/campaigns/{campaign_id}/edit")
+    async def campaign_edit(campaign_id: str, request: Request) -> Response:
+        session, other = await campaign_session(request)
+        if session is None:
+            return other
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        error = await campaigns.update(db, session, campaign_id, fields, client_ip(request))
+        if error:
+            return await campaign_page_of(request, session, campaign_id, {"edit_error": error, "edit_typed": fields},
+                                          403 if not campaigns.can_edit(session) else 400)
+        return RedirectResponse(f"/calls-out/campaigns/{campaign_id}?done=edited", status_code=303)
+
     @app.post("/calls-out/campaigns/{campaign_id}/delete")
     async def campaign_delete(campaign_id: str, request: Request) -> Response:
         session, other = await campaign_session(request)
@@ -1468,7 +1484,35 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             "source": source, "items": items, "newer": newer, "older": older,
             "list_query": leads.list_query(source, filters), "list_filters": filters,
             "is_filtered": leads.filtered(filters),
+            "outcomes": {k: leads.OUTCOMES[k] for k in leads.EDITABLE_OUTCOMES},
+            "lead_error": request.query_params.get("lead_error", "")[:200],
+            "lead_saved": request.query_params.get("saved") == "lead",
             "back": ("/leads" if source == "leads" else "/conversations") + leads.page_query(filters)})
+
+    @app.post("/conversations/{call_id}/lead")
+    async def conversation_lead(request: Request, call_id: str) -> Response:
+        """A lead's page: correct its details, outcome and call-back time, or delete it."""
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        source = fields.get("from", "")
+        back = leads.list_query(source, leads.filters_of(fields))
+        if fields.get("action") == "delete":
+            if not await leads.delete_lead(db, session, call_id, client_ip(request)):
+                return Response("You can't delete this lead.\n", status_code=403, media_type="text/plain")
+            listing = "/leads" if source == "leads" else "/conversations"
+            return RedirectResponse(f"{listing}{leads.page_query(leads.filters_of(fields))}", status_code=303)
+        context = await shell(request, session, "/leads")
+        error = await leads.edit_lead(db, session, call_id, fields, context["tz"], client_ip(request))
+        if error:
+            joiner = "&" if "?" in back else "?"
+            return RedirectResponse(f"/conversations/{call_id}{back}{joiner}{urlencode({'lead_error': error})}#lead",
+                                    status_code=303)
+        joiner = "&" if "?" in back else "?"
+        return RedirectResponse(f"/conversations/{call_id}{back}{joiner}saved=lead#lead", status_code=303)
 
     @app.post("/conversations/{call_id}/done")
     async def conversation_done(request: Request, call_id: str) -> Response:

@@ -2,6 +2,22 @@
 
 Short notes for whoever works on the other part. Newest first.
 
+## 15 Dec 2026: dashboard edit and delete, plus polish → anything that reads leads
+
+- **Leads can now be deleted** (owner or manager, from a lead's page). Migration 0031 grants `DELETE`
+  on `leads` to `callvilo_dashboard`.
+  - The call and its transcript stay.
+  - A callback still queued for that lead is cancelled first, with result "Its lead was deleted".
+  - Anything that keeps a lead id should expect the lead to disappear (`outbound_calls.lead_id`
+    becomes null).
+- **Leads can be edited:** details, outcome and call-back time. A corrected detail loses its
+  "Check this" flag. Logged as `lead.edited` and `lead.deleted`.
+- **Campaigns** can be renamed, and retyped while still a draft (`campaign.edited`). A new type or
+  list source needs the owner's tick again.
+- **Facts** can be deleted (`fact.deleted`).
+- **Local demo data:** `dev/demo_data.py` fills a local dashboard with a demo workspace. It refuses
+  to run against anything but 127.0.0.1.
+
 ## 14 Dec 2026 (evening): Phase 10b, a campaign's script, drafted with AI and practised in the browser → still nothing dials
 
 - Each campaign page has a Script card: who makes the calls, the goal (book, quote, call back, confirm,

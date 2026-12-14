@@ -12,6 +12,7 @@
       · {% if c.employee_name %}called by {{ c.employee_name }}{% else %}no employee chosen{% endif %}
       · list: {{ c.source_text | lower }} · {% if c.status == "draft" %}not started{% else %}{{ c.status }}{% endif %}</p>
   </div>
+  {% if can_edit and c.status == "draft" %}<div class="head-actions"><a class="btn btn-quiet btn-small" href="#edit">Change name or type</a></div>{% endif %}
 </div>
 
 <div class="alert alert-pending" role="note">
@@ -227,6 +228,36 @@
   <h2 id="facts-heading" class="section-title">About this campaign</h2>
   <p class="page-sub">{{ c.kind_text }}</p>
   <p class="page-sub">Made {{ when(c.created_at, tz) }}. Who is on the list: {{ c.source_text | lower }}, confirmed {{ when(c.declared_at, tz) }}, with the promise that anyone who asks not to be called won't be.</p>
+  {% if can_edit and c.status == "draft" %}
+  {% set et = edit_typed if edit_typed is defined else {} %}
+  <details class="campaign-edit" id="edit"{% if edit_error is defined %} open{% endif %}>
+    <summary class="btn btn-quiet btn-small">Change name or type</summary>
+    <form method="post" action="/calls-out/campaigns/{{ c.id }}/edit" class="callout-form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      {% if edit_error is defined %}<p class="field-error" role="alert">{{ edit_error }}</p>{% endif %}
+      <label class="field-label" for="edit-name">Name
+        <input class="field" id="edit-name" name="name" maxlength="80" required value="{{ et.get('name', c.name) }}">
+      </label>
+      <div class="callout-row">
+        <label class="field-label" for="edit-kind">What the calls are for
+          <select class="field" id="edit-kind" name="kind">
+            {% for key, (label, _) in KINDS.items() %}<option value="{{ key }}"{% if et.get('kind', c.kind) == key %} selected{% endif %}>{{ label }}</option>{% endfor %}
+          </select>
+        </label>
+        <label class="field-label" for="edit-source">Who is on the list
+          <select class="field" id="edit-source" name="list_source">
+            {% for key, label in SOURCES.items() %}<option value="{{ key }}"{% if et.get('list_source', c.list_source) == key %} selected{% endif %}>{{ label }}</option>{% endfor %}
+          </select>
+        </label>
+      </div>
+      <label class="tool-check campaign-declare"><input type="checkbox" name="declare" value="1"> If you change what the calls are for or who is on the list: I confirm we may call these people about this, and that anyone who asks not to be called will not be called again.</label>
+      <p class="check-note">A new type starts from that type's script.</p>
+      <div><button class="btn btn-primary" type="submit">Save changes</button></div>
+    </form>
+  </details>
+  {% elif edit_error is defined %}
+  <p class="field-error" role="alert">{{ edit_error }}</p>
+  {% endif %}
   {% if can_edit and c.status in ("draft", "finished", "stopped") %}
   <details class="campaign-delete">
     <summary class="btn-link">Delete this campaign</summary>

@@ -1572,7 +1572,7 @@ a:hover { color: var(--teal-dark); }
   max-height: 320px; overflow-y: auto; font-size: 14px; line-height: 1.45; }
 .test-call-turns li { padding: 8px 10px; border-radius: 10px; background: rgba(255, 255, 255, 0.06); }
 .test-call-turns .turn-agent { background: rgba(25, 166, 114, 0.16); }
-.turn-who { display: block; font-size: 11px; font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase;
+.test-call-turns .turn-who { display: block; font-size: 11px; font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase;
   color: var(--dark-muted); }
 .test-call-result { display: flex; flex-direction: column; gap: 10px; }
 .test-call-noted-title { margin: 4px 0 0; font-size: 13px; }
@@ -1700,3 +1700,54 @@ a:hover { color: var(--teal-dark); }
 @media (max-width: 900px) {
   .callout-cards { grid-template-columns: 1fr; }
 }
+
+/* ------------------------------------------------------------------ UI pass (15 Dec 2026) */
+/* A lead's page: correcting or deleting the lead. */
+.form-ok { margin: 6px 0 0; font-size: 13px; color: var(--teal-dark); font-weight: 600; }
+.lead-edit { margin-top: 14px; }
+.lead-edit > summary { list-style: none; display: inline-flex; cursor: pointer; }
+.lead-edit > summary::-webkit-details-marker { display: none; }
+.lead-edit .when-open, .lead-edit[open] .when-closed { display: none; }
+.lead-edit[open] .when-open { display: inline; }
+.lead-edit[open] > summary { margin-bottom: 12px; }
+.lead-form { display: flex; flex-direction: column; gap: 12px; padding-top: 4px; }
+.lead-form .field-label { font-size: 13px; gap: 6px; }
+.lead-form .field { padding: 9px 12px; font-size: 14px; }
+.lead-form-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.lead-delete { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.lead-delete summary { cursor: pointer; font-size: 13px; }
+.lead-delete form { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-top: 8px; }
+.danger-link { color: var(--danger); }
+/* A campaign's name and type, changed before it starts. */
+.campaign-edit { margin: 4px 0 12px; }
+.campaign-edit > summary { list-style: none; display: inline-flex; cursor: pointer; }
+.campaign-edit > summary::-webkit-details-marker { display: none; }
+.campaign-edit[open] > summary { margin-bottom: 12px; }
+.campaign-edit form { max-width: 620px; }
+/* A fact's own Delete (Knowledge). */
+.fact-end { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.fact-delete { border: 0; background: none; padding: 4px 2px; font: inherit; font-size: 13px; color: var(--muted);
+  cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.fact-delete:hover, .fact-delete:focus-visible { color: var(--danger); }
+@media (max-width: 760px) { .fact-end { grid-column: 2; flex-direction: row; align-items: center; } }
+
+/* Leads and lists: a name stays on one line, with its marks beside it. */
+.name-line { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 2px 6px; }
+.name-line .lead-name { white-space: nowrap; }
+.name-line .done-mark { margin-left: 0; }
+
+/* Numbers for sale: one compact line each, with a real Buy button. */
+#for-sale .number-row { padding: 10px 0; flex-wrap: nowrap; }
+#for-sale .number-row:first-child { padding-top: 2px; }
+.number-offer { display: flex; align-items: center; gap: 16px; }
+.number-offer .number-side { gap: 1px; }
+.number-offer .btn { margin: 0; min-width: 64px; }
+@media (max-width: 560px) {
+  #for-sale .number-row { flex-wrap: wrap; }
+  .number-offer { width: 100%; justify-content: space-between; }
+  .number-offer .number-side { align-items: flex-start; text-align: left; }
+}
+
+/* Employee overview: its name and the business's, side by side in one card. */
+.name-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 14px; }
+@media (max-width: 720px) { .name-pair { grid-template-columns: 1fr; } }

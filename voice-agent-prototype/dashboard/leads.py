@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import uuid
 from datetime import datetime, timedelta
 from urllib.parse import urlencode
@@ -118,7 +119,9 @@ def clock(ms: int) -> str:
 
 
 def language(code: str) -> str:
-    return LANGUAGE_NAMES.get(code, code.upper() if code else "")
+    """"te-IN" or "te" -> "Telugu"; an unknown code as it is, in capitals."""
+    code = (code or "").strip()
+    return LANGUAGE_NAMES.get(code.split("-")[0].lower(), code.upper())
 
 
 def _like(text: str) -> str:
@@ -281,6 +284,94 @@ async def set_done(db: Database, session: Session, call_id: str, done: bool, ip:
                         " WHERE workspace_id = %(ws)s AND id = %(id)s", done=done, user=session.user_id, id=lead["id"])
         name = (lead["fields"] or {}).get("name") or mask(lead["caller_number"])
         await activity.add(q, session, "lead.done" if done else "lead.reopened", target=name, ip=ip)
+    return True
+
+
+EDITABLE_OUTCOMES = ("booked", "call_back", "just_asking", "not_interested", "wrong_number")
+FIELD_CHARS = 200
+
+
+def callback_from(text: str, tz: ZoneInfo) -> tuple[datetime | None, bool]:
+    """A datetime-local value ("2026-12-15T10:30") in the workspace's time zone; (None, True) when
+    empty, (None, False) when it can't be read."""
+    text = (text or "").strip()
+    if not text:
+        return None, True
+    try:
+        return datetime.fromisoformat(text).replace(tzinfo=tz), True
+    except ValueError:
+        return None, False
+
+
+async def edit_lead(db: Database, session: Session, call_id: str, form: dict, tz: ZoneInfo,
+                    ip: str | None) -> str:
+    """The lead's details, outcome and call-back time as the owner corrected them; "" when saved,
+    else why not. The call and what was said are never changed."""
+    if not session.can("owner", "manager"):
+        return "Only the owner or a manager can change a lead."
+    try:
+        call_uuid = uuid.UUID(call_id)
+    except ValueError:
+        return "No such lead."
+    outcome = form.get("lead_outcome", "")
+    callback, readable = callback_from(form.get("lead_callback_at", ""), tz)
+    if not readable:
+        return "That call-back time couldn't be read. Pick a date and a time."
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        lead = await q.one("SELECT id, fields, outcome, callback_at, calendar_state FROM leads"
+                           " WHERE workspace_id = %(ws)s AND call_id = %(id)s FOR UPDATE", id=call_uuid)
+        if lead is None:
+            return "No such lead."
+        # One of the five, or what the call already noted (none, or out of credit), kept as it was.
+        if outcome not in EDITABLE_OUTCOMES:
+            if outcome != (lead["outcome"] or ""):
+                return "Choose what came of the call."
+            outcome = lead["outcome"]
+        keys = [f["key"] for f in await fields_of(q)] + [k for k in (lead["fields"] or {}) if k]
+        fields = dict(lead["fields"] or {})
+        for key in dict.fromkeys(keys):
+            if f"field_{key}" in form:
+                value = " ".join(form[f"field_{key}"].split())[:FIELD_CHARS]
+                if value:
+                    fields[key] = value
+                else:
+                    fields.pop(key, None)
+        changed = [k for k in set(fields) | set(lead["fields"] or {}) if fields.get(k) != (lead["fields"] or {}).get(k)]
+        moved = callback != lead["callback_at"]
+        # A corrected detail is checked now: its "Check this" goes.
+        await q.execute("UPDATE leads SET fields = %(fields)s::jsonb, outcome = %(outcome)s, callback_at = %(cb)s,"
+                        " field_checks = field_checks - %(changed)s::text[]"
+                        " WHERE workspace_id = %(ws)s AND id = %(id)s",
+                        id=lead["id"], fields=json.dumps(fields, ensure_ascii=False), outcome=outcome,
+                        cb=callback, changed=changed)
+        what = [w for w, did in (("details", changed), ("outcome", outcome != lead["outcome"]),
+                                 ("call-back time", moved)) if did]
+        if what:
+            await activity.add(q, session, "lead.edited", target=fields.get("name") or "a lead",
+                               after=", ".join(what), ip=ip)
+    return ""
+
+
+async def delete_lead(db: Database, session: Session, call_id: str, ip: str | None) -> bool:
+    """Deletes the call's lead (the call and its transcript stay), cancelling a callback still
+    waiting for it; logged. False if there is none, or the user may not."""
+    if not session.can("owner", "manager"):
+        return False
+    try:
+        call_uuid = uuid.UUID(call_id)
+    except ValueError:
+        return False
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        lead = await q.one("SELECT id, fields, caller_number FROM leads WHERE workspace_id = %(ws)s"
+                           " AND call_id = %(id)s FOR UPDATE", id=call_uuid)
+        if lead is None:
+            return False
+        await q.execute("UPDATE outbound_calls SET status = 'cancelled', closed_at = now(), closed_by = %(user)s,"
+                        " result = 'Its lead was deleted' WHERE workspace_id = %(ws)s AND lead_id = %(id)s"
+                        " AND status = 'queued'", id=lead["id"], user=session.user_id)
+        await q.execute("DELETE FROM leads WHERE workspace_id = %(ws)s AND id = %(id)s", id=lead["id"])
+        await activity.add(q, session, "lead.deleted",
+                           target=(lead["fields"] or {}).get("name") or mask(lead["caller_number"] or ""), ip=ip)
     return True
 
 

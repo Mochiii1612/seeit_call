@@ -102,8 +102,9 @@
       <p class="summary">{{ call.summary or "No summary for this call." }}</p>
       {% if call.outcome %}<span class="chip chip-{{ call.outcome }}">{{ call.outcome | outcome }}</span>{% endif %}
     </section>
-    <section class="side-card">
+    <section class="side-card" id="lead">
       <span class="side-label">Details collected</span>
+      {% if lead_saved %}<p class="form-ok" role="status">Saved.</p>{% endif %}
       {% set not_a_lead = not lead and call.outcome in ("just_asking", "not_interested") %}
       {% if not_a_lead %}
       <p class="check-note" id="not-a-lead">Not on Leads: the caller {{ "was only asking" if call.outcome == "just_asking" else "wasn't interested" }} and confirmed neither their name nor their area.</p>
@@ -118,6 +119,46 @@
         <div><dt>On the calendar</dt><dd><a href="/calendar?from={{ cb.date().isoformat() }}">{{ cb.strftime("%a %d %b") }}, {{ cb.strftime("%I:%M").lstrip("0") }} {{ cb.strftime("%p").lower() }}</a></dd></div>
         {% endif %}
       </dl>
+      {% if lead and session.can("owner", "manager") %}
+      <details class="lead-edit" id="lead-edit"{% if lead_error %} open{% endif %}>
+        <summary class="btn btn-quiet btn-small"><span class="when-closed">Edit this lead</span><span class="when-open">Close without saving</span></summary>
+        <form method="post" action="/conversations/{{ call.id }}/lead" class="lead-form">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          {% if source == "leads" %}<input type="hidden" name="from" value="leads">{% endif %}
+          {% for k, v in list_filters.items() if v %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+          {% if lead_error %}<p class="field-error" role="alert">{{ lead_error }}</p>{% endif %}
+          {% for f in fields %}
+          <label class="field-label" for="lead-{{ f.key }}">{{ f.label }}
+            <input class="field" id="lead-{{ f.key }}" name="field_{{ f.key }}" maxlength="200" value="{{ lead.fields.get(f.key, '') }}">
+          </label>
+          {% endfor %}
+          <label class="field-label" for="lead-outcome">What came of it
+            <select class="field" id="lead-outcome" name="lead_outcome">
+              {% if (lead.outcome or "") not in outcomes %}<option value="{{ lead.outcome or '' }}" selected>{{ (lead.outcome or "") | outcome }}</option>{% endif %}
+              {% for key, label in outcomes.items() %}<option value="{{ key }}"{% if lead.outcome == key %} selected{% endif %}>{{ label }}</option>{% endfor %}
+            </select>
+          </label>
+          <label class="field-label" for="lead-callback">Call back or visit at
+            <input class="field" id="lead-callback" type="datetime-local" name="lead_callback_at"
+                   value="{{ lead.callback_at.astimezone(tz).strftime('%Y-%m-%dT%H:%M') if lead.callback_at else '' }}">
+            <span class="check-note">Empty: not on the calendar.{% if lead.calendar_state == "added" %} It's already in your Google Calendar: change it there too.{% endif %}</span>
+          </label>
+          <div class="lead-form-actions">
+            <button class="btn btn-primary" type="submit" name="action" value="save">Save changes</button>
+          </div>
+        </form>
+        <details class="lead-delete">
+          <summary class="btn-link danger-link">Delete this lead…</summary>
+          <form method="post" action="/conversations/{{ call.id }}/lead">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            {% if source == "leads" %}<input type="hidden" name="from" value="leads">{% endif %}
+            {% for k, v in list_filters.items() if v %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+            <p class="check-note">It leaves Leads and the calendar{% if lead.outcome == "call_back" %}, and a waiting AI call-back is cancelled{% endif %}. The call and what was said stay in Conversations.</p>
+            <button class="btn btn-danger btn-small" type="submit" name="action" value="delete">Delete the lead</button>
+          </form>
+        </details>
+      </details>
+      {% endif %}
     </section>
     {% if session.can("owner", "manager") %}
     <section class="side-card" id="call-charge">

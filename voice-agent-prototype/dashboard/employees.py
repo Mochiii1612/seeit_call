@@ -605,7 +605,8 @@ async def fail_source(db: Database, session: Session, source_id: uuid.UUID, erro
 
 
 async def save_facts(db: Database, session: Session, employee_id: str, form: dict[str, str]) -> None:
-    """The facts list as submitted: on_<id> ticked, text_<id> its (possibly edited) words."""
+    """The facts list as submitted: on_<id> ticked, text_<id> its (possibly edited) words; and
+    delete=<id> when a fact's own Delete button sent it."""
     eid = _editable(session, employee_id)
     async with db.workspace(session.workspace_id, session.user_id) as q:
         facts = await q.all("SELECT id, text, enabled FROM facts WHERE workspace_id = %(ws)s AND employee_id = %(id)s",
@@ -629,6 +630,14 @@ async def save_facts(db: Database, session: Session, employee_id: str, form: dic
             else:
                 await q.execute("UPDATE facts SET enabled = %(on)s, updated_at = now()"
                                 " WHERE workspace_id = %(ws)s AND id = %(fid)s", on=on, fid=fact["id"])
+        gone = _uuid(form.get("delete", "")) if form.get("delete") else None
+        if gone is not None:  # the fact's own "Delete": the rest of the list is saved with it
+            deleted = await q.one("DELETE FROM facts WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
+                                  " AND id = %(fid)s RETURNING text", id=eid, fid=gone)
+            if deleted is not None:
+                changed = True
+                name = (await _employee(q, eid))["name"]
+                await activity.add(q, session, "fact.deleted", target=f"{name}: {deleted['text'][:80]}")
         if changed:
             await _touch(q, eid)
             name = (await _employee(q, eid))["name"]

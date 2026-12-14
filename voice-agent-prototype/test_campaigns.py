@@ -340,6 +340,40 @@ def pages() -> None:
                   listing_page.index("Solar offer") < listing_page.index("December follow-ups") and "3 of 6" in listing_page
                   and "2 of 2" in listing_page)
 
+            print("\nchanging its name or type (15 Dec 2026)")
+            check("the page offers it", "Change name or type" in client.get(f"/calls-out/campaigns/{cid}").text)
+            declared = db(urls, "SELECT declared_at FROM campaigns WHERE id = %s", cid)[0][0]
+            db(urls, "UPDATE campaigns SET script = '{\"goal\": \"x\"}' WHERE id = %s", cid)
+            same = {"name": "  December   follow-ups (2) ", "kind": "follow_up", "list_source": "enquiries"}
+            r = post(client, f"/calls-out/campaigns/{cid}/edit", same)
+            check("renamed without the tick: saved, tidied, the owner's word and the script kept",
+                  r.status_code == 303 and r.headers["location"].endswith("?done=edited")
+                  and db(urls, "SELECT name, declared_at, script FROM campaigns WHERE id = %s", cid)
+                  == [("December follow-ups (2)", declared, {"goal": "x"})]
+                  and "Campaign changed." in client.get(r.headers["location"]).text)
+            r = post(client, f"/calls-out/campaigns/{cid}/edit", {**same, "kind": "sales"})
+            check("a new type without the tick: refused, the form open with what was typed",
+                  r.status_code == 400 and "Tick the box" in r.text and '<details class="campaign-edit" id="edit" open' in r.text
+                  and db(urls, "SELECT kind FROM campaigns WHERE id = %s", cid) == [("follow_up",)])
+            r = post(client, f"/calls-out/campaigns/{cid}/edit", {**same, "kind": "sales", "declare": "1"})
+            page = client.get(f"/calls-out/campaigns/{cid}").text
+            check("  with it: the new type, its script starts afresh, the owner's word stored anew",
+                  r.status_code == 303 and db(urls, "SELECT kind, script, declared_at > %s FROM campaigns WHERE id = %s",
+                                              declared, cid) == [("sales", {}, True)])
+            check("  and every contact now needs a 140 number", 'id="count-ready">0<' in page and 'id="count-140">3<' in page)
+            for change, why in (({"name": ""}, "Give the campaign a name"), ({"kind": "spam"}, "what the calls are for"),
+                                ({"list_source": "x"}, "where the list")):
+                r = post(client, f"/calls-out/campaigns/{cid}/edit", {**same, "declare": "1", **change})
+                check(f"  refused: {why}", r.status_code == 400 and why in r.text)
+            post(client, f"/calls-out/campaigns/{cid}/edit", {**same, "name": "December follow-ups", "declare": "1"})
+            check("  changed back, and logged", db(urls, "SELECT name, kind FROM campaigns WHERE id = %s", cid)
+                  == [("December follow-ups", "follow_up")]
+                  and db(urls, "SELECT count(*) FROM activity_log WHERE action = 'campaign.edited'") == [(3,)])
+            db(urls, "UPDATE campaigns SET status = 'running' WHERE id = %s", cid)
+            r = post(client, f"/calls-out/campaigns/{cid}/edit", {**same, "declare": "1"})
+            check("  once it has started: refused", r.status_code == 400 and "has started" in r.text)
+            db(urls, "UPDATE campaigns SET status = 'draft' WHERE id = %s", cid)
+
             print("\nwho may change it")
             db(urls, "UPDATE memberships SET role = 'viewer' WHERE workspace_id = %s", ws)
             page = client.get(f"/calls-out/campaigns/{cid}").text
@@ -348,7 +382,10 @@ def pages() -> None:
             check("  and is refused if they post", post(client, "/calls-out/campaigns", good).status_code == 403
                   and upload(client, cid, "x.csv", listing).status_code == 403
                   and post(client, f"/calls-out/campaigns/{cid}/delete", {}).status_code == 403
-                  and post(client, f"/calls-out/campaigns/{cid}/columns", {"col_number": "1"}).status_code == 403)
+                  and post(client, f"/calls-out/campaigns/{cid}/columns", {"col_number": "1"}).status_code == 403
+                  and post(client, f"/calls-out/campaigns/{cid}/edit", {"name": "x", "kind": "follow_up",
+                                                                         "list_source": "enquiries"}).status_code in (400, 403)
+                  and db(urls, "SELECT name FROM campaigns WHERE id = %s", cid) == [("December follow-ups",)])
             db(urls, "UPDATE memberships SET role = 'owner' WHERE workspace_id = %s", ws)
             check("no CSRF token: refused", post(client, "/calls-out/campaigns", good, csrf=False).status_code == 403)
 
