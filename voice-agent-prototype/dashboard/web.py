@@ -30,7 +30,7 @@ import secrets
 import time
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit
 from zoneinfo import ZoneInfo
@@ -662,7 +662,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                 "credit_warning": credits.warning(int(balance["paise"]), prices())
                 if money and settings.credits_on else None,
                 "rent_warning": rent_warning,
-                "rail": request.cookies.get(RAIL_COOKIE) == "1",
+                "rail": request.cookies.get(RAIL_COOKIE) != "0",  # folded unless pinned open
                 "today": f"{now:%A}, {now.day} {now:%B}"}
 
     async def app_session(request: Request) -> auth.Session | None:
@@ -1102,6 +1102,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     templates.env.filters["length"] = leads.length
     templates.env.filters["money"] = call_cost.rupees_text
     templates.env.filters["language"] = leads.language
+    templates.env.filters["field_kind"] = leads.kind_of
     templates.env.filters["outcome"] = leads.outcome_label
     templates.env.globals["OUTCOMES"] = leads.OUTCOMES
     templates.env.globals["DIRECTIONS"] = leads.DIRECTIONS
@@ -1145,16 +1146,83 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
 
     @app.get("/calendar")
     async def calendar_page(request: Request) -> Response:
+        """The month (?m=2026-12; this month by default), or with ?from= the week of that date."""
         session = await app_session(request)
         if session is None:
             return RedirectResponse("/login", status_code=303)
         context = await shell(request, session, "/calendar")
         today = datetime.now(context["tz"]).date()
-        start = schedule.parse_start(request.query_params.get("from", ""), today)
+        if "from" in request.query_params:
+            start = schedule.parse_start(request.query_params.get("from", ""), today)
+            view = await schedule.week(db, session, context["tz"], start)
+        else:
+            view = await schedule.month(db, session, context["tz"],
+                                        schedule.parse_month(request.query_params.get("m", ""), today))
         return render(request, "calendar.html", {
-            **context, **await schedule.calendar(db, session, context["tz"], start),
+            **context, **view, "cell_chips": schedule.CELL_CHIPS,
             "google": await gcal.connection(db, session) if settings.google_enabled else None,
             "google_on": settings.google_enabled})
+
+    def calendar_day_state(request: Request, tz: ZoneInfo) -> dict:
+        """A Calendar day's place from its query: the day, the tab, the hour, the call-backs'
+        status and the calls' filters, each checked."""
+        params = request.query_params
+        filters = leads.filters_of(params)
+        return {"d": schedule.parse_day(params.get("d", ""), datetime.now(tz).date()).isoformat(),
+                "tab": "backs" if params.get("tab") == "backs" else "calls",
+                "hour": schedule.parse_hour(params.get("hour", "")),
+                "show": params.get("show", "all") if params.get("show") in dict(schedule.STATUSES) else "all",
+                **{k: filters[k] for k in schedule.DAY_FILTERS}}
+
+    @app.get("/calendar/day")
+    async def calendar_day_page(request: Request) -> Response:
+        """One day's log (?d=): its calls (filtered as on Conversations) or its call-backs
+        (?tab=backs, by status ?show=), one hour of it (?hour=), a page at a time (?before=, ?p=)."""
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        context = await shell(request, session, "/calendar")
+        state = calendar_day_state(request, context["tz"])
+        page = request.query_params.get("p", "1")
+        found = await schedule.day(
+            db, session, context["tz"], date.fromisoformat(state["d"]), tab=state["tab"], show=state["show"],
+            hour=state["hour"], filters={k: state[k] for k in schedule.DAY_FILTERS},
+            cursor=request.query_params.get("before", ""), page=int(page) if page.isdigit() else 1)
+        async with db.workspace(session.workspace_id, session.user_id) as q:
+            hired = await q.all("SELECT id, name FROM employees WHERE workspace_id = %(ws)s AND hire_step = 'done'"
+                                " ORDER BY created_at")
+        return render(request, "calendar_day.html", {
+            **context, **found, "state": state, "employees": hired,
+            "day_url": lambda path="/calendar/day", **changes: schedule.day_url(state, path, **changes),
+            "is_filtered": any(state[k] for k in schedule.DAY_FILTERS),
+            "list_query": leads.list_query("calendar", {k: state[k] for k in schedule.DAY_FILTERS}, state["d"])})
+
+    @app.get("/calendar/day.csv")
+    async def calendar_day_csv(request: Request) -> Response:
+        """A day's calls, with the page's filters and hour, as a spreadsheet: every one, not a page."""
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        context = await shell(request, session, "/calendar")
+        tz = context["tz"]
+        state = calendar_day_state(request, tz)
+        on = date.fromisoformat(state["d"])
+        first = datetime.combine(on, datetime.min.time(), tz)
+        span = ((first.replace(hour=state["hour"]), first.replace(hour=state["hour"]) + timedelta(hours=1))
+                if state["hour"] is not None else (first, first + timedelta(days=1)))
+        calls = await leads.calls_list(db, session, {k: state[k] for k in schedule.DAY_FILTERS}, between=span,
+                                       limit=100_000)
+        return Response(leads.calls_csv_text(calls, tz), media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="calls-{on:%Y-%m-%d}.csv"'})
+
+    @app.get("/calendar/overdue")
+    async def calendar_overdue_page(request: Request) -> Response:
+        """Every overdue call-back, by day: where the overdue strip's "and N more" leads."""
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        context = await shell(request, session, "/calendar")
+        return render(request, "calendar_day.html", {**context, **await schedule.overdue_all(db, session, context["tz"])})
 
     # ------------------------------------------------------------------ calls out (Phase 9b, CALLS_OUT)
 
@@ -1577,25 +1645,43 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                                                                           found["call"]["recording_path"]))
         for turn, start in zip(found["turns"], starts):
             turn["start_s"] = start
+        picked = leads.highlight(found["turns"], found["lead"], found["fields"])
         # The list it was opened from goes beside it (Leads with that page's search and filter, or
         # Conversations), the open call lit, so the next one is a click away.
-        source = "leads" if request.query_params.get("from") == "leads" else "conversations"
+        # From a Calendar day (?from=calendar&d=), that day's calls.
+        source = request.query_params.get("from", "")
+        source = source if source in ("leads", "calendar") else "conversations"
+        on = schedule.parse_day(request.query_params.get("d", ""), None) if source == "calendar" else None
+        source = "conversations" if source == "calendar" and on is None else source
         filters = leads.filters_of(request.query_params)
         if source != "leads":
             filters["open"] = ""
-        context = await shell(request, session, "/leads" if source == "leads" else "/conversations")
-        items = await leads.side_list(db, session, source, filters, context["tz"])
+        context = await shell(request, session, {"leads": "/leads", "calendar": "/calendar"}.get(source, "/conversations"))
+        day_span = None
+        if on is not None:
+            first = datetime.combine(on, datetime.min.time(), context["tz"])
+            day_span = (first, first + timedelta(days=1))
+        items = await leads.side_list(db, session, source, filters, context["tz"], between=day_span)
         newer, older = leads.neighbours(items, str(found["call"]["id"]))
+        if source == "calendar":
+            list_label = f"Calls · {on:%a} {on.day} {on:%b}"
+            back = schedule.day_url({"d": on.isoformat(), **{k: filters[k] for k in schedule.DAY_FILTERS}})
+            back_label = f"{on:%a} {on.day} {on:%b}"
+        else:
+            list_label = back_label = "Leads" if source == "leads" else "Conversations"
+            back = ("/leads" if source == "leads" else "/conversations") + leads.page_query(filters)
         return render(request, "conversation.html", {
             **context, **found,
+            "picked": picked, "kinds": leads.KINDS,
             "when": leads.when, "playable": bool(playable and all(p.exists() for p in playable)),
             "source": source, "items": items, "newer": newer, "older": older,
-            "list_query": leads.list_query(source, filters), "list_filters": filters,
+            "list_query": leads.list_query(source, filters, on.isoformat() if on else ""), "list_filters": filters,
+            "list_day": on.isoformat() if on else "", "list_label": list_label, "back_label": back_label,
             "is_filtered": leads.filtered(filters),
             "outcomes": {k: leads.OUTCOMES[k] for k in leads.EDITABLE_OUTCOMES},
             "lead_error": request.query_params.get("lead_error", "")[:200],
             "lead_saved": request.query_params.get("saved") == "lead",
-            "back": ("/leads" if source == "leads" else "/conversations") + leads.page_query(filters)})
+            "back": back})
 
     @app.post("/conversations/{call_id}/lead")
     async def conversation_lead(request: Request, call_id: str) -> Response:
@@ -1607,10 +1693,13 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if session is None:
             return RedirectResponse("/login", status_code=303)
         source = fields.get("from", "")
-        back = leads.list_query(source, leads.filters_of(fields))
+        back = leads.list_query(source, leads.filters_of(fields), fields.get("d", ""))
         if fields.get("action") == "delete":
             if not await leads.delete_lead(db, session, call_id, client_ip(request)):
                 return Response("You can't delete this lead.\n", status_code=403, media_type="text/plain")
+            on = schedule.parse_day(fields.get("d", ""), None) if source == "calendar" else None
+            if on is not None:
+                return RedirectResponse(schedule.day_url({"d": on.isoformat()}), status_code=303)
             listing = "/leads" if source == "leads" else "/conversations"
             return RedirectResponse(f"{listing}{leads.page_query(leads.filters_of(fields))}", status_code=303)
         context = await shell(request, session, "/leads")
@@ -1632,7 +1721,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return RedirectResponse("/login", status_code=303)
         if not await leads.set_done(db, session, call_id, fields.get("done") == "1", client_ip(request)):
             return Response("You can't change this lead.\n", status_code=403, media_type="text/plain")
-        back = leads.list_query(fields.get("from", ""), leads.filters_of(fields))
+        back = leads.list_query(fields.get("from", ""), leads.filters_of(fields), fields.get("d", ""))
         return RedirectResponse(f"/conversations/{call_id}{back}", status_code=303)
 
     @app.get("/conversations/{call_id}/recording.wav")

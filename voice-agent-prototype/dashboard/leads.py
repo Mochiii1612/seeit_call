@@ -13,6 +13,7 @@ nor their area, is not a lead at all; their call is under Conversations only.
 
 from __future__ import annotations
 
+import re
 import csv
 import io
 import json
@@ -388,32 +389,62 @@ async def delete_lead(db: Database, session: Session, call_id: str, ip: str | No
     return True
 
 
+_CALLS_FROM = (" FROM calls c LEFT JOIN leads l ON l.call_id = c.id"
+               " LEFT JOIN employees e ON e.workspace_id = c.workspace_id AND e.id = c.employee_id"
+               " LEFT JOIN outbound_calls o ON o.workspace_id = c.workspace_id AND o.result_call_id = c.id")
+
+
+def _calls_where(f: dict, start: datetime | None, end: datetime | None) -> tuple[str, dict]:
+    """The WHERE of every list of calls (Conversations, a Calendar day, its hour counts): the
+    filters `f` and the time span [start, end), either end open when None."""
+    return ((" WHERE c.workspace_id = %(ws)s AND (%(outcome)s = '' OR c.outcome = %(outcome)s)"
+             " AND (%(dir)s = '' OR c.direction = %(dir)s)"
+             " AND (%(search)s = '' OR c.from_number ILIKE %(like)s OR c.summary ILIKE %(like)s"
+             "      OR l.fields::text ILIKE %(like)s)"
+             " AND (%(emp)s::uuid IS NULL OR c.employee_id = %(emp)s::uuid)"
+             " AND (%(start)s::timestamptz IS NULL OR c.started_at >= %(start)s::timestamptz)"
+             " AND (%(end)s::timestamptz IS NULL OR c.started_at < %(end)s::timestamptz)"),
+            {"outcome": f["outcome"], "search": f["q"], "like": _like(f["q"]), "emp": f["employee"] or None,
+             "start": start, "end": end, "dir": {"in": "inbound", "out": "outbound"}.get(f["dir"], "")})
+
+
 async def calls_list(db: Database, session: Session, filters: dict | None = None, *, tz: ZoneInfo | None = None,
-                     limit: int = LIST_LIMIT) -> list[dict]:
+                     limit: int = LIST_LIMIT, between: tuple[datetime, datetime] | None = None,
+                     before: tuple[datetime, uuid.UUID] | None = None) -> list[dict]:
     """The calls that pass `filters` (filters_of; "open" does not apply), newest first unless
-    sorted otherwise."""
+    sorted otherwise. With `between`, only the calls in that span (the Calendar's day: its range
+    filter and order do not apply, it is always newest first), and with `before`, a (started_at, id)
+    cursor, only those after it in that order: a page of a long day costs what the first does."""
     f = {**NO_FILTERS, **(filters or {})}
-    start = since(f["range"], tz or ZoneInfo("Asia/Kolkata"))
-    order = {"oldest": "c.started_at ASC",
-             "name": "lower(nullif(l.fields->>'name', '')) ASC NULLS LAST, c.started_at DESC"
-             }.get(f["sort"], "c.started_at DESC")
+    if between:
+        start, end = between
+        order = "c.started_at DESC, c.id DESC"
+    else:
+        start, end = since(f["range"], tz or ZoneInfo("Asia/Kolkata")), None
+        order = {"oldest": "c.started_at ASC",
+                 "name": "lower(nullif(l.fields->>'name', '')) ASC NULLS LAST, c.started_at DESC"
+                 }.get(f["sort"], "c.started_at DESC")
+    where, params = _calls_where(f, start, end)
+    if before:
+        where += " AND (c.started_at, c.id) < (%(bt)s, %(bid)s)"
+        params.update(bt=before[0], bid=before[1])
     async with db.workspace(session.workspace_id, session.user_id) as q:
         return await q.all(
             "SELECT c.id, c.from_number, c.started_at, c.duration_s, c.language, c.outcome, c.summary, c.employee_id,"
             " c.direction, e.name AS employee_name, l.fields->>'name' AS name, (l.id IS NOT NULL) AS lead,"
-            f" {WHY_CALLED} AS why_called"
-            " FROM calls c LEFT JOIN leads l ON l.call_id = c.id"
-            " LEFT JOIN employees e ON e.workspace_id = c.workspace_id AND e.id = c.employee_id"
-            " LEFT JOIN outbound_calls o ON o.workspace_id = c.workspace_id AND o.result_call_id = c.id"
-            " WHERE c.workspace_id = %(ws)s AND (%(outcome)s = '' OR c.outcome = %(outcome)s)"
-            " AND (%(dir)s = '' OR c.direction = %(dir)s)"
-            " AND (%(search)s = '' OR c.from_number ILIKE %(like)s OR c.summary ILIKE %(like)s"
-            "      OR l.fields::text ILIKE %(like)s)"
-            " AND (%(emp)s::uuid IS NULL OR c.employee_id = %(emp)s::uuid)"
-            " AND (%(start)s::timestamptz IS NULL OR c.started_at >= %(start)s::timestamptz)"
-            f" ORDER BY {order} LIMIT %(limit)s",
-            outcome=f["outcome"], search=f["q"], like=_like(f["q"]), emp=f["employee"] or None, start=start,
-            dir={"in": "inbound", "out": "outbound"}.get(f["dir"], ""), limit=limit)
+            f" {WHY_CALLED} AS why_called" + _CALLS_FROM + where + f" ORDER BY {order} LIMIT %(limit)s",
+            **params, limit=limit)
+
+
+async def calls_by_hour(db: Database, session: Session, filters: dict, between: tuple[datetime, datetime],
+                        tz: ZoneInfo) -> dict[int, int]:
+    """How many calls that pass `filters` began in each hour of `between` (the workspace's
+    clock): the Calendar day's hour bar and its true totals, however many pages the list is."""
+    where, params = _calls_where({**NO_FILTERS, **filters}, *between)
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        rows = await q.all("SELECT extract(hour FROM c.started_at AT TIME ZONE %(tz)s)::int AS h, count(*) AS n"
+                           + _CALLS_FROM + where + " GROUP BY 1", **params, tz=str(tz))
+    return {r["h"]: r["n"] for r in rows}
 
 
 # Why an outgoing call was made (14 Dec 2026), from its row in the callback queue (outbound_calls,
@@ -447,10 +478,12 @@ async def calls_summary(db: Database, session: Session, calls: list[dict]) -> di
     return out
 
 
-def list_query(source: str, filters: dict | None = None) -> str:
+def list_query(source: str, filters: dict | None = None, day: str = "") -> str:
     """The query a call's page is opened with from a list, so its side list is that list:
-    "?from=leads" and the filters from Leads; the filters alone from Conversations."""
-    params = {"from": "leads"} if source == "leads" else {}
+    "?from=leads" and the filters from Leads; "?from=calendar&d=" and the filters from a Calendar
+    day; the filters alone from Conversations."""
+    params = ({"from": "leads"} if source == "leads" else
+              {"from": "calendar", "d": day} if source == "calendar" and day else {})
     f = filters_of(filters or {})
     if source != "leads":
         f["open"] = ""
@@ -466,7 +499,7 @@ def page_query(filters: dict, **changes: str) -> str:
 
 
 async def side_list(db: Database, session: Session, source: str, filters: dict | None = None,
-                    tz: ZoneInfo | None = None) -> list[dict]:
+                    tz: ZoneInfo | None = None, between: tuple[datetime, datetime] | None = None) -> list[dict]:
     """The list beside a call's page (Conversations or Leads, as it was opened from, with that
     page's filters), each item {id, name, at, summary, outcome, duration_s}. Leads without a
     call are left out: they have no page to open."""
@@ -478,7 +511,8 @@ async def side_list(db: Database, session: Session, source: str, filters: dict |
                 for row in listing["leads"] if row["call_id"]]
     return [{"id": row["id"], "name": row["name"] or mask(row["from_number"] or "") or "Unknown number",
              "at": row["started_at"], "summary": row["summary"] or "", "outcome": row["outcome"] or "",
-             "duration_s": row["duration_s"]} for row in await calls_list(db, session, filters, tz=tz)]
+             "duration_s": row["duration_s"]}
+            for row in await calls_list(db, session, filters, tz=tz, between=between if source == "calendar" else None)]
 
 
 def neighbours(items: list[dict], call_id: str) -> tuple[dict | None, dict | None]:
@@ -556,3 +590,82 @@ async def failing(db: Database, session: Session) -> dict | None:
             " AND failure <> '' AND started_at > coalesce((SELECT max(started_at) FROM calls"
             " WHERE workspace_id = %(ws)s AND failure = ''), '-infinity')")
     return {"headline": last["failure"], "calls": run["n"], "since": run["since"], "last": last["started_at"]}
+
+
+# ---------------------------------------------------------------- what the call picked up, in its words
+# Each detail the lead holds is found again in the transcript and marked there, by kind: who the caller
+# is, where, what they need, money, and when. Money, times and sizes said on the call are marked too,
+# even when no field holds them. The page shows them as chips above the transcript, each leading to the
+# turn it was said in, and underlines them in the turns (in the kind's colour).
+KINDS = {"person": "Person", "place": "Place", "need": "Need", "money": "Money", "time": "When", "detail": "Detail"}
+_KIND_OF_KEY = (("person", ("name",)), ("place", ("locality", "area", "address", "city", "village", "pincode", "location")),
+                ("money", ("bill", "budget", "price", "amount", "salary", "fee")),
+                ("time", ("time", "date", "day", "when", "slot")),
+                ("need", ("need", "requirement", "service", "product", "interest", "course", "problem")))
+_SAID = (("money", r"₹\s?\d[\d,]*|\b\d[\d,]*\s?(?:rupees|rs\.?)\b|\b(?:one|two|three|four|five|six|seven|eight|nine|ten)"
+                   r"(?:\s(?:thousand|hundred|lakh))+(?:\s(?:rupees))?"),
+         ("time", r"\b(?:today|tomorrow|tonight|day after tomorrow|next week|this week|(?:mon|tues|wednes|thurs|fri|satur|sun)day)"
+                  r"\b(?:\s(?:morning|afternoon|evening|night))?(?:\s(?:at|around|by)\s\d{1,2}(?::\d\d)?\s?(?:am|pm)?)?"
+                  r"|\b\d{1,2}(?::\d\d)?\s?(?:am|pm|a\.m\.|p\.m\.)(?!\w)|\b(?:after|before|around)\s\d{1,2}\b"),
+         ("need", r"\b\d+(?:\.\d+)?\s?kw\b"))
+
+
+def kind_of(key: str) -> str:
+    key = key.lower()
+    for kind, words in _KIND_OF_KEY:
+        if any(w in key for w in words):
+            return kind
+    return "detail"
+
+
+def _variants(value: str, kind: str) -> list[str]:
+    """Ways a stored value may have been said: as stored, without "rupees", its digits with and
+    without commas, and for a person each part of the name."""
+    value = value.strip()
+    out = [value]
+    bare = re.sub(r"\s*(rupees|rs\.?|₹)\s*", " ", value, flags=re.I).strip()
+    out.append(bare)
+    digits = re.sub(r"[^\d]", "", bare)
+    if digits and len(digits) >= 2 and re.fullmatch(r"[\d,\s₹]*", bare):
+        out += [digits, f"{int(digits):,}"]
+    if kind == "person":
+        out += [p for p in re.split(r"\s+", value) if len(p) >= 3]
+    return [v for v in dict.fromkeys(out) if len(v) >= 2]
+
+
+def highlight(turns: list[dict], lead: dict | None, fields: list[dict]) -> list[dict]:
+    """Marks each turn: turn["parts"] is its text as [{"text", "kind", "label"}] (kind None for plain
+    text). Returns the chips: each detail held, its kind, and the turn it was first said in (or None)."""
+    held = [(f["key"], f["label"], str((lead or {}).get("fields", {}).get(f["key"]) or "").strip()) for f in fields]
+    held = [(k, label, v) for k, label, v in held if v]
+    chips = [{"key": k, "label": label, "value": v, "kind": kind_of(k), "turn": None} for k, label, v in held]
+    patterns = []  # (regex, kind, label, chip)
+    for chip in chips:
+        for v in sorted(_variants(chip["value"], chip["kind"]), key=len, reverse=True):
+            patterns.append((re.compile(r"(?<!\w)" + re.escape(v) + r"(?!\w)", re.I), chip["kind"], chip["label"], chip))
+    patterns += [(re.compile(rx, re.I), kind, KINDS[kind], None) for kind, rx in _SAID]
+    for turn in turns:
+        text = turn.get("text") or ""
+        spans: list[tuple[int, int, str, str]] = []
+        for rx, kind, label, chip in patterns:
+            for m in rx.finditer(text):
+                a, b = m.span()
+                if a == b or any(a < y and x < b for x, y, *_ in spans):
+                    continue
+                spans.append((a, b, kind, label))
+                if chip is not None and chip["turn"] is None and turn.get("speaker") == "caller":
+                    chip["turn"] = turn["n"]
+        parts, at = [], 0
+        for a, b, kind, label in sorted(spans):
+            if a > at:
+                parts.append({"text": text[at:a], "kind": None, "label": ""})
+            parts.append({"text": text[a:b], "kind": kind, "label": label})
+            at = b
+        if at < len(text):
+            parts.append({"text": text[at:], "kind": None, "label": ""})
+        turn["parts"] = parts
+    for chip in chips:  # the agent saying it back counts when the caller never said it
+        if chip["turn"] is None:
+            chip["turn"] = next((t["n"] for t in turns for rx, _, _, c in patterns
+                                 if c is chip and rx.search(t.get("text") or "")), None)
+    return chips

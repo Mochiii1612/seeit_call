@@ -7,6 +7,7 @@ Postgres (dev/compose.yaml). No network, no API key.
     python test_dashboard_leads.py
 """
 
+import re
 import asyncio
 import csv
 import io
@@ -253,8 +254,9 @@ def pages(urls, root: Path, ids: dict) -> None:
         rows = list(csv.reader(io.StringIO(r.text)))
         check("CSV of the calls", "attachment" in r.headers["content-disposition"] and len(rows) == 6
               and rows[0][:3] == ["When", "Phone", "Name"], rows[:2])
-        check("the sidebar folded to icons, as the cookie says", 'class="shell is-rail"' in client.get(
-            "/conversations", cookies={"cv_rail": "1"}).text and 'class="shell is-rail"' not in text)
+        check("the sidebar folded to icons by default, open only when pinned (the cookie)",
+              'class="shell is-rail"' in text and 'class="shell is-rail"' not in client.get(
+                  "/conversations", cookies={"cv_rail": "0"}).text)
 
         print("\na Conversation")
         anil = call_ids["CALL-ANIL"]
@@ -265,7 +267,10 @@ def pages(urls, root: Path, ids: dict) -> None:
               and "English" in text and "answered by Enquiry assistant" in text)
         check("the transcript: the greeting, then caller and agent in turn",
               text.count('class="turn turn-agent') == 5 and text.count('class="turn turn-caller') == 4)
-        check("an interruption is marked", "turn-cut" in text and "talked over this" in text and "Good, then Saturday" in text)
+        check("an interruption is marked", "turn-cut" in text and "talked over this" in text
+              and "Good, then Saturday" in re.sub(r"</?mark[^>]*>", "", text))
+        check("what it picked up is marked in the transcript, by kind",
+              '<mark class="hl k-time" title="When">Saturday</mark>' in text)
         check("a question it had no fact for is marked", "It had no fact for this" in text)
         check("the summary, the outcome and the details",
               "agreed to a site survey" in text and 'chip chip-booked' in text and "1,900 rupees" in text)
@@ -389,7 +394,7 @@ def pages(urls, root: Path, ids: dict) -> None:
     with TestClient(app(), follow_redirects=False) as nobody:
         check("signed out: the recording is refused", nobody.get(f"/conversations/{anil}/recording.wav").status_code == 401)
     failing_calls(urls, app, {"owner": owner, **signed_in})
-    calendar_page(app, {"owner": owner, **signed_in})
+    calendar_page(urls, app, {"owner": owner, **signed_in})
     outgoing(urls, app, {"owner": owner, **signed_in})
     editing(urls, app, {"owner": owner, **signed_in})
 
@@ -518,8 +523,10 @@ def editing(urls, app, cookies: dict) -> None:
             check(f"  nor delete it", post(other, f"/conversations/{anil}/lead", {"action": "delete"}).status_code == 403
                   and lead_of(anil) is not None)
 
-def calendar_page(app, cookies: dict) -> None:
-    print("\nthe Calendar: the callbacks the callers agreed")
+def calendar_page(urls, app, cookies: dict) -> None:
+    print("\nthe Calendar: calls and call-backs, by the month, the week and the day")
+    tz = ZoneInfo("Asia/Kolkata")
+    today = datetime.now(tz).date()
 
     def signed_in(who: str) -> TestClient:
         client = TestClient(app(), follow_redirects=False)
@@ -527,34 +534,92 @@ def calendar_page(app, cookies: dict) -> None:
         return client
 
     with signed_in("outsider") as outsider:
-        check("another workspace's calendar is empty",
-              "No callbacks this week" in outsider.get("/calendar").text)
+        month = outsider.get("/calendar").text
+        check("another workspace's month is empty",
+              "No calls or call-backs in" in month and "Anil Rao" not in month and "Meena" not in month)
+        check("  and so is its day", "Anil Rao" not in outsider.get("/calendar/day").text)
     with signed_in("owner") as client:
         text = client.get("/calendar").text
-        check("in the menu, and the page opens", 'href="/calendar"' in text and "<h1>Calendar</h1>" in text)
-        # Her callback is 26 h away: next week's, late on a Saturday or on a Sunday. Open its week.
-        meena_day = datetime.fromtimestamp(CALLBACKS["CALL-MEENA"], ZoneInfo("Asia/Kolkata")).date()
+        check("in the menu, and the month opens", 'href="/calendar"' in text and "<h1>Calendar</h1>" in text
+              and 'class="month-grid"' in text and f"{today:%B %Y}" in text)
+        grid = text[text.index('class="month-grid"'):]
+        check("today's day is marked and counts its calls, opening its log",
+              "is-today" in grid and f'href="/calendar/day?d={today.isoformat()}' in grid and "mcell-calls" in grid)
+        overdue = text[text.index('class="cal-overdue"'):text.index('class="cal-totals"')]
+        check("Overdue, above the month: Anil's missed one", "Anil Rao" in overdue, overdue[:0])
+        later = client.get("/calendar", params={"m": "2030-01"}).text
+        check("another month: nothing in it, and a way back to this month",
+              "No calls or call-backs in January 2030" in later and 'href="/calendar">This month' in later)
+        check("a bad month shows this one", f"{today:%B %Y}" in client.get("/calendar", params={"m": "2026-13"}).text)
+
+        # The week of Meena's callback (26 h away): her name in its hour, since that hour has only her.
+        meena_day = datetime.fromtimestamp(CALLBACKS["CALL-MEENA"], tz).date()
         week = client.get("/calendar", params={"from": meena_day.isoformat()}).text
-        grid = week[week.index('<table class="cal"'):week.index("</table>")]
-        check("Meena's callback tomorrow-ish is a block in the grid, opening her call",
-              "Meena" in grid and 'class="cal-block cal-call_back"' in grid
+        grid = week[week.index('class="week"'):]
+        check("the week: Meena's callback is a card in its hour, opening her call",
+              "Meena" in grid and "wk-ev ev-call_back" in grid
               and "/conversations/" in grid and "?from=leads" in grid, grid[:0])
-        today_grid = text[text.index('<table class="cal"'):text.index("</table>")]
-        check("today's column is marked", 'class="cal-day is-today"' in today_grid or 'is-weekend is-today' in today_grid)
-        check("the employee's row", "Example" in today_grid or 'class="cal-who-name"' in today_grid)
-        upcoming = text[text.index('class="cal-upcoming"'):]
-        check("Coming up: Anil's missed one first, as overdue, then Meena's",
-              upcoming.index("Anil Rao") < upcoming.index("Meena") and "Overdue" in upcoming, upcoming[:0])
+        check("  each card says which employee took the call", "via " in grid)
+        this_week = client.get("/calendar", params={"from": today.isoformat()}).text
+        check("  today's column is marked, and its calls counted by the hour",
+              "wk-col is-today" in this_week and f"/calendar/day?d={today.isoformat()}&amp;hour=" in this_week)
         later = client.get("/calendar", params={"from": "2030-01-07"}).text
-        check("another week: nothing in it, and a way back to this week",
-              "No callbacks this week" in later and 'href="/calendar">This week' in later
+        check("  another week: nothing in it, and a way back to this week",
+              "No calls or call-backs this week" in later and 'href="/calendar?from=' in later and ">This week<" in later
               and "7 Jan – 13 Jan 2030" in later)
-        check("a bad date shows this week", client.get("/calendar", params={"from": "x"}).status_code == 200)
-        meena = [line for line in grid.split("<a ") if "Meena" in line][0]
-        cid = meena.split('href="/conversations/')[1].split("?")[0]
-        page = client.get(f"/conversations/{cid}").text
-        check("her call's page shows it under Details, linking to its week", "On the calendar" in page
-              and 'href="/calendar?from=' in page)
+        check("  a bad date shows this week", client.get("/calendar", params={"from": "x"}).status_code == 200)
+
+        day = client.get("/calendar/day", params={"d": today.isoformat()}).text
+        check("the day's log: its calls, each opening with that day's calls beside it",
+              "Anil Rao" in day and f"?from=calendar&amp;d={today.isoformat()}" in day and 'class="hour-bar"' in day)
+        anil = [row for row in day.split('class="log-row') if "Anil Rao" in row][0]
+        cid = anil.split('href="/conversations/')[1].split("?")[0]
+        page = client.get(f"/conversations/{cid}", params={"from": "calendar", "d": today.isoformat()}).text
+        check("  a call opened from it lists that day and leads back to it",
+              f"Calls · {today:%a} {today.day} {today:%b}" in page
+              and f'href="/calendar/day?d={today.isoformat()}"' in page)
+        backs = client.get("/calendar/day", params={"d": meena_day.isoformat(), "tab": "backs"}).text
+        check("  its call-backs tab: Meena's, by status", "Meena" in backs and 'class="day-filters"' in backs)
+        check("  a bad day, hour or page place shows today", client.get(
+            "/calendar/day", params={"d": "x", "hour": "99", "before": "nonsense", "p": "z"}).status_code == 200)
+        meena = [chip for chip in grid.split("<a ") if "Meena" in chip][0]
+        meena_page = client.get(f"/conversations/{meena.split('href=\"/conversations/')[1].split('?')[0]}").text
+        check("her call's page shows it under Details, linking to its day", "On the calendar" in meena_page
+              and f'href="/calendar/day?d={meena_day.isoformat()}' in meena_page)
+
+        # A busy day: 120 calls between 10:00 and 11:59, a page of 100 at a time, newest first.
+        with psycopg.connect(urls.admin, autocommit=True) as admin:
+            ws = admin.execute("SELECT workspace_id FROM calls WHERE provider_call_id = 'CALL-ANIL'").fetchone()[0]
+            for i in range(120):
+                at = datetime(2026, 1, 15, 10, 0, tzinfo=tz).timestamp() + i * 60
+                admin.execute("INSERT INTO calls (workspace_id, provider, provider_call_id, direction, from_number,"
+                              " started_at, duration_s, summary) VALUES (%s, 'test', %s, 'inbound', %s,"
+                              " to_timestamp(%s), 30, %s)", (ws, f"CAL-BUSY-{i}", f"+9198800{i:05d}", at, f"Busy call {i}"))
+        busy = client.get("/calendar/day", params={"d": "2026-01-15"}).text
+        first = re.findall(r'href="/conversations/([0-9a-f-]+)\?', busy)
+        check("a busy day: the first page has 100 calls of 120, and says so",
+              len(first) == 100 and "Showing 1–100 of <strong>120</strong>" in busy and "Busy call 119" in busy)
+        more = re.search(r'href="(/calendar/day\?[^"]*before=[^"]*)"', busy)
+        second = client.get(more.group(1).replace("&amp;", "&")).text if more else ""
+        rest = re.findall(r'href="/conversations/([0-9a-f-]+)\?', second)
+        check("  the next page: the other 20, none twice and none missed",
+              len(rest) == 20 and len(set(first) | set(rest)) == 120 and "Busy call 0<" in second
+              and "Showing 101–120 of <strong>120</strong>" in second, (len(rest), second[:0]))
+        ten = client.get("/calendar/day", params={"d": "2026-01-15", "hour": "10"}).text
+        check("  one hour of it: the 60 at 10 am", "of <strong>60</strong>" in ten and "Busy call 59" in ten
+              and "Busy call 60<" not in ten)
+        month = client.get("/calendar", params={"m": "2026-01"}).text
+        check("  the month counts them on their day", "<strong>120</strong>" in month)
+        sheet = client.get("/calendar/day.csv", params={"d": "2026-01-15"})
+        rows = list(csv.reader(io.StringIO(sheet.text)))
+        check("  its CSV: every call, not a page", sheet.status_code == 200 and len(rows) == 121
+              and 'filename="calls-2026-01-15.csv"' in sheet.headers.get("content-disposition", ""))
+        sheet = client.get("/calendar/day.csv", params={"d": "2026-01-15", "hour": "11"})
+        check("  and with the hour, that hour's", len(list(csv.reader(io.StringIO(sheet.text)))) == 61)
+    with signed_in("outsider") as outsider:
+        check("another workspace never sees that busy day",
+              "Busy call" not in outsider.get("/calendar/day", params={"d": "2026-01-15"}).text
+              and len(outsider.get("/calendar/day.csv", params={"d": "2026-01-15"}).text.strip().splitlines()) == 1)
 
 
 def failing_calls(urls, app, cookies: dict) -> None:
