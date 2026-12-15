@@ -1079,7 +1079,7 @@ case "${1:-status}" in
     printf '%s\n' "$owner_email" | ssh "$HOST" "cd $APP && sudo -u postgres env PYTHONDONTWRITEBYTECODE=1 \
       venv/bin/python -m dashboard.add_credits list" || exit 1
     read -r -p "  Which workspace (its name; Enter if there is only one): " workspace
-    read -r -p "  Amount in rupees (e.g. 500 or 499.50): " amount
+    read -r -p "  Amount paid in rupees (e.g. 500 or 499.50; with billing at cost the Callvilo fee comes out of it): " amount
     read -r -p "  Note (what the money was, e.g. a UPI reference): " note
     [[ "$amount" =~ ^₹?[0-9][0-9,]*(\.[0-9]{1,2})?$ ]] || { echo "  not an amount; nothing changed" >&2; exit 1; }
     [ -n "$note" ] || { echo "  a note is needed; nothing changed" >&2; exit 1; }

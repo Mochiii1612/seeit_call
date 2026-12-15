@@ -138,7 +138,7 @@ def pieces() -> None:
     check("  but the test call is shown live on /ops", "test-1" in ops.calls and ops.calls["test-1"]["test"] is True)
 
     print("\nits length")
-    holder = SimpleNamespace(max_seconds=None)
+    holder = SimpleNamespace(max_seconds=None, credit_limit_s=None)
     saved = os.environ.pop("MAX_CALL_MINUTES", None)
     try:
         limit = exotel_app.LoopbackCall.length_limit_s

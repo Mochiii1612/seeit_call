@@ -2,6 +2,25 @@
 
 Short notes for whoever works on the other part. Newest first.
 
+## 15 Dec 2026 (evening): billing at cost, behind a switch → anything that reads credit_ledger, pricing.json or charges
+
+- **The model** (decided 15 Dec): a top-up keeps 30% as Callvilo's fee, and the rest is credit. A call
+  then takes what it cost us, with GST, from that credit. Our margin is the fee. It is off until
+  `pricing.json` says `"billing": "at_cost"`; today it is `"per_minute"` (₹5/₹7 a minute, as before).
+- **`credit_ledger`** (migration 0037): a new kind, `topup_fee`, always negative, written right after its
+  `topup` by `dashboard/add_credits.py`. If you sum a ledger by kind, count `topup_fee` as money that left
+  the credit, not as a charge for calls. An at-cost `call_charge` is one total; its note ends ", at cost".
+- **Customers see only the total a call took** from their credit (the user's decision, 15 Dec), never its
+  parts (line, speech, voice, AI) or providers. Those, and our margin, stay in `call_finance` (admin only).
+- **`pricing.json` → `Pricing`:** new fields `billing`, `fee_percent` and `usual_per_minute`; `at_cost` is a
+  property. At cost, `per_minute` holds the most a minute has cost (₹4 and ₹6.50). Estimates and reserves
+  that use `call_charge()` (campaign reserves, the dialler's minimum) stay cautious with no change.
+  `topup_split()` gives a top-up's (credit, fee).
+- **Payments, later:** a gateway top-up must write the same pair as `add_credits.add()`: a `topup` for what
+  was paid, then a `topup_fee` for `topup_split()`'s fee, one millisecond later.
+- **During a call,** at cost, it is wrapped up when the credit left would run out at the most a minute
+  costs, but never before a minute (`pricing.credit_seconds`).
+
 ## 15 Dec 2026: the wallet check reads Cartesia's credits from Cartesia → anything that reads wallets or dashboard.env
 
 - **What:** `dashboard/cartesia_api.py` sends `GET https://api.cartesia.ai/balance` with an admin key

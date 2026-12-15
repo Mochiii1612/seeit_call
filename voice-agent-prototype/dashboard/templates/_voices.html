@@ -11,7 +11,7 @@
     <span class="voice-play voice-play-off" aria-hidden="true">▶</span>
     {% endif %}
     {% set price = voice_price(v.backend) %}
-    <span class="voice-text"><span class="voice-name">{{ v.name }}{% if price %} <span class="voice-tier voice-tier-{{ price.tier | lower }}">{{ price.tier }} · {{ price.per_minute | rupees }}/min</span>{% endif %}</span><span class="voice-desc">{{ v.description }}</span></span>
+    <span class="voice-text"><span class="voice-name">{{ v.name }}{% if price %} <span class="voice-tier voice-tier-{{ price.tier | lower }}">{{ price.tier }} · {% if price.about %}about {% endif %}{{ price.per_minute | rupees }}/min</span>{% endif %}</span><span class="voice-desc">{{ v.description }}</span></span>
   </label>
   {% endfor %}
 </fieldset>

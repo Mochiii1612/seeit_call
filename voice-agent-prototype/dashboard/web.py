@@ -472,7 +472,9 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         except (pricing.PricingError, OSError, ValueError):
             return None
         tier = current.tier_of(backend)
-        return {"tier": pricing.TIER_NAMES[tier], "per_minute": current.per_minute[tier]}
+        if current.at_cost:  # billing at cost: what a minute usually costs, not a price
+            return {"tier": pricing.TIER_NAMES[tier], "per_minute": current.usual_per_minute[tier], "about": True}
+        return {"tier": pricing.TIER_NAMES[tier], "per_minute": current.per_minute[tier], "about": False}
     templates.env.globals["voice_price"] = voice_price
     templates.env.globals["drafting"] = drafting
     templates.env.globals["assistant_mode"] = assistant.mode

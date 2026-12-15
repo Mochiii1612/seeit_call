@@ -38,6 +38,11 @@ and their number goes to Leads as "Missed – no credit" (outcome no_credit), wh
 spoke. A price file that cannot be read leaves the call uncharged and says so in the log; the
 call is still written.
 
+Billing at cost (pricing.json billing "at_cost"): the call_charge is what the call cost us, with
+GST, rounded up to a paisa (finance.finance_row): the customer sees that total only. A part with no
+rate, or rates.json unusable, is covered by the most a minute costs (at_cost.most_per_minute_paise),
+so a call is never charged less than it cost. Callvilo's margin is the fee taken at top-up.
+
 Retention (prune): every day, call data older than KEEP_DAYS goes from Postgres
 (prune_call_data()) and recordings older than that from disk, as the ops history does.
 """
@@ -197,19 +202,52 @@ def record_from(call: dict, *, provider: str, greeting: str, language: str, end_
         outbound_id=outbound_id, outbound_purpose=outbound_purpose)
 
 
-def charge_of(record: CallRecord) -> tuple[int, str]:
-    """(paise to charge, what for: for the ledger's note and the log). 0 when the call is not
-    charged: CREDITS off, the busy line (no credit), EMPLOYEE answered rather than the
-    workspace's own employee, or it never connected. Raises PricingError/OSError when
+@dataclass(frozen=True)
+class Charge:
+    paise: int  # what the workspace pays for the call (0: not charged)
+    what: str  # what for: the ledger's note and the log
+
+
+def price_of(record: CallRecord) -> Charge:
+    """What the call costs the workspace if it is charged: its billed seconds at the voice's price a
+    minute, or at cost what it cost us with GST (at_cost_charge). Raises PricingError/OSError when
     pricing.json cannot be used."""
-    if not record.charge or record.no_credit or not record.version_used or not record.ended_at:
-        return 0, ""
-    seconds = max(0.0, record.ended_at - record.started_at)
+    seconds = max(0.0, record.ended_at - record.started_at) if record.ended_at else 0.0
     pricing = load_pricing()
-    paise = call_charge(pricing, seconds, record.voice_backend)
     tier = pricing.tier_of(record.voice_backend)
     billed = math.ceil(seconds - 1e-9) if seconds > 0 else 0
-    return paise, f"{billed // 60} min {billed % 60} s, {TIER_NAMES[tier]} voice at {rupees(pricing.per_minute[tier])} a minute"
+    length = f"{billed // 60} min {billed % 60} s, {TIER_NAMES[tier]} voice"
+    if pricing.at_cost:
+        return at_cost_charge(record, pricing, seconds, length)
+    return Charge(call_charge(pricing, seconds, record.voice_backend),
+                  f"{length} at {rupees(pricing.per_minute[tier])} a minute")
+
+
+def at_cost_charge(record: CallRecord, pricing, seconds: float, length: str) -> Charge:
+    """At cost: the call's measured cost with GST, rounded up to a paisa. When a part has no rate, or
+    rates.json can't be used, the call is charged at least the most a minute costs."""
+    most = call_charge(pricing, seconds, record.voice_backend)
+    try:
+        row = finance.finance_row(seconds=seconds, uses=record.usage, revenue_paise=0, list_price_paise=0,
+                                  tier=pricing.tier_of(record.voice_backend), not_charged="credits_off")
+    except (ValueError, OSError, ArithmeticError) as exc:
+        log.error("call record %s: its cost is not known (%s): charged the most a minute costs",
+                  record.provider_call_id, exc)
+        return Charge(most, f"{length}, at cost")
+    paise = math.ceil(row.cost_paise)
+    if not row.complete and most > paise:
+        log.info("call record %s: a part had no price: charged the most a minute costs", record.provider_call_id)
+        paise = most
+    return Charge(paise, f"{length}, at cost")
+
+
+def charge_of(record: CallRecord) -> Charge:
+    """What to charge (price_of), or nothing when the call is not charged: CREDITS off, the busy
+    line (no credit), EMPLOYEE answered rather than the workspace's own employee, or it never
+    connected. Raises PricingError/OSError when pricing.json cannot be used."""
+    if not record.charge or record.no_credit or not record.version_used or not record.ended_at:
+        return Charge(0, "")
+    return price_of(record)
 
 
 def finance_of(record: CallRecord, charge: int, pricing_failed: bool = False) -> finance.FinanceRow:
@@ -230,7 +268,7 @@ def finance_of(record: CallRecord, charge: int, pricing_failed: bool = False) ->
         why = "credits_off"
     pricing = load_pricing()
     return finance.finance_row(seconds=seconds, uses=record.usage, revenue_paise=charge,
-                               list_price_paise=call_charge(pricing, seconds, record.voice_backend),
+                               list_price_paise=charge or price_of(record).paise,
                                tier=pricing.tier_of(record.voice_backend), not_charged=why)
 
 
@@ -257,10 +295,11 @@ async def write(url: str, record: CallRecord) -> str:
         outcome = NO_CREDIT if record.no_credit else record.outcome
         pricing_failed = False
         try:
-            charge, charged_for = charge_of(record)
+            billed = charge_of(record)
         except (PricingError, OSError, ValueError) as exc:  # the call is still written, uncharged
-            charge, charged_for, pricing_failed = 0, "", True
+            billed, pricing_failed = Charge(0, ""), True
             log.error("call record %s: NOT CHARGED, pricing.json is unusable: %s", record.provider_call_id, exc)
+        charge, charged_for = billed.paise, billed.what
         try:
             money = finance_of(record, charge, pricing_failed)
         except (PricingError, OSError, ValueError, ArithmeticError) as exc:  # written, without its finance row

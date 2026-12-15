@@ -35,7 +35,8 @@ from dashboard.testdb import throwaway_database  # noqa: E402
 from dashboard.web import create_app  # noqa: E402
 from test_dashboard_auth import settings, sign_in  # noqa: E402
 from test_employee_import import example_employee  # noqa: E402
-from voice_agent import call_records, pricing  # noqa: E402
+from voice_agent import call_records, finance, pricing  # noqa: E402
+from voice_agent.call_cost import Use  # noqa: E402
 from voice_agent.config import load_settings  # noqa: E402
 from voice_agent.credits import charge_rent  # noqa: E402
 from voice_agent.employee import load_employee  # noqa: E402
@@ -341,6 +342,130 @@ async def trial(urls) -> None:
             await db.close()
 
 
+USES = (Use("line", "vobiz", billed_minutes=2), Use("stt", "sarvam:saaras:v4", audio_seconds=95),
+        Use("tts", "sarvam:bulbul:v3", characters=900),
+        Use("llm", "sarvam:qwen38-27b", input_tokens=20_000, cached_tokens=5_000, output_tokens=300),
+        Use("details", "sarvam:qwen38-27b", input_tokens=800, output_tokens=100))
+
+
+async def at_cost(urls, ids) -> None:
+    """Billing at cost (pricing.json billing "at_cost", 15 Dec 2026): a 30% fee kept at top-up, calls take
+    what they cost with GST, their parts on the call's page, and a call's length on the credit left."""
+    print("\nbilling at cost (pricing.json billing \"at_cost\")")
+    ws = ids["workspace_id"]
+    raw = json.loads(pricing.PRICING_FILE.read_text())
+    for label, bad in (("a fee over 90%", {"fee_percent": 95}), ("a fee that isn't a whole number", {"fee_percent": 30.5}),
+                       ("no usual minute", {"usual_per_minute_paise": None})):
+        try:
+            pricing.parse({**raw, "billing": "at_cost", "at_cost": {**raw["at_cost"], **bad}})
+            check(f"refused: {label}", False)
+        except pricing.PricingError:
+            check(f"refused: {label}", True)
+    try:
+        pricing.parse({**raw, "billing": "free"})
+        check("refused: a billing that isn't per_minute or at_cost", False)
+    except pricing.PricingError:
+        check("refused: a billing that isn't per_minute or at_cost", True)
+    real = pricing.PRICING_FILE
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "pricing.json"
+        path.write_text(json.dumps({**raw, "billing": "at_cost"}))
+        pricing.PRICING_FILE = path
+        try:
+            prices = pricing.load_pricing()
+            check("at cost: a 30% fee, the most a minute costs as the estimate rate (₹4 and ₹6.50)",
+                  prices.at_cost and prices.fee_percent == 30 and prices.per_minute == {"standard": 400, "premium": 650}
+                  and prices.usual_per_minute == {"standard": 310, "premium": 440}, prices)
+            check("a top-up's split: ₹100 = ₹70 credit + ₹30 fee; ₹3.33 = ₹2.33 + ₹1.00 (to the nearest paisa)",
+                  pricing.topup_split(prices, 10000) == (7000, 3000) and pricing.topup_split(prices, 333) == (233, 100))
+            check("per minute: no fee", pricing.topup_split(pricing.load_pricing(real), 10000) == (10000, 0))
+            check("a call's length on the credit left: ₹10 lasts 92 s in a Premium voice, 150 s in a Starter one; "
+                  "never under a minute; none per minute",
+                  pricing.credit_seconds(prices, 1000, "cartesia") == 92 and pricing.credit_seconds(prices, 1000, "sarvam") == 150
+                  and pricing.credit_seconds(prices, 0, "sarvam") == 60
+                  and pricing.credit_seconds(pricing.load_pricing(real), 1000, "sarvam") is None)
+            stub = type("Call", (), {"max_seconds": None, "credit_limit_s": 92})()
+            check("the call's length limit: the credit's, when it is the shortest",
+                  exotel_app.LoopbackCall.length_limit_s(stub) == 92.0)
+
+            before = balance(urls.admin, ws)
+            done = add_credits.add(urls.admin, OWNER, "", "100", "UPI ref 9999")
+            rows = ledger(urls.admin, ws)[-2:]
+            check("./deploy.sh add-credits at cost: the ₹100 top-up, then a ₹30 Callvilo fee: ₹70 of credit",
+                  rows == [("topup", 10000, "admin", "UPI ref 9999"), ("topup_fee", -3000, "admin", "Callvilo fee, 30% of ₹100")]
+                  and balance(urls.admin, ws) == before + 7000 and done["fee"] == 3000 and done["credit"] == 7000, rows)
+            with psycopg.connect(urls.admin) as conn:
+                try:
+                    conn.execute("INSERT INTO credit_ledger (workspace_id, kind, amount_paise, actor)"
+                                 " VALUES (%s, 'topup_fee', 500, 'admin')", (ws,))
+                    positive = True
+                except psycopg.errors.CheckViolation:
+                    positive = False
+            check("Postgres refuses a fee that adds to the credit", not positive)
+
+            route = (await Router(urls.agent, fallback=load_employee(load_settings(), "default"), fallback_prompt=b"T",
+                                  settings=load_settings(), clip=exotel_app.recorded_clip, credits=True).pick(NUMBER)).route
+            out = await call_records.write(urls.agent, record("COST-1", 95, route=route, version_used=True, charge=True,
+                                                              voice_backend="sarvam", usage=USES))
+            cost = finance.finance_row(seconds=95, uses=USES, revenue_paise=0, list_price_paise=0, tier="standard",
+                                       not_charged="credits_off").cost_paise
+            with psycopg.connect(urls.admin) as conn:
+                charged, note = conn.execute(
+                    "SELECT -l.amount_paise, l.note FROM credit_ledger l JOIN calls c ON c.id = l.call_id"
+                    " WHERE c.provider_call_id = 'COST-1'").fetchone()
+                fin = conn.execute("SELECT f.revenue_paise, f.list_price_paise, f.cost_paise FROM call_finance f"
+                                   " JOIN calls c ON c.id = f.call_id WHERE c.provider_call_id = 'COST-1'").fetchone()
+            import math
+            check("a call at cost: charged what it cost with GST, rounded up to a paisa", charged == math.ceil(cost)
+                  and note == "Call, 1 min 35 s, Starter voice, at cost" and f"charged {pricing.rupees(charged)}" in out,
+                  (charged, cost, note, out))
+            check("our finance row: revenue = list price = the charge, a margin under a paisa (the fee is the margin)",
+                  fin[0] == fin[1] == charged and 0 <= fin[0] - fin[2] < 1, fin)
+
+            await call_records.write(urls.agent, record("COST-2", 60, route=route, version_used=True, charge=True,
+                                                        voice_backend="cartesia",
+                                                        usage=(Use("tts", "nobody:unpriced", characters=500),)))
+            await call_records.write(urls.agent, record("COST-3", 30, route=route, version_used=True, charge=True,
+                                                        voice_backend="sarvam"))
+            with psycopg.connect(urls.admin) as conn:
+                got = dict(conn.execute("SELECT c.provider_call_id, -l.amount_paise FROM credit_ledger l JOIN calls c"
+                                        " ON c.id = l.call_id WHERE c.provider_call_id IN ('COST-2', 'COST-3')").fetchall())
+            check("a part with no price: charged the most a minute costs (60 s Premium: ₹6.50)",
+                  got.get("COST-2") == 650, got)
+            check("no usage at all: the most a minute costs too (30 s Starter: ₹2)", got.get("COST-3") == 200, got)
+
+            sender = FakeSender()
+            with psycopg.connect(urls.admin, autocommit=True) as admin:  # the test client's 20 codes an hour are used up
+                admin.execute("DELETE FROM otp_challenges")
+            with TestClient(create_app(settings(urls.dashboard, CREDITS="1"), sender=sender, mailer=DisabledMailer()),
+                            follow_redirects=False) as client:
+                sign_in(client, sender, "9800000001")
+                with psycopg.connect(urls.admin) as conn:
+                    call_id = conn.execute("SELECT id FROM calls WHERE provider_call_id = 'COST-1'").fetchone()[0]
+                convo = client.get(f"/conversations/{call_id}").text
+                card = convo[convo.find('id="call-charge"'):][:2000]
+                check("the call's page: only the total it took from the credit, with its length and voice; no parts",
+                      all(w in card for w in (pricing.rupees(charged), "1 min 35 s, Starter voice.",
+                                              "Taken from your credit for this call."))
+                      and not any(w in card for w in ("Phone line", "Listening", "AI replies", "Sarvam", "Vobiz",
+                                                      "at cost", "GST")), card)
+                billing = client.get("/billing").text
+                check("Numbers & credits: calls at what they cost, usually about ₹3.10 / ₹4.40 a minute, a 30% fee",
+                      all(w in billing for w in ('id="rates-at-cost"', "usually about ₹3.10", "usually about ₹4.40",
+                                                 "30% of each top-up", "₹100 paid gives ₹70 of credit"))
+                      and "₹5 a minute" not in billing[billing.find("rates-title"):][:1500],
+                      billing[billing.find("rates-title"):][:1500])
+                check("the ledger names the fee", "Callvilo fee" in billing and "-₹30" in billing)
+                topups = client.get("/billing", params={"kind": "topup"}).text
+                check("the Top-ups filter lists the fee with its top-up", "Callvilo fee, 30% of ₹100" in topups
+                      and "UPI ref 9999" in topups)
+                terms = client.get("/terms").text
+                check("the terms: the fee and calls at cost", "30% of what you pay as Callvilo's fee" in terms
+                      and "what it cost to make" in terms and "a minute for a Starter voice" not in terms)
+        finally:
+            pricing.PRICING_FILE = real
+
+
 def main() -> None:
     with throwaway_database() as urls, tempfile.TemporaryDirectory() as tmp:
         example_employee(Path(tmp))
@@ -352,6 +477,7 @@ def main() -> None:
         pages(urls, ids)
         asyncio.run(emails(urls, ids))
         asyncio.run(trial(urls))
+        asyncio.run(at_cost(urls, ids))
     print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")
     sys.exit(1 if failures else 0)
 

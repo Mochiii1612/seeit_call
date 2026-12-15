@@ -6,7 +6,9 @@
       | sudo -u postgres venv/bin/python -m dashboard.add_credits add
 
 list prints the workspaces that address owns, with their balances. add writes one 'topup' row
-to credit_ledger (actor 'admin': no dashboard user made it), logs "Credits added" in the
+to credit_ledger (actor 'admin': no dashboard user made it) for the amount paid and, with billing
+at cost (pricing.json), a 'topup_fee' row taking Callvilo's share of it (₹100 paid: ₹70 of
+credit, a ₹30 fee at 30%; voice_agent/pricing.py topup_split), logs "Credits added" in the
 workspace's Activity, in the same transaction, then takes any number rent that was due and is
 now covered (charge_number_rent(), migrations/0012). The workspace may be left empty when the
 address owns only one. It refuses, changing nothing, when:
@@ -28,7 +30,7 @@ from zoneinfo import ZoneInfo
 import psycopg
 from psycopg.rows import dict_row
 
-from voice_agent.pricing import load_pricing, rupees
+from voice_agent.pricing import load_pricing, rupees, topup_split
 
 MAX_PAISE = 100_000_00  # ₹1,00,000 a top-up
 NOTE_CHARS = 200
@@ -81,20 +83,29 @@ def add(admin_url: str, email: str, workspace_ref: str, amount: str, note: str, 
     note = " ".join((note or "").split())[:NOTE_CHARS]
     if not note:
         raise Refused("give a note: what the money was (a UPI reference, a free month, ...)")
+    prices = load_pricing()
+    credit, fee = topup_split(prices, paise)
     with psycopg.connect(admin_url, row_factory=dict_row) as conn:
         workspace = pick(owned(conn, email), workspace_ref)
         conn.execute("SELECT set_config('app.workspace_id', %s, true)", (str(workspace["id"]),))
         conn.execute("INSERT INTO credit_ledger (workspace_id, kind, amount_paise, payment_ref, note, actor)"
                      " VALUES (%s, 'topup', %s, 'manual', %s, 'admin')", (workspace["id"], paise, note))
+        if fee:
+            # A millisecond after its top-up (one transaction: the same now()), so the ledger lists it just after.
+            conn.execute("INSERT INTO credit_ledger (workspace_id, kind, amount_paise, payment_ref, note, actor, created_at)"
+                         " VALUES (%s, 'topup_fee', %s, 'manual', %s, 'admin', now() + interval '1 millisecond')",
+                         (workspace["id"], -fee, f"Callvilo fee, {prices.fee_percent}% of {rupees(paise)}"))
         conn.execute("INSERT INTO activity_log (workspace_id, actor, action, target, after)"
                      " VALUES (%s, 'Callvilo', 'credits.added', %s, %s)",
-                     (workspace["id"], f"+{rupees(paise)}", note[:200]))
+                     (workspace["id"], f"+{rupees(credit)}" + (f" ({rupees(paise)} paid, {rupees(fee)} fee)" if fee else ""),
+                      note[:200]))
         rent = conn.execute("SELECT * FROM charge_number_rent(%s, %s, %s)",
-                            (today or datetime.now(ZoneInfo("Asia/Kolkata")).date(), load_pricing().number_rent,
+                            (today or datetime.now(ZoneInfo("Asia/Kolkata")).date(), prices.number_rent,
                              workspace["id"])).fetchone()
         balance = conn.execute("SELECT coalesce(sum(amount_paise), 0) AS paise FROM credit_ledger WHERE workspace_id = %s",
                                (workspace["id"],)).fetchone()["paise"]
-    return {"workspace": workspace["name"], "added": paise, "balance": int(balance),
+    return {"workspace": workspace["name"], "added": paise, "credit": credit, "fee": fee,
+            "fee_percent": prices.fee_percent, "balance": int(balance),
             "rent_months": rent["months_charged"], "numbers_due": rent["numbers_due"]}
 
 
@@ -122,8 +133,13 @@ def main() -> int:
     except Refused as exc:
         print(f"  Refused: {exc}. Nothing was changed.", file=sys.stderr)
         return 1
-    print(f"  Added {rupees(done['added'])} to {done['workspace']}: the balance is now {rupees(done['balance'])}."
-          " It shows in the workspace's Numbers & credits and Activity.")
+    if done["fee"]:
+        print(f"  {rupees(done['added'])} paid into {done['workspace']}: {rupees(done['credit'])} of credit and a"
+              f" {rupees(done['fee'])} Callvilo fee ({done['fee_percent']}%). The balance is now {rupees(done['balance'])}."
+              " It shows in the workspace's Numbers & credits and Activity.")
+    else:
+        print(f"  Added {rupees(done['added'])} to {done['workspace']}: the balance is now {rupees(done['balance'])}."
+              " It shows in the workspace's Numbers & credits and Activity.")
     if done["rent_months"]:
         print(f"  {done['rent_months']} month(s) of number rent that were due have been taken from it.")
     if done["numbers_due"]:

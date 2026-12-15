@@ -324,6 +324,9 @@ def reported(urls, ids) -> None:
                       " VALUES (%s, 'greeting', 'bulbul:v3', 1000, true)", (ws,))
         admin.execute("INSERT INTO credit_ledger (workspace_id, kind, amount_paise, rent_period, note, actor)"
                       " SELECT %s, 'number_rent', -64900, date_trunc('month', now())::date, 'rent', 'rent'", (ws,))
+        # Billing at cost: a ₹100 top-up and its ₹30 Callvilo fee (dashboard/add_credits.py).
+        admin.execute("INSERT INTO credit_ledger (workspace_id, kind, amount_paise, note, actor) VALUES"
+                      " (%s, 'topup', 10000, 'UPI', 'admin'), (%s, 'topup_fee', -3000, 'Callvilo fee', 'admin')", (ws, ws))
     real = call_cost.RATES_FILE
     path = Path(tempfile.mkdtemp()) / "rates.json"
     path.write_text(json.dumps({**RATES, "numbers": {"vobiz": {"rupees_per_month": 300}}}))
@@ -348,18 +351,34 @@ def reported(urls, ids) -> None:
     check("numbers: the month of rent is revenue; Vobiz's fee for the number is a cost (Rs 300 a month here)",
           m["numbers_earned"] == 64900 and 0 < m["numbers_cost"] < Decimal(30000) * Decimal("1.18"), m["numbers_cost"])
     check("the dashboard's greeting recording: Rs 3 + GST", m["ai_cost"] == Decimal("354"), m["ai_cost"])
-    check("the margin: everything earned less everything spent",
-          m["margin"] == m["revenue"] + m["numbers_earned"] - m["cost"] - m["numbers_cost"] - m["ai_cost"])
+    check("top-up fees (billing at cost) are our revenue: ₹30", m["fees"] == 3000, m["fees"])
+    check("the margin: everything earned (calls, numbers, fees) less everything spent",
+          m["margin"] == m["revenue"] + m["numbers_earned"] + m["fees"] - m["cost"] - m["numbers_cost"] - m["ai_cost"])
     # Within a millionth of a paisa: the prorated number rent has 28 digits, summed in another order here.
     check("the workspaces' profits add up to the 30 days' margin",
           abs(sum(w["profit"] for w in r["workspaces"]) - m["margin"]) < Decimal("0.000001"),
           ([w["profit"] for w in r["workspaces"]], m["margin"]))
     check("today is within 7 days, within 30", r["periods"]["today"]["calls"] <= r["periods"]["7d"]["calls"]
           <= m["calls"] and r["periods"]["7d"]["calls"] < m["calls"])
+    v = m["voices"]
+    check("by voice: the tiers' calls, minutes, costs and list prices add up to the period's",
+          v["standard"]["calls"] + v["premium"]["calls"] == m["calls"]
+          and v["standard"]["seconds"] + v["premium"]["seconds"] == m["seconds"]
+          and v["standard"]["cost"] + v["premium"]["cost"] == m["cost"]
+          and v["standard"]["list_price"] + v["premium"]["list_price"] == m["list_price"]
+          and all(v[k]["calls"] for k in ("standard", "premium")), v)
+    check("by voice: a tier's provider costs a minute add up to its cost a minute",
+          all(abs(sum(v[k][f"cost_{p}_per_min"] for p in finance.PROVIDERS) - v[k]["cost_per_min"]) < Decimal("0.000001")
+              and abs(v[k]["list_margin_per_min"] - (v[k]["list_per_min"] - v[k]["cost_per_min"])) < Decimal("0.000001")
+              for k in ("standard", "premium")), v)
     text = out.getvalue()
+    check("printed by voice: both tiers with their cost and margin a minute",
+          all(s in text for s in ("By voice, a minute", "Standard voice (Sarvam)", "Premium voice (Cartesia)",
+                                  "Margin a minute at list price", "List price a minute")), text[-1600:])
     check("printed: the three periods, margin a minute, the losses, the workspaces",
           all(s in text for s in ("Today", "7 days", "30 days", "Calls: margin a minute", "Loss-making charged calls",
-                                  "Workspaces, last 30 days", "Example Solar", "Cost: calls, Sarvam")), text[:600])
+                                  "Workspaces, last 30 days", "Example Solar", "Cost: calls, Sarvam",
+                                  "Revenue: top-up fees", "Fees ₹")), text[:600])
 
 
 def main() -> None:

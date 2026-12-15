@@ -65,6 +65,7 @@ from voice_agent.employee import (GREETING_CLIP, GREETING_TEXT, NUDGE_CLIP, NUDG
 from voice_agent.exit_intent import detect_exit_intent
 from voice_agent.facts import claim_kind, honesty
 from voice_agent import failures
+from voice_agent import pricing
 from voice_agent.goodbye import FALLBACK_LANGUAGE, GOODBYES, clips_voice, load_busy, load_call_back, load_goodbye, pick_language
 from voice_agent.location import CITY_ANSWER, CallerLocation
 from voice_agent.ops import bus, mount_ops
@@ -682,6 +683,7 @@ class LoopbackCall:
         self.diary = None  # BOOKING=1: the owner's free times to offer (voice_agent/booking.py); None: ask as before
         self.routed = False  # True: an employee version from Postgres answered, not EMPLOYEE
         self.max_seconds: int | None = None  # a test call's own limit (voice_agent/test_calls.py)
+        self.credit_limit_s: int | None = None  # billing at cost: how long the credit left lasts (credit_limit)
         # CALLER_MEMORY: what the workspace knows of a caller who has called before, read while the
         # greeting plays (voice_agent/caller_memory.py); "" for a first call or with it off.
         self.memory_on = caller_memory.caller_memory_on()
@@ -1065,10 +1067,24 @@ class LoopbackCall:
             yield chunk
 
     def length_limit_s(self) -> float | None:
-        """The longest this call may run: MAX_CALL_MINUTES, or less for a test call (max_seconds)."""
-        limit = max_call_s()
-        if self.max_seconds is not None:
-            return float(self.max_seconds) if limit is None else min(limit, float(self.max_seconds))
+        """The longest this call may run: MAX_CALL_MINUTES, or less for a test call (max_seconds) or,
+        with billing at cost, for the credit left (credit_limit_s)."""
+        limits = [x for x in (max_call_s(), self.max_seconds, self.credit_limit_s) if x is not None]
+        return float(min(limits)) if limits else None
+
+    def credit_limit(self, balance_paise: int | None) -> int | None:
+        """Billing at cost (pricing.json): how long this call may run on the credit left, at the most a
+        minute costs in its voice, never under a minute (voice_agent/pricing.py credit_seconds). None
+        with credits off, on the busy line, per minute, or when pricing.json can't be read."""
+        if not self.credits_on or self.no_credit:
+            return None
+        try:
+            limit = pricing.credit_seconds(pricing.load_pricing(), balance_paise, self.employee.voice.backend)
+        except (pricing.PricingError, OSError, ValueError) as exc:
+            self.say(f"credits: pricing.json unusable ({exc}); no limit for the credit left")
+            return None
+        if limit is not None:
+            self.say(f"credits: {pricing.rupees(balance_paise or 0)} left lasts {limit} s at most (billing at cost)")
         return limit
 
     async def recall(self, caller: str) -> None:
@@ -1129,6 +1145,7 @@ class LoopbackCall:
                          if free else f"booking: no free times to offer ({picked.diary_why or 'calendar full'}); "
                          "the agent asks for a time, as before")
             self.employee = picked.employee
+            self.credit_limit_s = self.credit_limit(picked.balance_paise)
             self.told = Told(self.told.on, self.employee.exact_line_texts)
             self._prompt_24k = picked.prompt
             if picked.nudge:  # its own voice's nudges; without them it keeps EMPLOYEE's

@@ -142,7 +142,7 @@ def _number_fee_paise(rates: dict) -> Decimal:
     return Decimal(str(entry.get("rupees_per_month", DEFAULT_NUMBER_MONTHLY_RUPEES))) * 100
 
 
-def calls_in(conn, start: datetime, workspace=None) -> dict:
+def calls_in(conn, start: datetime, workspace=None, tier: str | None = None) -> dict:
     by_provider = ", ".join(f"coalesce(sum(cost_{p}_paise), 0) AS cost_{p}" for p in finance.PROVIDERS)
     return conn.execute(
         "SELECT count(*) AS calls, count(*) FILTER (WHERE revenue_paise > 0) AS charged,"
@@ -151,8 +151,38 @@ def calls_in(conn, start: datetime, workspace=None) -> dict:
         f" {by_provider},"
         " count(*) FILTER (WHERE revenue_paise > 0 AND cost_paise > revenue_paise) AS losses,"
         " count(*) FILTER (WHERE NOT cost_complete) AS incomplete"
-        " FROM call_finance WHERE started_at >= %(start)s AND (%(ws)s::uuid IS NULL OR workspace_id = %(ws)s::uuid)",
-        {"start": start, "ws": workspace}).fetchone()
+        " FROM call_finance WHERE started_at >= %(start)s AND (%(ws)s::uuid IS NULL OR workspace_id = %(ws)s::uuid)"
+        " AND (%(tier)s::text IS NULL OR tier = %(tier)s::text)",
+        {"start": start, "ws": workspace, "tier": tier}).fetchone()
+
+
+TIERS = (("standard", "Standard voice (Sarvam)"), ("premium", "Premium voice (Cartesia)"))
+
+
+def fees_in(conn, start: datetime) -> dict:
+    """Callvilo's top-up fees (billing at cost: 'topup_fee' rows, negative) since start, paise by workspace."""
+    return {r["workspace_id"]: Decimal(r["paise"]) for r in conn.execute(
+        "SELECT workspace_id, -sum(amount_paise) AS paise FROM credit_ledger WHERE kind = 'topup_fee'"
+        " AND created_at >= %s GROUP BY 1", (start,))}
+
+
+def by_voice(conn, start: datetime) -> dict:
+    """One voice tier's calls since start, a minute: each provider's cost, the cost in all, the list price,
+    the margin at list price and the margin charged. None a minute when it had no minutes."""
+    out = {}
+    for tier, _ in TIERS:
+        c = calls_in(conn, start, tier=tier)
+        minutes = Decimal(c["seconds"]) / 60
+
+        def per_min(paise):
+            return Decimal(paise) / minutes if minutes else None
+        out[tier] = {**c, "minutes": minutes,
+                     **{f"cost_{p}_per_min": per_min(c[f"cost_{p}"]) for p in finance.PROVIDERS},
+                     "cost_per_min": per_min(c["cost"]), "list_per_min": per_min(c["list_price"]),
+                     "list_margin_per_min": per_min(Decimal(c["list_price"]) - c["cost"]),
+                     "list_margin": Decimal(c["list_price"]) - c["cost"],
+                     "call_margin_per_min": per_min(Decimal(c["revenue"]) - c["cost"])}
+    return out
 
 
 def numbers_in(conn, start: datetime, now: datetime, rates: dict, gst: Decimal) -> dict:
@@ -208,41 +238,66 @@ def report(conn, now: datetime | None = None) -> dict:
         minutes = Decimal(c["seconds"]) / 60
         numbers_earned, numbers_cost = sum(nums["earned"].values(), Decimal(0)), sum(nums["cost"].values(), Decimal(0))
         ai_cost = sum(ai.values(), Decimal(0))
+        fees = sum(fees_in(conn, start).values(), Decimal(0))
         call_margin = Decimal(c["revenue"]) - c["cost"]
         periods[key] = {
             "label": label, "start": start, **c, "minutes": minutes,
-            "numbers_earned": numbers_earned, "numbers_cost": numbers_cost, "ai_cost": ai_cost,
-            "revenue_all": Decimal(c["revenue"]) + numbers_earned,
+            "numbers_earned": numbers_earned, "numbers_cost": numbers_cost, "ai_cost": ai_cost, "fees": fees,
+            "revenue_all": Decimal(c["revenue"]) + numbers_earned + fees,
             "cost_all": c["cost"] + numbers_cost + ai_cost,
-            "margin": Decimal(c["revenue"]) + numbers_earned - c["cost"] - numbers_cost - ai_cost,
+            "margin": Decimal(c["revenue"]) + numbers_earned + fees - c["cost"] - numbers_cost - ai_cost,
             "call_margin": call_margin,
             "call_margin_per_min": call_margin / minutes if minutes else None,
             "list_margin": Decimal(c["list_price"]) - c["cost"],
             "list_margin_per_min": (Decimal(c["list_price"]) - c["cost"]) / minutes if minutes else None,
             "cost_per_min": c["cost"] / minutes if minutes else None,
+            "voices": by_voice(conn, start),
         }
     start = period_start("30d", now)
     nums = numbers_in(conn, start, now, rates, gst)
     ai = dashboard_ai_in(conn, start, rates, gst)
+    fees = fees_in(conn, start)
     names = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM workspaces")}
     rows = {r["workspace_id"]: r for r in conn.execute(
         "SELECT workspace_id, count(*) AS calls, coalesce(sum(seconds), 0) AS seconds,"
         " coalesce(sum(revenue_paise), 0) AS revenue, coalesce(sum(list_price_paise), 0) AS list_price,"
         " coalesce(sum(cost_paise), 0) AS cost FROM call_finance WHERE started_at >= %s GROUP BY 1", (start,))}
     workspaces = []
-    for ws in set(rows) | set(nums["earned"]) | set(nums["cost"]) | set(ai):
+    for ws in set(rows) | set(nums["earned"]) | set(nums["cost"]) | set(ai) | set(fees):
         r = rows.get(ws, {"calls": 0, "seconds": 0, "revenue": 0, "list_price": 0, "cost": Decimal(0)})
-        earned = Decimal(r["revenue"]) + nums["earned"].get(ws, Decimal(0))
+        earned = Decimal(r["revenue"]) + nums["earned"].get(ws, Decimal(0)) + fees.get(ws, Decimal(0))
         spent = r["cost"] + nums["cost"].get(ws, Decimal(0)) + ai.get(ws, Decimal(0))
         workspaces.append({"workspace": names.get(ws, str(ws)[:8]), "calls": r["calls"],
                            "minutes": Decimal(r["seconds"]) / 60, "call_revenue": Decimal(r["revenue"]),
-                           "number_revenue": nums["earned"].get(ws, Decimal(0)), "call_cost": r["cost"],
+                           "number_revenue": nums["earned"].get(ws, Decimal(0)), "fees": fees.get(ws, Decimal(0)),
+                           "call_cost": r["cost"],
                            "number_cost": nums["cost"].get(ws, Decimal(0)), "ai_cost": ai.get(ws, Decimal(0)),
                            "profit": earned - spent,
-                           "profit_at_list": Decimal(r["list_price"]) + nums["earned"].get(ws, Decimal(0)) - spent})
+                           "profit_at_list": Decimal(r["list_price"]) + nums["earned"].get(ws, Decimal(0))
+                           + fees.get(ws, Decimal(0)) - spent})
     workspaces.sort(key=lambda w: w["profit"])
     return {"now": now, "gst_percent": finance.gst_percent(rates), "rates_as_of": rates.get("as_of", ""),
             "periods": periods, "workspaces": workspaces, "losses": losses(conn, 30)}
+
+
+def print_voices(cols: list[dict], row) -> None:
+    """The calls split by voice tier, a minute: what each provider cost, the list price and the margin."""
+    print("\n  By voice, a minute (cost with GST; list price = what the minutes would be charged):")
+    for tier, title in TIERS:
+        vs = [c["voices"][tier] for c in cols]
+        print(f"  {title}")
+        row("  Calls / minutes", [f"{v['calls']} / {v['minutes']:.1f}" for v in vs])
+        if not any(v["calls"] for v in vs):
+            continue
+        for prov in finance.PROVIDERS:
+            if any(v[f"cost_{prov}"] for v in vs):
+                row(f"  Cost a minute: {prov.capitalize() if prov != 'other' else 'other'}",
+                    [_money(v[f"cost_{prov}_per_min"]) for v in vs])
+        row("  Cost a minute in all", [_money(v["cost_per_min"]) for v in vs])
+        row("  List price a minute", [_money(v["list_per_min"]) for v in vs])
+        row("  Margin a minute at list price", [_money(v["list_margin_per_min"]) for v in vs])
+        if any(v["charged"] for v in vs):
+            row("  Margin a minute charged", [_money(v["call_margin_per_min"]) for v in vs])
 
 
 def _money(paise) -> str:
@@ -265,6 +320,7 @@ def print_report(r: dict) -> None:
     row("Minutes", [f"{c['minutes']:.1f}" for c in cols])
     row("Revenue: calls", [_money(c["revenue"]) for c in cols])
     row("Revenue: numbers (rent, purchases)", [_money(c["numbers_earned"]) for c in cols])
+    row("Revenue: top-up fees", [_money(c["fees"]) for c in cols])
     for prov in finance.PROVIDERS:
         if any(c[f"cost_{prov}"] for c in cols):
             row(f"Cost: calls, {prov.capitalize() if prov != 'other' else 'other'}", [_money(c[f"cost_{prov}"]) for c in cols])
@@ -280,17 +336,18 @@ def print_report(r: dict) -> None:
     row("Calls with a cost not known", [str(c["incomplete"]) for c in cols])
     if not any(c["charged"] for c in cols):
         print("\n  No call has been charged (CREDITS is off): 'at list price' is what the calls would have"
-              " made at ₹5/₹7 a minute.")
+              " been charged (₹5/₹7 a minute, or at cost what they cost, with pricing.json's billing).")
+    print_voices(cols, row)
     print()
     print_losses(r["losses"], 30)
     print("\n  Workspaces, last 30 days (least profitable first):")
-    head = ("Workspace", "Calls", "Min", "Calls ₹", "Numbers ₹", "Call cost", "Number cost", "AI cost", "Profit",
-            "At list")
+    head = ("Workspace", "Calls", "Min", "Calls ₹", "Numbers ₹", "Fees ₹", "Call cost", "Number cost", "AI cost",
+            "Profit", "At list")
     print("  " + f"{head[0]:<24}" + "".join(f"{h:>12}" for h in head[1:]))
     for w in r["workspaces"]:
         print("  " + f"{w['workspace'][:23]:<24}" + "".join(f"{v:>12}" for v in (
             str(w["calls"]), f"{w['minutes']:.1f}", _money(w["call_revenue"]), _money(w["number_revenue"]),
-            _money(w["call_cost"]), _money(w["number_cost"]), _money(w["ai_cost"]), _money(w["profit"]),
+            _money(w["fees"]), _money(w["call_cost"]), _money(w["number_cost"]), _money(w["ai_cost"]), _money(w["profit"]),
             _money(w["profit_at_list"]))))
     if not r["workspaces"]:
         print("    none")

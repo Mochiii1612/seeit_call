@@ -94,7 +94,18 @@
 
   <section class="panel" aria-labelledby="rates-title" id="add-credits">
     <div class="panel-head"><h2 class="panel-title" id="rates-title">Rates</h2></div>
-    {% if prices %}
+    {% if prices and prices.at_cost %}
+    <dl class="rates" id="rates-at-cost">
+      <div><dt>Calls</dt><dd>What each call cost, from your credit</dd></div>
+      <div><dt>A minute, Starter voice</dt><dd>usually about {{ prices.usual_per_minute.standard | rupees }}</dd></div>
+      <div><dt>A minute, Premium voice</dt><dd>usually about {{ prices.usual_per_minute.premium | rupees }}</dd></div>
+      <div><dt>Callvilo fee</dt><dd>{{ prices.fee_percent }}% of each top-up</dd></div>
+      <div><dt>Phone number</dt><dd>{{ prices.number_rent | rupees }} a month</dd></div>
+    </dl>
+    <p class="panel-note">Each top-up keeps {{ prices.fee_percent }}% as Callvilo's fee: ₹100 paid gives ₹{{ 100 - prices.fee_percent }} of credit.
+      A call then takes what it cost from your credit, and each call's page shows how much it took. Credit never expires.
+      {% if prices.low_credit %}We warn you when your balance falls under {% for t in prices.low_credit %}{{ t | rupees }}{{ " and " if not loop.last else "" }}{% endfor %}.{% endif %}</p>
+    {% elif prices %}
     <dl class="rates">
       <div><dt>Calls, Starter voice</dt><dd>{{ prices.per_minute.standard | rupees }} a minute</dd></div>
       <div><dt>Calls, Premium voice</dt><dd>{{ prices.per_minute.premium | rupees }} a minute</dd></div>

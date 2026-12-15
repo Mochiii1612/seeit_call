@@ -199,7 +199,9 @@
       <span class="side-label">Charged for this call</span>
       {% if charge %}
       <p class="cost-total">{{ charge.rupees | money }}</p>
-      {% if charge.what %}<p class="cost-note">{{ charge.what }}.</p>{% endif %}
+      {% if charge.at_cost %}
+      <p class="cost-note">{{ charge.what }}. Taken from your credit for this call.</p>
+      {% elif charge.what %}<p class="cost-note">{{ charge.what }}.</p>{% endif %}
       {% elif call.outcome == "no_credit" %}
       <p class="summary">Not charged: there was no credit, so the caller heard the busy message.</p>
       {% else %}

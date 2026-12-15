@@ -39,7 +39,7 @@ log = logging.getLogger(__name__)
 MONEY_ROLES = ("owner", "manager")
 INDIA = ZoneInfo("Asia/Kolkata")
 LEDGER_LIMIT = 500
-KINDS = {"topup": "Top-up", "call_charge": "Call", "number_rent": "Number rent", "adjustment": "Adjustment",
+KINDS = {"topup": "Top-up", "topup_fee": "Callvilo fee", "call_charge": "Call", "number_rent": "Number rent", "adjustment": "Adjustment",
          "refund": "Refund", "number_purchase": "New number"}
 KIND_FILTERS = {"": "Everything", "topup": "Top-ups", "call_charge": "Calls", "number_rent": "Number rent"}
 DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -118,7 +118,7 @@ async def overview(db: Database, session: Session, filters: dict, tz: ZoneInfo, 
             " WHERE l.workspace_id = %(ws)s) x"
             " WHERE (%(start)s::timestamptz IS NULL OR created_at >= %(start)s)"
             "   AND (%(end)s::timestamptz IS NULL OR created_at < %(end)s)"
-            "   AND (%(kind)s = '' OR kind = %(kind)s)"
+            "   AND (%(kind)s = '' OR kind = %(kind)s OR (%(kind)s = 'topup' AND kind = 'topup_fee'))"
             " ORDER BY created_at DESC, id DESC LIMIT %(limit)s",
             start=start, end=end, kind=filters["kind"], limit=limit + 1)
         numbers = await q.all(
@@ -142,7 +142,7 @@ def detail(row: dict) -> str:
     """The ledger row's description: who called and for how long, which number's rent, the note."""
     if row["kind"] == "call_charge":
         parts = [p for p in (row.get("employee_name"), mask(row.get("from_number") or "")) if p]
-        note = (row.get("note") or "").removeprefix("Call, ")
+        note = (row.get("note") or "").removeprefix("Call, ").removesuffix(", at cost")  # billing at cost: the total only
         return " · ".join(parts + ([note] if note else [])) or "A call (since deleted, after 90 days)"
     return row.get("note") or ""
 

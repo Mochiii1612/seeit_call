@@ -268,13 +268,18 @@ def campaign_fields(call: dict) -> list[dict]:
     return [{"key": f"campaign_q{n}", "label": q} for n, q in enumerate(script.questions, 1)]
 
 
+AT_COST = ", at cost"  # the end of an at-cost call_charge's note (voice_agent/call_records.py)
+
+
 def charge_of(row: dict | None) -> dict | None:
     """What the workspace was charged for a call (its call_charge row): rupees and what for, e.g.
-    "1 min 35 s, Starter voice at ₹5 a minute". None if it was not charged. Customers see what
-    they paid, never what a call cost us (that is admin only: call_finance)."""
+    "1 min 35 s, Starter voice at ₹5 a minute". With billing at cost, the total the call took from
+    the credit and its length and voice, never its parts: our costs by provider and margin stay admin
+    only (call_finance). None if it was not charged."""
     if row is None:
         return None
-    return {"rupees": row["paise"] / 100, "what": (row["note"] or "").removeprefix("Call, ")}
+    what = (row["note"] or "").removeprefix("Call, ")
+    return {"rupees": row["paise"] / 100, "what": what.removesuffix(AT_COST), "at_cost": what.endswith(AT_COST)}
 
 
 async def set_done(db: Database, session: Session, call_id: str, done: bool, ip: str | None) -> bool:

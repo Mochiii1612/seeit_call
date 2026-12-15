@@ -84,9 +84,15 @@ async def busy_line_then_hang_up() -> None:
     record = call.records.submitted[-1] if call.records.submitted else None
     check("the call's record goes to Postgres, marked no credit and not to be charged",
           record is not None and record.no_credit and record.outcome == call_records.NO_CREDIT
-          and call_records.charge_of(record) == (0, ""), record and (record.no_credit, record.outcome))
+          and paid(record) == (0, ""), record and (record.no_credit, record.outcome))
     check("it is a lead even though the caller said nothing (\"Missed - no credit\")",
           record is not None and call_records.is_lead(record))
+
+
+def paid(record) -> tuple[int, str]:
+    """call_records.charge_of(record) as (paise, what for)."""
+    charge = call_records.charge_of(record)
+    return charge.paise, charge.what
 
 
 async def no_busy_clip_yet() -> None:
@@ -132,12 +138,11 @@ def charges() -> None:
                 end_reason="", recording_path="", summary="", outcome="", turns=())
     record = call_records.CallRecord(**base, charge=True, version_used=True, voice_backend="sarvam")
     check("a call its own employee answered: charged, with what for",
-          call_records.charge_of(record) == (792, "1 min 35 s, Starter voice at ₹5 a minute"),
-          call_records.charge_of(record))
+          paid(record) == (792, "1 min 35 s, Starter voice at ₹5 a minute"), paid(record))
     for label, changes in (("credits off", {"charge": False}), ("EMPLOYEE answered, not the workspace's own",
                                                                 {"version_used": False}),
                            ("the busy line (no credit)", {"no_credit": True})):
-        check(f"not charged: {label}", call_records.charge_of(
+        check(f"not charged: {label}", paid(
             call_records.CallRecord(**{**base, "charge": True, "version_used": True, **changes})) == (0, ""))
 
 

@@ -52,10 +52,18 @@ whose details you receive.</p>
 <h2>Credits and prices</h2>
 <ul>
   <li>Callvilo is prepaid: you add credits, and calls and phone numbers are paid from them.</li>
+  {% if prices and prices.at_cost %}
+  <li>Each top-up keeps {{ prices.fee_percent }}% of what you pay as Callvilo's fee; the rest is your credit, and
+    credit doesn't expire.</li>
+  <li>A call takes from your credit what it cost to make: the phone line, speech recognition, the voice and the
+    AI's replies, with the GST we pay on them, from when your AI employee answers to when the call ends. Each
+    call's page shows what it took. No tax is added on top.</li>
+  {% else %}
   <li>Calls are charged by the second, from when your AI employee answers to when the call ends, at the
     rates on the Numbers &amp; credits page{% if prices %}: {{ prices.per_minute.standard | rupees }} a minute
     for a Starter voice and {{ prices.per_minute.premium | rupees }} a minute for a Premium voice{% endif %}.
     No tax is added on top.</li>
+  {% endif %}
   <li>When your credit runs out, callers hear a short busy message and their numbers are kept for you
     under Leads.</li>
   <li>Test calls from the dashboard are free, up to {{ test_minutes_a_call }} minutes a call and
