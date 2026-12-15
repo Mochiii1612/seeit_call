@@ -336,7 +336,7 @@ def print_report(r: dict) -> None:
     row("Calls with a cost not known", [str(c["incomplete"]) for c in cols])
     if not any(c["charged"] for c in cols):
         print("\n  No call has been charged (CREDITS is off): 'at list price' is what the calls would have"
-              " been charged (₹5/₹7 a minute, or at cost what they cost, with pricing.json's billing).")
+              " been charged (pricing.json's price a minute, or at cost what they cost, with pricing.json's billing).")
     print_voices(cols, row)
     print()
     print_losses(r["losses"], 30)

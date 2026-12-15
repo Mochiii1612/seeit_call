@@ -29,6 +29,13 @@ os.environ.update({
     "SARVAM_API_KEY": "sarvam-test", "GROQ_API_KEY": "groq-test", "CARTESIA_API_KEY": "cartesia-test",
     "TTS_BACKEND": "sarvam", "TAVILY_API_KEY": "tavily-test", "OPS_DB": str(TMP / "calls.db"),
 })
+# Prices for the tests: the real pricing.json at the ₹5 and ₹7 a minute their sums were worked out with.
+# The real price is ₹3.91 and ₹6.17 since 15 Dec 2026 (test_no_credit_call checks the real file).
+REAL_PRICING = Path(__file__).resolve().parent / "voice_agent" / "assets" / "pricing.json"
+TEST_PRICING = TMP / "pricing.json"
+TEST_PRICING.write_text(json.dumps({**json.loads(REAL_PRICING.read_text()),
+                                    "call_per_minute_paise": {"standard": 500, "premium": 700}}))
+os.environ.setdefault("PRICING_FILE", str(TEST_PRICING))
 
 import exotel_app  # noqa: E402
 from voice_agent import search, telephony, vobiz  # noqa: E402

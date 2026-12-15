@@ -1,7 +1,7 @@
 {
   "_about": "What Callvilo charges a workspace, from its credits (voice_agent/pricing.py). Amounts in paise: 100 paise = 1 rupee. Edit and deploy; the agent and the dashboard read it again when it changes.",
   "billing": "per_minute",
-  "call_per_minute_paise": {"standard": 500, "premium": 700},
+  "call_per_minute_paise": {"standard": 391, "premium": 617},
   "at_cost": {
     "_about": "With billing at_cost (15 Dec 2026): calls take what they cost us, with GST, from the credit; a top-up keeps fee_percent of itself as Callvilo's fee. most_per_minute_paise: the most a minute has cost (15 Dec: Starter Rs 3.55, Premium Rs 6.34), for estimates, reserves and a call's length on the credit left. usual_per_minute_paise: the median minute (15 Dec: Rs 3.09 and Rs 4.40), for the pages.",
     "fee_percent": 30,
