@@ -1,5 +1,6 @@
 {% extends "hire_base.html" %}
 {% set website = sources | selectattr("kind", "equalto", "website") | first %}
+{% set docs = sources | selectattr("kind", "equalto", "file") | list %}
 {% set failed = employee.draft_error %}
 {% block head %}{% if not failed %}<meta http-equiv="refresh" content="2">{% endif %}{% endblock %}
 {% block hire %}
@@ -11,6 +12,13 @@
 
 <section class="panel">
   <ol class="draft-progress" aria-label="Progress">
+    {% for doc in docs %}
+    <li class="draft-stage draft-stage-done">
+      <span class="draft-mark" aria-hidden="true">✓</span>
+      <span><strong>Read your document</strong>
+        <small>{% set n = doc.passages | count %}{{ doc.filename }}: {{ n }} passage{{ "" if n == 1 else "s" }} to draft from</small></span>
+    </li>
+    {% endfor %}
     {% if website %}
     <li class="draft-stage {{ 'draft-stage-busy' if website.status == 'pending' else 'draft-stage-failed' if website.status == 'failed' else 'draft-stage-done' }}">
       <span class="draft-mark" aria-hidden="true">{{ "…" if website.status == "pending" else "!" if website.status == "failed" else "✓" }}</span>
@@ -27,7 +35,7 @@
     <li class="draft-stage">
       <span class="draft-mark" aria-hidden="true">✓</span>
       <span><strong>Checking every fact</strong>
-        <small>Each fact must quote your words or your website. A number we can't find there becomes a question for you.</small></span>
+        <small>Each fact must quote your words{{ ", your document" if docs }} or your website. A number we can't find there becomes a question for you.</small></span>
     </li>
   </ol>
 </section>

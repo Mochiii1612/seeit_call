@@ -30,7 +30,7 @@ from dashboard import assistant, drafting, grounding  # noqa: E402
 from dashboard.config import ConfigError, load_dashboard_settings  # noqa: E402
 from dashboard.otp import FakeSender  # noqa: E402
 from dashboard.testdb import throwaway_database  # noqa: E402
-from dashboard.web import EXAMPLES, create_app  # noqa: E402
+from dashboard.web import EXAMPLES, create_app, guided_words  # noqa: E402
 from test_dashboard_auth import post, settings, sign_in  # noqa: E402
 from test_dashboard_hire import PAGES, fixture_fetch  # noqa: E402
 from test_grounding import FakeLLM  # noqa: E402
@@ -87,14 +87,20 @@ def flow(urls, clips_dir: Path) -> None:
         sign_in(client, sender, "9800000021")
         print("Home: describe your business")
         text = client.get("/").text
-        check("a description box and a website box, sent to /hire/new", 'action="/hire/new"' in text
-              and 'name="words"' in text and 'name="website"' in text and "Describe your business and what this" in text)
+        check("the hiring steps and a website box, sent to /hire/new", 'action="/hire/new"' in text
+              and 'name="words"' in text and 'name="website"' in text and "hire your new front-desk employee" in text)
         check("examples that fill the box, never send it", all(f'href="/hire?example={k}#describe"' in text for k in EXAMPLES))
         check("the templates a link away", 'href="/hire?templates=1"' in text and "Pick your kind of business" not in text)
         check("  and there", "Pick your kind of business" in client.get("/hire?templates=1").text)
         text = client.get("/hire?example=clinic").text
-        check("an example in the box", "Example Dental Clinic, open 10 am to 8 pm" in text
+        check("an example fills the questions", 'value="Example Dental Clinic, a family dental clinic"' in text
+              and 'value="10 am to 8 pm, Monday to Saturday"' in text and "Cleaning is ₹800" in text
               and "start-example-on" in text)
+        check("the questions are joined into one description",
+              guided_words({"biz": "A clinic", "hours": "9 to 5", "ask_more": "", "words": "Be kind."},
+                           {"lang": ["te", "en"], "ask": ["name"]})
+              == "Our business: A clinic. We are open 9 to 5. Answer calls in Telugu and English. "
+                 "Ask every caller for their name. Be kind.")
         check("on a laptop, the stand-in says so", "stand-in assistant" in text)
 
         r = post(client, "/hire/new", {"words": "Solar", "website": ""})
@@ -283,7 +289,7 @@ def flow(urls, clips_dir: Path) -> None:
         print("\nwith the assistant off (production's default)")
         text = client.get("/hire").text
         check("no AI actions to count; it says facts are taken as written", "AI action" not in text
-              and "taken from your words and website as written" in text)
+              and "Facts are taken from your answers and website as written" in text)
         r = post(client, "/hire/new", {"words": WORDS})
         oid = r.headers["location"].split("/")[2]
         text = wait_for_review(client, oid)

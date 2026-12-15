@@ -2,7 +2,9 @@
 {% block title %}Callvilo · Calendar{% endblock %}
 {% block inner_class %} main-wide{% endblock %}
 {%- macro num(n) %}{{ "{:,}".format(n) }}{% endmacro -%}
+{%- macro plural(n, one, many) %}{{ num(n) }} {{ one if n == 1 else many }}{% endmacro -%}
 {% block main %}
+{% set total_key = {"all": "calls", "leads": "leads", "backs": "backs", "overdue": "late"} %}
 <div class="page-head page-head-row cal-head">
   <div>
     <h1>Calendar</h1>
@@ -11,56 +13,58 @@
   </div>
   <div class="cal-tools">
     <nav class="segments cal-views" aria-label="View">
-      <a href="/calendar{% if view == 'week' %}?m={{ month_link.strftime('%Y-%m') }}{% endif %}"{% if view == "month" %} aria-current="page"{% endif %}>Month</a>
-      <a href="/calendar?from={{ (week_link if view == 'month' else start).isoformat() }}"{% if view == "week" %} aria-current="page"{% endif %}>Week</a>
+      <a href="{{ show_url(m=month_link.strftime('%Y-%m')) if view == 'week' else show_url() }}"{% if view == "month" %} aria-current="page"{% endif %}>Month</a>
+      <a href="{{ show_url(week=(week_link if view == 'month' else start)) }}"{% if view == "week" %} aria-current="page"{% endif %}>Week</a>
       <a href="/calendar/day?d={{ day_link.isoformat() }}">Day</a>
     </nav>
+    <div class="cal-row">
+      <details class="cal-menu">
+        <summary class="cal-menu-btn{% if show != 'all' %} is-set{% endif %}{% if show == 'overdue' %} is-late{% endif %}"
+                 aria-label="Show: {{ 'All' if show == 'all' else dict(SHOWS)[show] }}"><span class="cal-menu-k">Show</span>{{ "All" if show == "all" else dict(SHOWS)[show] }}</summary>
+        <div class="menu-panel cal-menu-panel">
+          {% for key, name in SHOWS %}{% set n = totals[total_key[key]] %}
+          <a class="cal-menu-item f-{{ key }}{% if key == show %} is-on{% endif %}" href="{{ show_url(show=key, m=first.strftime('%Y-%m')) if view == 'month' else show_url(show=key, week=start) }}"{% if key == show %} aria-current="page"{% endif %}>{{ "All" if key == "all" else name }}<span class="cal-menu-n">{{ num(n) }}{% if key == "all" %} calls{% endif %}</span></a>
+          {% endfor %}
+        </div>
+      </details>
     {% if view == "month" %}
     <nav class="cal-nav" aria-label="Months">
-      <a class="cal-step" href="/calendar?m={{ prev.strftime('%Y-%m') }}" aria-label="The month before">‹</a>
+      <a class="cal-step" href="{{ show_url(m=prev.strftime('%Y-%m')) }}" aria-label="The month before">‹</a>
       <span class="cal-range">{{ label }}</span>
-      <a class="cal-step" href="/calendar?m={{ next.strftime('%Y-%m') }}" aria-label="The month after">›</a>
+      <a class="cal-step" href="{{ show_url(m=next.strftime('%Y-%m')) }}" aria-label="The month after">›</a>
     </nav>
+    </div>
     <div class="cal-jumps">
-      {% if first != this_month %}<a class="btn btn-quiet btn-small" href="/calendar">This month</a>{% endif %}
+      {% if first != this_month %}<a class="btn btn-quiet btn-small" href="{{ show_url() }}">This month</a>{% endif %}
       <form class="cal-jump" method="get" action="/calendar">
+        {% if show != "all" %}<input type="hidden" name="show" value="{{ show }}">{% endif %}
         <label><span class="sr-only">Go to a month</span><input class="field" type="month" name="m" value="{{ month_value }}"></label>
         <button class="btn btn-quiet btn-small" type="submit">Go</button>
       </form>
     </div>
     {% else %}
     <nav class="cal-nav" aria-label="Weeks">
-      <a class="cal-step" href="/calendar?from={{ prev.isoformat() }}" aria-label="A week earlier">‹</a>
+      <a class="cal-step" href="{{ show_url(week=prev) }}" aria-label="A week earlier">‹</a>
       <span class="cal-range">{{ range }}</span>
-      <a class="cal-step" href="/calendar?from={{ next.isoformat() }}" aria-label="A week later">›</a>
+      <a class="cal-step" href="{{ show_url(week=next) }}" aria-label="A week later">›</a>
     </nav>
-    {% if start != this_week %}<div class="cal-jumps"><a class="btn btn-quiet btn-small" href="/calendar?from={{ this_week.isoformat() }}">This week</a></div>{% endif %}
+    </div>
+    {% if start != this_week %}<div class="cal-jumps"><a class="btn btn-quiet btn-small" href="{{ show_url(week=this_week) }}">This week</a></div>{% endif %}
     {% endif %}
   </div>
 </div>
 
-{% if overdue %}
-<section class="cal-overdue" aria-labelledby="cal-overdue-h">
-  <h2 id="cal-overdue-h"><a href="/calendar/overdue"><span class="cal-count">{{ overdue | count }}</span> overdue</a></h2>
-  <ul class="cal-overdue-list">
-    {% for b in overdue[:overdue_shown] %}
-    <li><a href="/conversations/{{ b.call_id }}?from=leads" title="{{ b.day }}, {{ b.time }}{% if b.area %} · {{ b.area }}{% endif %}">{{ b.name }}</a></li>
-    {% endfor %}
-    {% if overdue | count > overdue_shown %}<li><a class="cal-overdue-more" href="/calendar/overdue">and {{ overdue | count - overdue_shown }} more</a></li>{% endif %}
-  </ul>
-  <span class="cal-overdue-hint">Call them back, then mark it done on their call.</span>
-</section>
-{% endif %}
-
-{% if view == "month" %}
-<dl class="cal-totals" aria-label="{{ label }} in all">
-  <div><dt>Calls</dt><dd>{{ num(totals.calls) }}</dd></div>
-  <div><dt>Became leads</dt><dd>{{ num(totals.leads) }}</dd></div>
-  <div><dt>Call-backs</dt><dd>{{ num(totals.backs) }}</dd></div>
-  <div{% if totals.late %} class="is-late"{% endif %}><dt>Overdue</dt><dd>{{ num(totals.late) }}</dd></div>
+{# This month's or week's totals; the one the days are shaded by (the filter above) underlined. #}
+<dl class="cal-show" aria-label="{{ label if view == 'month' else range }} in all">
+  {% for key, name in SHOWS %}{% set n = totals[total_key[key]] %}
+  <div class="cal-show-item{% if key == 'overdue' and n %} is-late{% endif %}{% if key == show %} is-on{% endif %}">
+    <dt class="cal-show-label">{{ name }}</dt><dd class="cal-show-n">{{ num(n) }}</dd>
+  </div>
+  {% endfor %}
 </dl>
 
-<div class="month-wrap">
+{% if view == "month" %}
+<div class="month-wrap{% if show == 'overdue' %} is-show-overdue{% endif %}">
 <table class="month-grid" aria-label="{{ label }}">
   <thead><tr>{% for w in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] %}<th scope="col">{{ w }}</th>{% endfor %}</tr></thead>
   <tbody>
@@ -69,11 +73,22 @@
     {% for d in week %}
     <td class="mcell heat-{{ d.heat }}{% if not d.in %} is-out{% endif %}{% if d.today %} is-today{% endif %}{% if d.future %} is-future{% endif %}">
       {% if d.in %}
-      <a class="mcell-link" href="/calendar/day?d={{ d.date.isoformat() }}{% if d.future and d.backs %}&amp;tab=backs{% endif %}"
-         aria-label="{{ d.date.strftime('%A') }} {{ d.num }}: {{ d.calls }} call{{ 's' if d.calls != 1 }}, {{ d.backs }} call-back{{ 's' if d.backs != 1 }}{% if d.late %}, {{ d.late }} overdue{% endif %}">
+      <a class="mcell-link" href="{{ d.href }}"
+         aria-label="{{ d.date.strftime('%A') }} {{ d.num }}: {% if show == 'leads' %}{{ plural(d.leads, 'lead', 'leads') }} from {{ plural(d.calls, 'call', 'calls') }}{% elif show == 'backs' %}{{ plural(d.backs, 'call-back', 'call-backs') }}{% elif show == 'overdue' %}{{ d.late }} overdue{% else %}{{ plural(d.calls, 'call', 'calls') }}, {{ plural(d.backs, 'call-back', 'call-backs') }}{% endif %}{% if d.late and show in ('all', 'backs') %}, {{ d.late }} overdue{% endif %}">
         <span class="mcell-num">{{ d.num }}</span>
-        {% if d.calls %}<span class="mcell-calls"><strong>{{ num(d.calls) }}</strong> call{{ "s" if d.calls != 1 }}</span>{% endif %}
-        {% if d.backs %}<span class="mcell-backs">{{ num(d.backs) }} call-back{{ "s" if d.backs != 1 }}{% if d.late %} · <em>{{ d.late }} overdue</em>{% endif %}</span>{% endif %}
+        {% if show == "leads" %}
+          {% if d.leads %}<span class="mcell-calls"><strong>{{ num(d.leads) }}</strong> lead{{ "s" if d.leads != 1 }}</span>{% endif %}
+          {% if d.calls %}<span class="mcell-backs">from {{ plural(d.calls, "call", "calls") }}</span>{% endif %}
+        {% elif show == "backs" %}
+          {% if d.backs %}<span class="mcell-calls"><strong>{{ num(d.backs) }}</strong> call-back{{ "s" if d.backs != 1 }}</span>{% endif %}
+          {% if d.late %}<span class="mcell-backs"><em>{{ d.late }} overdue</em></span>{% endif %}
+        {% elif show == "overdue" %}
+          {% if d.late %}<span class="mcell-calls is-late"><strong>{{ num(d.late) }}</strong> overdue</span>
+          <span class="mcell-backs">of {{ plural(d.backs, "call-back", "call-backs") }}</span>{% endif %}
+        {% else %}
+          {% if d.calls %}<span class="mcell-calls"><strong>{{ num(d.calls) }}</strong> call{{ "s" if d.calls != 1 }}</span>{% endif %}
+          {% if d.backs %}<span class="mcell-backs">{{ plural(d.backs, "call-back", "call-backs") }}{% if d.late %} · <em>{{ d.late }} overdue</em>{% endif %}</span>{% endif %}
+        {% endif %}
       </a>
       {% endif %}
     </td>
@@ -83,33 +98,44 @@
   </tbody>
 </table>
 </div>
-<div class="cal-foot">
-  <span class="heat-key" aria-hidden="true">Quieter{% for i in [1, 2, 3, 4, 5] %}<i class="heat-{{ i }}"></i>{% endfor %}Busier</span>
-  {% if not totals.calls and not totals.backs %}<span class="cal-none">No calls or call-backs in {{ label }}.</span>{% endif %}
+<div class="cal-foot{% if show == 'overdue' %} is-show-overdue{% endif %}">
+  <span class="heat-key" aria-hidden="true">{{ "Fewer" if show != "all" else "Quieter" }}{% for i in [1, 2, 3, 4, 5] %}<i class="heat-{{ i }}"></i>{% endfor %}{{ "More" if show != "all" else "Busier" }}</span>
+  {% if not totals[total_key[show]] and (show != "all" or not totals.backs) %}<span class="cal-none">{% if show == "leads" %}No calls became leads in {{ label }}.{% elif show == "backs" %}No call-backs in {{ label }}.{% elif show == "overdue" %}Nothing overdue in {{ label }}.{% else %}No calls or call-backs in {{ label }}.{% endif %}</span>{% endif %}
 </div>
 
 {% else %}
-<ul class="cal-legend" aria-label="What the colours mean">
-  <li><i class="dot ev-booked"></i>Visit booked</li>
-  <li><i class="dot ev-call_back"></i>Call back</li>
+<ul class="cal-legend{% if show == 'overdue' %} is-show-overdue{% endif %}" aria-label="What the colours mean">
+  {% if show != "leads" %}
+  {% if show != "overdue" %}<li><i class="dot ev-booked"></i>Visit booked</li>
+  <li><i class="dot ev-call_back"></i>Call back</li>{% endif %}
   <li><i class="dot is-overdue"></i>Overdue</li>
-  <li><i class="dot is-done"></i>Done</li>
-  <li class="heat-key" aria-hidden="true">Quieter{% for i in [1, 2, 3, 4, 5] %}<i class="heat-{{ i }}"></i>{% endfor %}Busier</li>
+  {% if show != "overdue" %}<li><i class="dot is-done"></i>Done</li>{% endif %}
+  {% endif %}
+  <li class="heat-key" aria-hidden="true">{{ "Fewer" if show != "all" else "Quieter" }}{% for i in [1, 2, 3, 4, 5] %}<i class="heat-{{ i }}"></i>{% endfor %}{{ "More" if show != "all" else "Busier" }}</li>
 </ul>
 
-<div class="week-wrap">
-<table class="week" aria-label="Calls and call-backs, {{ range }}">
+<div class="week-wrap{% if show == 'overdue' %} is-show-overdue{% endif %}">
+<table class="week" aria-label="{{ dict(SHOWS)[show] if show != 'all' else 'Calls and call-backs' }}, {{ range }}">
   <thead><tr>
     <th class="wk-gutter"></th>
     {% for d in days %}
     <th class="wk-col{% if d.today %} is-today{% endif %}{% if d.weekend %} is-weekend{% endif %}" scope="col">
-      <a class="wk-day" href="/calendar/day?d={{ d.date.isoformat() }}" title="The log of {{ d.dow }} {{ d.num }} {{ d.month }}">
+      <a class="wk-day" href="{{ d.href }}" title="The log of {{ d.dow }} {{ d.num }} {{ d.month }}">
         <span class="wk-dow">{{ d.dow }}</span>
         <strong class="wk-num">{{ d.num }}</strong>
-        <span class="wk-sum">{% if d.calls %}{{ num(d.calls) }} call{{ "s" if d.calls != 1 }}{% else %}No calls{% endif %}</span>
-        {% if d.backs %}<span class="wk-sum">{{ d.backs }} call-back{{ "s" if d.backs != 1 }}</span>{% endif %}
+        {% if show == "leads" %}
+        <span class="wk-sum">{% if d.leads %}{{ plural(d.leads, "lead", "leads") }}{% else %}No leads{% endif %}</span>
+        {% if d.calls %}<span class="wk-sum">from {{ plural(d.calls, "call", "calls") }}</span>{% endif %}
+        {% elif show == "backs" %}
+        <span class="wk-sum">{% if d.backs %}{{ plural(d.backs, "call-back", "call-backs") }}{% else %}No call-backs{% endif %}</span>
+        {% elif show == "overdue" %}
+        {% if not d.late %}<span class="wk-sum">None overdue</span>{% endif %}
+        {% else %}
+        <span class="wk-sum">{% if d.calls %}{{ plural(d.calls, "call", "calls") }}{% else %}No calls{% endif %}</span>
+        {% if d.backs %}<span class="wk-sum">{{ plural(d.backs, "call-back", "call-backs") }}</span>{% endif %}
+        {% endif %}
       </a>
-      {% if d.late %}<span class="wk-late">{{ d.late }} overdue</span>{% endif %}
+      {% if d.late and show != "leads" %}<span class="wk-late">{{ d.late }} overdue</span>{% endif %}
     </th>
     {% endfor %}
   </tr></thead>
@@ -126,10 +152,14 @@
         <span class="wk-name">{{ b.name }}</span>{% if b.at.minute %}<span class="wk-min">:{{ '%02d' % b.at.minute }}</span>{% endif %}
       </a>
       {% endfor %}
-      {% if c.backs > cell_chips %}<a class="wk-n wk-n-backs{% if c.late %} has-late{% endif %}" href="/calendar/day?d={{ c.date.isoformat() }}&amp;tab=backs&amp;hour={{ c.hour }}"
+      {% if show in ("all", "backs") and c.backs > cell_chips %}<a class="wk-n wk-n-backs{% if c.late %} has-late{% endif %}" href="{{ c.backs_href }}"
         title="{{ c.backs }} call-backs at {{ h.label }}{% if c.late %}, {{ c.late }} overdue{% endif %}">{{ c.backs }} call-backs</a>{% endif %}
-      {% if c.calls %}<a class="wk-n" href="/calendar/day?d={{ c.date.isoformat() }}&amp;hour={{ c.hour }}"
-        title="The {{ c.calls }} call{{ 's' if c.calls != 1 }} at {{ h.label }}">{{ num(c.calls) }} call{{ "s" if c.calls != 1 }}</a>{% endif %}
+      {% if show == "overdue" and c.late and c.backs > cell_chips %}<a class="wk-n wk-n-backs has-late" href="{{ c.href }}"
+        title="{{ c.late }} overdue at {{ h.label }}">{{ c.late }} overdue</a>{% endif %}
+      {% if show == "leads" and c.leads %}<a class="wk-n" href="{{ c.href }}"
+        title="The {{ c.leads }} call{{ 's' if c.leads != 1 }} at {{ h.label }} that became leads">{{ plural(c.leads, "lead", "leads") }}</a>{% endif %}
+      {% if show == "all" and c.calls %}<a class="wk-n" href="{{ c.calls_href }}"
+        title="The {{ c.calls }} call{{ 's' if c.calls != 1 }} at {{ h.label }}">{{ plural(c.calls, "call", "calls") }}</a>{% endif %}
     </td>
     {% endfor %}
   </tr>
@@ -137,8 +167,36 @@
   </tbody>
 </table>
 </div>
-{% if not total and not calls_total %}
-<p class="cal-none">No calls or call-backs this week.</p>
+{% if not totals[total_key[show]] and (show != "all" or not totals.backs) %}
+<p class="cal-none">{% if show == "leads" %}No calls became leads this week.{% elif show == "backs" %}No call-backs this week.{% elif show == "overdue" %}Nothing overdue this week.{% else %}No calls or call-backs this week.{% endif %}</p>
 {% endif %}
+{% endif %}
+
+{% if next_up and next_up["items"] %}{% set here = request.url.path ~ ("?" ~ request.url.query if request.url.query else "") %}
+<section class="next-up" aria-labelledby="next-up-h">
+  <div class="next-up-head">
+    <h2 id="next-up-h">Next to call</h2>
+    <p class="next-up-counts">{% if next_up.late %}<a class="is-late" href="/calendar/overdue"><strong>{{ num(next_up.late) }}</strong> overdue</a>{% endif %}{% if next_up.late and next_up.soon %} · {% endif %}{% if next_up.soon %}<a href="/calendar/day?d={{ day_link.isoformat() }}&amp;tab=backs"><strong>{{ num(next_up.soon) }}</strong> more due today</a>{% endif %}</p>
+    {% if next_up.late > next_up["items"] | selectattr("overdue") | list | count %}<a class="btn-link next-up-all" href="/calendar/overdue">All overdue ›</a>{% endif %}
+  </div>
+  <ol class="next-up-list">
+    {% for b in next_up["items"] %}
+    <li class="nu-row{% if b.overdue %} is-late{% endif %}">
+      <span class="nu-when">{{ b.when }}</span>
+      <a class="nu-who" href="/conversations/{{ b.call_id }}?from=leads"><strong>{{ b.name }}</strong>{% if b.phone %}<span>{{ b.phone | mask }}</span>{% endif %}</a>
+      <span class="nu-what">{{ b.summary or (b.outcome | outcome) }}{% if b.area and b.area not in (b.summary or "") %} · {{ b.area }}{% endif %}{% if b.said %} · said “{{ b.said }}”{% endif %}</span>
+      <span class="nu-emp">{{ b.employee }}</span>
+      <span class="nu-acts">
+        {% if b.phone %}<a class="btn btn-quiet btn-small" href="tel:{{ b.phone }}">Call</a>{% endif %}
+        <form method="post" action="/conversations/{{ b.call_id }}/done">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="done" value="1">
+          <input type="hidden" name="next" value="{{ here }}">
+          <button class="btn btn-quiet btn-small" type="submit" title="Mark {{ b.name }}'s call-back done">Done</button>
+        </form>
+      </span>
+    </li>
+    {% endfor %}
+  </ol>
+</section>
 {% endif %}
 {% endblock %}

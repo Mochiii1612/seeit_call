@@ -32,7 +32,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from urllib.parse import parse_qsl, urlencode, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 import psycopg
@@ -134,6 +134,49 @@ EXAMPLES = {
                                    "system size and price. Answer enquiry calls in Telugu, find out whether it is for a "
                                    "home or a shop, and take their name, area and monthly electricity bill."),
 }
+# The start form's questions: each answer is a short box, joined into the description the draft is
+# made from (guided_words). The examples fill every box.
+HIRE_LANGUAGES = (("te", "Telugu"), ("en", "English"), ("hi", "Hindi"), ("ta", "Tamil"), ("kn", "Kannada"),
+                  ("ml", "Malayalam"))
+HIRE_ASKS = (("name", "Their name"), ("area", "Their area"), ("callback", "A good time to call back"),
+             ("need", "What they need"), ("budget", "Their budget"))
+GUIDED = {
+    "clinic": {"biz": "Example Dental Clinic, a family dental clinic", "hours": "10 am to 8 pm, Monday to Saturday",
+               "offer": "Cleaning is ₹800. A root canal starts at ₹4,500. Tell callers our timings and fees.",
+               "lang": ["te", "en"], "ask": ["name", "callback"], "ask_more": "", "words": ""},
+    "coaching": {"biz": "Example Academy, coaching for Class 10 and Intermediate", "hours": "Evening batches, 5 pm to 7 pm",
+                 "offer": "The fee is ₹12,000 a year. Explain the batches and fees to parents.",
+                 "lang": ["te", "en"], "ask": ["name", "callback"], "ask_more": "The student's class", "words": ""},
+    "restaurant": {"biz": "Example Kitchen, a family restaurant", "hours": "11 am to 11 pm, every day",
+                   "offer": "Take table bookings.", "lang": ["hi", "en"], "ask": ["name"],
+                   "ask_more": "How many people, the day and the time", "words": ""},
+    "solar": {"biz": "We install rooftop solar for homes and shops", "hours": "",
+              "offer": "A free site survey gives the exact system size and price.", "lang": ["te"],
+              "ask": ["name", "area"], "ask_more": "Home or shop, and their monthly electricity bill", "words": ""},
+}
+
+
+def guided_words(fields: dict, ticked: dict) -> str:
+    """The start form's answers as one description; the free box ("Anything else") last. `ticked`
+    holds the boxes ticked (lang, ask), each a list."""
+    names, asks = dict(HIRE_LANGUAGES), dict(HIRE_ASKS)
+    langs = [names[c] for c in ticked.get("lang", []) if c in names]
+    ask = [asks[k].lower() for k in ticked.get("ask", []) if k in asks]
+    more = fields.get("ask_more", "").strip()
+    parts = []
+    if fields.get("biz", "").strip():
+        parts.append(f"Our business: {fields.get('biz').strip().rstrip('.')}.")
+    if fields.get("offer", "").strip():
+        parts.append(f"What we offer and our prices: {fields.get('offer').strip().rstrip('.')}.")
+    if fields.get("hours", "").strip():
+        parts.append(f"We are open {fields.get('hours').strip().rstrip('.')}.")
+    if langs:
+        parts.append(f"Answer calls in {' and '.join(langs) if len(langs) < 3 else ', '.join(langs[:-1]) + ' and ' + langs[-1]}.")
+    if ask or more:
+        parts.append(f"Ask every caller for {', '.join(ask + ([more] if more else []))}.")
+    if fields.get("words", "").strip():
+        parts.append(fields.get("words").strip())
+    return " ".join(parts)
 
 
 def mark_numbers(text: str) -> Markup:
@@ -563,6 +606,12 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         """A multipart form with one file: (its other fields, the file's name, its bytes); None if
         it is too big, not multipart, or fails the CSRF and origin checks. Read with a limit,
         and parsed by the standard library."""
+        sent = await upload_pairs(request)
+        return None if sent is None else (dict(sent[0]), sent[1], sent[2])
+
+    async def upload_pairs(request: Request) -> tuple[list[tuple[str, str]], str, bytes] | None:
+        """upload()'s form with its fields as (name, value) pairs, a name sent more than once
+        (ticked boxes) kept each time."""
         kind = request.headers.get("content-type", "")
         if not same_origin(request) or not kind.lower().startswith("multipart/form-data"):
             return None
@@ -576,7 +625,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         message = BytesParser(policy=HTTP).parsebytes(b"Content-Type: " + kind.encode("latin-1") + b"\r\n\r\n" + bytes(body))
         if not message.is_multipart():
             return None
-        fields: dict[str, str] = {}
+        pairs: list[tuple[str, str]] = []
         filename, data = "", b""
         for part in message.iter_parts():
             name = part.get_param("name", header="content-disposition") or ""
@@ -584,11 +633,11 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             if part.get_filename() is not None:
                 filename, data = part.get_filename() or "", payload
             elif name:
-                fields[name] = payload.decode("utf-8", "replace")[:1000]
+                pairs.append((name, payload.decode("utf-8", "replace")[:1000]))
         expected = request.cookies.get(CSRF, "")
-        if not expected or not hmac.compare_digest(fields.get("csrf", "").encode(), expected.encode()):
+        if not expected or not hmac.compare_digest(dict(pairs).get("csrf", "").encode(), expected.encode()):
             return None
-        return fields, filename, data
+        return pairs, filename, data
 
     def drop_cookie(response: Response, name: str, samesite: str = "lax") -> None:
         response.delete_cookie(name, path="/", secure=settings.cookie_secure, httponly=True, samesite=samesite)
@@ -873,13 +922,16 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             **context, "stats": stats, "failing": failing, "when": leads.when, "industry": catalogue.industry(chosen), "jobs": catalogue.jobs_for(chosen),
             "employees": staff, "working": working, "featured": hired[:1], "hired_count": len(hired),
             "drafts": [e for e in staff if e["state"] == "draft"],
-            "coming_up": await schedule.coming_up(db, session, context["tz"]) if working else [],
+            "callbacks": await schedule.home_callbacks(db, session, context["tz"]) if working else None,
+            "stale_days": schedule.STALE_DAYS,
             "latest": await leads.calls_list(db, session, tz=context["tz"], limit=6) if working else [],
             "job_languages": catalogue.languages(catalogue.enquiry_job(chosen)),
             "language": request.query_params.get("language", ""),
             # Hire flow v2: "describe your business" first, the templates a link away (?templates=1).
             "hire_v2": settings.hire_v2 and request.query_params.get("templates") != "1",
             "examples": EXAMPLES, "example": EXAMPLES.get(request.query_params.get("example", "")),
+            "example_form": GUIDED.get(request.query_params.get("example", "")),
+            "hire_languages": HIRE_LANGUAGES, "hire_asks": HIRE_ASKS,
             "ai_left": await ai_left(session, clips=False), **(extra or {})}, status)
 
     def later(path: str, title: str, phase: str):
@@ -1146,20 +1198,23 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
 
     @app.get("/calendar")
     async def calendar_page(request: Request) -> Response:
-        """The month (?m=2026-12; this month by default), or with ?from= the week of that date."""
+        """The month (?m=2026-12; this month by default), or with ?from= the week of that date;
+        either counted and shaded by ?show= (schedule.SHOWS: leads, backs, overdue; all by default)."""
         session = await app_session(request)
         if session is None:
             return RedirectResponse("/login", status_code=303)
         context = await shell(request, session, "/calendar")
         today = datetime.now(context["tz"]).date()
+        show = schedule.parse_show(request.query_params.get("show", ""))
         if "from" in request.query_params:
             start = schedule.parse_start(request.query_params.get("from", ""), today)
-            view = await schedule.week(db, session, context["tz"], start)
+            view = await schedule.week(db, session, context["tz"], start, show=show)
         else:
             view = await schedule.month(db, session, context["tz"],
-                                        schedule.parse_month(request.query_params.get("m", ""), today))
+                                        schedule.parse_month(request.query_params.get("m", ""), today), show=show)
         return render(request, "calendar.html", {
-            **context, **view, "cell_chips": schedule.CELL_CHIPS,
+            **context, **view, "cell_chips": schedule.CELL_CHIPS, "SHOWS": schedule.SHOWS,
+            "show_url": lambda path="/calendar", show=show, week=None, **params: schedule.show_url(path, show, week, **params),
             "google": await gcal.connection(db, session) if settings.google_enabled else None,
             "google_on": settings.google_enabled})
 
@@ -1720,9 +1775,69 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if session is None:
             return RedirectResponse("/login", status_code=303)
         if not await leads.set_done(db, session, call_id, fields.get("done") == "1", client_ip(request)):
+            if in_page(request):
+                return JSONResponse({"ok": False, "error": "You can't change this lead."}, status_code=403)
             return Response("You can't change this lead.\n", status_code=403, media_type="text/plain")
+        if in_page(request):
+            return JSONResponse({"ok": True})
+        then = fields.get("next", "")  # Home or the Calendar's Next to call: back there, never off the site
+        if (then == "/" or then.startswith("/calendar")) and "//" not in then and "\\" not in then:
+            return RedirectResponse(then, status_code=303)
         back = leads.list_query(fields.get("from", ""), leads.filters_of(fields), fields.get("d", ""))
         return RedirectResponse(f"/conversations/{call_id}{back}", status_code=303)
+
+    def in_page(request: Request) -> bool:
+        """Sent by app.js in the background (Home's call-back actions): answered in JSON, not a page."""
+        return request.headers.get("x-requested-with") == "fetch"
+
+    @app.post("/conversations/{call_id}/callback")
+    async def conversation_callback(request: Request, call_id: str) -> Response:
+        """Home's Snooze (snooze=1h or tomorrow) and Reschedule (at=, a date and time): moves the
+        lead's call-back. Back to Home, or JSON when sent in the background."""
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        tz = (await shell(request, session, "/"))["tz"]
+        at = schedule.snooze_until(fields.get("snooze", ""), tz)
+        if at is None:
+            at, _ = leads.callback_from(fields.get("at", ""), tz)
+        if at is None:
+            error = "Pick a date and a time."
+            if in_page(request):
+                return JSONResponse({"ok": False, "error": error}, status_code=400)
+            return Response(error + "\n", status_code=400, media_type="text/plain")
+        if not await leads.move_callback(db, session, call_id, at, client_ip(request)):
+            if in_page(request):
+                return JSONResponse({"ok": False, "error": "You can't change this lead."}, status_code=403)
+            return Response("You can't change this lead.\n", status_code=403, media_type="text/plain")
+        if in_page(request):
+            return JSONResponse({"ok": True, "when": schedule.relative(at, datetime.now(tz))})
+        return RedirectResponse("/#callbacks", status_code=303)
+
+    @app.post("/callbacks/stale")
+    async def callbacks_stale(request: Request) -> Response:
+        """Home's "Reschedule all to tomorrow": every stale call-back moves to 10 am tomorrow."""
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        tz = (await shell(request, session, "/"))["tz"]
+        now = datetime.now(tz)
+        moved = await leads.move_callbacks(db, session, now - timedelta(days=schedule.OVERDUE_DAYS),
+                                           now - timedelta(days=schedule.STALE_DAYS),
+                                           schedule.snooze_until("tomorrow", tz, now), client_ip(request))
+        if moved is None:
+            if in_page(request):
+                return JSONResponse({"ok": False, "error": "You can't change these leads."}, status_code=403)
+            return Response("You can't change these leads.\n", status_code=403, media_type="text/plain")
+        if in_page(request):
+            return JSONResponse({"ok": True, "moved": moved})
+        return RedirectResponse("/#callbacks", status_code=303)
 
     @app.get("/conversations/{call_id}/recording.wav")
     async def conversation_recording(request: Request, call_id: str) -> Response:
@@ -1855,21 +1970,80 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return await home_page(request, "/hire", {"describe_error": str(exc), "words": words[:1000]}, 400)
         return RedirectResponse(f"/hire/{employee_id}/business", status_code=303)
 
+    @app.post("/hire/read")
+    async def hire_read(request: Request) -> Response:
+        """The hire chat's document (a brochure, price list or notes; PDF, Word, text or Markdown):
+        what it says that the chat asks, as JSON, so the chat asks only the rest. Nothing is kept:
+        the form sends the file again with the answers (hire_new). No AI action is used."""
+        sent = await upload_pairs(request)
+        if sent is None:
+            return JSONResponse({"ok": False, "error": "That file is over 20 MB, or this page is out of date. "
+                                                      "Reload it and try again."}, status_code=413)
+        session = await editor(request)
+        if isinstance(session, Response):
+            return JSONResponse({"ok": False, "error": "Only the owner or a manager can hire."}, status_code=403)
+        _pairs, filename, data = sent
+        try:
+            found, passages = await asyncio.to_thread(read_doc, filename, data)
+        except knowledge.ReadError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        return JSONResponse({"ok": True, "name": Path(filename).name[:80], "passages": len(passages), "found": found})
+
+    def read_doc(filename: str, data: bytes) -> tuple[dict, list[dict]]:
+        """A hire document's answers to the start form's questions (drafting.doc_brief; only the
+        languages and asks the form offers) and its passages; knowledge.ReadError if unreadable."""
+        lines = knowledge.file_lines(filename, data)
+        passages = knowledge.file_passages(filename, data, lines)
+        found = drafting.doc_brief(lines)
+        found["lang"] = [code for code in found["lang"] if code in dict(HIRE_LANGUAGES)]
+        found["ask"] = [key for key in found["ask"] if key in dict(HIRE_ASKS)]
+        return found, passages
+
     @app.post("/hire/new")
     async def hire_new(request: Request) -> Response:
-        """Hire flow v2: the owner's description (and website) in; the drafting page out."""
-        fields = await form(request, BIG_FORM_BYTES)
-        if fields is None:
-            return forbidden()
+        """Hire flow v2: the owner's description (and website, and a document) in; the drafting
+        page out. Sent as multipart when the form carries a document; a box the owner left empty
+        that the document answers takes the document's words (the chat does this as they go)."""
+        doc, read_error = None, ""
+        if request.headers.get("content-type", "").lower().startswith("multipart/form-data"):
+            sent = await upload_pairs(request)
+            if sent is None:
+                return refused("That file is over 20 MB, or this form has expired. Go back, reload the page and try again.", 413)
+            pairs, filename, data = sent
+            fields, ticked = dict(pairs), {}
+            for name, value in pairs:
+                ticked.setdefault(name, []).append(value)
+        else:
+            fields = await form(request, BIG_FORM_BYTES)
+            if fields is None:
+                return forbidden()
+            ticked = parse_qs((await request.body()).decode("utf-8", "replace"))
+            filename, data = "", b""
         session = await editor(request)
         if isinstance(session, Response):
             return session
-        words, site = fields.get("words", "").strip(), fields.get("website", "").strip()
+        if data:
+            try:
+                found, passages = await asyncio.to_thread(read_doc, filename, data)
+                doc = (Path(filename).name, [{**p, "kind": "file"} for p in passages])
+                for key in ("biz", "offer", "hours", "website", "ask_more", "words"):
+                    if not fields.get(key, "").strip() and found[key]:
+                        fields[key] = found[key]
+                for key in ("lang", "ask"):
+                    if not ticked.get(key) and found[key]:
+                        ticked[key] = found[key]
+            except knowledge.ReadError as exc:
+                read_error = f"{Path(filename).name[:80]}: {exc}"
+        words, site = guided_words(fields, ticked), fields.get("website", "").strip()
         try:
+            if read_error:
+                raise employees.Refused(read_error)
             url = knowledge.site_url(site) if site else ""
-            employee_id = await employees.create_described(db, session, words, site_url=url)
+            employee_id = await employees.create_described(db, session, words, site_url=url, doc=doc)
         except (knowledge.ReadError, employees.Refused) as exc:
-            return await home_page(request, "/hire", {"describe_error": str(exc), "words": words[:1000],
+            kept = {k: fields.get(k, "")[:1000] for k in ("biz", "offer", "hours", "ask_more", "words")}
+            kept |= {"lang": ticked.get("lang", []), "ask": ticked.get("ask", [])}
+            return await home_page(request, "/hire", {"describe_error": str(exc), "guided": kept,
                                                       "website": site[:200]}, 400)
         start_draft(session, employee_id)
         return RedirectResponse(f"/hire/{employee_id}/drafting", status_code=303)
@@ -1892,6 +2066,9 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                     await employees.fail_source(db, session, site["id"], str(exc))
             elif site and site["status"] == "ready":
                 passages, title = list(site["passages"] or []), site["title"]
+            # A document the owner gave comes first: it is what they chose to say.
+            passages = [{**p, "kind": "file", "source_id": doc["id"]} for doc in inputs.get("files", [])
+                        for p in (doc["passages"] or [])] + passages
             sources = drafting.sources_from(inputs["words"], passages, owner_id=inputs["owner_id"],
                                             site_id=site["id"] if site else None)
             draft = await drafting.make_draft(assistant, inputs["words"], sources, meter(session), city=inputs["city"])

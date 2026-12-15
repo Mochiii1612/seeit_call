@@ -514,7 +514,7 @@ def flow(urls, clips_dir: Path) -> None:
         check("the three kinds of job, calling out shown as coming soon",
               text.count("Coming soon") == 2 and "Answers your calls" in text)
         check("Home before anyone is hired: the hiring steps, no call lists, no counts, no big prompt",
-              "Pick your kind of business" in text and "Call back next" not in text and "Calls today" not in text
+              "Pick your kind of business" in text and "<h2 class=\"section-title\">Call backs</h2>" not in text and "Calls today" not in text
               and "composer" not in text and "What should your AI employee do?" not in text)
         check("it speaks the template's languages", all(f'value="{c}"' in text for c in ("en", "te", "hi", "ta")))
         check("on a laptop, the stand-in assistant says so", "stand-in assistant" in text)
@@ -858,10 +858,10 @@ def flow(urls, clips_dir: Path) -> None:
               and "Ready: needs a phone number" in text and "No phone number yet" in text)
         check("Home once someone is hired: today's numbers, the credit and the live employee first",
               all(w in text for w in ("Calls today", "New leads", "Missed callers", "Credit balance", "Your employee"))
-              and text.index("Calls today") < text.index("Call back next")
-              and text.index("Your employee") < text.index("Call back next"))
+              and text.index("Calls today") < text.index("<h2 class=\"section-title\">Call backs</h2>")
+              and text.index("Your employee") < text.index("<h2 class=\"section-title\">Call backs</h2>"))
         check("  the day's work below, the hiring steps on /hire behind a small Hire another employee button",
-              "Call back next" in text and "Latest calls" in text and "Pick your kind of business" not in text
+              "<h2 class=\"section-title\">Call backs</h2>" in text and "Latest calls" in text and "Pick your kind of business" not in text
               and 'class="btn btn-quiet btn-small hire-another" href="/hire"' in text and "hire-card" not in text
               and "Pick your kind of business" in client.get("/hire").text)
         with psycopg.connect(urls.admin, autocommit=True) as admin:

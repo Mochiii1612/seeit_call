@@ -315,8 +315,9 @@ def _pdf_lines(data: bytes) -> list[str]:
             raise ReadError("That PDF couldn't be read. If it is a scan, add the facts yourself.") from None
 
 
-def file_passages(filename: str, data: bytes) -> list[dict]:
-    """The passages in an uploaded file; ReadError if it is not one we read."""
+def file_lines(filename: str, data: bytes) -> list[str]:
+    """An uploaded file's text as lines (headings as "## " lines in a PDF or Word file); ReadError
+    if it is not one we read."""
     suffix = Path(filename or "").suffix.lower()
     if suffix not in FILE_KINDS:
         raise ReadError("Upload a PDF, a Word (.docx) file or a text file. Photos can't be read yet.")
@@ -325,11 +326,24 @@ def file_passages(filename: str, data: bytes) -> list[dict]:
     if not data:
         raise ReadError("That file is empty.")
     if suffix == ".pdf":
-        lines = _pdf_lines(data)
-    elif suffix == ".docx":
-        lines = _docx_lines(data)
-    else:
-        lines = [line.strip() for line in data.decode("utf-8", errors="replace").splitlines() if line.strip()]
+        return _pdf_lines(data)
+    if suffix == ".docx":
+        return _docx_lines(data)
+    lines = []
+    for line in data.decode("utf-8", errors="replace").splitlines():
+        line = re.sub(r"\*\*|__|`", "", line).strip()  # Markdown's bold and code marks
+        heading = re.match(r"#{1,6}\s+(.+)", line)
+        if heading:
+            line = "## " + heading.group(1).strip().rstrip("#").strip()
+        if line.strip("#").strip():
+            lines.append(line)
+    return lines
+
+
+def file_passages(filename: str, data: bytes, lines: list[str] | None = None) -> list[dict]:
+    """The passages in an uploaded file (or in its `lines`, read already); ReadError if it is not
+    one we read, or has nothing to use."""
+    lines = file_lines(filename, data) if lines is None else lines
     found, _report = ingest.build_facts({filename: lines}, {})
     label = f"From: {Path(filename).name[:80]}"
     passages = [{"text": f["text"], "source": label} for f in found]
