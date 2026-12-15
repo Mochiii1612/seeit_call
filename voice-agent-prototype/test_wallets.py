@@ -31,7 +31,9 @@ import warnings  # noqa: E402
 warnings.filterwarnings("ignore", message="Using `httpx` with `starlette.testclient`")
 from fastapi.testclient import TestClient  # noqa: E402
 
-from dashboard import finance as finance_tool, import_employee, wallets  # noqa: E402
+import httpx  # noqa: E402
+
+from dashboard import cartesia_api, finance as finance_tool, import_employee, wallets  # noqa: E402
 from dashboard.testdb import throwaway_database  # noqa: E402
 from dashboard.vobiz_api import MockVobiz, Vobiz, VobizError  # noqa: E402
 from dashboard.wallets import Wallet, WalletRules, assess  # noqa: E402
@@ -209,6 +211,89 @@ def gathered(urls) -> None:
     check("no live reader here: says why", "VOBIZ_INVENTORY is mock" in none["wallets"]["vobiz"].error)
 
 
+def cartesia_reader(status: int = 200, body: object = None, seen: list | None = None):
+    """A CartesiaReader against httpx.MockTransport: no network."""
+    def answer(request: httpx.Request) -> httpx.Response:
+        if seen is not None:
+            seen.append(request)
+        return httpx.Response(status, json=body if body is not None else
+                              {"remaining_credits": 250000, "remaining_agent_cents": 4210, "as_of": "2026-12-15T04:30:00Z"})
+    return cartesia_api.CartesiaReader("sk_car_admin_" + "x" * 20, transport=httpx.MockTransport(answer))
+
+
+class Broken:
+    async def balance(self):
+        raise cartesia_api.CartesiaError("the admin key was refused (HTTP 401)")
+
+
+def cartesia(urls) -> None:
+    print("\nCartesia read from Cartesia (GET /balance, an admin key)")
+    seen = []
+    b = asyncio.run(cartesia_reader(seen=seen).balance())
+    check("read: the credits and when; the admin key as a bearer, Cartesia-Version 2026-08-14",
+          b.credits == 250000 and b.as_of == datetime(2026, 12, 15, 4, 30, tzinfo=b.as_of.tzinfo)
+          and str(seen[0].url) == "https://api.cartesia.ai/balance"
+          and seen[0].headers["authorization"] == "Bearer sk_car_admin_" + "x" * 20
+          and seen[0].headers["cartesia-version"] == "2026-08-14", (b, seen[0].headers if seen else None))
+    refused = []
+    for label, reader in (("401", cartesia_reader(401, {"error": "no"})), ("500", cartesia_reader(500, {})),
+                          ("no credits", cartesia_reader(200, {"as_of": "2026-12-15T04:30:00Z"})),
+                          ("credits not a whole number", cartesia_reader(200, {"remaining_credits": "5", "as_of": "2026-12-15T04:30:00Z"})),
+                          ("no time zone", cartesia_reader(200, {"remaining_credits": 5, "as_of": "2026-12-15T04:30:00"}))):
+        try:
+            asyncio.run(reader.balance())
+        except cartesia_api.CartesiaError as exc:
+            refused.append((label, str(exc)))
+    check("anything else: CartesiaError, saying what", len(refused) == 5 and "refused (HTTP 401)" in refused[0][1], refused)
+
+    class S:
+        cartesia_admin_key = ""
+    check("no key in the settings: no reader (the entered figure is used)", cartesia_api.reader_of(S()) is None)
+    from dashboard.config import ConfigError, load_dashboard_settings
+    base = {"CALLVILO_ENV": "development", "DATABASE_URL": "postgresql://x@127.0.0.1/x", "CALLVILO_SECRET": "s" * 40,
+            "OTP_SENDER": "dev"}
+    good = load_dashboard_settings({**base, "CARTESIA_ADMIN_API_KEY": "sk_car_admin_abcdEFGH1234"})
+    try:
+        load_dashboard_settings({**base, "CARTESIA_ADMIN_API_KEY": "sk_car_abcdEFGH1234"})
+        bad = False
+    except ConfigError as exc:
+        bad = "admin key" in str(exc)
+    check("the setting: an admin key kept out of repr; a normal key refused",
+          good.cartesia_admin_key == "sk_car_admin_abcdEFGH1234" and "sk_car_admin" not in repr(good) and bad)
+
+    with psycopg.connect(urls.admin, row_factory=dict_row) as conn:
+        live = finance_tool.wallet_report(conn, mock_vobiz("700"), WalletRules(), cartesia=cartesia_reader())
+        broke = finance_tool.wallet_report(conn, mock_vobiz("700"), WalletRules(), cartesia=Broken())
+        out = io.StringIO()
+        with redirect_stdout(out):
+            finance_tool.print_wallets(live)
+    c = live["wallets"]["cartesia"]
+    renew = (datetime.now(INDIA).date() + timedelta(days=10))
+    check("with the key: Cartesia's figure, not the one entered; the plan's renewal from the entry; ok",
+          c.balance == 250000 and c.entered_at is None and c.renews_on == renew and c.level == "ok"
+          and c.source.startswith("read from Cartesia now (as of 15 Dec 10:00)") and "renews on" in c.source,
+          (c.balance, c.source, c.level, c.reasons))
+    check("  printed so", "read from Cartesia now" in out.getvalue(), out.getvalue())
+    c = broke["wallets"]["cartesia"]
+    check("the read fails: the entered figure (20,000 less 7,000), said, and stale so it is alerted",
+          c.balance == 13000 and c.level == "stale" and c.source.startswith("Cartesia could not be read (the admin key "
+          "was refused (HTTP 401)); the figure entered by hand instead: 20,000 credits entered")
+          and any("cartesia-admin-key" in r for r in c.reasons), (c.balance, c.level, c.source, c.reasons))
+
+    async def no_rows(sql, params):
+        return []
+    found = asyncio.run(wallets.gather(no_rows, None, RATES, Decimal("1.18"), WalletRules(), datetime.now(INDIA),
+                                       cartesia_reader=Broken()))
+    c = found["wallets"]["cartesia"]
+    check("  and with nothing entered either: unknown, saying why", c.level == "unknown"
+          and c.reasons == ["Cartesia could not be read (the admin key was refused (HTTP 401))"], (c.level, c.reasons))
+    found = asyncio.run(wallets.gather(no_rows, None, RATES, Decimal("1.18"), WalletRules(), datetime.now(INDIA),
+                                       cartesia_reader=cartesia_reader()))
+    check("  read with nothing entered: Cartesia's figure, no renewal date, never stale",
+          found["wallets"]["cartesia"].balance == 250000 and found["wallets"]["cartesia"].renews_on is None
+          and found["wallets"]["cartesia"].level == "ok", found["wallets"]["cartesia"].reasons)
+
+
 def entered(urls) -> None:
     print("\nentering a balance (./deploy.sh provider-balance)")
     with psycopg.connect(urls.admin, row_factory=dict_row) as conn:
@@ -302,6 +387,7 @@ def main() -> None:
         try:
             seed(urls, ids["workspace_id"])
             gathered(urls)
+            cartesia(urls)
             closed(urls)
             watched(urls)
             entered(urls)

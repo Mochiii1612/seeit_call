@@ -121,6 +121,10 @@ dev/run_dashboard.sh sets them.
                      the Vobiz master account's Auth ID (MA_…) and Auth Token, for VOBIZ_INVENTORY=live:
                      in /opt/callvilo/dashboard.env only (./deploy.sh vobiz-key asks for them, hidden)
     VOBIZ_APP_ID     the Vobiz Application bought numbers are put on (./deploy.sh vobiz-app)
+    CARTESIA_ADMIN_API_KEY
+                     a Cartesia admin key (sk_car_admin_…), for reading our credits in the wallet check
+                     (dashboard/cartesia_api.py): in /opt/callvilo/dashboard.env only (./deploy.sh
+                     cartesia-admin-key asks for it, hidden). Without it the entered figure is used.
     ALERT_EMAIL      who gets our admin alerts by email, when EMAIL_SENDER sends: numbers (wallet low, an
                      order held, rent unpaid past grace) and finance (a charged call that lost money).
                      They are always in the dashboard's journal. NUMBER_ALERT_EMAIL, its older name,
@@ -212,6 +216,7 @@ class DashboardSettings:
     vobiz_auth_id: str = ""
     vobiz_auth_token: str = field(default="", repr=False)
     vobiz_app_id: str = ""
+    cartesia_admin_key: str = field(default="", repr=False)
     wallet_floor_rupees: int = 50
     wallet_warn_days: int = 7
     wallet_urgent_days: int = 3
@@ -380,6 +385,9 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
         raise ConfigError("VOBIZ_AUTH_TOKEN does not look like a Vobiz Auth Token")
     if inventory == "live" and not (auth_id and auth_token):
         raise ConfigError("VOBIZ_INVENTORY=live needs VOBIZ_AUTH_ID and VOBIZ_AUTH_TOKEN (./deploy.sh vobiz-key)")
+    cartesia_admin_key = (e.get("CARTESIA_ADMIN_API_KEY") or "").strip()
+    if cartesia_admin_key and not re.fullmatch(r"sk_car_admin_[A-Za-z0-9_.~+/=-]{8,200}", cartesia_admin_key):
+        raise ConfigError("CARTESIA_ADMIN_API_KEY is not a Cartesia admin key (sk_car_admin_…)")
     app_id = (e.get("VOBIZ_APP_ID") or "").strip()
     if app_id and not APP_ID_RE.fullmatch(app_id):
         raise ConfigError("VOBIZ_APP_ID does not look like a Vobiz Application ID")
@@ -433,5 +441,6 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
                              campaign_calls_on=campaigns_flag == "1" and campaign_calls == "1", outbound=outbound, outbound_answer_url=answer_url,
                              outbound_max_live=int(max_live), vobiz_inventory=inventory, vobiz_api=vobiz_api,
                              vobiz_auth_id=auth_id, vobiz_auth_token=auth_token, vobiz_app_id=app_id,
+                             cartesia_admin_key=cartesia_admin_key,
                              **wallet,
                              alert_email=alert_email, legal=legal, **smtp)

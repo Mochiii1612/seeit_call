@@ -7,8 +7,11 @@ only: customers never see any of it.
     Sarvam    no balance API: the newest balance entered by hand (./deploy.sh provider-balance sarvam
               <rupees>), less the usage measured since (calls and the dashboard's own requests),
               priced with rates.json BEFORE GST (we pay the GST when buying credits, not out of them).
-    Cartesia  credits, entered by hand with the plan's renewal date (./deploy.sh provider-balance
-              cartesia <credits> <YYYY-MM-DD>), less the characters spoken since (1 credit each).
+    Cartesia  credits read from Cartesia now (GET /balance with an admin key: dashboard/cartesia_api.py,
+              ./deploy.sh cartesia-admin-key). Without the key, or when the read fails, the credits
+              entered by hand (./deploy.sh provider-balance cartesia <credits> <YYYY-MM-DD>), less the
+              characters spoken since (1 credit each); a failed read is said, and is at least stale.
+              The plan's renewal date comes from the entry either way (Cartesia's answer has none).
               Rupees at rates.json wallets.cartesia.rupees_per_credit.
 
 Spend a day is the last 7 days' average. Levels (WalletRules, dashboard.env):
@@ -18,7 +21,8 @@ Spend a day is the last 7 days' average. Levels (WalletRules, dashboard.env):
              the next WALLET_RENEWAL_DAYS (5) days
     warn     under WALLET_WARN_DAYS (7) days left; Cartesia also when its credits run out before the
              plan renews
-    stale    a Sarvam or Cartesia entry older than WALLET_STALE_DAYS (30), or none yet
+    stale    a Sarvam or Cartesia entry older than WALLET_STALE_DAYS (30), or none yet (not Cartesia
+             when it was read from Cartesia); Cartesia also when its admin key is set but the read failed
     unknown  Vobiz could not be read
 
 A warning says "top up X within N days": X brings the balance to WALLET_TOPUP_DAYS (30) days of spend
@@ -253,9 +257,11 @@ def alert_text(w: Wallet) -> str:
 
 # ---------------------------------------------------------------------------- gathering
 
-async def gather(rows, vobiz_reader, rates: dict, gst: Decimal, rules: WalletRules, now: datetime) -> dict:
+async def gather(rows, vobiz_reader, rates: dict, gst: Decimal, rules: WalletRules, now: datetime,
+                 cartesia_reader=None) -> dict:
     """Every provider's Wallet, assessed, and Vobiz's renewals. `rows(sql, params)` is an async
-    function returning dicts (the dashboard's role or a superuser); `vobiz_reader` may be None."""
+    function returning dicts (the dashboard's role or a superuser); `vobiz_reader` and
+    `cartesia_reader` (dashboard/cartesia_api.py) may be None."""
     usage_7d = spent(await rows("SELECT * FROM wallet_usage(%(since)s)",
                                 {"since": now - timedelta(days=SPEND_DAYS)}), rates)
     entries = {r["provider"]: r for r in await rows("SELECT * FROM latest_provider_balances()", {})}
@@ -301,13 +307,29 @@ async def gather(rows, vobiz_reader, rates: dict, gst: Decimal, rules: WalletRul
     e = entries.get("cartesia")
     cartesia = Wallet("cartesia", "credits", None, Decimal(usage_7d.characters.get("cartesia", 0)) * per_char / SPEND_DAYS,
                       rupees_per_unit=per_credit, detail="characters spoken")
-    if e is not None:
+    renews = f"; the plan renews on {e['renews_on']:%d %b %Y}" if e is not None and e["renews_on"] else ""
+    read, failed = None, ""
+    if cartesia_reader is not None:
+        try:
+            read = await cartesia_reader.balance()
+        except Exception as exc:  # noqa: BLE001 - CartesiaError, or anything else: the check must not stop
+            failed = f"Cartesia could not be read ({exc})"
+    if read is not None:
+        cartesia.balance, cartesia.renews_on = Decimal(read.credits), (e["renews_on"] if e is not None else None)
+        cartesia.source = f"read from Cartesia now (as of {read.as_of.astimezone(INDIA):%d %b %H:%M}){renews}"
+    elif failed and e is None:
+        cartesia.error = failed
+    elif e is not None:
         since = spent(await rows("SELECT * FROM wallet_usage(%(since)s)", {"since": e["entered_at"]}), rates)
         used = Decimal(since.characters.get("cartesia", 0)) * per_char
         cartesia.balance, cartesia.entered_at, cartesia.renews_on = Decimal(e["amount"]) - used, e["entered_at"], e["renews_on"]
         cartesia.source = (f"{int(e['amount']):,} credits entered {age(e['entered_at'], now)} "
                            f"({e['entered_at'].astimezone(INDIA):%d %b %H:%M}), less {int(used):,} used since"
-                           + (f"; the plan renews on {e['renews_on']:%d %b %Y}" if e["renews_on"] else ""))
+                           + renews)
+        if failed:  # the key is set but didn't work: said, and at least stale, so that it is alerted
+            cartesia.source = f"{failed}; the figure entered by hand instead: {cartesia.source}"
+            cartesia.level = "stale"
+            cartesia.reasons.append(f"{failed}: check the admin key (./deploy.sh cartesia-admin-key)")
     wallets["cartesia"] = cartesia
 
     for w in wallets.values():

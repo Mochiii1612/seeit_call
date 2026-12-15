@@ -47,7 +47,7 @@ from email.policy import HTTP
 
 from markupsafe import Markup, escape
 
-from dashboard import activity, auth, calls_out, campaign_scripts, campaign_tests, campaigns, catalogue, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, performance, recording, rent_notices, schedule, test_calls, wallets
+from dashboard import activity, auth, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, performance, recording, rent_notices, schedule, test_calls, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -320,12 +320,13 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             async with db.identity() as q:
                 return await q.all(sql, **params)
         reader = vobiz.reader if vobiz.inventory_mode == "live" else None
+        cartesia_reader = cartesia_api.reader_of(settings)  # None without CARTESIA_ADMIN_API_KEY
         while True:
             try:
                 rates = call_cost.load_rates()
                 gst = 1 + finance.gst_percent(rates) / 100
                 found = await wallets.gather(rows, reader, rates, gst, wallets.rules_of(settings),
-                                             datetime.now(wallets.INDIA))
+                                             datetime.now(wallets.INDIA), cartesia_reader=cartesia_reader)
                 for w in found["wallets"].values():
                     if w.level == "ok":
                         continue

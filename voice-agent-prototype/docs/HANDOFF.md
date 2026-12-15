@@ -2,6 +2,23 @@
 
 Short notes for whoever works on the other part. Newest first.
 
+## 15 Dec 2026: the wallet check reads Cartesia's credits from Cartesia → anything that reads wallets or dashboard.env
+
+- **What:** `dashboard/cartesia_api.py` sends `GET https://api.cartesia.ai/balance` with an admin key
+  (`Authorization: Bearer sk_car_admin_…` and `Cartesia-Version: 2026-08-14`). It uses
+  `remaining_credits` and `as_of`, and ignores `remaining_agent_cents`, which is Cartesia's own voice
+  agents.
+- **The key:** `CARTESIA_ADMIN_API_KEY`, in the server's dashboard.env only. `./deploy.sh
+  cartesia-admin-key` asks for it with typing hidden, restarts the dashboard, then reads the balance
+  once. It is not the agent's speaking key (`./deploy.sh cartesia-key`).
+- **Where it is used:** `wallets.gather(..., cartesia_reader=)`, called by the hourly watcher and by
+  `./deploy.sh finance`.
+  - Read: Cartesia's figure, never stale.
+  - The read fails: the figure entered by hand, with the failure said, and at least stale, so it is alerted.
+  - No key: as before.
+- **Still entered by hand:** the plan's renewal date (`./deploy.sh provider-balance cartesia <credits>
+  <date>`). Cartesia's answer has none.
+
 ## 15 Dec 2026 (night, later): test calls from a campaign's page, and a campaign's answers kept with the lead → anything that reads outbound_calls, leads.fields or note_details
 
 - **Test calls (`dashboard/campaign_tests.py`, migration 0035):** the "Make test calls" button on a

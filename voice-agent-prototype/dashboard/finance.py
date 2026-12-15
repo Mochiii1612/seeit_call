@@ -313,7 +313,18 @@ def vobiz_and_rules():
     return vobiz.reader, wallets.rules_of(settings), ""
 
 
-def wallet_report(conn, reader, rules: wallets.WalletRules, why_not: str = "", now: datetime | None = None) -> dict:
+def cartesia_reader():
+    """The Cartesia reader (dashboard/cartesia_api.py), when the dashboard's settings have its admin key."""
+    from dashboard import cartesia_api
+    from dashboard.config import ConfigError, load_dashboard_settings
+    try:
+        return cartesia_api.reader_of(load_dashboard_settings())
+    except ConfigError:
+        return None
+
+
+def wallet_report(conn, reader, rules: wallets.WalletRules, why_not: str = "", now: datetime | None = None,
+                  cartesia=None) -> dict:
     """Our wallets (wallets.gather) and every number in our Vobiz account: its owner in Callvilo, its
     next renewal with GST, and whether the wallet covers it, counting the renewals due before it and
     the calls' Vobiz spend a day until then."""
@@ -324,7 +335,7 @@ def wallet_report(conn, reader, rules: wallets.WalletRules, why_not: str = "", n
     async def rows(sql: str, params: dict) -> list[dict]:
         return conn.execute(sql, params).fetchall()
 
-    found = asyncio.run(wallets.gather(rows, reader, rates, gst, rules, now))
+    found = asyncio.run(wallets.gather(rows, reader, rates, gst, rules, now, cartesia_reader=cartesia))
     vobiz = found["wallets"]["vobiz"]
     if reader is None and why_not:
         vobiz.error = f"Vobiz not read: {why_not}"
@@ -441,7 +452,7 @@ def main(argv: list[str] | None = None) -> int:
     with psycopg.connect(os.getenv("ADMIN_DATABASE_URL") or "postgresql:///callvilo", row_factory=dict_row) as conn:
         if argv[0] in ("report", "wallets"):
             reader, rules, why_not = vobiz_and_rules()
-            print_wallets(wallet_report(conn, reader, rules, why_not))
+            print_wallets(wallet_report(conn, reader, rules, why_not, cartesia=cartesia_reader()))
             if argv[0] == "report":
                 print("\n" + "-" * 100 + "\n")
                 print_report(report(conn))

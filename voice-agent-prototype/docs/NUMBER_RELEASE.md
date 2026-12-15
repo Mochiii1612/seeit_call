@@ -8,10 +8,12 @@ itself: a release is an admin decision (`./deploy.sh numbers-admin release`).
 
 - **Renewal** is charged exactly at purchase time + 30 days. This matches `next_billing_date` in
   `GET /numbers`, which is a UTC timestamp.
-- **Wallet below zero.** The wallet can go negative. Below zero, outgoing calls fail.
-  - Inbound calls below zero: unknown (asked).
-- **Failed renewal** (wallet short at renewal time): unknown (asked). Vobiz offered no grace period,
-  only Auto Recharge and low-balance emails.
+- **Renewal is charged even when the wallet is short:** it takes the wallet below zero. Vobiz
+  offered no grace period, only Auto Recharge and low-balance emails.
+- **At zero or below, every call fails**, inbound and outbound, on every number in the account (later
+  answer, 15 Dec). One customer's unpaid number can therefore stop every business's calls.
+- **Vobiz never releases a number by itself.** It keeps renewing, wallet or no wallet, until we
+  release it.
 - **Release fee.** It is waived or reduced only with a minimum-commitment contract. Assume **₹700 a
   release** for every number we buy (Vobiz's API reported ₹700 on all inventory numbers on 12 Dec).
   A release fee is more than a month's renewal (about ₹590 with GST).
@@ -53,11 +55,15 @@ Everything is timed from **each number's Vobiz renewal time** (`next_billing_dat
    card top-ups can take 48 h to settle. This is the default of `WALLET_RENEWAL_DAYS` in
    `dashboard/config.py`; `./deploy.sh wallets renewal <days>` overrides it on the server.
 
+**So automatic release of a customer's unpaid number is required before NUMBERS goes on.** A number
+nobody releases is charged every month, and enough unpaid renewals take the wallet to zero, which
+stops every call on every number. Still nothing to build yet.
+
 ## Open points for when this is built
 
 - Our own numbers are never released automatically. Every release and cancel-release is logged,
   and none is sent, not even a test, without the owner's approval.
 - Between "payment due" and the release (2 days less 6 hours), does the number keep answering, or
   stop as it does today? Not decided.
-- Waiting on Vobiz: inbound calls when the wallet is below zero, and what happens when a renewal
-  fails.
+- Our own wallet must never reach zero: at zero every inbound call fails too. The wallet alert's
+  urgent floor (₹50) and the 5 days of renewals are what stand in the way today.

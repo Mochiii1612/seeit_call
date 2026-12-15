@@ -49,6 +49,9 @@
 #   ./deploy.sh vobiz-key  the Vobiz master account's Auth ID (MA_…) and Auth Token, for the numbers
 #                        page's live inventory: asks here (both hidden), sets only those two lines of
 #                        the server's /opt/callvilo/dashboard.env, restarts the dashboard only
+#   ./deploy.sh cartesia-admin-key  a Cartesia admin key (sk_car_admin_…), so the wallet check reads our
+#                        credits from Cartesia: asks here (hidden), sets only that line of the server's
+#                        /opt/callvilo/dashboard.env, restarts the dashboard only, then reads it once
 #   ./deploy.sh vobiz-app  the Vobiz Application ID bought numbers will be put on: asks here, sets only
 #                        VOBIZ_APP_ID in /opt/callvilo/dashboard.env, restarts the dashboard only
 #   ./deploy.sh vobiz-inventory live|mock  the Vobiz reader: numbers for sale, our numbers and our wallet
@@ -702,6 +705,42 @@ case "${1:-status}" in
       restart_dashboard
       echo "  the dashboard restarted (the agent did not). The keys are used only once ./deploy.sh vobiz-inventory live"
     fi
+    ;;
+  cartesia-admin-key)
+    # The wallet check's Cartesia credits (dashboard/cartesia_api.py). Typed here, hidden, sent over SSH on
+    # stdin: never on a command line (ps), in this machine's .env, in shell history or in any file but the
+    # server's dashboard.env. The agent's own Cartesia key (./deploy.sh cartesia-key) is a different one.
+    ssh "$HOST" "[ -f $DASHBOARD_ENV ]" || { echo "  set the dashboard up first (./deploy.sh setup-dashboard)" >&2; exit 1; }
+    read -r -s -p "  Cartesia admin API key (sk_car_admin_..., hidden; paste, then Enter): " cartesia_admin; echo
+    cartesia_admin="${cartesia_admin//[$'\r\t ']/}"            # pasted spaces, tabs or a Windows line end
+    cartesia_admin="${cartesia_admin#[\"\']}"; cartesia_admin="${cartesia_admin%[\"\']}"   # one pair of quotes
+    if ! [[ "$cartesia_admin" =~ ^sk_car_admin_[A-Za-z0-9_.~+/=-]{8,200}$ ]]; then
+      # Says why, never the key: only its length and whether it has the known start.
+      if [ -z "$cartesia_admin" ]; then
+        why="nothing was entered (a paste shows nothing here: paste once, then press Enter)"
+      elif [[ "$cartesia_admin" == sk_car_admin_* ]]; then
+        why="it starts right but has ${#cartesia_admin} characters, or a character other than letters, digits and _ - . ~ + / ="
+      elif [[ "$cartesia_admin" == sk_car_* ]]; then
+        why="that is a normal Cartesia API key (sk_car_...); the admin key comes from play.cartesia.ai/keys/admin"
+      else
+        why="it does not start with sk_car_admin_ (${#cartesia_admin} characters were entered)"
+      fi
+      echo "  not saved: $why; nothing changed" >&2; exit 1
+    fi
+    admin_result="$(printf '%s\n' "$cartesia_admin" | set_dashboard_env CARTESIA_ADMIN_API_KEY)" \
+      || { echo "  could not change $DASHBOARD_ENV; nothing changed" >&2; exit 1; }
+    unset cartesia_admin
+    if [ "$admin_result" = SAME ]; then
+      echo "  $DASHBOARD_ENV: the key was already there; the dashboard was not restarted"
+    else
+      echo "  $DASHBOARD_ENV: CARTESIA_ADMIN_API_KEY saved; no other line was touched"
+      restart_dashboard
+      echo "  the dashboard restarted (the agent did not)"
+    fi
+    echo "  reading the balance once (free, read-only):"
+    ssh "$HOST" "systemd-run --quiet --pipe --wait --collect --uid=callvilo --gid=callvilo \
+      -p EnvironmentFile=$DASHBOARD_ENV -p WorkingDirectory=$APP -E PYTHONDONTWRITEBYTECODE=1 \
+      $APP/venv/bin/python -m dashboard.cartesia_api"
     ;;
   vobiz-app)
     ssh "$HOST" "[ -f $DASHBOARD_ENV ]" || { echo "  set the dashboard up first (./deploy.sh setup-dashboard)" >&2; exit 1; }
