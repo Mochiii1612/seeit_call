@@ -197,14 +197,42 @@ if (openItem) {
 
 // The sidebar folded to icons (wide screens): remembered in a cookie, so the next page comes
 // folded too (the server reads it; no jump while the page loads).
+// Folded is the default. Pointing at the fold button slides the full menu out over the page (it
+// folds again when the pointer leaves the menu); clicking it pins the menu open. Going to a page
+// from the menu folds it, so the page gets the room.
+const railCookie = (rail) => { document.cookie = `cv_rail=${rail ? "1" : "0"}; path=/; max-age=31536000; SameSite=Lax`; };
 for (const button of document.querySelectorAll("[data-rail-toggle]")) {
-  button.addEventListener("click", () => {
-    const shell = button.closest(".shell");
-    const rail = shell.classList.toggle("is-rail");
+  const shell = button.closest(".shell");
+  const sidebar = button.closest(".sidebar");
+  const label = (rail) => {
     button.setAttribute("aria-pressed", String(rail));
     button.title = rail ? "Show the menu" : "Fold the menu to icons";
-    document.cookie = `cv_rail=${rail ? "1" : "0"}; path=/; max-age=31536000; SameSite=Lax`;
+  };
+  let leave;
+  button.addEventListener("mouseenter", () => {
+    clearTimeout(leave);
+    if (shell.classList.contains("is-rail")) {
+      shell.classList.remove("is-rail");
+      shell.classList.add("is-peek");
+    }
   });
+  sidebar.addEventListener("mouseenter", () => clearTimeout(leave));
+  sidebar.addEventListener("mouseleave", () => {
+    if (!shell.classList.contains("is-peek")) return;
+    leave = setTimeout(() => { shell.classList.remove("is-peek"); shell.classList.add("is-rail"); }, 250);
+  });
+  button.addEventListener("click", () => {
+    if (shell.classList.contains("is-peek")) {  // pin it open
+      shell.classList.remove("is-peek");
+      label(false); railCookie(false);
+      return;
+    }
+    const rail = shell.classList.toggle("is-rail");
+    label(rail); railCookie(rail);
+  });
+  for (const link of sidebar.querySelectorAll(".nav a")) {
+    link.addEventListener("click", () => railCookie(true));
+  }
 }
 
 // List filters: a menu applies as soon as it changes (the Apply button is for no script).

@@ -1,0 +1,148 @@
+{% extends "app.html" %}
+{% block title %}Callvilo · {{ title }}{% endblock %}
+{% block inner_class %} main-wide{% endblock %}
+{%- macro num(n) %}{{ "{:,}".format(n) }}{% endmacro -%}
+{%- macro back_row(b) -%}
+<li><a class="day-row st-{{ b.status }}" href="/conversations/{{ b.call_id }}?from=leads">
+  <span class="day-time">{{ b.time }}</span>
+  <strong class="day-name">{{ b.name }}</strong>
+  <span class="day-area">{{ b.area or "—" }}</span>
+  <span class="day-said">{% if b.said %}said “{{ b.said }}”{% endif %}</span>
+  <span class="day-emp">{{ b.employee }}</span>
+  <span class="day-status">{% if b.status == "done" %}Done{% elif b.status == "overdue" %}Overdue{% else %}{{ b.outcome | outcome }}{% endif %}</span>
+</a></li>
+{%- endmacro -%}
+{% block main %}
+<a class="back" href="/calendar?m={{ month.strftime('%Y-%m') }}">‹ {{ month.strftime("%B %Y") }}</a>
+
+{% if mode == "overdue" %}
+<div class="page-head">
+  <h1>{{ title }}</h1>
+  <p class="page-sub">Agreed times that have passed in the last week. Call them back, then mark it done on their call.</p>
+</div>
+{% if groups %}
+<div class="day-list">
+  {% for g in groups %}
+  <section class="day-hour">
+    <h2>{{ g.label }}<span>{{ g["items"] | count }}</span></h2>
+    <ol>{% for b in g["items"] %}{{ back_row(b) }}{% endfor %}</ol>
+  </section>
+  {% endfor %}
+</div>
+{% else %}
+<p class="cal-none">Nothing overdue. Every agreed time has been called back.</p>
+{% endif %}
+
+{% else %}
+<div class="page-head page-head-row">
+  <div>
+    <h1>{{ title }}</h1>
+    <p class="page-sub">{{ day_label }} · {{ num(tab_counts.calls) }} call{{ "s" if tab_counts.calls != 1 }} · {{ num(tab_counts.backs) }} call-back{{ "s" if tab_counts.backs != 1 }}</p>
+  </div>
+  <div class="cal-tools">
+    <nav class="cal-nav" aria-label="Days">
+      <a class="cal-step" href="{{ day_url(d=prev.isoformat(), hour=None) }}" aria-label="The day before">‹</a>
+      <span class="cal-range">{{ on.strftime("%a") }} {{ on.day }} {{ on.strftime("%b") }}</span>
+      <a class="cal-step" href="{{ day_url(d=next.isoformat(), hour=None) }}" aria-label="The day after">›</a>
+    </nav>
+    <div class="cal-jumps">
+      <a class="btn btn-quiet btn-small" href="/calendar?from={{ week.isoformat() }}">Week</a>
+      {% if tab == "calls" and total %}<a class="btn btn-quiet btn-small" href="{{ day_url('/calendar/day.csv') }}" download>{{ icon("download", 16) }}Download CSV</a>{% endif %}
+    </div>
+  </div>
+</div>
+
+<nav class="day-tabs" aria-label="Show">
+  <a href="{{ day_url(tab='calls', show=None) }}"{% if tab == "calls" %} aria-current="page"{% endif %}>Calls <span>{{ num(tab_counts.calls) }}</span></a>
+  <a href="{{ day_url(tab='backs') }}"{% if tab == "backs" %} aria-current="page"{% endif %}>Call-backs <span>{{ num(tab_counts.backs) }}</span></a>
+</nav>
+
+{% if hour_bar %}
+<nav class="hour-bar" aria-label="By the hour">
+  <a class="hb hb-all{% if hour is none %} is-on{% endif %}" href="{{ day_url(hour=None) }}"{% if hour is none %} aria-current="true"{% endif %}>
+    <span class="hb-label">All day</span><span class="hb-n">{{ num(day_total) }}</span></a>
+  {% for b in hour_bar %}
+  <a class="hb bar-{{ b.heat }}{% if hour == b.h %} is-on{% endif %}" href="{{ day_url(hour=b.h) }}"{% if hour == b.h %} aria-current="true"{% endif %}
+     title="{{ b.n }} at {{ b.label }}"><i class="hb-bar" aria-hidden="true"></i><span class="hb-label">{{ b.label }}</span><span class="hb-n">{{ num(b.n) }}</span></a>
+  {% endfor %}
+</nav>
+{% endif %}
+
+{% if tab == "calls" %}
+{% if tab_counts.calls %}
+<form class="day-tools" method="get" action="/calendar/day" role="search">
+  <input type="hidden" name="d" value="{{ state.d }}">
+  {% if hour is not none %}<input type="hidden" name="hour" value="{{ hour }}">{% endif %}
+  <label class="search-box">{{ icon("search", 17) }}<span class="sr-only">Search</span>
+    <input class="search-input" type="search" name="q" value="{{ state.q }}" maxlength="60" placeholder="Name, phone or what was said"></label>
+  <label class="tool-select{% if state.dir %} is-set{% endif %}"><span class="sr-only">Incoming or outgoing</span>
+    <select name="dir">{% for k, label in DIRECTIONS.items() %}<option value="{{ k }}"{% if state.dir == k %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+  <label class="tool-select{% if state.outcome %} is-set{% endif %}"><span class="sr-only">Outcome</span>
+    <select name="outcome"><option value="">All outcomes</option>{% for code, label in OUTCOMES.items() %}<option value="{{ code }}"{% if state.outcome == code %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+  {% if employees | count > 1 %}
+  <label class="tool-select{% if state.employee %} is-set{% endif %}"><span class="sr-only">Employee</span>
+    <select name="employee"><option value="">All employees</option>{% for e in employees %}<option value="{{ e.id }}"{% if state.employee == e.id | string %} selected{% endif %}>{{ e.name }}</option>{% endfor %}</select></label>
+  {% endif %}
+  <button class="btn btn-quiet btn-small" type="submit">Apply</button>
+  {% if is_filtered %}<a class="btn-link" href="{{ day_url(q=None, dir=None, outcome=None, employee=None) }}">Clear</a>{% endif %}
+</form>
+{% endif %}
+
+{% if groups %}
+<p class="showing">Showing {{ num(first_n) }}–{{ num(first_n + shown - 1) }} of <strong>{{ num(total) }}</strong> call{{ "s" if total != 1 }}{% if hour is not none %} at {{ groups[0].label }}{% endif %}{% if is_filtered %} that match{% endif %}, newest first</p>
+<div class="day-log">
+  {% for g in groups %}
+  <section class="log-hour" id="h{{ g.hour }}">
+    <h2><span>{{ g.label }}</span><span class="log-n">{{ num(g.n) }} call{{ "s" if g.n != 1 }}</span></h2>
+    <ol>
+      {% for c in g["items"] %}{% set name = c.name or (c.from_number | mask) or "Unknown number" %}
+      <li><a class="log-row{% if c.direction == 'outbound' %} is-out{% endif %}" href="/conversations/{{ c.id }}{{ list_query }}">
+        <span class="log-time">{{ c.time }}</span>
+        <span class="log-who"><strong>{{ name }}</strong>{% if c.name and c.from_number %}<span>{{ c.from_number | mask }}</span>{% endif %}</span>
+        <span class="log-summary">{% if c.direction == "outbound" %}<span class="log-dir" title="We called them">Outgoing</span>{% endif %}{{ c.summary or "No summary" }}</span>
+        <span class="log-emp">{{ c.employee_name or "" }}</span>
+        <span class="log-len">{% if c.duration_s is not none %}{{ c.duration_s | length }}{% endif %}</span>
+        <span class="log-outcome">{% if c.outcome %}<span class="chip chip-{{ c.outcome }}">{{ c.outcome | outcome }}</span>{% endif %}</span>
+      </a></li>
+      {% endfor %}
+    </ol>
+  </section>
+  {% endfor %}
+</div>
+{% elif is_filtered %}
+<p class="cal-none">No calls on this day match these filters. <a class="btn-link" href="{{ day_url(q=None, dir=None, outcome=None, employee=None) }}">Clear them</a></p>
+{% else %}
+<p class="cal-none">{% if hour is not none %}No calls in this hour.{% elif on > today %}This day hasn't come yet.{% else %}No calls on this day.{% endif %}</p>
+{% endif %}
+
+{% else %}
+<nav class="day-filters" aria-label="Status">
+  {% for f in filters %}
+  <a class="day-filter f-{{ f.key }}{% if f.key == show %} is-on{% endif %}" href="{{ day_url(show=f.key) }}"
+     {% if f.key == show %}aria-current="true"{% endif %}><i class="dot {% if f.key in ('overdue', 'done') %}is-{{ f.key }}{% else %}ev-{{ f.key }}{% endif %}"></i>{{ f.label }}<span>{{ num(f.n) }}</span></a>
+  {% endfor %}
+</nav>
+{% if groups %}
+<p class="showing">Showing {{ num(first_n) }}–{{ num(first_n + shown - 1) }} of <strong>{{ num(total) }}</strong> call-back{{ "s" if total != 1 }}, in time order</p>
+<div class="day-list">
+  {% for g in groups %}
+  <section class="day-hour" id="h{{ g.hour }}">
+    <h2>{{ g.label }}<span>{{ num(g.n) }}</span></h2>
+    <ol>{% for b in g["items"] %}{{ back_row(b) }}{% endfor %}</ol>
+  </section>
+  {% endfor %}
+</div>
+{% else %}
+<p class="cal-none">{% if show != "all" %}None of this kind on this day.{% else %}No call-backs on this day.{% endif %}</p>
+{% endif %}
+{% endif %}
+
+{% if next_cursor or page > 1 %}
+<nav class="pager" aria-label="Pages">
+  {% if page > 1 %}<a class="btn btn-quiet btn-small" href="{{ day_url() }}">‹ Back to the {{ "latest" if tab == "calls" else "first" }}</a>{% endif %}
+  <span class="pager-at">Page {{ page }}</span>
+  {% if next_cursor %}<a class="btn btn-quiet btn-small" href="{{ day_url(before=next_cursor, p=page + 1) }}">{{ "Earlier calls" if tab == "calls" else "Later call-backs" }} ›</a>{% endif %}
+</nav>
+{% endif %}
+{% endif %}
+{% endblock %}
