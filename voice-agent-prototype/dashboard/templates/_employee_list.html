@@ -1,11 +1,12 @@
 {% set state_names = {"live": "Live", "ready": "Ready: needs a phone number", "paused": "Paused", "draft": "Draft"} %}
+{% from "_avatar.html" import avatar %}
 {% if employees or hire_card %}
 <ul class="employee-cards">
   {% for e in employees %}
   {% set href = '/employees/' ~ e.id if e.state != 'draft' else '/hire/' ~ e.id ~ '/' ~ e.hire_step %}
   <li class="employee-card">
     <div class="employee-card-top">
-      <span class="avatar avatar-{{ e.state }}" aria-hidden="true">{{ e.name[:1] | upper }}<span class="status-dot"></span></span>
+      <span class="avatar avatar-face avatar-{{ e.state }}" aria-hidden="true">{{ avatar(e.id, avatar_gender(e.name, e.voice_key), 56) }}<span class="status-dot"></span></span>
       <span class="employee-text">
         <span class="employee-title">
           <a class="employee-name" href="{{ href }}">{{ e.name }}</a>
@@ -16,9 +17,9 @@
       </span>
     </div>
     <div class="employee-tags">
-      <span class="tag">{% for code in e.languages %}{{ code | language_name }}{% if not loop.last %}, {% endif %}{% endfor %}</span>
-      {% if e.voice_name %}<span class="tag">Voice: {{ e.voice_name }}</span>{% endif %}
-      {% if e.state != "draft" %}<span class="tag employee-number">{% if e.number %}{{ e.number | pretty }}{% elif e.number_requested %}{% set at = e.number_requested.astimezone(tz) %}Number requested {{ at.day }} {{ at.strftime("%b") }}{% else %}No phone number yet{% endif %}</span>{% endif %}
+      {% for code in e.languages %}<span class="tag tag-lang">{{ code | language_name }}</span>{% endfor %}
+      {% if e.voice_name %}<span class="tag tag-more">Voice: {{ e.voice_name }}</span>{% endif %}
+      {% if e.state != "draft" %}<span class="tag tag-more employee-number">{% if e.number %}{{ e.number | pretty }}{% elif e.number_requested %}{% set at = e.number_requested.astimezone(tz) %}Number requested {{ at.day }} {{ at.strftime("%b") }}{% else %}No phone number yet{% endif %}</span>{% endif %}
     </div>
     <div class="employee-stats">
       <div><strong>{{ e.calls_today }}</strong><span>Calls today</span></div>
@@ -29,7 +30,7 @@
       {% if e.state == "draft" %}
       <a class="btn btn-quiet" href="{{ href }}">Continue hiring</a>
       {% else %}
-      <a class="btn btn-quiet" href="{{ href }}">Open</a>
+      <a class="btn btn-quiet" href="{{ href }}">Open employee</a>
       {% endif %}
       {% if e.voice_key and previews.get(e.voice_key) %}
       <button class="voice-play" type="button" data-src="{{ previews[e.voice_key] }}" aria-label="Hear {{ e.voice_name }}'s voice" title="Hear the voice">▶</button>

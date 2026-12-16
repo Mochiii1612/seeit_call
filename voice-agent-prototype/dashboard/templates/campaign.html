@@ -398,7 +398,7 @@
   <p class="field-error" role="alert">{{ edit_error }}</p>
   {% endif %}
   {% if can_edit and c.status in ("draft", "finished", "stopped") %}
-  <details class="campaign-delete">
+  <details class="campaign-delete" id="delete"{% if request.query_params.get("delete") == "1" %} open{% endif %}>
     <summary class="btn-link">Delete this campaign</summary>
     <form method="post" action="/calls-out/campaigns/{{ c.id }}/delete">
       <input type="hidden" name="csrf" value="{{ csrf }}">

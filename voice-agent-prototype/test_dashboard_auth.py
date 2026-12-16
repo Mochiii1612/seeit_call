@@ -185,7 +185,7 @@ def flow(urls) -> None:
         check("and a workspace of their own, with them as owner: 'My workspace' (no name known)",
               [row[1:] for row in mine] == [("My workspace", "owner")], mine)
         r = client.get("/")
-        check("Home is the next page, nothing asked in between", r.status_code == 200 and "Namaste, My workspace" in r.text)
+        check("Home is the next page, nothing asked in between", r.status_code == 200 and ", My workspace</h1>" in r.text)
 
         print("\nrenaming the workspace (Settings)")
         r = client.get("/settings")
@@ -220,8 +220,8 @@ def flow(urls) -> None:
         admin.execute("INSERT INTO memberships (workspace_id, user_id, role) VALUES (%s, %s, 'owner')",
                       (EXAMPLE_WORKSPACE_ID, user))
         r = client.get("/")
-        check("added to Example Solar, Home shows it", r.status_code == 200 and f"Namaste, {EXAMPLE_NAME}" in r.text)
-        for label in ("All employees", "Hire an employee", "Leads", "Conversations", "Performance",
+        check("added to Example Solar, Home shows it", r.status_code == 200 and f", {EXAMPLE_NAME}</h1>" in r.text)
+        for label in ("AI employees", "Hire AI employee", "Leads", "Conversations", "Performance",
                       "Numbers &amp; credits", "Settings", "₹0", "Calls aren’t charged yet"):  # CREDITS off
             check(f"the sidebar has {label!r}", label in r.text)
         check("Home is marked as the current page", 'href="/" aria-current="page"' in r.text)
@@ -241,7 +241,7 @@ def flow(urls) -> None:
             admin.execute("DELETE FROM memberships WHERE user_id = %s", (user_b,))  # its own, from sign-up
             admin.execute("INSERT INTO memberships (workspace_id, user_id, role) VALUES (%s, %s, 'owner')", (beta, user_b))
             page_b = client_b.get("/").text
-            check("its owner sees their own workspace", "Namaste, Beta Clinic" in page_b and EXAMPLE_NAME not in page_b)
+            check("its owner sees their own workspace", ", Beta Clinic</h1>" in page_b and EXAMPLE_NAME not in page_b)
             admin.execute("UPDATE sessions SET workspace_id = %s WHERE user_id = %s", (EXAMPLE_WORKSPACE_ID, user_b))
             page_b = client_b.get("/").text
             check("a session pointed at someone else's workspace falls back to their own",

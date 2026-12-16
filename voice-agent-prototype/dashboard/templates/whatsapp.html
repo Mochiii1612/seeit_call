@@ -1,14 +1,20 @@
 {% extends "app.html" %}
 {% block title %}Callvilo · WhatsApp{% endblock %}
-{% block inner_class %} main-wide{% endblock %}
+{% block inner_class %} main-home{% endblock %}
 {% block main %}
-<div class="page-head">
-  <h1>WhatsApp</h1>
-  <p class="page-sub">Your AI employee answers customers who message your WhatsApp number, from the same facts it uses on calls. Your team can step in on any chat.</p>
+{% set waiting_n = chats | selectattr("state", "equalto", "handoff") | list | count %}
+{% set new_n = chats | selectattr("unread") | list | count %}
+{% set leads_n = chats | selectattr("lead_id") | list | count %}
+<div class="page-head page-head-row wa-head">
+  <div>
+    <h1>WhatsApp</h1>
+    <p class="page-sub">Your AI employee answers customers who message your WhatsApp number, from the same facts it uses on calls. Your team can step in on any chat.</p>
+  </div>
+  {% if can_edit and numbers and signup %}<a class="btn btn-quiet" href="/whatsapp/connect">{{ icon("plus", 16) }}Connect another number</a>{% endif %}
 </div>
 
 {% if test_mode %}
-<div class="alert alert-pending" role="note"><strong>Test mode: nothing is sent to WhatsApp.</strong> Replies are written by a stand-in, and the numbers here are pretend ones.</div>
+<div class="alert alert-pending wa-test-note" role="note">{{ icon("spark", 16) }}<span><strong>Test mode: nothing is sent to WhatsApp.</strong> Replies are written by a stand-in, and the numbers here are pretend ones.</span></div>
 {% endif %}
 {% if done %}<div class="alert alert-notice" role="status">{{ done }}</div>{% endif %}
 {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
@@ -16,117 +22,149 @@
 <div class="alert alert-pending" role="note"><strong>{{ waiting | count }} {{ "chat is" if waiting | count == 1 else "chats are" }} waiting for your team.</strong> The AI handed {{ "it" if waiting | count == 1 else "them" }} over because the customer wanted a person.</div>
 {% endif %}
 
-<section class="wa-numbers" aria-labelledby="numbers-heading">
-  <div class="section-head">
-    <h2 id="numbers-heading">Your WhatsApp {{ "number" if numbers | count < 2 else "numbers" }}</h2>
-    {% if can_edit and numbers and signup %}<a class="btn btn-quiet btn-small" href="/whatsapp/connect">Connect another number</a>{% endif %}
-  </div>
-  {% if not numbers %}
-  <div class="empty">
-    <h2>Connect your WhatsApp number</h2>
-    {% if signup %}
-    <p>Use your business's WhatsApp number. You can keep using the WhatsApp Business app on your phone: messages you send from it show here, and the AI steps aside in that chat.</p>
-    {% if can_edit %}<p><a class="btn btn-primary" href="/whatsapp/connect">Connect WhatsApp</a></p>{% else %}<p>Ask the workspace's owner or a manager to connect it.</p>{% endif %}
-    {% else %}
-    <p>Connecting from here isn't switched on yet. Tell us the number and we'll connect it for you.</p>
-    {% endif %}
-    {% if test_mode and can_edit %}
-    <form method="post" action="/whatsapp/test-number">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <button class="btn btn-quiet btn-small" type="submit">Add a pretend number (test mode)</button>
-    </form>
-    {% endif %}
-  </div>
-  {% endif %}
-  {% for n in numbers %}
-  <article class="card wa-number">
-    <div class="wa-number-head">
-      <div>
-        <h3>{{ n.verified_name or "WhatsApp number" }}</h3>
-        <p class="card-sub">{% if n.display_number %}+{{ n.display_number }}{% else %}Number id {{ n.phone_number_id }}{% endif %}
-          {% if n.coexistence %} · also on the WhatsApp Business app{% endif %}</p>
-      </div>
-      {% if n.status != "connected" %}<span class="chip chip-paused">Disconnected</span>
-      {% elif n.ai_on %}<span class="chip chip-live">AI replies on</span>
-      {% else %}<span class="chip chip-paused">AI replies off</span>{% endif %}
-    </div>
-    {% if n.status_note %}<p class="field-error">{{ n.status_note }}</p>{% endif %}
-    {% if n.status == "connected" %}
-    {% if can_edit %}
-    <form class="wa-number-form" method="post" action="/whatsapp/numbers/{{ n.id }}">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <label class="field-label">Who answers
-        <select class="field field-small" name="employee_id">
-          <option value="">Nobody yet</option>
-          {% for e in employees %}
-          <option value="{{ e.id }}"{% if e.id == n.employee_id %} selected{% endif %}>{{ e.name }}{% if e.status != "live" or not e.published %} (not live){% endif %}</option>
-          {% endfor %}
-        </select>
-      </label>
-      <label class="field-label">AI replies
-        <select class="field field-small" name="ai_on">
-          <option value="1"{% if n.ai_on %} selected{% endif %}>On: the AI answers every chat</option>
-          <option value="0"{% if not n.ai_on %} selected{% endif %}>Off: your team answers</option>
-        </select>
-      </label>
-      <button class="btn btn-primary btn-small" type="submit">Save</button>
-    </form>
-    <p class="card-sub">The AI uses the employee's published facts and instructions, written for chat. It says it's an AI if asked, hands a chat to your team when someone wants a person, and stops for anyone who sends STOP.</p>
-    <form method="post" action="/whatsapp/numbers/{{ n.id }}/disconnect" class="wa-disconnect">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <button class="btn-link" type="submit">Disconnect this number from Callvilo</button>
-    </form>
-    {% else %}
-    <p class="card-sub">{{ n.employee_name or "No employee" }} answers here. Only the owner or a manager can change it.</p>
-    {% endif %}
-    {% endif %}
-  </article>
-  {% endfor %}
-</section>
-
-{% if test_mode and numbers %}
-<section class="card wa-test" aria-labelledby="test-heading">
-  <h2 id="test-heading">Pretend a customer writes (test mode)</h2>
-  <form method="post" action="/whatsapp/test-message" class="wa-test-form">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
-    <input type="hidden" name="number_id" value="{{ numbers[0].id }}">
-    <label class="field-label">Name<input class="field field-small" name="name" value="Test customer" maxlength="60"></label>
-    <label class="field-label">Their id<input class="field field-small" name="user" value="IN.TEST1" maxlength="40"></label>
-    <label class="field-label wa-test-text">Message<input class="field field-small" name="text" value="Hi, what are your timings?" maxlength="500"></label>
-    <button class="btn btn-quiet btn-small" type="submit">Send it in</button>
-  </form>
+{% if numbers %}
+<section class="kpis" aria-label="Your chats">
+  <a class="kpi kpi-green" href="/whatsapp"><span class="kpi-icon">{{ icon("chat", 20) }}</span>
+    <span class="kpi-body"><span class="kpi-label">Chats</span><span class="kpi-value">{{ chats | count }}</span><span class="kpi-change">Latest first, below</span></span></a>
+  <a class="kpi kpi-orange" href="/whatsapp?show=waiting#chats"><span class="kpi-icon">{{ icon("user", 20) }}</span>
+    <span class="kpi-body"><span class="kpi-label">Waiting for your team</span><span class="kpi-value">{{ waiting_n }}</span><span class="kpi-change">{{ "They asked for a person" if waiting_n else "Nobody waiting" }}</span></span></a>
+  <a class="kpi kpi-green" href="/whatsapp?show=new#chats"><span class="kpi-icon">{{ icon("inbox", 20) }}</span>
+    <span class="kpi-body"><span class="kpi-label">New messages</span><span class="kpi-value">{{ new_n }}</span><span class="kpi-change">{{ "Chats not opened yet" if new_n else "All read" }}</span></span></a>
+  <a class="kpi kpi-violet" href="/whatsapp?show=leads#chats"><span class="kpi-icon">{{ icon("leads", 20) }}</span>
+    <span class="kpi-body"><span class="kpi-label">Became leads</span><span class="kpi-value">{{ leads_n }}</span><span class="kpi-change">Noted from the chat</span></span></a>
 </section>
 {% endif %}
 
-<section aria-labelledby="chats-heading" class="wa-chats">
-  <div class="section-head"><h2 id="chats-heading">Chats</h2></div>
-  {% if not chats %}
-  <div class="empty"><p>No chats yet. When a customer messages your number, the chat shows here.</p></div>
-  {% else %}
-  <ul class="wa-list">
-    {% for c in chats %}
-    <li>
-      <a class="wa-row{% if c.unread %} is-unread{% endif %}" href="/whatsapp/chats/{{ c.id }}">
-        <span class="wa-avatar" aria-hidden="true">{{ who_of(c) | initials }}</span>
-        <span class="wa-row-main">
-          <span class="wa-row-top">
-            <span class="wa-name">{{ c.lead_name or who_of(c) }}</span>
-            <span class="wa-when">{{ c.last_at.astimezone(tz).strftime("%d %b, %I:%M %p").lstrip("0") }}</span>
+<div class="wa-layout{% if not numbers %} is-empty{% endif %}">
+  <section class="panel wa-chats" id="chats" aria-labelledby="chats-heading">
+    <div class="panel-head">
+      <div>
+        <h2 class="section-title" id="chats-heading">Chats</h2>
+        <p class="panel-sub">Every customer who wrote to your number, the latest first.</p>
+      </div>
+      {% if chats %}
+      <nav class="segments" aria-label="Show">
+        {% for key, label in (("", "All"), ("waiting", "Waiting"), ("new", "New"), ("leads", "Leads")) %}
+        <a href="/whatsapp{% if key %}?show={{ key }}{% endif %}#chats"{% if show == key %} aria-current="page"{% endif %}>{{ label }}</a>
+        {% endfor %}
+      </nav>
+      {% endif %}
+    </div>
+    {% set shown = chats | selectattr("state", "equalto", "handoff") | list if show == "waiting"
+                   else chats | selectattr("unread") | list if show == "new"
+                   else chats | selectattr("lead_id") | list if show == "leads" else chats %}
+    {% if not chats %}
+    <p class="panel-empty">No chats yet. When a customer messages your number, the chat shows here.</p>
+    {% elif not shown %}
+    <p class="panel-empty">No chats here. <a class="btn-link" href="/whatsapp#chats">Show all {{ chats | count }}</a></p>
+    {% else %}
+    <ul class="wa-list">
+      {% for c in shown %}
+      <li>
+        <a class="wa-row{% if c.unread %} is-unread{% endif %}" href="/whatsapp/chats/{{ c.id }}">
+          <span class="wa-avatar" aria-hidden="true">{{ who_of(c) | initials }}</span>
+          <span class="wa-row-main">
+            <span class="wa-row-top">
+              <span class="wa-name">{{ c.lead_name or who_of(c) }}</span>
+              <span class="wa-when">{{ c.last_at.astimezone(tz).strftime("%d %b, %I:%M %p").lstrip("0") }}</span>
+            </span>
+            <span class="wa-row-bottom">
+              <span class="wa-last">{{ c.last_text or c.summary }}</span>
+              {% if c.state == "handoff" %}<span class="chip chip-wants">Wants a person</span>
+              {% elif c.state == "opted_out" %}<span class="chip chip-not_interested">Opted out</span>
+              {% elif c.state in ("team", "business_app") %}<span class="chip chip-team">Your team</span>
+              {% elif c.state == "limit" %}<span class="chip chip-wants">AI paused</span>
+              {% else %}<span class="chip chip-ai">AI replying</span>{% endif %}
+              {% if c.outcome %}<span class="chip chip-{{ c.outcome }}">{{ c.outcome.replace("_", " ") | capitalize }}</span>{% endif %}
+              {% if c.unread %}<span class="wa-unread" title="{{ c.unread }} new">{{ c.unread if c.unread < 100 else "99+" }}</span>{% endif %}
+            </span>
           </span>
-          <span class="wa-row-bottom">
-            <span class="wa-last">{{ c.last_text or c.summary }}</span>
-            {% if c.state == "handoff" %}<span class="chip chip-call_back">Wants a person</span>
-            {% elif c.state == "opted_out" %}<span class="chip chip-not_interested">Opted out</span>
-            {% elif c.state in ("team", "business_app") %}<span class="chip chip-just_asking">Your team</span>
-            {% elif c.state == "limit" %}<span class="chip chip-call_back">AI paused</span>{% endif %}
-            {% if c.outcome %}<span class="chip chip-{{ c.outcome }}">{{ c.outcome.replace("_", " ") | capitalize }}</span>{% endif %}
-            {% if c.unread %}<span class="wa-unread" title="{{ c.unread }} new">{{ c.unread if c.unread < 100 else "99+" }}</span>{% endif %}
-          </span>
-        </span>
-      </a>
-    </li>
+        </a>
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </section>
+
+  <aside class="wa-side-col" aria-labelledby="numbers-heading">
+    <h2 class="sr-only" id="numbers-heading">Your WhatsApp {{ "number" if numbers | count < 2 else "numbers" }}</h2>
+    {% if not numbers %}
+    <div class="panel wa-connect-card">
+      <span class="wa-logo" aria-hidden="true">{{ icon("whatsapp", 26) }}</span>
+      <h3 class="section-title">Connect your WhatsApp number</h3>
+      {% if signup %}
+      <p>Use your business's WhatsApp number. You can keep using the WhatsApp Business app on your phone: messages you send from it show here, and the AI steps aside in that chat.</p>
+      {% if can_edit %}<p><a class="btn btn-primary" href="/whatsapp/connect">Connect WhatsApp</a></p>{% else %}<p>Ask the workspace's owner or a manager to connect it.</p>{% endif %}
+      {% else %}
+      <p>Connecting from here isn't switched on yet. Tell us the number and we'll connect it for you.</p>
+      {% endif %}
+      {% if test_mode and can_edit %}
+      <form method="post" action="/whatsapp/test-number">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button class="btn btn-quiet btn-small" type="submit">Add a pretend number (test mode)</button>
+      </form>
+      {% endif %}
+    </div>
+    {% endif %}
+    {% for n in numbers %}
+    <article class="panel wa-number">
+      <div class="wa-number-head">
+        <span class="wa-logo" aria-hidden="true">{{ icon("whatsapp", 24) }}</span>
+        <div class="wa-number-name">
+          <h3>{{ n.verified_name or "WhatsApp number" }}</h3>
+          <p class="card-sub">{% if n.display_number %}+{{ n.display_number }}{% else %}Number id {{ n.phone_number_id }}{% endif %}</p>
+        </div>
+        {% if n.status != "connected" %}<span class="chip chip-paused">Disconnected</span>
+        {% elif n.ai_on %}<span class="chip chip-live">AI replies on</span>
+        {% else %}<span class="chip chip-paused">AI replies off</span>{% endif %}
+      </div>
+      {% if n.coexistence %}<p class="wa-also">{{ icon("check", 15) }}Also on the WhatsApp Business app</p>{% endif %}
+      {% if n.status_note %}<p class="field-error">{{ n.status_note }}</p>{% endif %}
+      {% if n.status == "connected" %}
+      {% if can_edit %}
+      <form class="wa-number-form" method="post" action="/whatsapp/numbers/{{ n.id }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <label class="field-label">Who answers
+          <select class="field field-small" name="employee_id">
+            <option value="">Nobody yet</option>
+            {% for e in employees %}
+            <option value="{{ e.id }}"{% if e.id == n.employee_id %} selected{% endif %}>{{ e.name }}{% if e.status != "live" or not e.published %} (not live){% endif %}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label class="field-label">AI replies
+          <select class="field field-small" name="ai_on">
+            <option value="1"{% if n.ai_on %} selected{% endif %}>On: the AI answers every chat</option>
+            <option value="0"{% if not n.ai_on %} selected{% endif %}>Off: your team answers</option>
+          </select>
+        </label>
+        <button class="btn btn-primary btn-small" type="submit">Save</button>
+      </form>
+      <p class="card-sub">The AI uses the employee's published facts and instructions, written for chat. It says it's an AI if asked, hands a chat to your team when someone wants a person, and stops for anyone who sends STOP.</p>
+      <form method="post" action="/whatsapp/numbers/{{ n.id }}/disconnect" class="wa-disconnect">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button class="btn-link" type="submit">Disconnect this number from Callvilo</button>
+      </form>
+      {% else %}
+      <p class="card-sub">{{ n.employee_name or "No employee" }} answers here. Only the owner or a manager can change it.</p>
+      {% endif %}
+      {% endif %}
+    </article>
     {% endfor %}
-  </ul>
-  {% endif %}
-</section>
+
+    {% if test_mode and numbers %}
+    <section class="panel wa-test" aria-labelledby="test-heading">
+      <h3 id="test-heading">Pretend a customer writes <span class="chip chip-paused">Test mode</span></h3>
+      <form method="post" action="/whatsapp/test-message" class="wa-test-form">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="number_id" value="{{ numbers[0].id }}">
+        <label class="field-label">Name<input class="field field-small" name="name" value="Test customer" maxlength="60"></label>
+        <label class="field-label">Their id<input class="field field-small" name="user" value="IN.TEST1" maxlength="40"></label>
+        <label class="field-label wa-test-text">Message<input class="field field-small" name="text" value="Hi, what are your timings?" maxlength="500"></label>
+        <button class="btn btn-quiet btn-small" type="submit">Send it in</button>
+      </form>
+    </section>
+    {% endif %}
+  </aside>
+</div>
 {% endblock %}

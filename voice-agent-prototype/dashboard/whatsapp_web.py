@@ -46,6 +46,8 @@ DONE = {"connected": "Your WhatsApp number is connected. Choose who answers on i
         "saved": "Saved.", "disconnected": "Disconnected. Nothing more is sent from this number.",
         "test-number": "A pretend number was added (test mode: nothing is sent anywhere).",
         "test-message": "A pretend customer message came in. The AI replies in a few seconds: reload to see it."}
+# The chat list's filters (?show=): all, waiting for the team, with new messages, became leads.
+SHOWS = ("waiting", "new", "leads")
 
 
 def add_routes(app, h) -> None:
@@ -129,6 +131,7 @@ def add_routes(app, h) -> None:
             **await h.shell(request, session, "/whatsapp"), **data,
             "can_edit": session.can(*whatsapp.CAN_EDIT), "signup": bool(settings.meta_app_id and settings.meta_config_id),
             "test_mode": test_mode, "mode": settings.whatsapp, "who_of": whatsapp.who_of,
+            "show": request.query_params.get("show", "") if request.query_params.get("show") in SHOWS else "",
             "done": DONE.get(request.query_params.get("done", ""), ""), "error": request.query_params.get("error", "")[:300]})
 
     @app.get("/whatsapp/chats/{chat_id}")

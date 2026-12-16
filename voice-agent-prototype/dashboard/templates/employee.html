@@ -268,8 +268,9 @@
 {% endmacro %}
 
 {% block main %}
+{% from "_avatar.html" import avatar %}
 <div class="employee-head">
-  <span class="avatar avatar-big avatar-{{ state }}" aria-hidden="true">{{ employee.name[:1] | upper }}</span>
+  <span class="avatar avatar-big avatar-face avatar-{{ state }}" aria-hidden="true">{{ avatar(employee.id, avatar_gender(employee.name, voice.key if voice else None), 64) }}</span>
   <div class="employee-title">
     <div class="employee-name-row">
       <h1>{{ employee.name }}</h1>

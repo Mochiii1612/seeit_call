@@ -254,9 +254,9 @@ def pages(urls, root: Path, ids: dict) -> None:
         rows = list(csv.reader(io.StringIO(r.text)))
         check("CSV of the calls", "attachment" in r.headers["content-disposition"] and len(rows) == 6
               and rows[0][:3] == ["When", "Phone", "Name"], rows[:2])
-        check("the sidebar folded to icons by default, open only when pinned (the cookie)",
-              'class="shell is-rail"' in text and 'class="shell is-rail"' not in client.get(
-                  "/conversations", cookies={"cv_rail": "0"}).text)
+        check("the sidebar open by default, folded to icons only when folded (the cookie)",
+              'class="shell is-rail"' not in text and 'class="shell is-rail"' in client.get(
+                  "/conversations", cookies={"cv_rail": "1"}).text)
 
         print("\na Conversation")
         anil = call_ids["CALL-ANIL"]
@@ -541,7 +541,7 @@ def home_callbacks(urls, app, cookies: dict) -> None:
 
     def panel(text: str) -> str:
         start = text.index('id="callbacks"')
-        return text[start:text.index("Latest calls", start)]
+        return text[start:text.index("Recent conversations", start)]
 
     def send(client, path, data, headers=None):
         token = client.cookies.get("cv_csrf")
@@ -597,6 +597,8 @@ def calendar_page(urls, app, cookies: dict) -> None:
     print("\nthe Calendar: calls and call-backs, by the month, the week and the day")
     tz = ZoneInfo("Asia/Kolkata")
     today = datetime.now(tz).date()
+    # Anil's call was 30 minutes ago: just after midnight that is yesterday, so his checks use its day.
+    call_day = datetime.fromtimestamp(time.time() - 30 * 60, tz).date()
 
     def signed_in(who: str) -> TestClient:
         client = TestClient(app(), follow_redirects=False)
@@ -644,10 +646,10 @@ def calendar_page(urls, app, cookies: dict) -> None:
               f'href="/calendar/day?d={anil_day.isoformat()}&amp;tab=backs&amp;show=overdue"' in cell
               and "</strong> overdue" in cell)
         check("  the months either side keep the filter", f'href="/calendar?m=' in late and "&amp;show=overdue" in late)
-        lead_view = client.get("/calendar", params={"show": "leads"}).text
-        check("Show leads: today counts its leads and opens only the calls that became leads",
-              f'href="/calendar/day?d={today.isoformat()}&amp;lead=1"' in lead_view and "</strong> lead" in lead_view)
-        only = client.get("/calendar/day", params={"d": today.isoformat(), "lead": "1"}).text
+        lead_view = client.get("/calendar", params={"show": "leads", "m": f"{call_day:%Y-%m}"}).text
+        check("Show leads: Anil's day counts its leads and opens only the calls that became leads",
+              f'href="/calendar/day?d={call_day.isoformat()}&amp;lead=1"' in lead_view and "</strong> lead" in lead_view)
+        only = client.get("/calendar/day", params={"d": call_day.isoformat(), "lead": "1"}).text
         check("  that day, narrowed to them: Anil's call, and the filter set",
               "Anil Rao" in only and '<option value="1" selected>Became leads</option>' in only)
         backs_view = client.get("/calendar", params={"show": "backs"}).text
@@ -681,15 +683,15 @@ def calendar_page(urls, app, cookies: dict) -> None:
         check("  by call-backs: Meena's card, and no call counts",
               "Meena" in week_backs and 'class="wk-n" href=' not in week_backs[week_backs.index('class="week"'):])
 
-        day = client.get("/calendar/day", params={"d": today.isoformat()}).text
+        day = client.get("/calendar/day", params={"d": call_day.isoformat()}).text
         check("the day's log: its calls, each opening with that day's calls beside it",
-              "Anil Rao" in day and f"?from=calendar&amp;d={today.isoformat()}" in day and 'class="hour-bar"' in day)
+              "Anil Rao" in day and f"?from=calendar&amp;d={call_day.isoformat()}" in day and 'class="hour-bar"' in day)
         anil = [row for row in day.split('class="log-row') if "Anil Rao" in row][0]
         cid = anil.split('href="/conversations/')[1].split("?")[0]
-        page = client.get(f"/conversations/{cid}", params={"from": "calendar", "d": today.isoformat()}).text
+        page = client.get(f"/conversations/{cid}", params={"from": "calendar", "d": call_day.isoformat()}).text
         check("  a call opened from it lists that day and leads back to it",
-              f"Calls · {today:%a} {today.day} {today:%b}" in page
-              and f'href="/calendar/day?d={today.isoformat()}"' in page)
+              f"Calls · {call_day:%a} {call_day.day} {call_day:%b}" in page
+              and f'href="/calendar/day?d={call_day.isoformat()}"' in page)
         backs = client.get("/calendar/day", params={"d": meena_day.isoformat(), "tab": "backs"}).text
         check("  its call-backs tab: Meena's, by status", "Meena" in backs and 'class="day-filters"' in backs)
         check("  a bad day, hour or page place shows today", client.get(

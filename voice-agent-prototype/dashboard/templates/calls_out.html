@@ -1,10 +1,10 @@
 {% extends "app.html" %}
-{% block title %}Callvilo · Calls out{% endblock %}
+{% block title %}Callvilo · Outbound calls{% endblock %}
 {% block inner_class %} main-wide{% endblock %}
 {% block main %}
 {% set s = calls_settings %}
 <div class="page-head">
-  <h1>Calls out</h1>
+  <h1>Outbound calls</h1>
   <p class="page-sub">Your AI employee calls back the callers who asked for a call back, inside the hours you set.</p>
 </div>
 {% with tab="/calls-out" %}{% include "_callout_tabs.html" %}{% endwith %}

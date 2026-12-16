@@ -49,7 +49,7 @@ from email.policy import HTTP
 from markupsafe import Markup, escape
 
 from dashboard import whatsapp, whatsapp_api, whatsapp_brain, whatsapp_web
-from dashboard import activity, auth, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, performance, recording, rent_notices, schedule, test_calls, wallets
+from dashboard import activity, auth, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, performance, recording, rent_notices, schedule, test_calls, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -68,19 +68,20 @@ BIG_FORM_BYTES = 512 * 1024  # the facts list and the call script, all at once
 MAX_UPLOAD_BYTES = knowledge.MAX_FILE_BYTES + 64 * 1024
 LOGIN_COOKIE_S = 900  # the number being signed in, between sending the code and entering it
 
-# The sidebar: (path, label, icon) per group; a group of None has no heading.
+# The sidebar: (path, label, icon) per group; a group of None has no heading. Grouped as in the
+# approved Callvilo 2.0 screens (16 Dec 2026): overview, AI workforce, customers, outreach, insights, workspace.
 NAV = (
-    (None, (("/", "Home", "home"),)),
-    ("AI employees", (("/employees", "All employees", "employees"), ("/hire", "Hire an employee", "hire"))),
-    ("Results", (("/leads", "Leads", "leads"), ("/calendar", "Calendar", "calendar"),
-                 ("/conversations", "Conversations", "conversations"), ("/whatsapp", "WhatsApp", "whatsapp"),
-                 ("/calls-out", "Calls out", "callout"),
-                 ("/performance", "Performance", "performance"))),
-    ("Workspace", (("/billing", "Numbers & credits", "billing"), ("/activity", "Activity", "activity"),
-                   ("/settings", "Settings", "settings"))),
+    ("Overview", (("/", "Overview", "home"),)),
+    ("AI workforce", (("/employees", "AI employees", "employees"), ("/hire", "Hire AI employee", "hire"))),
+    ("Customers & calls", (("/leads", "Leads", "leads"), ("/calendar", "Calendar", "calendar"),
+                           ("/conversations", "Conversations", "conversations"), ("/whatsapp", "WhatsApp", "whatsapp"))),
+    ("Outreach", (("/calls-out", "Outbound calls", "callout"),)),
+    ("Insights", (("/performance", "Performance", "performance"),)),
+    ("Workspace", (("/settings", "Settings", "settings"), ("/billing", "Numbers & credits", "billing"),
+                   ("/activity", "Activity", "activity"))),
 )
 # The sidebar folded to its icons, as the user left it (set by app.js; read here so the page
-# comes folded, with no jump).
+# comes folded, with no jump). Open unless folded.
 RAIL_COOKIE = "cv_rail"
 OWNER_ONLY = {"/activity"}
 # The sections not built yet, and the phase of the plan that builds each.
@@ -103,6 +104,11 @@ SECURITY_HEADERS = {
 
 
 rupees = pricing.rupees  # ₹ with Indian digit grouping (voice_agent/pricing.py)
+
+
+def greeting(hour: int) -> str:
+    """Home's hello, by the hour where the workspace is."""
+    return "Good morning" if 4 <= hour < 12 else "Good afternoon" if 12 <= hour < 17 else "Good evening"
 
 
 def initials(name: str) -> str:
@@ -571,6 +577,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         for name in ("app.css", "app.js", "test_call.js", "test_call_worklet.js")}
     templates.env.globals["icon"] = templates.env.get_template("_icons.html").module.icon
     templates.env.filters["initials"] = initials
+    templates.env.globals["avatar_look"] = avatars.look
+    templates.env.globals["avatar_gender"] = avatars.gender_of
 
     # TEST_CALLS: the page may use the microphone, and open the agent's socket (on the
     # dashboard's own address, which 'self' covers, or TEST_CALL_SOCKET's on a laptop).
@@ -730,11 +738,17 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         badges = {"/leads": (counts["new_leads"], f"{counts['new_leads']} new today"),
                   "/whatsapp": (unread, f"{unread} chat{'' if unread == 1 else 's'} with new messages"),
                   "/calendar": (counts["due"], f"{counts['due']} call-back{'' if counts['due'] == 1 else 's'} due today")}
-        nav = tuple((group, tuple((*link, *badges.get(link[0], (0, ""))) for link in links
-                                  if (link[0] not in OWNER_ONLY or session.can("owner"))
-                                  and (link[0] != "/calls-out" or settings.calls_out_on or settings.campaigns_on)
-                                  and (link[0] != "/whatsapp" or settings.whatsapp != "off")))
-                    for group, links in NAV)
+        # Outreach is only campaigns while Calls out's own call-backs are off: named for what it holds.
+        labels = {"/calls-out": "Outbound campaigns"} if settings.campaigns_on and not settings.calls_out_on else {}
+        # With campaigns on, Outreach opens on them (Calls out's call-backs are its second tab).
+        hrefs = {"/calls-out": "/calls-out/campaigns"} if settings.campaigns_on else {}
+        nav = tuple((group, shown) for group, shown in (
+            (group, tuple((hrefs.get(link[0], link[0]), labels.get(link[0], link[1]), link[2], *badges.get(link[0], (0, "")))
+                          for link in links
+                          if (link[0] not in OWNER_ONLY or session.can("owner"))
+                          and (link[0] != "/calls-out" or settings.calls_out_on or settings.campaigns_on)
+                          and (link[0] != "/whatsapp" or settings.whatsapp != "off")))
+            for group, links in NAV) if shown)
         money = credits.can_see_money(session)
         rent_warning = None
         if money and settings.credits_on:
@@ -747,13 +761,13 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             rent_warning = rent_notices.warning(rented, int(balance["paise"]), prices(), now.date())
         return {"session": session, "workspace": workspace, "initials": initials(workspace["name"]),
                 "first_name": (session.name.split() or [""])[0], "tz": ZoneInfo(workspace["timezone"]),
-                "balance_paise": balance["paise"], "nav": nav, "path": path, "money": money,
+                "balance_paise": balance["paise"], "nav": nav, "path": hrefs.get(path, path), "money": money,
                 "credits_on": settings.credits_on,
                 # Only while calls are charged (CREDITS=1): off, nobody hears the busy line.
                 "credit_warning": credits.warning(int(balance["paise"]), prices())
                 if money and settings.credits_on else None,
                 "rent_warning": rent_warning,
-                "rail": request.cookies.get(RAIL_COOKIE) != "0",  # folded unless pinned open
+                "rail": request.cookies.get(RAIL_COOKIE) == "1",  # open unless folded
                 "today": f"{now:%A}, {now.day} {now:%B}"}
 
     async def app_session(request: Request) -> auth.Session | None:
@@ -966,7 +980,10 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             "drafts": [e for e in staff if e["state"] == "draft"],
             "callbacks": await schedule.home_callbacks(db, session, context["tz"]) if working else None,
             "stale_days": schedule.STALE_DAYS,
-            "latest": await leads.calls_list(db, session, tz=context["tz"], limit=6) if working else [],
+            "latest": await leads.calls_list(db, session, tz=context["tz"], limit=5) if working else [],
+            "numbers": await performance.home(db, session, context["tz"], request.query_params.get("range", "7d"))
+            if working else None,
+            "greeting": greeting(datetime.now(context["tz"]).hour),
             "job_languages": catalogue.languages(catalogue.enquiry_job(chosen)),
             "language": request.query_params.get("language", ""),
             # Hire flow v2: "describe your business" first, the templates a link away (?templates=1).
@@ -1202,8 +1219,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     templates.env.globals["DIRECTIONS"] = leads.DIRECTIONS
     # The tabs of Calls out (Phase 10a): the ones switched on, in order.
     templates.env.globals["callout_tabs"] = tuple(
-        tab for tab, on in ((("/calls-out", "Callbacks and reminders"), settings.calls_out_on),
-                            (("/calls-out/campaigns", "Campaigns"), settings.campaigns_on)) if on)
+        tab for tab, on in ((("/calls-out/campaigns", "Campaigns"), settings.campaigns_on),
+                            (("/calls-out", "Callbacks and reminders"), settings.calls_out_on)) if on)
     templates.env.filters["why_called"] = leads.why_called
     templates.env.globals["when"] = leads.when
     templates.env.globals["check_note"] = leads.check_note

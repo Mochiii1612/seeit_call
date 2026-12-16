@@ -5,9 +5,11 @@
 {% set g = guided or example_form or {"lang": ["te", "en"], "ask": ["name", "callback"]} %}
 {% set off = "disabled" if not can_hire else "" %}
 {% set example_icons = {"clinic": "health", "coaching": "book", "restaurant": "food", "solar": "sun"} %}
+{% from "_avatar.html" import avatar %}
 <section class="hire start hc" id="hire" aria-labelledby="start-heading">
+  <template data-hc-face>{{ avatar("new-front-desk", "female", 34, "hc-face") }}</template>
   <header class="hc-head">
-    <span class="hc-avatar" aria-hidden="true">{{ icon("phone", 20) }}</span>
+    <span class="hc-avatar hc-avatar-face" aria-hidden="true">{{ avatar("new-front-desk", "female", 72) }}</span>
     <div>
       <h2 id="start-heading" class="hc-title">Let's hire your new front-desk employee</h2>
       <p class="hc-sub">It asks a few questions about your business, like any new hire would. About two minutes.</p>

@@ -132,12 +132,23 @@ def day_name(at: datetime, today: date) -> str:
     return {0: "Today", 1: "Tomorrow", -1: "Yesterday"}.get(gap, f"{at:%a} {at.day} {at:%b}")
 
 
+# The lead fields that say what a caller wanted, for a call-back's reason (Home's Callback queue).
+REASON_KEYS = ("need", "requirement", "service", "product", "interest", "course", "problem", "enquiry", "purpose")
+
+
+def _reason(fields: dict) -> str:
+    for key, value in fields.items():
+        if value and isinstance(value, str) and any(word in key.lower() for word in REASON_KEYS):
+            return value
+    return ""
+
+
 def _block(row: dict, tz: ZoneInfo, now: datetime) -> dict:
     at = row["callback_at"].astimezone(tz)
     fields = row["fields"] or {}
     return {"id": row["id"], "call_id": row["call_id"], "at": at, "time": clock(at), "day": day_name(at, now.date()),
             "name": fields.get("name") or leads.mask(row["caller_number"] or "") or "Caller",
-            "said": fields.get("callback_time") or "", "area": fields.get("locality") or "",
+            "said": fields.get("callback_time") or "", "area": fields.get("locality") or "", "reason": _reason(fields),
             "outcome": row["outcome"] or "call_back", "done": row["done"], "number": row["caller_number"] or "",
             "overdue": at < now and not row["done"], "employee_id": row["employee_id"],
             "status": "done" if row["done"] else ("overdue" if at < now else (row["outcome"] or "call_back"))}

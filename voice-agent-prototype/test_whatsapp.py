@@ -326,6 +326,13 @@ def webhook_and_replies(w: World, ws, number_id) -> None:
     check("  the AI stays out after that", len(w.graph.texts()) == n)
     page = client.get("/whatsapp").text
     check("  /whatsapp says a chat waits for the team", "1 chat is waiting for your team" in page and "Wants a person" in page)
+    waiting = client.get("/whatsapp?show=waiting").text
+    rows = lambda text: text.count('<a class="wa-row')  # noqa: E731
+    check("  Waiting shows only it; Leads none yet; an unknown filter shows all",
+          rows(waiting) == 1 and "Wants a person" in waiting
+          and "No chats here." in client.get("/whatsapp?show=leads").text
+          and rows(client.get("/whatsapp?show=nope").text) == rows(page),
+          (rows(waiting), rows(page)))
     chat_id = chat["id"]
     r = post(client, f"/whatsapp/chats/{chat_id}/hand-back", {})
     check("handed back: the AI answers the next message", r.status_code == 303 and w.chat()["ai_paused_until"] is None)

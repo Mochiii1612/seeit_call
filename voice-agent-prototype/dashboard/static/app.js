@@ -197,9 +197,9 @@ if (openItem) {
 
 // The sidebar folded to icons (wide screens): remembered in a cookie, so the next page comes
 // folded too (the server reads it; no jump while the page loads).
-// Folded is the default. Pointing at the fold button slides the full menu out over the page (it
-// folds again when the pointer leaves the menu); clicking it pins the menu open. Going to a page
-// from the menu folds it, so the page gets the room.
+// Open is the default; the fold button folds the menu to icons, remembered (cv_rail). Folded,
+// pointing at the button slides the full menu out over the page (it folds again when the pointer
+// leaves the menu); clicking it pins the menu open again.
 const railCookie = (rail) => { document.cookie = `cv_rail=${rail ? "1" : "0"}; path=/; max-age=31536000; SameSite=Lax`; };
 for (const button of document.querySelectorAll("[data-rail-toggle]")) {
   const shell = button.closest(".shell");
@@ -230,9 +230,6 @@ for (const button of document.querySelectorAll("[data-rail-toggle]")) {
     const rail = shell.classList.toggle("is-rail");
     label(rail); railCookie(rail);
   });
-  for (const link of sidebar.querySelectorAll(".nav a")) {
-    link.addEventListener("click", () => railCookie(true));
-  }
 }
 
 // List filters: a menu applies as soon as it changes (the Apply button is for no script).
@@ -316,11 +313,17 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
   form.classList.add("is-chat");
   thread.hidden = false;
   composer.hidden = false;
+  // The new employee's face (templates/_avatar.html), beside each of its messages.
+  const faceTemplate = form.closest(".hc")?.querySelector("template[data-hc-face]");
+  const withFace = (li) => {
+    if (faceTemplate) li.prepend(faceTemplate.content.cloneNode(true));
+    return li;
+  };
 
   const them = (text, fresh) => {
     const li = el("li", "hc-msg hc-them" + (fresh ? " is-new" : ""));
     li.append(el("span", "hc-bubble", text));
-    return li;
+    return withFace(li);
   };
   const me = (text, n) => {
     const li = el("li", "hc-msg hc-me");
@@ -409,7 +412,7 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
                                                          : `${doc.missing.length} things it doesn't say, then we're done.`));
     }
     li.append(box);
-    return li;
+    return withFace(li);
   };
 
   const fileBubble = (name) => {
@@ -520,9 +523,10 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
 
   const typingDots = () => {
     const dots = el("li", "hc-msg hc-them");
-    dots.append(el("span", "hc-bubble hc-typing", ""));
-    dots.firstChild.append(el("i"), el("i"), el("i"));
-    return dots;
+    const bubble = el("span", "hc-bubble hc-typing", "");
+    bubble.append(el("i"), el("i"), el("i"));
+    dots.append(bubble);
+    return withFace(dots);
   };
 
   function render({ focus = false, typing = false, scroll = false } = {}) {

@@ -1,16 +1,19 @@
 {% extends "app.html" %}
 {% block title %}Callvilo · {{ "Hire an employee" if path == "/hire" else "Home" }}{% endblock %}
+{% block inner_class %}{% if working %} main-home{% endif %}{% endblock %}
 {% block main %}
 {% set can_hire = session.can("owner", "manager") %}
+{% macro many(n, one, other=None) %}{{ n }} {{ one if n == 1 else (other or one ~ "s") }}{% endmacro %}
 {% if path == "/" %}
-<div class="page-head page-head-row">
+<div class="page-head page-head-row home-head">
   <div>
-    <span class="date">{{ today }}</span>
-    <h1>Namaste, {{ first_name or workspace.name }}</h1>
-    {% if not working %}<p class="page-sub">Let’s hire your first AI employee. {{ "Tell us about your business" if hire_v2 else "Pick your kind of business" }}: it takes about five minutes.</p>{% endif %}
+    <span class="date">{{ icon("calendar", 16) }}{{ today }}</span>
+    <h1 class="hello">{{ greeting }}, {{ first_name or workspace.name }}</h1>
+    {% if working %}<p class="page-sub">{% if stats.calls %}So far today your AI employees handled {{ many(stats.calls, "call") }}, noted {{ many(stats.leads, "new lead") }} and booked {{ stats.booked }}.{% else %}No calls yet today. Here is how the last 7 days went.{% endif %}</p>
+    {% else %}<p class="page-sub">Let’s hire your first AI employee. {{ "Tell us about your business" if hire_v2 else "Pick your kind of business" }}: it takes about five minutes.</p>{% endif %}
   </div>
   {% if working and can_hire %}
-  <a class="btn btn-quiet btn-small hire-another" href="/hire">{{ icon("plus", 16) }}Hire another employee</a>
+  <a class="btn btn-primary btn-hire" href="/hire">{{ icon("sparkles", 18) }}Hire AI employee</a>
   {% endif %}
 </div>
 {% if credit_warning %}
@@ -38,42 +41,74 @@
 {% endif %}
 
 {% if working %}
-{# ------------------------------------------------ the day's work, led by today's numbers and the live employee #}
-<section class="home-top" aria-label="Today">
-  <div class="stats stat-cards home-stats">
-    <a class="stat stat-link" href="/conversations?range=today">
-      <span class="stat-top"><span class="stat-label">Calls today</span><span class="stat-icon">{{ icon("phone", 17) }}</span></span>
-      <span class="stat-value">{{ stats.calls }}</span>
-      <span class="stat-sub">Since midnight</span>
-    </a>
-    <a class="stat stat-link stat-teal" href="/leads?range=today">
-      <span class="stat-top"><span class="stat-label">New leads</span><span class="stat-icon">{{ icon("leads", 17) }}</span></span>
-      <span class="stat-value">{{ stats.leads }}</span>
-      <span class="stat-sub">{% if money %}{{ stats.call_back }} need a call back{% else %}Since midnight{% endif %}</span>
-    </a>
-    <a class="stat stat-link{% if stats.missed %} stat-missed{% endif %}" href="/conversations?range=today">
-      <span class="stat-top"><span class="stat-label">Missed callers</span><span class="stat-icon">{{ icon("inbox", 17) }}</span></span>
-      <span class="stat-value">{{ stats.missed }}</span>
-      <span class="stat-sub">{% if stats.missed %}Not answered: ring them back{% else %}Nobody missed today{% endif %}</span>
-    </a>
-    {% if money %}
-    <a class="stat stat-link stat-balance{% if credit_warning %} is-{{ credit_warning.tone }}{% endif %}" href="/billing">
-      <span class="stat-top"><span class="stat-label">Credit balance</span><span class="stat-icon">{{ icon("rupee", 17) }}</span></span>
-      <span class="stat-value">{{ balance_paise | rupees }}</span>
-      <span class="stat-sub">{% if not credits_on %}Calls aren’t charged yet{% elif credit_warning %}{{ credit_warning.title }}{% else %}Enough for today’s calls{% endif %}</span>
-    </a>
-    {% else %}
-    <a class="stat stat-link stat-saffron" href="/leads?outcome=call_back&amp;open=1">
-      <span class="stat-top"><span class="stat-label">Need a call back</span><span class="stat-icon">{{ icon("clock", 17) }}</span></span>
-      <span class="stat-value">{{ stats.call_back }}</span>
-      <span class="stat-sub">Not marked done</span>
-    </a>
-    {% endif %}
+{% from "_chart.html" import chart %}
+{% set n = numbers %}
+{# ------------------------------------------------ the last 7 days: four numbers, each against the 7 days before #}
+{% macro kpi(href, label, ic, card, tone) %}
+<a class="kpi kpi-{{ tone }}" href="{{ href }}" title="{{ label }}, day by day: {{ card.wave["values"] | join(', ') }}">
+  <svg class="kpi-wave" viewBox="0 0 120 48" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+    <defs><linearGradient id="wave-{{ tone }}-{{ ic }}" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="currentColor" stop-opacity="0.24"/><stop offset="1" stop-color="currentColor" stop-opacity="0.02"/>
+    </linearGradient></defs>
+    <path d="{{ card.wave.area }}" fill="url(#wave-{{ tone }}-{{ ic }})"/>
+    <path d="{{ card.wave.line }}" fill="none" stroke="currentColor" stroke-opacity="0.3" stroke-width="1.2" vector-effect="non-scaling-stroke"/>
+  </svg>
+  <span class="kpi-icon">{{ icon(ic, 20) }}</span>
+  <span class="kpi-body">
+    <span class="kpi-label">{{ label }}</span>
+    <span class="kpi-value">{{ card.n }}</span>
+    <span class="kpi-change">{% if card.change %}<span class="delta {{ 'is-good' if card.change.good else 'is-bad' }}">{% if card.change.dir == "up" %}▲ {% elif card.change.dir == "down" %}▼ {% endif %}{{ card.change.text }}</span> vs last week{% else %}Last 7 days{% endif %}</span>
+  </span>
+</a>
+{% endmacro %}
+<section class="kpis" aria-label="The last 7 days">
+  {{ kpi("/conversations?range=7d", "Calls answered", "phone", n.cards.answered, "green") }}
+  {{ kpi("/leads?range=7d", "New leads", "user", n.cards.leads, "green") }}
+  {{ kpi("/leads?range=7d&outcome=booked", "Bookings", "calendar", n.cards.booked, "violet") }}
+  {{ kpi("/conversations?range=7d&outcome=no_credit", "Missed callers", "missed", n.cards.missed, "red") }}
+</section>
+
+<section class="home-grid" aria-label="Calls and your employee">
+  <div class="panel home-chart">
+    <div class="panel-head">
+      <div>
+        <h2 class="section-title">Calls over time</h2>
+        <p class="panel-sub">Calls your AI employees answered, the last {{ n.chart.bars | count }} days</p>
+      </div>
+      <nav class="segments" aria-label="How many days">
+        {% for key, label in (("7d", "7 days"), ("30d", "30 days"), ("90d", "90 days")) %}
+        <a href="/?range={{ key }}"{% if n.range == key %} aria-current="page"{% endif %}>{{ label }}</a>
+        {% endfor %}
+      </nav>
+    </div>
+    <div class="chart-key" aria-hidden="true"><span><i class="key key-main"></i>Became a lead</span><span><i class="key key-other"></i>Other calls</span></div>
+    {% macro day_legend(b) %}{{ b.low + b.high }} call{{ "" if b.low + b.high == 1 else "s" }}, {{ b.low }} became {{ "a lead" if b.low == 1 else "leads" }}{% endmacro %}
+    {{ chart(n.chart, "Calls per day", day_legend) }}
+    {% if not n.chart_calls %}<p class="panel-empty">No calls in these days yet.</p>{% endif %}
   </div>
-  <div class="home-employee">
-    <div class="section-head">
-      <h2 class="section-title">Your employee</h2>
-      {% if hired_count > 1 or drafts %}<a class="btn-link" href="/employees">All {{ employees | count }} {{ icon("arrow", 15) }}</a>{% endif %}
+
+  <div class="panel home-funnel">
+    <div class="panel-head">
+      <div>
+        <h2 class="section-title">Lead conversion funnel</h2>
+        <p class="panel-sub">From calls to bookings, the last 7 days</p>
+      </div>
+    </div>
+    <ol class="funnel-steps">
+      {% for step in n.funnel %}
+      <li class="funnel-step-{{ loop.index }}">
+        <span class="funnel-icon">{{ icon(step.icon, 17) }}</span>
+        <strong>{{ step.n }}</strong>
+        <span class="funnel-label">{{ step.label }}{% if step.note %}<small>{{ step.note }}</small>{% endif %}</span>
+      </li>
+      {% endfor %}
+    </ol>
+  </div>
+
+  <div class="panel home-employee">
+    <div class="panel-head">
+      <h2 class="section-title">Your AI employee</h2>
+      <a class="btn-link" href="/employees">{% if hired_count > 1 or drafts %}All {{ employees | count }}{% else %}All employees{% endif %} {{ icon("arrow", 15) }}</a>
     </div>
     {% with employees=featured, hire_card=False %}{% include "_employee_list.html" %}{% endwith %}
   </div>
@@ -83,11 +118,15 @@
   {% macro cb_row(b, can_edit) %}
   <li class="row cb-row{% if b.overdue %} is-overdue{% endif %}" data-cb-row data-cb-name="{{ b.name }}">
     <a class="cb-link" href="/conversations/{{ b.call_id }}?from=leads">
-      <span class="row-main">
-        <strong>{{ b.name }}</strong>
-        <span>{% if b.area %}{{ b.area }}{% endif %}{% if b.area and b.said %} · {% endif %}{% if b.said %}said “{{ b.said }}”{% endif %}{% if not b.area and not b.said %}{{ b.day }}, {{ b.time }}{% endif %}</span>
+      <span class="cb-contact">
+        <span class="cb-avatar" aria-hidden="true">{{ b.name[:1] | upper }}</span>
+        <span class="row-main">
+          <strong>{{ b.name }}</strong>
+          {% if b.area %}<span>{{ b.area }}</span>{% endif %}
+        </span>
       </span>
-      <span class="chip cb-when {{ 'chip-overdue' if b.overdue else 'chip-due' }}" title="{{ b.day }}, {{ b.time }}">{{ b.when }}</span>
+      <span class="cb-reason">{% if b.reason %}{{ b.reason }}{% elif b.said %}Said “{{ b.said }}”{% else %}Asked to be called back{% endif %}</span>
+      <span class="chip cb-when {{ 'chip-overdue' if b.overdue else 'chip-due' }}" title="{{ b.day }}, {{ b.time }}">{{ icon("clock" if b.overdue else "calendar", 14) }}{{ b.when }}</span>
     </a>
     {% if can_edit %}
     <div class="cb-actions">
@@ -120,14 +159,15 @@
   {% set cb = callbacks %}
   <div class="panel cb-panel" id="callbacks" data-callbacks>
     <div class="panel-head">
-      <h2 class="section-title">Call backs</h2>
+      <h2 class="section-title">Callback queue</h2>
       <span class="cb-links">
         {% if cb.overdue_total %}<a class="btn-link cb-all" href="/calendar/overdue">View all {{ cb.overdue_total }} overdue</a>{% endif %}
         <a class="btn-link" href="/calendar">Calendar {{ icon("arrow", 15) }}</a>
       </span>
     </div>
     {% if cb.soon or cb.stale %}
-    <p class="cb-group">Due soon <span class="cb-count">{{ cb.soon_total }}</span></p>
+    <div class="cb-cols" aria-hidden="true"><span>Contact</span><span>Reason</span><span>Scheduled for</span></div>
+    {% if cb.stale %}<p class="cb-group">Due soon <span class="cb-count">{{ cb.soon_total }}</span></p>{% endif %}
     {% if cb.soon %}
     <ul class="rows cb-rows">{% for b in cb.soon %}{{ cb_row(b, can_hire) }}{% endfor %}</ul>
     {% else %}
@@ -152,24 +192,20 @@
     {% endif %}
     <p class="cb-toast" data-cb-toast role="status" aria-live="polite" hidden></p>
   </div>
-  <div class="panel">
+  <div class="panel recent-panel">
     <div class="panel-head">
-      <h2 class="section-title">Latest calls</h2>
+      <h2 class="section-title">Recent conversations</h2>
       <a class="btn-link" href="/conversations">All conversations {{ icon("arrow", 15) }}</a>
     </div>
     {% if latest %}
-    <ul class="rows">
+    <ul class="rows recent-rows">
       {% for c in latest %}{% set name = c.name or (c.from_number | mask) or "Unknown number" %}
       <li class="row">
         <a href="/conversations/{{ c.id }}">
-          <span class="row-main">
-            <strong>{{ name }}</strong>
-            <span class="row-summary">{{ c.summary or ((c.duration_s | length) ~ " call") }}</span>
-          </span>
-          <span class="row-side">
-            {% if c.outcome %}<span class="chip chip-{{ c.outcome }}">{{ c.outcome | outcome }}</span>{% endif %}
-            <span class="row-time">{{ when(c.started_at, tz) }}</span>
-          </span>
+          <span class="recent-icon" aria-hidden="true">{{ icon("phone", 16) }}</span>
+          <span class="recent-who"><strong>{{ name }}</strong><span class="row-time">{{ when(c.started_at, tz) }}</span></span>
+          <span class="row-summary{% if not c.summary %} is-none{% endif %}">{{ c.summary or ("A " ~ (c.duration_s | length) ~ " call, no summary" if c.duration_s else "No summary for this call") }}</span>
+          <span class="row-side">{% if c.outcome %}<span class="chip chip-{{ c.outcome }}">{{ c.outcome | outcome }}</span>{% endif %}</span>
         </a>
       </li>
       {% endfor %}

@@ -1,33 +1,50 @@
 {% extends "app.html" %}
-{% block title %}Callvilo · Campaigns{% endblock %}
+{% block title %}Callvilo · Outbound campaigns{% endblock %}
 {% block inner_class %} main-wide{% endblock %}
 {% block main %}
-<div class="page-head">
-  <h1>Calls out</h1>
-  <p class="page-sub">Give your AI employee a list of people to call, and what the calls are for.</p>
-</div>
-{% with tab="/calls-out/campaigns" %}{% include "_callout_tabs.html" %}{% endwith %}
-
-<div class="alert alert-pending" role="note">
-  {% if tests_on %}<strong>Only test calls are made yet.</strong> You can make a campaign, upload its list and make test calls from its page. Starting a campaign comes in a later update, once our carrier confirms the phone rules in writing.
-  {% else %}<strong>No calls are made yet.</strong> You can make a campaign and upload its list now: each contact is checked, and you see who could be called. Calling starts in a later update, once our carrier confirms the phone rules in writing.{% endif %}
+<div class="page-head page-head-action">
+  <a class="head-back" href="/" title="Back to Overview">{{ icon("back", 18) }}<span class="sr-only">Back to Overview</span></a>
+  <div>
+    <h1>Outbound campaigns</h1>
+    <p class="page-sub">Give your AI employee a list of people to call, and what the calls are for.</p>
+  </div>
+  <div class="head-actions">
+    {% if callout_tabs | count > 1 %}
+    <nav class="segments callout-switch" aria-label="Outbound calls">
+      {% for path, label in callout_tabs %}<a href="{{ path }}"{% if path == "/calls-out/campaigns" %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
+    </nav>
+    {% endif %}
+    {% if can_edit %}<a class="btn btn-primary btn-new" href="#new">{{ icon("plus", 16) }}New campaign</a>{% endif %}
+  </div>
 </div>
 {% if done %}<div class="alert alert-notice" role="status">{{ done }}</div>{% endif %}
 
-<section aria-labelledby="list-heading" class="callout-section">
-  <div class="section-head"><h2 id="list-heading" class="section-title">Your campaigns</h2></div>
+<section aria-labelledby="list-heading" class="callout-section campaign-list">
+  <h2 id="list-heading" class="sr-only">Your campaigns</h2>
   {% if campaigns %}
   <div class="table-wrap">
   <table class="table">
-    <thead><tr><th scope="col">Campaign</th><th scope="col">For</th><th scope="col">Contacts</th><th scope="col">Status</th><th scope="col">Made</th></tr></thead>
+    <thead><tr><th scope="col">Campaign</th><th scope="col">For</th><th scope="col">Contacts</th><th scope="col">Status</th><th scope="col">Made</th><th scope="col"><span class="sr-only">More</span></th></tr></thead>
     <tbody>
     {% for c in campaigns %}
+    {% set page = "/calls-out/campaigns/" ~ c.id %}
     <tr>
-      <td class="cell-name"><a href="/calls-out/campaigns/{{ c.id }}"><strong>{{ c.name }}</strong></a><span class="check-note">{% if c.employee_name %}{{ c.employee_name }}{% else %}No employee chosen{% endif %}</span></td>
-      <td>{{ c.kind_name }}{% if c.promotional %} <span class="chip chip-140" title="Sales and promotional calls must come from a 140-series number">140</span>{% endif %}</td>
+      <td class="cell-name"><a href="{{ page }}"><strong>{{ c.name }}</strong></a><span class="check-note">{% if c.employee_name %}{{ c.employee_name }}{% else %}No employee chosen{% endif %}</span></td>
+      <td class="cell-for">{{ c.kind_name }}{% if c.promotional %} <span class="chip chip-140" title="Sales and promotional calls must come from a 140-series number">140</span>{% endif %}</td>
       <td class="cell-when">{% if c.file_name %}{{ c.usable }} of {{ c.contacts }}{% else %}<span class="not-given">No list yet</span>{% endif %}</td>
-      <td class="cell-muted">{% if c.status == "draft" %}Not started{% else %}{{ c.status | capitalize }}{% endif %}</td>
+      <td><span class="chip chip-status s-{{ c.status }}">{% if c.status == "draft" %}Not started{% else %}{{ c.status | capitalize }}{% endif %}</span></td>
       <td class="cell-when">{{ when(c.created_at, tz) }}</td>
+      <td class="cell-more">
+        <details class="row-menu">
+          <summary title="More for {{ c.name }}">{{ icon("more", 18) }}<span class="sr-only">More for {{ c.name }}</span></summary>
+          <div class="row-menu-list">
+            <a href="{{ page }}">Open</a>
+            {% if tests_on %}<a href="{{ page }}#tests">Test calls</a>{% endif %}
+            {% if can_edit and c.status == "draft" %}<a href="{{ page }}?edit=1#edit">Change name or type</a>{% endif %}
+            {% if can_edit and c.status in ("draft", "finished", "stopped") %}<a class="is-danger" href="{{ page }}?delete=1#delete">Delete</a>{% endif %}
+          </div>
+        </details>
+      </td>
     </tr>
     {% endfor %}
     </tbody>
@@ -36,6 +53,9 @@
   {% else %}
   <p class="empty-note">No campaigns yet.{% if can_edit %} Make one below.{% endif %}</p>
   {% endif %}
+  <p class="campaign-note">{{ icon("info", 15) }}<span>
+  {% if tests_on %}<strong>Only test calls are made yet.</strong> You can make a campaign, upload its list and make test calls from its page. Starting a campaign comes in a later update, once our carrier confirms the phone rules in writing.
+  {% else %}<strong>No calls are made yet.</strong> You can make a campaign and upload its list now: each contact is checked, and you see who could be called. Calling starts in a later update, once our carrier confirms the phone rules in writing.{% endif %}</span></p>
 </section>
 
 {% with hours_back="campaigns" %}{% include "_calling_hours.html" %}{% endwith %}

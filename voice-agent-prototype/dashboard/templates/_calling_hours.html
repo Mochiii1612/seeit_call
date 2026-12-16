@@ -3,7 +3,7 @@
   <div>
     <h2 id="hours-heading">Calling hours</h2>
     {% if hours_back == "campaigns" %}
-    <p class="card-sub">When a started campaign's calls go out, somewhere between {{ clock(earliest) }} and {{ clock(latest) }}, and how often someone who doesn't answer is tried again. Test calls go out when you press the button.</p>
+    <p class="card-sub">When a started campaign's calls go out, somewhere between <strong>{{ clock(earliest) }}</strong> and <strong>{{ clock(latest) }}</strong>, and how often someone who doesn't answer is tried again. Test calls go out when you press the button.</p>
     {% else %}
     <p class="card-sub">Calls are only made inside these hours, between {{ clock(earliest) }} and {{ clock(latest) }}. A caller who gave a time outside them is called when the hours next open.</p>
     {% endif %}

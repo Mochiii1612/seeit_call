@@ -430,7 +430,7 @@ async def overview(db: Database, session: Session) -> dict:
             " FROM whatsapp_numbers n LEFT JOIN employees e ON e.workspace_id = n.workspace_id AND e.id = n.employee_id"
             " WHERE n.workspace_id = %(ws)s ORDER BY n.created_at")
         chats = await q.all(
-            "SELECT c.*, l.outcome, l.fields->>'name' AS lead_name FROM whatsapp_chats c"
+            "SELECT c.*, l.id AS lead_id, l.outcome, l.fields->>'name' AS lead_name FROM whatsapp_chats c"
             " LEFT JOIN leads l ON l.workspace_id = c.workspace_id AND l.wa_chat_id = c.id"
             " WHERE c.workspace_id = %(ws)s ORDER BY c.last_at DESC LIMIT %(limit)s", limit=LIST_LIMIT)
         employees = await q.all("SELECT id, name, status, live_version_id IS NOT NULL AS published FROM employees"

@@ -306,7 +306,7 @@ def flow(urls) -> None:
               owned == [("Asha's workspace", "owner")], owned)
         r = keep(client.get("/"))
         check("Home is the very next page: nothing asked in between", r.status_code == 200
-              and "Namaste, Asha" in r.text and "Asha&#39;s workspace" in r.text, r.status_code)
+              and ", Asha</h1>" in r.text and "Asha&#39;s workspace" in r.text, r.status_code)
         check("the old in-between pages are gone", client.get("/welcome").status_code == 404
               and client.get("/start").status_code == 404)
         r = keep(client.get("/login/google"))

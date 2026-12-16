@@ -608,18 +608,20 @@ def calls_csv_text(calls: list[dict], tz: ZoneInfo) -> str:
 
 
 async def today(db: Database, session: Session, tz: ZoneInfo) -> dict:
-    """Home's counts: calls since midnight, leads since midnight, call-backs not done yet, and
-    callers missed since midnight: those who heard the busy line for want of credit (no_credit)
-    or the call-back line because a paid service failed (calls.failure)."""
+    """Home's counts: calls since midnight, leads since midnight, calls booked since midnight,
+    call-backs not done yet, and callers missed since midnight: those who heard the busy line for
+    want of credit (no_credit) or the call-back line because a paid service failed (calls.failure)."""
     start = datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0)
     async with db.workspace(session.workspace_id, session.user_id) as q:
-        calls = await q.one("SELECT count(*) AS n, count(*) FILTER (WHERE outcome = 'no_credit' OR failure <> '') AS missed"
+        calls = await q.one("SELECT count(*) AS n, count(*) FILTER (WHERE outcome = 'no_credit' OR failure <> '') AS missed,"
+                            " count(*) FILTER (WHERE outcome = 'booked') AS booked"
                             " FROM calls WHERE workspace_id = %(ws)s AND started_at >= %(start)s", start=start)
         new = await q.one("SELECT count(*) AS n FROM leads WHERE workspace_id = %(ws)s AND created_at >= %(start)s",
                           start=start)
         back = await q.one("SELECT count(*) AS n FROM leads WHERE workspace_id = %(ws)s AND outcome = 'call_back'"
                            " AND NOT done")
-    return {"calls": calls["n"], "leads": new["n"], "call_back": back["n"], "missed": calls["missed"]}
+    return {"calls": calls["n"], "leads": new["n"], "call_back": back["n"], "missed": calls["missed"],
+            "booked": calls["booked"]}
 
 
 async def failing(db: Database, session: Session) -> dict | None:

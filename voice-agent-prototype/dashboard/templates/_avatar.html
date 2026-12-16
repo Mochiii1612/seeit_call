@@ -1,0 +1,28 @@
+{#- An AI employee's face (dashboard/avatars.py): a flat illustrated character with a headset, on a 120-unit
+    square the page rounds. Inline SVG is markup, not script, so the Content-Security-Policy allows it. -#}
+{% macro avatar(seed, gender="female", size=48, cls="") -%}
+{%- set a = avatar_look(seed, gender) -%}
+<svg class="face{% if cls %} {{ cls }}{% endif %}" width="{{ size }}" height="{{ size }}" viewBox="0 0 120 120" aria-hidden="true" focusable="false">
+<rect width="120" height="120" fill="{{ a.back }}"/>
+{%- if a.hair == "long" %}<path d="M36,54 C33,29 46,19 60,19 C75,19 87,29 84,54 L89,102 C78,109 42,109 31,102 Z" fill="{{ a.hair_color }}"/>
+{%- elif a.hair == "bob" %}<path d="M37,56 C33,29 46,20 60,20 C75,20 87,29 83,56 L85,78 C76,83 44,83 35,78 Z" fill="{{ a.hair_color }}"/>
+{%- elif a.hair == "bun" %}<circle cx="60" cy="19" r="11" fill="{{ a.hair_color }}"/>{% endif %}
+<path d="M14,120 C17,97 35,86 60,86 C85,86 103,97 106,120 Z" fill="{{ a.top }}"/>
+<rect x="52" y="66" width="16" height="24" rx="7" fill="{{ a.shade }}"/>
+<path d="M50,86 L60,98 L70,86 Z" fill="{{ a.shade }}"/>
+<ellipse cx="41" cy="57" rx="4" ry="6" fill="{{ a.shade }}"/><ellipse cx="79" cy="57" rx="4" ry="6" fill="{{ a.shade }}"/>
+<ellipse cx="60" cy="54" rx="19" ry="22" fill="{{ a.skin }}"/>
+{%- if a.gender == "female" %}<path d="M40,55 C37,32 48,23 60,23 C73,23 84,32 80,55 C78,44 72,37 63,35 C56,41 47,44 40,55 Z" fill="{{ a.hair_color }}"/>
+{%- elif a.hair == "side" %}<path d="M41,52 C38,30 50,22 62,23 C75,24 83,32 79,52 C78,43 74,38 70,36 C62,35 52,36 45,42 Z" fill="{{ a.hair_color }}"/>
+{%- else %}<path d="M41,50 C39,31 49,25 60,25 C72,25 81,31 79,50 C77,42 72,38 66,37 C58,39 48,40 43,44 C42,46 41,48 41,50 Z" fill="{{ a.hair_color }}"/>{% endif %}
+{%- if a.hair == "beard" %}<path d="M42,59 C43,74 51,80 60,80 C69,80 77,74 78,59 C75,68 68,72 60,72 C52,72 45,68 42,59 Z" fill="{{ a.hair_color }}" opacity="0.9"/>{% endif %}
+<path d="M49,48 Q53,46 57,48 M63,48 Q67,46 71,48" fill="none" stroke="{{ a.hair_color }}" stroke-width="2" stroke-linecap="round"/>
+<circle cx="53" cy="55" r="2.4" fill="#2A1C14"/><circle cx="67" cy="55" r="2.4" fill="#2A1C14"/>
+<path d="M54,65 Q60,70 66,65" fill="none" stroke="#8C3B2E" stroke-width="2.2" stroke-linecap="round"/>
+<ellipse cx="47.5" cy="62" rx="3.6" ry="2" fill="#E9877A" opacity="0.28"/><ellipse cx="72.5" cy="62" rx="3.6" ry="2" fill="#E9877A" opacity="0.28"/>
+<path d="M38,54 C37,30 48,20 60,20 C72,20 83,30 82,54" fill="none" stroke="#253446" stroke-width="3.6" stroke-linecap="round"/>
+<rect x="33" y="48" width="9" height="16" rx="4.5" fill="#253446"/><rect x="78" y="48" width="9" height="16" rx="4.5" fill="#253446"/>
+<path d="M37,62 C38,72 44,77 52,76" fill="none" stroke="#253446" stroke-width="2.4" stroke-linecap="round"/>
+<circle cx="53.5" cy="75.8" r="2.9" fill="#3FAE7A"/>
+</svg>
+{%- endmacro %}

@@ -409,3 +409,120 @@ def answer_ids(text: str) -> tuple[uuid.UUID, ...]:
         except ValueError:
             continue
     return tuple(dict.fromkeys(out))
+
+
+# ------------------------------------------------------------------ Home's numbers (16 Dec 2026)
+
+HOME_RANGES = {"7d": 7, "30d": 30, "90d": 90}
+
+
+def percent_change(now: int, before: int, fewer_is_better: bool = False) -> dict | None:
+    """A Home card's change against the 7 days before, as a percentage ("+22%"), or None when the
+    7 days before had none to compare with. `good` says whether to show it in green."""
+    if not before:
+        return None
+    pct = round(100 * (now - before) / before)
+    direction = "up" if pct > 0 else "down" if pct < 0 else "same"
+    good = direction == "same" or (direction == "down") == fewer_is_better
+    return {"text": "No change" if pct == 0 else f"{'+' if pct > 0 else '−'}{abs(pct)}%", "dir": direction, "good": good}
+
+
+def wave(values: list[int], width: int = 120, height: int = 48) -> dict:
+    """A Home card's soft wave: the trend of `values` (each day eased with its neighbours, ¼ ½ ¼, so one
+    busy day is a hill rather than a spike), a smooth line through them (Catmull-Rom as cubic Béziers)
+    on a width × height box, between a quarter and three quarters of its height, as SVG path data
+    for the line and the area under it. The card's title has the exact numbers."""
+    n = len(values)
+    eased = [0.25 * values[max(i - 1, 0)] + 0.5 * values[i] + 0.25 * values[min(i + 1, n - 1)] for i in range(n)]
+    top = max(eased) or 1
+    points = [(round(width * i / (n - 1), 2), round(height * 0.78 - (height * 0.5) * v / top, 2)) for i, v in enumerate(eased)]
+    line = f"M{points[0][0]},{points[0][1]}"
+    for i in range(n - 1):
+        p0, p1, p2 = points[max(i - 1, 0)], points[i], points[i + 1]
+        p3 = points[min(i + 2, n - 1)]
+        c1 = (round(p1[0] + (p2[0] - p0[0]) / 6, 2), round(p1[1] + (p2[1] - p0[1]) / 6, 2))
+        c2 = (round(p2[0] - (p3[0] - p1[0]) / 6, 2), round(p2[1] - (p3[1] - p1[1]) / 6, 2))
+        line += f" C{c1[0]},{c1[1]} {c2[0]},{c2[1]} {p2[0]},{p2[1]}"
+    return {"line": line, "area": f"{line} L{width},{height} L0,{height} Z", "values": values}
+
+
+async def home(db: Database, session: Session, tz: ZoneInfo, range_key: str = "7d") -> dict:
+    """Home's numbers. The cards: the last 7 days (today included) against the 7 before them:
+    calls answered (calls minus missed ones), new leads (by when the lead was made, from calls or
+    WhatsApp), bookings (calls ended booked) and missed callers (the busy line for want of credit,
+    or the call-back line when a paid service failed: leads.today's definition). The funnel: those 7
+    days' answered calls, the ones that made a lead, and the ones booked. The chart: calls per day
+    over `range_key` (7, 30 or 90 days), those that made a lead apart from the rest."""
+    days = HOME_RANGES.get(range_key, 7)
+    range_key = range_key if range_key in HOME_RANGES else "7d"
+    today = datetime.now(tz).date()
+    end = datetime.combine(today + timedelta(days=1), time(0), tz)
+    week = datetime.combine(today - timedelta(days=6), time(0), tz)
+    week_before = week - timedelta(days=7)
+    chart_first = today - timedelta(days=days - 1)
+    first = min(week_before, datetime.combine(chart_first, time(0), tz))
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        calls = await q.all(
+            "SELECT c.started_at, c.outcome, (c.outcome = 'no_credit' OR c.failure <> '') AS missed,"
+            " (l.id IS NOT NULL) AS lead"
+            " FROM calls c LEFT JOIN leads l ON l.workspace_id = c.workspace_id AND l.call_id = c.id"
+            " WHERE c.workspace_id = %(ws)s AND c.started_at >= %(first)s AND c.started_at < %(end)s",
+            first=first, end=end)
+        made_at = [r["created_at"] for r in await q.all(
+            "SELECT created_at FROM leads WHERE workspace_id = %(ws)s AND created_at >= %(before)s AND created_at < %(end)s",
+            before=week_before, end=end)]
+        made = {"now": sum(1 for at in made_at if at >= week), "before": sum(1 for at in made_at if at < week)}
+
+    def tally(rows: list[dict]) -> dict:
+        answered = [c for c in rows if not c["missed"]]
+        return {"answered": len(answered), "missed": sum(1 for c in rows if c["missed"]),
+                "booked": sum(1 for c in answered if c["outcome"] == "booked"),
+                "from_calls": sum(1 for c in answered if c["lead"])}
+
+    now = tally([c for c in calls if c["started_at"] >= week])
+    before = tally([c for c in calls if week_before <= c["started_at"] < week])
+    # Each card's wave: its own number, day by day over the 7 days (oldest first).
+    week_days = [today - timedelta(days=6 - i) for i in range(7)]
+    daily = {key: dict.fromkeys(week_days, 0) for key in ("answered", "leads", "booked", "missed")}
+    for c in calls:
+        day = c["started_at"].astimezone(tz).date()
+        if day in daily["answered"]:
+            if c["missed"]:
+                daily["missed"][day] += 1
+            else:
+                daily["answered"][day] += 1
+                daily["booked"][day] += c["outcome"] == "booked"
+    for at in made_at:
+        day = at.astimezone(tz).date()
+        if day in daily["leads"]:
+            daily["leads"][day] += 1
+    cards = {
+        "answered": {"n": now["answered"], "change": percent_change(now["answered"], before["answered"])},
+        "leads": {"n": made["now"], "change": percent_change(made["now"], made["before"])},
+        "booked": {"n": now["booked"], "change": percent_change(now["booked"], before["booked"])},
+        "missed": {"n": now["missed"], "change": percent_change(now["missed"], before["missed"], fewer_is_better=True)},
+    }
+    for key, card in cards.items():
+        card["wave"] = wave([daily[key][d] for d in week_days])
+    funnel = [
+        {"label": "Calls answered", "n": now["answered"], "note": "", "icon": "phone"},
+        {"label": "Became leads", "n": now["from_calls"], "icon": "leads",
+         "note": f"{round(100 * now['from_calls'] / now['answered'])}% of calls" if now["answered"] else ""},
+        {"label": "Booked", "n": now["booked"], "icon": "calendar",
+         "note": f"{round(100 * now['booked'] / now['from_calls'])}% of leads" if now["from_calls"] else ""},
+    ]
+
+    per_day = {chart_first + timedelta(days=i): [0, 0] for i in range(days)}
+    for c in calls:
+        day = c["started_at"].astimezone(tz).date()
+        if day in per_day and not c["missed"]:
+            per_day[day][0 if c["lead"] else 1] += 1
+    ordered = sorted(per_day.items())
+    step = {7: 1, 30: 5, 90: 15}[days]
+    ticks = {i for i in range(days) if (days - 1 - i) % step == 0}
+    chart = bars([(v[0], v[1]) for _, v in ordered], [day_label(d) for d, _ in ordered], ticks,
+                 nice_ceiling(max((sum(v) for _, v in ordered), default=0)))
+    for bar in chart["bars"]:
+        bar["label_short"] = bar["label"]
+    return {"cards": cards, "funnel": funnel, "chart": chart, "range": range_key,
+            "chart_calls": sum(sum(v) for _, v in ordered)}

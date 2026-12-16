@@ -100,6 +100,10 @@ def unit() -> None:
         check(f"{a!r} and {b!r} are not", not performance.similar(performance.words(a), performance.words(b)))
     check("a Telugu word keeps its vowel signs", performance.words("ఇస్తారా?") == ("ఇస్తారా",), performance.words("ఇస్తారా?"))
     check("the chart's scale", [performance.nice_ceiling(v) for v in (0, 3, 6, 18, 26, 240)] == [1, 3, 10, 20, 50, 250])
+    up, down, missed = performance.percent_change(19, 16), performance.percent_change(4, 5), performance.percent_change(2, 5, True)
+    check("Home's cards: +19% up and good, −20% down and bad, fewer missed is good, nothing before is no comparison",
+          (up["text"], up["good"], down["text"], down["good"], missed["text"], missed["good"]) == ("+19%", True, "−20%", False, "−60%", True)
+          and performance.percent_change(3, 0) is None and performance.percent_change(5, 5)["text"] == "No change")
 
 
 def numbers(text: str) -> dict:

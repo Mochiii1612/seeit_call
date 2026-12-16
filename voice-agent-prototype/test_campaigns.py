@@ -237,9 +237,10 @@ def pages() -> None:
         with TestClient(app(CALLS_OUT="0"), follow_redirects=False) as only:
             sign_in(only, sender, "9800000084")
             check("on with Calls out off: the sidebar link goes to Campaigns, and no tabs",
-                  'href="/calls-out"' in only.get("/").text
+                  'href="/calls-out/campaigns" title="Outbound campaigns"' in only.get("/").text
                   and only.get("/calls-out").headers.get("location") == "/calls-out/campaigns"
-                  and "callout-tabs" not in only.get("/calls-out/campaigns").text)
+                  and "callout-tabs" not in only.get("/calls-out/campaigns").text
+                  and "callout-switch" not in only.get("/calls-out/campaigns").text)
             text = only.get("/calls-out/campaigns").text
             check("  the Calling hours card is on Campaigns, saving back to it",
                   'id="hours-heading">Calling hours<' in text and 'name="back" value="campaigns"' in text

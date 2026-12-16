@@ -514,7 +514,7 @@ def flow(urls, clips_dir: Path) -> None:
         check("the three kinds of job, calling out shown as coming soon",
               text.count("Coming soon") == 2 and "Answers your calls" in text)
         check("Home before anyone is hired: the hiring steps, no call lists, no counts, no big prompt",
-              "Pick your kind of business" in text and "<h2 class=\"section-title\">Call backs</h2>" not in text and "Calls today" not in text
+              "Pick your kind of business" in text and "<h2 class=\"section-title\">Callback queue</h2>" not in text and "Calls today" not in text
               and "composer" not in text and "What should your AI employee do?" not in text)
         check("it speaks the template's languages", all(f'value="{c}"' in text for c in ("en", "te", "hi", "ta")))
         check("on a laptop, the stand-in assistant says so", "stand-in assistant" in text)
@@ -856,14 +856,17 @@ def flow(urls, clips_dir: Path) -> None:
         text = client.get("/").text
         check("Home lists it: ready, no number yet", "Asha" in text and "chip-ready" in text
               and "Ready: needs a phone number" in text and "No phone number yet" in text)
-        check("Home once someone is hired: today's numbers, the credit and the live employee first",
-              all(w in text for w in ("Calls today", "New leads", "Missed callers", "Credit balance", "Your employee"))
-              and text.index("Calls today") < text.index("<h2 class=\"section-title\">Call backs</h2>")
-              and text.index("Your employee") < text.index("<h2 class=\"section-title\">Call backs</h2>"))
-        check("  the day's work below, the hiring steps on /hire behind a small Hire another employee button",
-              "<h2 class=\"section-title\">Call backs</h2>" in text and "Latest calls" in text and "Pick your kind of business" not in text
-              and 'class="btn btn-quiet btn-small hire-another" href="/hire"' in text and "hire-card" not in text
+        queue = text.index("<h2 class=\"section-title\">Callback queue</h2>")
+        check("Home once someone is hired: the last 7 days' numbers, the chart, the funnel and the live employee first",
+              all(w in text for w in ("Calls answered", "New leads", "Bookings", "Missed callers", "Calls over time",
+                                      "From calls to bookings", "Your AI employee"))
+              and text.index("Calls answered") < queue and text.index("Your AI employee") < queue)
+        check("  the day's work below, the hiring steps on /hire behind the Hire AI employee button",
+              "Recent conversations" in text and "Pick your kind of business" not in text
+              and 'class="btn btn-primary btn-hire" href="/hire"' in text and "hire-card" not in text
               and "Pick your kind of business" in client.get("/hire").text)
+        check("  the chart's 30 and 90 days", client.get("/?range=30d").text.count('class="bar-col"') == 60
+              and client.get("/?range=90d").text.count('class="bar-col"') == 180)
         with psycopg.connect(urls.admin, autocommit=True) as admin:
             admin.execute("UPDATE users SET email = 'hire-owner@example.com' WHERE id = (SELECT m.user_id FROM memberships m"
                           " JOIN employees e ON e.workspace_id = m.workspace_id WHERE e.id = %s AND m.role = 'owner')",

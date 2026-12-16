@@ -1,0 +1,21 @@
+{#- A stacked bar chart (performance.bars): Performance's calls per day and hour, Home's calls over time. -#}
+{% macro chart(c, name, legend) %}
+<div class="chart">
+  <div class="chart-axis" aria-hidden="true"><span>{{ c.top }}</span><span>{% if c.half %}{{ c.half | int }}{% endif %}</span><span>0</span></div>
+  <div class="chart-body">
+    <div class="bars{% if c.bars | count <= 7 %} bars-few{% endif %}" role="img" aria-label="{{ name }}: the table below has the numbers">
+      {% for b in c.bars %}
+      <div class="bar-col" title="{{ b.label }}: {{ legend(b) }}">
+        <svg viewBox="0 0 10 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+          {% if b.high %}<rect class="bar-other" x="1.5" width="7" y="{{ b.high_y }}" height="{{ b.high_h }}"/>{% endif %}
+          {% if b.low %}<rect class="bar-main" x="1.5" width="7" y="{{ b.low_y }}" height="{{ b.low_h }}"/>{% endif %}
+        </svg>
+      </div>
+      {% endfor %}
+    </div>
+    <div class="bars bar-ticks{% if c.bars | count <= 7 %} bars-few{% endif %}" aria-hidden="true">
+      {% for b in c.bars %}<span class="bar-col">{% if b.tick %}<span>{{ b.label_short }}</span>{% endif %}</span>{% endfor %}
+    </div>
+  </div>
+</div>
+{% endmacro %}
