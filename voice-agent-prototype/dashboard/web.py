@@ -25,12 +25,13 @@ import hashlib
 import hmac
 import ipaddress
 import logging
+import math
 import re
 import secrets
 import time
 import uuid
 from contextlib import asynccontextmanager
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
@@ -80,9 +81,22 @@ NAV = (
     ("Workspace", (("/settings", "Settings", "settings"), ("/billing", "Numbers & credits", "billing"),
                    ("/activity", "Activity", "activity"))),
 )
-# The sidebar folded to its icons, as the user left it (set by app.js; read here so the page
-# comes folded, with no jump). Open unless folded.
-RAIL_COOKIE = "cv_rail"
+PAGE_SIZE = 15  # rows a page on Leads and Conversations
+# The menu's numbers: what is new since this browser last opened the page (cv_seen holds when,
+# "leads:1765900000,calendar:...", in seconds); opening the page clears its number. Never opened: since midnight.
+THEME_COOKIE = "cv_theme"  # "dark", or light (the default)
+SEEN_COOKIE = "cv_seen"
+SEEN_PAGES = {"/leads": "leads", "/calendar": "calendar", "/conversations": "calls"}
+
+
+def seen_times(raw: str) -> dict[str, int]:
+    """cv_seen read back: each page's last visit, in seconds; anything malformed is dropped."""
+    out = {}
+    for part in raw.split(",")[:len(SEEN_PAGES)]:
+        key, _, when = part.partition(":")
+        if key in SEEN_PAGES.values() and when.isdigit():
+            out[key] = int(when)
+    return out
 OWNER_ONLY = {"/activity"}
 # The sections not built yet, and the phase of the plan that builds each.
 LATER: dict[str, tuple[str, str]] = {}
@@ -574,7 +588,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     # an old copy (10 Dec 2026: new buttons showed unstyled until a hard reload).
     templates.env.globals["asset"] = {
         name: f"/static/{name}?v={hashlib.sha256((HERE / 'static' / name).read_bytes()).hexdigest()[:10]}"
-        for name in ("app.css", "app.js", "test_call.js", "test_call_worklet.js")}
+        for name in ("app.css", "dark.css", "app.js", "test_call.js", "test_call_worklet.js")}
     templates.env.globals["icon"] = templates.env.get_template("_icons.html").module.icon
     templates.env.filters["initials"] = initials
     templates.env.globals["avatar_look"] = avatars.look
@@ -629,6 +643,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         response = templates.TemplateResponse(request, name, {**context, "csrf": token}, status_code=status)
         if request.cookies.get(CSRF) != token:
             cookie(response, CSRF, token, None, samesite="strict")
+        if getattr(request.state, "seen", None):  # shell() opened a page with a number: clear it
+            cookie(response, SEEN_COOKIE, request.state.seen, 400 * 86400)
         return response
 
     def same_origin(request: Request) -> bool:
@@ -726,18 +742,28 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             balance = await q.one("SELECT coalesce(sum(amount_paise), 0) AS paise FROM credit_ledger "
                                   "WHERE workspace_id = %(ws)s")
             now = datetime.now(ZoneInfo(workspace["timezone"]))
-            # The sidebar's counts: leads in since midnight; call-backs due by tonight or missed.
-            midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            # The menu's numbers: new leads, new call-backs and new calls since each page was last opened.
+            midnight = int(now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+            seen = seen_times(request.cookies.get(SEEN_COOKIE, ""))
+            if path in SEEN_PAGES:  # opening a page clears its number, now and from here on
+                seen[SEEN_PAGES[path]] = math.ceil(now.timestamp())
+                request.state.seen = ",".join(f"{k}:{v}" for k, v in seen.items())
+            since = {key: datetime.fromtimestamp(seen.get(key, midnight), timezone.utc) for key in SEEN_PAGES.values()}
             counts = await q.one(
-                "SELECT count(*) FILTER (WHERE created_at >= %(midnight)s) AS new_leads,"
-                " count(*) FILTER (WHERE callback_at IS NOT NULL AND NOT done AND callback_at < %(tonight)s"
-                "                  AND callback_at > %(midnight)s - interval '7 days') AS due"
-                " FROM leads WHERE workspace_id = %(ws)s", midnight=midnight, tonight=midnight + timedelta(days=1))
+                "SELECT (SELECT count(*) FROM leads WHERE workspace_id = %(ws)s AND created_at > %(leads)s) AS new_leads,"
+                " (SELECT count(*) FROM leads WHERE workspace_id = %(ws)s AND callback_at IS NOT NULL AND NOT done"
+                "  AND created_at > %(calendar)s) AS new_backs,"
+                " (SELECT count(*) FROM calls WHERE workspace_id = %(ws)s AND started_at > %(calls)s) AS new_calls",
+                **since)
             unread = (await q.one("SELECT count(*) FILTER (WHERE unread > 0) AS n FROM whatsapp_chats"
                                   " WHERE workspace_id = %(ws)s") if settings.whatsapp != "off" else {"n": 0})["n"]
-        badges = {"/leads": (counts["new_leads"], f"{counts['new_leads']} new today"),
-                  "/whatsapp": (unread, f"{unread} chat{'' if unread == 1 else 's'} with new messages"),
-                  "/calendar": (counts["due"], f"{counts['due']} call-back{'' if counts['due'] == 1 else 's'} due today")}
+        counts = {**counts, **{name: 0 for page, name in (("/leads", "new_leads"), ("/calendar", "new_backs"),
+                                                           ("/conversations", "new_calls")) if page == path}}
+        plural = lambda n, word: f"{n} new {word}{'' if n == 1 else 's'} since you last looked"
+        badges = {"/leads": (counts["new_leads"], plural(counts["new_leads"], "lead")),
+                  "/calendar": (counts["new_backs"], plural(counts["new_backs"], "call-back")),
+                  "/conversations": (counts["new_calls"], plural(counts["new_calls"], "call")),
+                  "/whatsapp": (unread, f"{unread} chat{'' if unread == 1 else 's'} with new messages")}
         # Outreach is only campaigns while Calls out's own call-backs are off: named for what it holds.
         labels = {"/calls-out": "Outbound campaigns"} if settings.campaigns_on and not settings.calls_out_on else {}
         # With campaigns on, Outreach opens on them (Calls out's call-backs are its second tab).
@@ -767,8 +793,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                 "credit_warning": credits.warning(int(balance["paise"]), prices())
                 if money and settings.credits_on else None,
                 "rent_warning": rent_warning,
-                "rail": request.cookies.get(RAIL_COOKIE) == "1",  # open unless folded
-                "today": f"{now:%A}, {now.day} {now:%B}"}
+                "today": f"{now:%A}, {now.day} {now:%B}",
+                "theme": "dark" if request.cookies.get(THEME_COOKIE) == "dark" else "light"}
 
     async def app_session(request: Request) -> auth.Session | None:
         """The signed-in user, in a workspace: one who belongs to none (removed from the one
@@ -1225,11 +1251,48 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     templates.env.globals["when"] = leads.when
     templates.env.globals["check_note"] = leads.check_note
 
+    def paged(request: Request, rows: list, filters: dict, base: str, view: str = "") -> dict:
+        """One page of a list (?page=, PAGE_SIZE rows), and the links to the others."""
+        pages = max(1, -(-len(rows) // PAGE_SIZE))
+        try:
+            page = min(max(1, int(request.query_params.get("page", "1"))), pages)
+        except ValueError:
+            page = 1
+        first = (page - 1) * PAGE_SIZE
+
+        def page_url(n: int) -> str:
+            params = {k: v for k, v in leads.filters_of(filters).items() if v}
+            if view:
+                params["view"] = view
+            if n > 1:
+                params["page"] = str(n)
+            return base + ("?" + urlencode(params) if params else "")
+        return {"rows": rows[first:first + PAGE_SIZE],
+                "pager": {"page": page, "pages": pages, "total": len(rows), "first": first + 1 if rows else 0,
+                          "last": min(first + PAGE_SIZE, len(rows)), "url": page_url,
+                          "near": [n for n in range(1, pages + 1) if n in (1, pages) or abs(n - page) <= 1]}}
+
     def list_context(filters: dict, view: str) -> dict:
         """What the Leads and Conversations pages' filter bars need."""
         return {"filters": filters, "search": filters["q"], "outcome": filters["outcome"], "view": view,
                 "is_filtered": leads.filtered(filters), "RANGES": leads.RANGES, "SORTS": leads.SORTS,
                 "page_query": leads.page_query, "when": leads.when, "due": due_text}
+
+    @app.post("/theme")
+    async def theme_switch(request: Request) -> Response:
+        """Light or dark, remembered in this browser; back to the page it was chosen on."""
+        data = await form(request)
+        if data is None:
+            return Response("Something went wrong. Go back and try again.", status_code=400)
+        came = urlsplit(request.headers.get("referer", ""))  # back to the page it was chosen on, on this site only
+        back = (came.path or "/") + (f"?{came.query}" if came.query else "")
+        if came.netloc != request.headers.get("host") or not back.startswith("/") or back.startswith("//") or "\\" in back:
+            back = "/"
+        response = RedirectResponse(back, status_code=303)
+        # Not HttpOnly: the switch's script sets it too, so the page changes without a reload.
+        response.set_cookie(THEME_COOKIE, "dark" if data.get("theme") == "dark" else "light", max_age=400 * 86400,
+                            path="/", secure=settings.cookie_secure, samesite="lax")
+        return response
 
     @app.get("/leads")
     async def leads_page(request: Request) -> Response:
@@ -1240,7 +1303,10 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         filters = leads.filters_of(request.query_params)
         view = "cards" if request.query_params.get("view") == "cards" else ""
         listing = await leads.lead_list(db, session, filters, tz=context["tz"])
+        page = paged(request, listing["leads"], filters, "/leads", view)
         return render(request, "leads.html", {**context, **listing, **list_context(filters, view),
+                                               "leads": page["rows"], "pager": page["pager"],
+                                               "limited": len(listing["leads"]) >= leads.LIST_LIMIT,
                                                "list_query": leads.list_query("leads", filters)})
 
     @app.get("/leads.csv")
@@ -1728,8 +1794,9 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         async with db.workspace(session.workspace_id, session.user_id) as q:
             hired = await q.all("SELECT id, name FROM employees WHERE workspace_id = %(ws)s AND hire_step = 'done'"
                                 " ORDER BY created_at")
+        page = paged(request, calls, filters, "/conversations")
         return render(request, "conversations.html", {
-            **context, **list_context(filters, ""), "calls": calls, "employees": hired,
+            **context, **list_context(filters, ""), "calls": page["rows"], "pager": page["pager"], "employees": hired,
             "summary": await leads.calls_summary(db, session, calls), "limited": len(calls) >= leads.LIST_LIMIT,
             "list_query": leads.list_query("conversations", filters), "see_costs": session.can("owner", "manager")})
 

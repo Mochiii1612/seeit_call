@@ -1,0 +1,16 @@
+{#- Previous, the page numbers near this one, Next: under Leads and Conversations. Needs: pager (web.paged), noun. -#}
+{% if pager and pager.pages > 1 %}
+<nav class="pager" aria-label="Pages of {{ noun }}s">
+  {% if pager.page > 1 %}<a class="pager-step" href="{{ pager.url(pager.page - 1) }}" rel="prev">{{ icon("arrow", 15, "pager-back") }}Previous</a>
+  {% else %}<span class="pager-step is-off" aria-hidden="true">{{ icon("arrow", 15, "pager-back") }}Previous</span>{% endif %}
+  <span class="pager-pages">
+  {% for n in pager.near %}
+    {% if not loop.first and n - loop.previtem > 1 %}<span class="pager-gap" aria-hidden="true">…</span>{% endif %}
+    {% if n == pager.page %}<span class="pager-n is-on" aria-current="page">{{ n }}</span>
+    {% else %}<a class="pager-n" href="{{ pager.url(n) }}" aria-label="Page {{ n }}">{{ n }}</a>{% endif %}
+  {% endfor %}
+  </span>
+  {% if pager.page < pager.pages %}<a class="pager-step" href="{{ pager.url(pager.page + 1) }}" rel="next">Next{{ icon("arrow", 15) }}</a>
+  {% else %}<span class="pager-step is-off" aria-hidden="true">Next{{ icon("arrow", 15) }}</span>{% endif %}
+</nav>
+{% endif %}

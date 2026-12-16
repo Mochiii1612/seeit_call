@@ -195,40 +195,18 @@ if (openItem) {
   list.scrollTop = openItem.offsetTop - list.offsetTop - list.clientHeight / 3;
 }
 
-// The sidebar folded to icons (wide screens): remembered in a cookie, so the next page comes
-// folded too (the server reads it; no jump while the page loads).
-// Open is the default; the fold button folds the menu to icons, remembered (cv_rail). Folded,
-// pointing at the button slides the full menu out over the page (it folds again when the pointer
-// leaves the menu); clicking it pins the menu open again.
-const railCookie = (rail) => { document.cookie = `cv_rail=${rail ? "1" : "0"}; path=/; max-age=31536000; SameSite=Lax`; };
-for (const button of document.querySelectorAll("[data-rail-toggle]")) {
-  const shell = button.closest(".shell");
-  const sidebar = button.closest(".sidebar");
-  const label = (rail) => {
-    button.setAttribute("aria-pressed", String(rail));
-    button.title = rail ? "Show the menu" : "Fold the menu to icons";
-  };
-  let leave;
-  button.addEventListener("mouseenter", () => {
-    clearTimeout(leave);
-    if (shell.classList.contains("is-rail")) {
-      shell.classList.remove("is-rail");
-      shell.classList.add("is-peek");
-    }
-  });
-  sidebar.addEventListener("mouseenter", () => clearTimeout(leave));
-  sidebar.addEventListener("mouseleave", () => {
-    if (!shell.classList.contains("is-peek")) return;
-    leave = setTimeout(() => { shell.classList.remove("is-peek"); shell.classList.add("is-rail"); }, 250);
-  });
-  button.addEventListener("click", () => {
-    if (shell.classList.contains("is-peek")) {  // pin it open
-      shell.classList.remove("is-peek");
-      label(false); railCookie(false);
-      return;
-    }
-    const rail = shell.classList.toggle("is-rail");
-    label(rail); railCookie(rail);
+// Light or dark: the sun / moon button at the menu's top changes the page at once and remembers
+// it (cv_theme, which the server reads for the next page). Without script, the form posts to /theme.
+for (const form of document.querySelectorAll("[data-theme-switch]")) {
+  const button = form.querySelector("button[name=theme]");
+  button.addEventListener("click", (event) => {
+    event.preventDefault();
+    const theme = button.value === "dark" ? "dark" : "light";
+    document.documentElement.dataset.theme = theme;
+    document.cookie = `cv_theme=${theme}; path=/; max-age=34560000; SameSite=Lax${location.protocol === "https:" ? "; Secure" : ""}`;
+    button.value = theme === "dark" ? "light" : "dark";
+    button.title = theme === "dark" ? "Light theme" : "Dark theme";
+    button.querySelector(".sr-only").textContent = theme === "dark" ? "Switch to the light theme" : "Switch to the dark theme";
   });
 }
 

@@ -64,6 +64,9 @@ def main() -> None:
     check("the code the server needs is there", {"exotel_app.py", "voice_agent/llm.py", "data/facts.json",
                                                   "deploy/Caddyfile", "deploy/trana-agent.service",
                                                   "deploy/requirements-server.txt"} <= set(listed))
+    stale = subprocess.run([sys.executable, str(HERE / "dev" / "dark_theme.py"), "--check"]).returncode
+    check("dashboard/static/dark.css matches app.css (after changing app.css: venv/bin/python dev/dark_theme.py)",
+          stale == 0)
     local = [p for p in NEVER if (HERE / p).exists()]
     print(f"       (this folder has: {', '.join(local) or 'none of them right now'})")
 

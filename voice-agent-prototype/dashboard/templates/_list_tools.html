@@ -1,7 +1,7 @@
 {#- The filter bar of Leads and Conversations. Needs: base ("/leads" or "/conversations"),
     filters, employees, view, views (whether List / Cards shows), open_filter (Leads only),
     directions (Conversations only: Incoming / Outgoing),
-    noun ("lead" / "conversation"), shown, limited. Without script the Apply button sends it. -#}
+    noun ("lead" / "conversation"), shown, limited, pager (web.paged). Without script the Apply button sends it. -#}
 <form class="list-tools" method="get" action="{{ base }}" role="search" data-autosubmit>
   {% if view %}<input type="hidden" name="view" value="{{ view }}">{% endif %}
   <div class="tools-row">
@@ -51,4 +51,5 @@
     {% if is_filtered %}<a class="btn-link tools-clear" href="{{ base }}{% if view %}?view={{ view }}{% endif %}">Clear filters</a>{% endif %}
   </div>
 </form>
-<p class="showing">{% if limited %}Showing the {{ shown }} {{ "oldest" if filters.sort == "oldest" else "newest" }}{% else %}Showing <strong>{{ shown }}</strong>{% endif %} {{ noun }}{{ "" if shown == 1 else "s" }}{% if is_filtered %} that match{% endif %}</p>
+{% set total = pager.total if pager else shown %}
+<p class="showing">{% if pager and pager.pages > 1 %}Showing {{ pager.first }}–{{ pager.last }} of <strong>{{ total }}</strong>{% else %}Showing <strong>{{ total }}</strong>{% endif %}{% if limited %} {{ "oldest" if filters.sort == "oldest" else "newest" }}{% endif %} {{ noun }}{{ "" if total == 1 else "s" }}{% if is_filtered %} that match{% endif %}</p>

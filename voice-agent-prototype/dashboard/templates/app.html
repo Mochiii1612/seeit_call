@@ -1,12 +1,18 @@
 {% extends "base.html" %}
+{% block html_attrs %} data-theme="{{ theme }}"{% endblock %}
+{% block theme_css %}<link rel="stylesheet" href="{{ asset['dark.css'] }}">{% endblock %}
 {% block body %}
-<div class="shell{% if rail %} is-rail{% endif %}">
+<div class="shell">
 <nav class="sidebar" aria-label="Main">
   <div class="sidebar-top">
     <a class="brand-link" href="/" aria-label="Callvilo home">{% include "_brand.html" %}<span class="brand-tag">AI employees for business</span></a>
+    <form class="theme-switch" method="post" action="/theme" data-theme-switch>
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit" name="theme" value="{{ 'light' if theme == 'dark' else 'dark' }}" title="{{ 'Light theme' if theme == 'dark' else 'Dark theme' }}">
+        <span class="theme-to-dark">{{ icon("moon", 17) }}</span><span class="theme-to-light">{{ icon("sun", 17) }}</span>
+        <span class="sr-only">{{ "Switch to the light theme" if theme == "dark" else "Switch to the dark theme" }}</span></button>
+    </form>
     <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="sidebar-menu">Menu</button>
-    <button class="rail-toggle" type="button" data-rail-toggle aria-pressed="{{ 'true' if rail else 'false' }}"
-            title="{{ 'Show the menu' if rail else 'Fold the menu to icons' }}">{{ icon("fold", 18) }}<span class="sr-only">Fold the menu to icons</span></button>
   </div>
   <div class="sidebar-menu" id="sidebar-menu">
     <div class="nav">

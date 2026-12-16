@@ -180,8 +180,30 @@ def pages(urls, root: Path, ids: dict) -> None:
               [s.split("</span>")[0] for s in text.split('class="stat-value">')[1:]] == ["3", "1", "1", "3"])
         check("each card opens the leads it counts", 'href="/leads?outcome=call_back&amp;open=1"' in text
               and 'href="/leads?open=1"' in text)
-        check("the sidebar: an icon per link, and today's new leads as a badge on Leads",
-              text.count('<span class="nav-icon">') >= 10 and "3 new today" in text, text[:0])
+        check("the sidebar: an icon per link, and on Leads itself no number (opening it clears it)",
+              text.count('<span class="nav-icon">') >= 10 and 'title="Leads · ' not in text, text[:0])
+        before = client.get("/calendar", cookies={"cv_seen": "leads:0"}).text
+        check("  elsewhere, Leads counts the leads since it was last opened",
+              "3 new leads since you last looked" in before, before[:0])
+        opened = client.get("/leads", cookies={"cv_seen": "leads:0"})
+        seen = opened.cookies.get("cv_seen") or ""
+        check("  and opening Leads remembers when, so the number goes",
+              seen.startswith("leads:") and int(seen.split(":")[1].split(",")[0]) > time.time() - 60
+              and 'title="Leads · ' not in client.get("/calendar", cookies={"cv_seen": seen}).text, seen)
+        check("light by default: the light theme, dark.css linked, and the sun / moon switch",
+              '<html lang="en" data-theme="light">' in text and "/static/dark.css?v=" in text and 'action="/theme"' in text)
+        theme = lambda value, referer: client.post("/theme", data={"theme": value, "csrf": client.cookies.get("cv_csrf")},
+                                                   headers={"referer": referer})
+        dark = theme("dark", "http://testserver/leads?outcome=booked")
+        check("  Dark: remembered in a cookie, back to the page it was chosen on",
+              dark.status_code == 303 and dark.headers["location"] == "/leads?outcome=booked"
+              and dark.cookies.get("cv_theme") == "dark")
+        check("  and every page comes dark", '<html lang="en" data-theme="dark">'
+              in client.get("/calendar", cookies={"cv_theme": "dark"}).text)
+        away = theme("light", "https://example.com/x")
+        check("  never sent off the site, and anything else is light",
+              away.headers["location"] == "/" and away.cookies.get("cv_theme") == "light"
+              and 'data-theme="light"' in client.get("/leads", cookies={"cv_theme": "neon"}).text)
         check("Showing 3 leads", "Showing <strong>3</strong> leads" in text)
         check("outcomes as chips", 'chip chip-booked">Booked' in text and 'chip chip-call_back">Call back' in text)
         for q, who in (("lake view", "Anil Rao"), ("99000", "Meena"), ("survey", "Anil Rao")):
@@ -254,8 +276,8 @@ def pages(urls, root: Path, ids: dict) -> None:
         rows = list(csv.reader(io.StringIO(r.text)))
         check("CSV of the calls", "attachment" in r.headers["content-disposition"] and len(rows) == 6
               and rows[0][:3] == ["When", "Phone", "Name"], rows[:2])
-        check("the sidebar open by default, folded to icons only when folded (the cookie)",
-              'class="shell is-rail"' not in text and 'class="shell is-rail"' in client.get(
+        check("the menu is always open: no fold button, and the old fold cookie changes nothing",
+              'class="shell"' in text and "data-rail-toggle" not in text and 'class="shell"' in client.get(
                   "/conversations", cookies={"cv_rail": "1"}).text)
 
         print("\na Conversation")
@@ -400,6 +422,12 @@ def pages(urls, root: Path, ids: dict) -> None:
     home_callbacks(urls, app, {"owner": owner, **signed_in})
 
 
+def listed(page: str) -> int:
+    """How many a list says it holds in all ("Showing <strong>3</strong>" or "Showing 1–15 of <strong>40</strong>")."""
+    found = re.search(r"Showing (?:\d+–\d+ of )?<strong>(\d+)</strong>", page)
+    return int(found.group(1)) if found else -1
+
+
 def outgoing(urls, app, cookies: dict) -> None:
     """14 Dec 2026: the calls we made (Phase 9) are marked Outgoing on Conversations, with why we
     called on the call's page, and the list can show only incoming or only outgoing calls."""
@@ -436,10 +464,19 @@ def outgoing(urls, app, cookies: dict) -> None:
         check("only outgoing: the two, and the cards say filtered", out.count('class="cell-name"') == 2
               and ", filtered" in out, out.count('class="cell-name"'))
         inn = client.get("/conversations", params={"dir": "in"}).text
-        check("only incoming: all the others, none marked", inn.count('class="cell-name"') == incoming
-              and "chip-out" not in inn.split("<table", 1)[-1], (inn.count('class="cell-name"'), incoming))
-        check("an unknown value is ignored", client.get("/conversations", params={"dir": "x"}).text
-              .count('class="cell-name"') == incoming + 2)
+        check("only incoming: all the others, none marked", listed(inn) == incoming
+              and "chip-out" not in inn.split("<table", 1)[-1], (listed(inn), incoming))
+        check("an unknown value is ignored", listed(client.get("/conversations", params={"dir": "x"}).text) == incoming + 2)
+        check("15 a page: the first 15, the count of all, and a Next that keeps the filter",
+              text.count('class="cell-name"') == 15 and f"Showing 1–15 of <strong>{incoming + 2}</strong>" in text
+              and 'rel="next"' in text and 'href="/conversations?page=2"' in text
+              and 'href="/conversations?dir=in&amp;page=2"' in inn, text.count('class="cell-name"'))
+        second = client.get("/conversations", params={"page": "2"}).text
+        check("  the next page: the rest, with Previous back to the first",
+              second.count('class="cell-name"') == min(15, incoming + 2 - 15) and 'rel="prev"' in second
+              and 'href="/conversations"' in second and 'class="pager-n is-on" aria-current="page">2<' in second)
+        check("  a page past the end shows the last one", 'aria-current="page">' in client.get(
+            "/conversations", params={"page": "999"}).text and client.get("/conversations", params={"page": "x"}).status_code == 200)
         page = client.get(f"/conversations/{ids['CALL-OUT-REMIND']}").text
         check("the call's page says why we called: a reminder, with the visit's time",
               "Outgoing</span>: a reminder of their visit (" in page, page[page.find("page-sub"):][:400])

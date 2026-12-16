@@ -3047,3 +3047,100 @@ h1, h2, h3, .page-head h1, .head-main h1, .section-title, .card > h2, .empty h2,
 .home-chart .chart-axis { height: calc(228px + 1em); }
 .home-employee .employee-actions { display: flex; align-items: center; }
 .home-employee .employee-actions .btn-quiet { flex: 1 1 auto; display: inline-flex; justify-content: center; }
+
+/* Pages of a list (Leads, Conversations: 15 a page): Previous, the numbers near this one, Next. */
+.pager { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; }
+.pager-pages { display: flex; align-items: center; gap: 6px; }
+.pager-step, .pager-n { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px;
+  border-radius: 10px; border: 1px solid var(--card-line); background: var(--white); color: var(--ink);
+  font-size: 14px; font-weight: 600; text-decoration: none; }
+.pager-step { padding: 0 14px; }
+.pager-n { min-width: 36px; padding: 0 8px; }
+a.pager-step:hover, a.pager-n:hover { border-color: var(--teal); color: var(--teal-dark); }
+.pager-n.is-on { background: var(--teal); border-color: var(--teal); color: #FFFFFF; }
+.pager-step.is-off { opacity: 0.4; }
+.pager-back { transform: rotate(180deg); }
+.pager-gap { color: var(--muted); padding: 0 2px; }
+
+/* ------------------------------------------------------------------ Two themes (17 Dec 2026)
+   Light: the page cream, the cards white and the menu white too, the green pill marking where you
+   are. Dark: everything near black, the same green. The switch sits at the menu's foot (cv_theme);
+   html[data-theme] carries it. dark.css (dev/dark_theme.py) holds the dark twin of every colour
+   above, loaded before this file: the dark rules below have the last word.
+   The menu stays put: no folding, and pointing at a link changes nothing. */
+.shell .sidebar { --nav-text: #1F2B26; --nav-mist: #6B7772; --nav-line: #E7E1D5;
+  background: #FFFFFF; border-right: 1px solid var(--card-line); color: var(--nav-text); }
+.shell .sidebar .brand-link, .shell .sidebar .brand-name { color: #16241E; }
+.shell .sidebar .brand-mark svg { stroke: var(--teal); }
+.shell .sidebar .nav-group { color: #7A857F; }
+.shell .sidebar .nav a, .shell .sidebar .nav a:hover { color: #33403B; background: transparent; }
+.shell .sidebar .nav-icon, .shell .sidebar .nav a:hover .nav-icon { color: #5F6B66; }
+.shell .sidebar .nav a[aria-current="page"], .shell .sidebar .nav a[aria-current="page"]:hover {
+  background: linear-gradient(90deg, #2F7254, #275F47); color: #FFFFFF;
+  box-shadow: 0 6px 16px -10px rgba(25, 77, 57, 0.8); }
+.shell .sidebar .nav a[aria-current="page"] .nav-icon { color: #D5EFDF; }
+.shell .sidebar .nav-badge { background: var(--teal-tint); color: var(--teal-dark); }
+.shell .sidebar .nav-dot { box-shadow: 0 0 0 2px #FFFFFF; }
+.shell .sidebar .credits, .shell .sidebar .workspace-card { background: #F8F6F1; border-color: var(--card-line); color: var(--nav-text); }
+.shell .sidebar .credits-label { color: #4E5A55; }
+.shell .sidebar .credits-amount, .shell .sidebar .workspace-name { color: #16241E; }
+.shell .sidebar .credits-note, .shell .sidebar .workspace-sub { color: #6B7772; }
+.credits-coin { background: #FBEFD9; color: #B5620F; }
+.shell .sidebar .credits .btn, .shell .sidebar .credits .btn:hover { background: var(--teal); color: #FFFFFF; border-color: transparent; }
+.shell .sidebar .workspace-chip { background: var(--teal-tint); color: var(--teal-dark); }
+.signout-btn, .signout-btn:hover { color: #6B7772; background: transparent; }
+.shell .sidebar .nav { scrollbar-color: rgba(22, 36, 30, 0.18) transparent; }
+@media (max-width: 760px) {
+  .shell .sidebar { background: #FFFFFF; border-right: 0; border-bottom: 1px solid var(--card-line); }
+  .shell .sidebar .nav-toggle { color: #16241E; border-color: var(--card-line); }
+}
+
+/* The theme switch: one round button at the menu's top, a moon in light, a sun in dark. */
+.shell .sidebar .sidebar-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.theme-switch { margin: 2px 0 0; }
+.theme-switch button { display: flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0;
+  border-radius: 50%; border: 1px solid var(--card-line); background: #F8F6F1; color: #33403B; cursor: pointer; }
+.theme-to-light { display: none; }
+html[data-theme="dark"] .theme-to-light { display: flex; }
+html[data-theme="dark"] .theme-to-dark { display: none; }
+.theme-to-dark, .theme-to-light { align-items: center; }
+.theme-to-dark { display: flex; }
+
+/* Dark: the base colours. */
+html[data-theme="dark"] { color-scheme: dark;
+  --base: #0A0C0B; --panel: #111413; --white: #141816; --ink: #E8EDEA; --muted: #A2ADA8;
+  --line: #242A27; --card-line: #2B322F; --field: #36403B;
+  --teal: #2A7A58; --teal-dark: #7FD0A6; --teal-tint: #15291F; --teal-line: #2A5141; --mint: #2F6B4E;
+  --saffron-tint: #2D2013; --saffron-ink: #F2B27A; --saffron-line: #5A3D22;
+  --danger-tint: #2E1612; --violet-tint: #211D33;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.5); --shadow-md: 0 16px 36px -20px rgba(0, 0, 0, 0.8); }
+html[data-theme="dark"] body, html[data-theme="dark"] .main { background: var(--base); color: var(--ink); }
+html[data-theme="dark"] .shell .sidebar { --nav-text: #E3E8E5; --nav-mist: #8E9A95; --nav-line: #222826;
+  background: #0E1110; border-right-color: #1F2523; }
+html[data-theme="dark"] .shell .sidebar .brand-link, html[data-theme="dark"] .shell .sidebar .brand-name,
+html[data-theme="dark"] .shell .sidebar .credits-amount, html[data-theme="dark"] .shell .sidebar .workspace-name { color: #F2F5F3; }
+html[data-theme="dark"] .shell .sidebar .brand-mark svg { stroke: #6FCB9B; }
+html[data-theme="dark"] .shell .sidebar .nav a, html[data-theme="dark"] .shell .sidebar .nav a:hover { color: #C9D1CD; }
+html[data-theme="dark"] .shell .sidebar .nav-icon { color: #8E9A95; }
+html[data-theme="dark"] .shell .sidebar .nav a[aria-current="page"] { color: #FFFFFF; }
+html[data-theme="dark"] .shell .sidebar .credits, html[data-theme="dark"] .shell .sidebar .workspace-card { background: #151917; border-color: #232A27; }
+html[data-theme="dark"] .credits-coin { background: #2D2414; color: #F2C46D; }
+html[data-theme="dark"] .shell .sidebar .nav-dot { box-shadow: 0 0 0 2px #0E1110; }
+html[data-theme="dark"] .theme-switch button { background: #151917; border-color: #2B322F; color: #F2C46D; }
+/* White words on green stay white; green buttons stay green. */
+html[data-theme="dark"] .btn-primary, html[data-theme="dark"] .btn-teal, html[data-theme="dark"] .btn-hire,
+html[data-theme="dark"] .segments a[aria-current="page"], html[data-theme="dark"] .view-switch a[aria-current="page"],
+html[data-theme="dark"] .pager-n.is-on, html[data-theme="dark"] .btn-primary:hover, html[data-theme="dark"] .btn-teal:hover { color: #FFFFFF; }
+html[data-theme="dark"] .btn-primary, html[data-theme="dark"] .btn-teal { background: #2A7A58; }
+html[data-theme="dark"] .btn-primary:hover, html[data-theme="dark"] .btn-teal:hover { background: #23664B; }
+html[data-theme="dark"] .home-head h1.hello::after { filter: brightness(1.15); }
+html[data-theme="dark"] img { opacity: 0.92; }
+/* The dark "try it" cards keep light words in both themes (they used the white token for text). */
+html[data-theme="dark"] .jobs-card, html[data-theme="dark"] .try-card, html[data-theme="dark"] .change-card {
+  color: #EEF2F0; background: radial-gradient(600px 320px at 100% 0%, rgba(42, 122, 88, 0.28), transparent 65%), #101614;
+  border: 1px solid var(--card-line); }
+html[data-theme="dark"] .jobs-card .btn-primary, html[data-theme="dark"] .try-card .btn-primary,
+html[data-theme="dark"] .change-card .btn-primary { background: #F2F5F3; color: #0E1110; }
+/* The Outbound head: the switch and New campaign side by side, the title taking what is left. */
+.page-head-action > .head-actions { flex: none; flex-wrap: nowrap; }
+.page-head-action > div:not(.head-actions) { flex: 1 1 auto; min-width: 0; }

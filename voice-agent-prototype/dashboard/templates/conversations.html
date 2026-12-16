@@ -69,6 +69,7 @@
   </tbody>
 </table>
 </div>
+{% with noun="conversation" %}{% include "_pager.html" %}{% endwith %}
 {% elif is_filtered %}
 <section class="empty empty-center">
   <span class="empty-icon">{{ icon("search", 22) }}</span>

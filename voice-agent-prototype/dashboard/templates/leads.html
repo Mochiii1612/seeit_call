@@ -70,6 +70,7 @@
   </li>
   {% endfor %}
 </ul>
+{% with noun="lead" %}{% include "_pager.html" %}{% endwith %}
 {% elif leads %}
 {% set show_who = employees | count > 1 %}
 {% set show_due = leads | selectattr("callback_at") | list | count > 0 %}
@@ -100,6 +101,7 @@
   </tbody>
 </table>
 </div>
+{% with noun="lead" %}{% include "_pager.html" %}{% endwith %}
 {% elif totals.total %}
 <section class="empty empty-center">
   <span class="empty-icon">{{ icon("search", 22) }}</span>
