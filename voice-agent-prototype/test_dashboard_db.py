@@ -96,6 +96,13 @@ def make_workspace(conn, name: str, phone: str) -> dict:
     conn.execute("INSERT INTO vobiz_subaccounts (workspace_id, sub_auth_id) VALUES (%s, %s)", (ws, "SA_" + phone[-8:]))
     conn.execute("INSERT INTO number_orders (workspace_id, e164, price_mode, monthly_price_paise) VALUES (%s, %s, 'flat', 64900)",
                  (ws, "+9140" + phone[-8:]))
+    ids["wa_number"] = q("INSERT INTO whatsapp_numbers (workspace_id, phone_number_id, waba_id, token, connected_via)"
+                         " VALUES (%s, %s, %s, %s, 'admin')"
+                         " RETURNING id", ws, "10" + phone[-8:], "20" + phone[-8:], b"sealed")
+    ids["wa_chat"] = q("INSERT INTO whatsapp_chats (workspace_id, number_id, user_id) VALUES (%s, %s, %s) RETURNING id",
+                       ws, ids["wa_number"], f"IN.{phone[-8:]}")
+    conn.execute("INSERT INTO whatsapp_messages (workspace_id, chat_id, wamid, direction, author, body, status)"
+                 " VALUES (%s, %s, %s, 'in', 'customer', 'hi', 'received')", (ws, ids["wa_chat"], f"wamid.{name}"))
     return ids
 
 

@@ -2,6 +2,22 @@
 
 Short notes for whoever works on the other part. Newest first.
 
+## 15 Dec 2026 (night): WhatsApp AI chat (W2) → anything that reads leads, the nav or dashboard.env
+
+- **What:** customers message a business's WhatsApp number; the AI answers as one of its employees; the
+  team can reply, take over and hand back; a chat becomes a lead. Official Meta Cloud API only. Setup and
+  design: `docs/WHATSAPP.md`. Off in production (`WHATSAPP=off`) until `./deploy.sh whatsapp live`.
+- **Migration 0038:** `whatsapp_numbers`, `whatsapp_chats`, `whatsapp_messages` (RLS like the rest), and
+  `leads.wa_chat_id` (one lead per chat, unique). A WhatsApp lead has `call_id` NULL: code that assumes every
+  lead has a call must allow for it. `callvilo_dashboard` may now INSERT into `leads`.
+- **The worker** runs inside the dashboard (`whatsapp_brain.whatsapp_forever`), not the agent: restarting
+  the agent doesn't touch WhatsApp, restarting the dashboard pauses replies for those seconds (none are lost;
+  due chats are claimed again).
+- **dashboard.env:** `WHATSAPP`, `WHATSAPP_AI`, `META_APP_ID`, `META_APP_SECRET`, `META_CONFIG_ID`,
+  `WHATSAPP_VERIFY_TOKEN`, set by `./deploy.sh whatsapp-app` / `whatsapp live|off`. Each number's business
+  token is sealed in the database, never in a file.
+- **Not charged yet:** AI replies cost us a Sarvam call each; pricing them is the next step.
+
 ## 15 Dec 2026 (evening): billing at cost, behind a switch → anything that reads credit_ledger, pricing.json or charges
 
 - **The model** (decided 15 Dec): a top-up keeps 30% as Callvilo's fee, and the rest is credit. A call

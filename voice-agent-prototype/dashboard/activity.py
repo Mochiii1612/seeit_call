@@ -63,6 +63,12 @@ ACTIONS = {
     "campaign.stopped": "Stopped a campaign's calls", "campaign.tested": "Made test calls for a campaign", "campaign.tests": "Turned test calls",
     "dnc.added": "Put a number on the do-not-call list",
     "dnc.removed": "Took a number off the do-not-call list",
+    "whatsapp.connected": "Connected a WhatsApp number",
+    "whatsapp.disconnected": "Disconnected a WhatsApp number",
+    "whatsapp.number": "Changed who answers on WhatsApp",
+    "whatsapp.reply": "Replied on WhatsApp",
+    "whatsapp.take_over": "Took a WhatsApp chat over from the AI",
+    "whatsapp.hand_back": "Handed a WhatsApp chat back to the AI",
 }
 TEXT_CHARS = 200
 

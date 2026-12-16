@@ -125,6 +125,19 @@ dev/run_dashboard.sh sets them.
                      a Cartesia admin key (sk_car_admin_…), for reading our credits in the wallet check
                      (dashboard/cartesia_api.py): in /opt/callvilo/dashboard.env only (./deploy.sh
                      cartesia-admin-key asks for it, hidden). Without it the entered figure is used.
+    WHATSAPP         WhatsApp AI chat through Meta's own Cloud API (dashboard/whatsapp*.py): off (the default in
+                     production: no WhatsApp page, the webhook answers 404), mock (the default on a laptop: Meta is
+                     faked, nothing is sent; refused in production) or live (Meta's Graph API; needs META_APP_SECRET
+                     and WHATSAPP_VERIFY_TOKEN). ./deploy.sh whatsapp live|off
+    META_APP_ID, META_APP_SECRET, WHATSAPP_VERIFY_TOKEN, META_CONFIG_ID
+                     our Meta app (developers.facebook.com): its ID, its secret (webhooks are signed with it, and
+                     Embedded Signup's code is exchanged with it), the word Meta's webhook check must send back,
+                     and the Facebook Login for Business configuration Embedded Signup opens (without it the
+                     WhatsApp page offers no "Connect", and numbers are connected by ./deploy.sh whatsapp-connect).
+                     The secret is in /opt/callvilo/dashboard.env only: ./deploy.sh whatsapp-app asks for them
+    WHATSAPP_AI      who writes the chat replies and hears voice notes: fake (the default on a laptop: fixed test
+                     replies, no request; refused in production) or sarvam (Sarvam's chat model and speech-to-text
+                     with SARVAM_API_KEY: every reply is paid; the default in production)
     ALERT_EMAIL      who gets our admin alerts by email, when EMAIL_SENDER sends: numbers (wallet low, an
                      order held, rent unpaid past grace) and finance (a charged call that lost money).
                      They are always in the dashboard's journal. NUMBER_ALERT_EMAIL, its older name,
@@ -154,6 +167,8 @@ CLIP_MAKERS = ("off", "fake", "sarvam")
 VOBIZ_INVENTORIES = ("mock", "live")
 VOBIZ_APIS = ("mock", "live")
 OUTBOUND_MODES = ("off", "mock", "live")
+WHATSAPP_MODES = ("off", "mock", "live")
+WHATSAPP_AIS = ("fake", "sarvam")
 # The wallet check's settings: env name -> (default, lowest, highest).
 WALLET_SETTINGS = {"WALLET_FLOOR_RUPEES": (50, 0, 1_000_000), "WALLET_WARN_DAYS": (7, 1, 365),
                    "WALLET_URGENT_DAYS": (3, 0, 365), "WALLET_TOPUP_DAYS": (30, 1, 365),
@@ -223,6 +238,12 @@ class DashboardSettings:
     wallet_topup_days: int = 30
     wallet_stale_days: int = 30
     wallet_renewal_days: int = 5  # Vobiz card top-ups take 24-48 h to settle (15 Dec 2026)
+    whatsapp: str = "off"  # WHATSAPP: off, mock or live
+    whatsapp_ai: str = "fake"  # WHATSAPP_AI: fake or sarvam
+    meta_app_id: str = ""
+    meta_app_secret: str = field(default="", repr=False)
+    whatsapp_verify_token: str = field(default="", repr=False)
+    meta_config_id: str = ""
     alert_email: str = ""  # ALERT_EMAIL (or NUMBER_ALERT_EMAIL)
     smtp_host: str = ""
     smtp_port: int = 587
@@ -419,6 +440,30 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
         if not value.isdigit() or not low <= int(value) <= high:
             raise ConfigError(f"{name} must be a whole number from {low} to {high}")
         wallet[name.lower()] = int(value)
+    whatsapp = (e.get("WHATSAPP") or ("off" if production else "mock")).strip()
+    if whatsapp not in WHATSAPP_MODES:
+        raise ConfigError(f"WHATSAPP must be one of {WHATSAPP_MODES}")
+    if whatsapp == "mock" and production:
+        raise ConfigError("WHATSAPP=mock fakes Meta and sends nothing, so it is refused in production")
+    whatsapp_ai = (e.get("WHATSAPP_AI") or ("sarvam" if production else "fake")).strip()
+    if whatsapp_ai not in WHATSAPP_AIS:
+        raise ConfigError(f"WHATSAPP_AI must be one of {WHATSAPP_AIS}")
+    if whatsapp != "off" and whatsapp_ai == "fake" and production:
+        raise ConfigError("WHATSAPP_AI=fake sends test replies to customers, so it is refused in production")
+    if whatsapp != "off" and whatsapp_ai == "sarvam" and not sarvam_key:
+        raise ConfigError("WHATSAPP_AI=sarvam needs SARVAM_API_KEY (./deploy.sh sarvam-key)")
+    meta = {"meta_app_id": (e.get("META_APP_ID") or "").strip(),
+            "meta_app_secret": (e.get("META_APP_SECRET") or "").strip(),
+            "whatsapp_verify_token": (e.get("WHATSAPP_VERIFY_TOKEN") or "").strip(),
+            "meta_config_id": (e.get("META_CONFIG_ID") or "").strip()}
+    for name, pattern in (("META_APP_ID", r"[0-9]{5,30}"), ("META_APP_SECRET", r"[A-Za-z0-9]{16,100}"),
+                          ("WHATSAPP_VERIFY_TOKEN", r"[A-Za-z0-9_-]{16,200}"), ("META_CONFIG_ID", r"[0-9]{5,30}")):
+        if meta[name.lower()] and not re.fullmatch(pattern, meta[name.lower()]):
+            raise ConfigError(f"{name} does not look right (./deploy.sh whatsapp-app)")
+    if whatsapp == "live":
+        missing = [n for n in ("META_APP_ID", "META_APP_SECRET", "WHATSAPP_VERIFY_TOKEN") if not meta[n.lower()]]
+        if missing:
+            raise ConfigError(f"WHATSAPP=live needs {', '.join(missing)} (./deploy.sh whatsapp-app)")
     alert_email = (e.get("ALERT_EMAIL") or e.get("NUMBER_ALERT_EMAIL") or "").strip()
     if alert_email and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", alert_email):
         raise ConfigError("ALERT_EMAIL is not an email address")
@@ -443,4 +488,5 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
                              vobiz_auth_id=auth_id, vobiz_auth_token=auth_token, vobiz_app_id=app_id,
                              cartesia_admin_key=cartesia_admin_key,
                              **wallet,
+                             whatsapp=whatsapp, whatsapp_ai=whatsapp_ai, **meta,
                              alert_email=alert_email, legal=legal, **smtp)

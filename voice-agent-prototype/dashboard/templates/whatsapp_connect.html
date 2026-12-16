@@ -1,0 +1,31 @@
+{% extends "app.html" %}
+{% block title %}Callvilo · Connect WhatsApp{% endblock %}
+{% block main %}
+<div class="page-head">
+  <a class="btn-link" href="/whatsapp">← WhatsApp</a>
+  <h1>Connect WhatsApp</h1>
+  <p class="page-sub">Meta's own sign-up opens in a window. Sign in with the Facebook account that manages your business, choose your business, and confirm the number.</p>
+</div>
+{% if not ready %}
+<div class="empty"><p>Connecting from here isn't switched on yet. Tell us the number and we'll connect it for you.</p></div>
+{% elif not can_edit %}
+<div class="empty"><p>Only the workspace's owner or a manager can connect WhatsApp.</p></div>
+{% else %}
+<div id="wa-connect" class="wa-connect" data-app-id="{{ app_id }}" data-config-id="{{ config_id }}"
+     data-version="{{ version }}" data-csrf="{{ csrf }}">
+  <article class="card">
+    <h2>I use the WhatsApp Business app on this number</h2>
+    <p class="card-sub">Keep using the app on your phone. Chats from the last 6 months come in once you agree in the app, and messages you send from the app show here.</p>
+    <p><button class="btn btn-primary" type="button" data-wa-launch="app" disabled>Connect my WhatsApp Business app</button></p>
+  </article>
+  <article class="card">
+    <h2>A number not on WhatsApp yet</h2>
+    <p class="card-sub">For a new number, or one you can stop using in the WhatsApp app. Meta sends it a code to check it's yours.</p>
+    <p><button class="btn btn-quiet" type="button" data-wa-launch="new" disabled>Connect a new number</button></p>
+  </article>
+  <p id="wa-connect-status" class="alert alert-pending" role="status" hidden></p>
+  <p class="card-sub">Meta charges for some business messages, separately from Callvilo. You add a payment method for that in WhatsApp Manager.</p>
+</div>
+<script src="/static/whatsapp_connect.js?v={{ version }}"></script>
+{% endif %}
+{% endblock %}

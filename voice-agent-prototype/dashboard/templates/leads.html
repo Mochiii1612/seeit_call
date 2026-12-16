@@ -48,10 +48,11 @@
 <ul class="lead-cards">
   {% for l in leads %}{% set name = l.fields.get("name") or "Caller" %}
   <li class="lead-card{% if l.done %} is-done{% endif %}">
-    <a class="lead-card-link" {% if l.call_id %}href="/conversations/{{ l.call_id }}{{ list_query }}"{% endif %}>
+    <a class="lead-card-link" {% if l.call_id %}href="/conversations/{{ l.call_id }}{{ list_query }}"{% elif l.wa_chat_id %}href="/whatsapp/chats/{{ l.wa_chat_id }}"{% endif %}>
       <span class="lead-card-top">
         <span class="avatar-sm" aria-hidden="true">{{ name | initials }}</span>
         <span class="lead-card-who"><span class="lead-card-name">{{ name }}</span><span class="lead-card-phone">{{ l.caller_number | mask }}</span></span>
+        {% if l.wa_chat_id %}<span class="chip chip-wa">WhatsApp</span>{% endif %}
         {% if l.outcome %}<span class="chip chip-{{ l.outcome }}">{{ l.outcome | outcome }}</span>{% endif %}
       </span>
       {% if columns %}
@@ -84,7 +85,7 @@
   {% for l in leads %}{% set name = l.fields.get("name") or "Caller" %}
   <tr{% if l.done %} class="is-done"{% endif %}>
     <td class="cell-name"><span class="name-with-avatar"><span class="avatar-sm" aria-hidden="true">{{ name | initials }}</span><span class="name-line">
-      {% if l.call_id %}<a class="lead-name" href="/conversations/{{ l.call_id }}{{ list_query }}">{{ name }}</a>{% else %}<span class="lead-name">{{ name }}</span>{% endif %}
+      {% if l.call_id %}<a class="lead-name" href="/conversations/{{ l.call_id }}{{ list_query }}">{{ name }}</a>{% elif l.wa_chat_id %}<a class="lead-name" href="/whatsapp/chats/{{ l.wa_chat_id }}">{{ name }}</a> <span class="chip chip-wa">WhatsApp</span>{% else %}<span class="lead-name">{{ name }}</span>{% endif %}
       {% set note = check_note(l, "name") %}{% if note %}<span class="check-flag" title="{{ note }}">Check this<span class="sr-only">: {{ note }}</span></span>{% endif %}
       {% if l.done %}<span class="done-mark">Done</span>{% endif %}
     </span></span></td>

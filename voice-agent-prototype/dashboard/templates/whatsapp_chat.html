@@ -1,0 +1,96 @@
+{% extends "app.html" %}
+{% block title %}Callvilo · WhatsApp · {{ who }}{% endblock %}
+{% block inner_class %} main-wide{% endblock %}
+{% block main %}
+{% set c = chat %}
+<div class="page-head wa-chat-head">
+  <div>
+    <a class="btn-link" href="/whatsapp">← All chats</a>
+    <h1>{{ (lead.fields.get("name") if lead else None) or who }}</h1>
+    <p class="page-sub">{% if c.phone %}{{ c.phone | pretty_phone }}{% else %}Phone number hidden by WhatsApp{% endif %}
+      · on {{ number.verified_name or "your WhatsApp number" }}</p>
+  </div>
+  <div class="wa-chat-actions">
+    {% if c.phone %}<a class="btn btn-quiet btn-small" href="tel:{{ c.phone }}">Call</a>{% endif %}
+    {% if can_reply and c.state == "ai" %}
+    <form method="post" action="/whatsapp/chats/{{ c.id }}/take-over">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="btn btn-quiet btn-small" type="submit">Take over from the AI</button>
+    </form>
+    {% elif can_reply and c.state in ("team", "business_app", "handoff", "limit") and number.ai_on %}
+    <form method="post" action="/whatsapp/chats/{{ c.id }}/hand-back">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="btn btn-primary btn-small" type="submit">Hand back to the AI</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+
+{% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+<div class="alert {{ 'alert-pending' if c.state == 'handoff' else 'alert-notice' }} wa-state" role="note">
+  {{ c.state_text.replace("{until}", c.ai_paused_until.astimezone(tz).strftime("%d %b, %I:%M %p").lstrip("0") if c.ai_paused_until else "") }}
+</div>
+
+<div class="wa-chat-grid">
+  <section class="transcript-card wa-thread-card" aria-label="The chat">
+    {% if not messages %}<p class="card-sub">No messages yet.</p>{% endif %}
+    <ol class="wa-thread">
+      {% for m in messages %}
+      {% set day = m.at.astimezone(tz).strftime("%A %d %B") %}
+      {% if loop.first or day != loop.previtem.at.astimezone(tz).strftime("%A %d %B") %}
+      <li class="wa-day"><span>{{ day }}</span></li>
+      {% endif %}
+      <li class="wa-msg wa-{{ 'in' if m.direction == 'in' else 'out' }} wa-by-{{ m.author }}{% if m.status == 'failed' %} is-failed{% endif %}">
+        {% if m.direction == "out" %}<span class="wa-by">{{ {"ai": "AI", "team": m.sent_by_name or "Your team", "business_app": "WhatsApp Business app"}[m.author] }}</span>{% endif %}
+        <div class="wa-bubble">
+          {% if m.kind == "text" %}{{ m.body }}
+          {% elif m.kind == "audio" %}<span class="wa-kind">Voice note</span>{% if m.transcript %}<span class="wa-heard">“{{ m.transcript }}”</span>{% elif m.transcript is none %}<span class="wa-heard">Listening…</span>{% else %}<span class="wa-heard">Couldn't be heard{% if m.error %}: {{ m.error }}{% endif %}</span>{% endif %}
+          {% else %}<span class="wa-kind">{{ {"image": "Photo", "document": "Document", "video": "Video", "sticker": "Sticker", "location": "Location", "contacts": "Contact card", "reaction": "Reaction", "button": "Button", "interactive": "Choice"}.get(m.kind, "Message") }}</span>{% if m.body %} {{ m.body }}{% endif %}
+          {% if m.kind in ("image", "document", "video") %}<span class="wa-heard">Open WhatsApp to see it.</span>{% endif %}
+          {% endif %}
+        </div>
+        <span class="wa-meta">{{ m.at.astimezone(tz).strftime("%I:%M %p").lstrip("0") }}{% if m.history %} · earlier chat{% endif %}
+          {% if m.direction == "out" %} · {% if m.status == "failed" %}<span class="field-error">not sent{% if m.error %}: {{ m.error }}{% endif %}</span>{% else %}{{ m.status }}{% endif %}{% endif %}</span>
+      </li>
+      {% endfor %}
+    </ol>
+
+    {% if can_reply %}
+    <form class="wa-reply" method="post" action="/whatsapp/chats/{{ c.id }}/reply">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      {% if c.opted_out_at %}
+      <p class="card-sub">They sent STOP, so nothing can be sent until they write START.</p>
+      {% elif number.status != "connected" %}
+      <p class="card-sub">This number is disconnected, so nothing can be sent from it.</p>
+      {% elif not c.window_open %}
+      <p class="card-sub">WhatsApp only allows replies within 24 hours of the customer's last message{% if c.window_closes %} (that ended {{ c.window_closes.astimezone(tz).strftime("%d %b, %I:%M %p").lstrip("0") }}){% endif %}. {% if c.phone %}You can call them instead.{% endif %}</p>
+      {% else %}
+      <label class="sr-only" for="wa-text">Your reply</label>
+      <textarea class="field" id="wa-text" name="text" rows="3" maxlength="4096" required placeholder="Write a reply…"></textarea>
+      <div class="wa-reply-foot">
+        <span class="card-sub">{% if c.state == "ai" %}Sending a reply keeps the AI out of this chat for 12 hours.{% else %}You can reply until {{ c.window_closes.astimezone(tz).strftime("%d %b, %I:%M %p").lstrip("0") }}.{% endif %}</span>
+        <button class="btn btn-primary btn-small" type="submit">Send</button>
+      </div>
+      {% endif %}
+    </form>
+    {% endif %}
+  </section>
+
+  <aside class="wa-side">
+    <section class="card">
+      <h2>Lead</h2>
+      {% if lead %}
+      {% if lead.outcome %}<p><span class="chip chip-{{ lead.outcome }}">{{ lead.outcome.replace("_", " ") | capitalize }}</span></p>{% endif %}
+      <dl class="wa-fields">
+        {% for k, v in lead.fields.items() if v %}<dt>{{ k.replace("_", " ") | capitalize }}</dt><dd>{{ v }}</dd>{% endfor %}
+        {% if lead.callback_at %}<dt>Time agreed</dt><dd>{{ lead.callback_at.astimezone(tz).strftime("%a %d %b, %I:%M %p") }}</dd>{% endif %}
+      </dl>
+      {% if c.summary %}<p class="card-sub">{{ c.summary }}</p>{% endif %}
+      <p><a class="btn-link" href="/leads">All leads →</a></p>
+      {% else %}
+      <p class="card-sub">Noted about 10 minutes after the customer stops writing: their details, what they want, and any time agreed.</p>
+      {% endif %}
+    </section>
+  </aside>
+</div>
+{% endblock %}

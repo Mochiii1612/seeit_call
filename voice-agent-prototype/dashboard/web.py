@@ -32,6 +32,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import parse_qsl, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
@@ -47,6 +48,7 @@ from email.policy import HTTP
 
 from markupsafe import Markup, escape
 
+from dashboard import whatsapp, whatsapp_api, whatsapp_brain, whatsapp_web
 from dashboard import activity, auth, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, performance, recording, rent_notices, schedule, test_calls, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, make_cartesia_speaker, make_speaker
@@ -71,7 +73,8 @@ NAV = (
     (None, (("/", "Home", "home"),)),
     ("AI employees", (("/employees", "All employees", "employees"), ("/hire", "Hire an employee", "hire"))),
     ("Results", (("/leads", "Leads", "leads"), ("/calendar", "Calendar", "calendar"),
-                 ("/conversations", "Conversations", "conversations"), ("/calls-out", "Calls out", "callout"),
+                 ("/conversations", "Conversations", "conversations"), ("/whatsapp", "WhatsApp", "whatsapp"),
+                 ("/calls-out", "Calls out", "callout"),
                  ("/performance", "Performance", "performance"))),
     ("Workspace", (("/billing", "Numbers & credits", "billing"), ("/activity", "Activity", "activity"),
                    ("/settings", "Settings", "settings"))),
@@ -156,7 +159,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                calendar_api: gcal.GoogleCalendarApi | None = None, sync_calendars: bool = True,
                vobiz: Vobiz | None = None, watch_numbers: bool = True,
                watch_losses: bool = True, watch_wallets: bool | None = None,
-               watch_notices: bool = True, calls=None, watch_dialer: bool = True, test_calls_dialer=None) -> FastAPI:
+               watch_notices: bool = True, calls=None, watch_dialer: bool = True, test_calls_dialer=None,
+               graph=None, brain=None, watch_whatsapp: bool = True) -> FastAPI:
     db = db or Database(settings.database_url)
     vobiz = vobiz or make_vobiz(settings)
     assistant = assistant or make_assistant(settings.assistant, api_key=settings.sarvam_api_key,
@@ -277,6 +281,30 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             except Exception as exc:  # noqa: BLE001 - try again next time
                 log.warning("outbound: not dialled this time: %s: %s", type(exc).__name__, str(exc)[:200])
             await asyncio.sleep(dialer.DIAL_EVERY_S)
+
+    # WhatsApp (W2, dashboard/whatsapp*.py): Meta faked (mock) or real (live); replies by the fake or Sarvam model.
+    wa_graph = graph or whatsapp_api.make_graph(settings)
+    wa_brain = (brain or whatsapp_brain.make_brain(settings)) if settings.whatsapp != "off" else None
+
+    async def whatsapp_alert(text: str) -> None:
+        await admin_alert("whatsapp", text)
+
+    async def whatsapp_forever() -> None:
+        """Every REPLY_EVERY_S: the chats due a reply; every LEADS_EVERY_S: the chats due a lead note."""
+        leads_at = 0.0
+        while True:
+            try:
+                for line in await whatsapp_brain.reply_once(db, wa_graph, wa_brain, settings.secret, alert=whatsapp_alert):
+                    log.info("whatsapp %s", line)
+                if time.monotonic() >= leads_at:
+                    leads_at = time.monotonic() + whatsapp_brain.LEADS_EVERY_S
+                    for line in await whatsapp_brain.leads_once(db, wa_brain):
+                        log.info("whatsapp %s", line)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - try again next time
+                log.warning("whatsapp: not looked at this time: %s: %s", type(exc).__name__, str(exc)[:200])
+            await asyncio.sleep(whatsapp_brain.REPLY_EVERY_S)
 
     async def losses_watch_forever() -> None:
         """The loss guard: every LOSS_WATCH_S, charged calls that cost us more than they were charged
@@ -448,8 +476,15 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                  else "rent reminders and stops off (credits off)",
                  f"emailed from 9 AM when something waits (EMAIL_SENDER={mailer.name})" if mailer.enabled and settings.alert_email
                  else "off (needs EMAIL_SENDER and ALERT_EMAIL)")
+        chatting = (asyncio.create_task(whatsapp_forever(), name="whatsapp")
+                    if watch_whatsapp and settings.whatsapp != "off" else None)
+        log.info("whatsapp: %s", {"off": "off (WHATSAPP=off)",
+                                  "mock": f"MOCK: Meta is faked, nothing is sent; replies by the {settings.whatsapp_ai} model",
+                                  "live": f"LIVE through Meta's Cloud API ({whatsapp_api.VERSION}); replies by the "
+                                          f"{settings.whatsapp_ai} model; Embedded Signup "
+                                          f"{'on' if settings.meta_config_id else 'off (no META_CONFIG_ID)'}"}[settings.whatsapp])
         yield
-        for task in (alerts, syncing, watching, resuming, guarding, checking, noticing, dialing, *buying):
+        for task in (alerts, syncing, watching, resuming, guarding, checking, noticing, dialing, chatting, *buying):
             if task is not None:
                 task.cancel()
         for task in list(reading):
@@ -641,11 +676,15 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                 " count(*) FILTER (WHERE callback_at IS NOT NULL AND NOT done AND callback_at < %(tonight)s"
                 "                  AND callback_at > %(midnight)s - interval '7 days') AS due"
                 " FROM leads WHERE workspace_id = %(ws)s", midnight=midnight, tonight=midnight + timedelta(days=1))
+            unread = (await q.one("SELECT count(*) FILTER (WHERE unread > 0) AS n FROM whatsapp_chats"
+                                  " WHERE workspace_id = %(ws)s") if settings.whatsapp != "off" else {"n": 0})["n"]
         badges = {"/leads": (counts["new_leads"], f"{counts['new_leads']} new today"),
+                  "/whatsapp": (unread, f"{unread} chat{'' if unread == 1 else 's'} with new messages"),
                   "/calendar": (counts["due"], f"{counts['due']} call-back{'' if counts['due'] == 1 else 's'} due today")}
         nav = tuple((group, tuple((*link, *badges.get(link[0], (0, ""))) for link in links
                                   if (link[0] not in OWNER_ONLY or session.can("owner"))
-                                  and (link[0] != "/calls-out" or settings.calls_out_on or settings.campaigns_on)))
+                                  and (link[0] != "/calls-out" or settings.calls_out_on or settings.campaigns_on)
+                                  and (link[0] != "/whatsapp" or settings.whatsapp != "off")))
                     for group, links in NAV)
         money = credits.can_see_money(session)
         rent_warning = None
@@ -2472,6 +2511,10 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         return render(request, "employee_delete.html", {
             **await shell(request, session, "/employees"), **found,
             "error": request.query_params.get("error", "")[:300]})
+
+    whatsapp_web.add_routes(app, SimpleNamespace(
+        db=db, settings=settings, graph=wa_graph, form=form, render=render, shell=shell, app_session=app_session,
+        refused=refused, forbidden=forbidden, client_ip=client_ip))
 
     for path, (title, phase) in LATER.items():
         app.get(path)(later(path, title, phase))

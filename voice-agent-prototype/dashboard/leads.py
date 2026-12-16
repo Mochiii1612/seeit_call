@@ -195,13 +195,15 @@ async def lead_list(db: Database, session: Session, filters: dict | None = None,
     async with db.workspace(session.workspace_id, session.user_id) as q:
         fields = await fields_of(q)
         rows = await q.all(
-            "SELECT l.id, l.call_id, l.caller_number, l.fields, l.field_checks, l.outcome, l.done, l.created_at,"
-            " l.callback_at, l.employee_id, e.name AS employee_name, c.summary,"
-            " c.started_at, c.duration_s FROM leads l LEFT JOIN calls c ON c.id = l.call_id"
+            "SELECT l.id, l.call_id, l.wa_chat_id, l.caller_number, l.fields, l.field_checks, l.outcome, l.done,"
+            " l.created_at, l.callback_at, l.employee_id, e.name AS employee_name,"
+            " coalesce(c.summary, w.summary) AS summary, c.started_at, c.duration_s"
+            " FROM leads l LEFT JOIN calls c ON c.id = l.call_id"
+            " LEFT JOIN whatsapp_chats w ON w.workspace_id = l.workspace_id AND w.id = l.wa_chat_id"
             " LEFT JOIN employees e ON e.workspace_id = l.workspace_id AND e.id = l.employee_id"
             " WHERE l.workspace_id = %(ws)s AND (%(outcome)s = '' OR l.outcome = %(outcome)s)"
             " AND (%(search)s = '' OR l.caller_number ILIKE %(like)s OR l.fields::text ILIKE %(like)s"
-            "      OR c.summary ILIKE %(like)s)"
+            "      OR c.summary ILIKE %(like)s OR w.summary ILIKE %(like)s)"
             " AND (%(emp)s::uuid IS NULL OR l.employee_id = %(emp)s::uuid)"
             " AND (%(start)s::timestamptz IS NULL OR coalesce(c.started_at, l.created_at) >= %(start)s::timestamptz)"
             " AND (NOT %(open)s OR NOT l.done)"

@@ -52,6 +52,15 @@
 #   ./deploy.sh cartesia-admin-key  a Cartesia admin key (sk_car_admin_…), so the wallet check reads our
 #                        credits from Cartesia: asks here (hidden), sets only that line of the server's
 #                        /opt/callvilo/dashboard.env, restarts the dashboard only, then reads it once
+#   ./deploy.sh whatsapp-app  our Meta app for WhatsApp: its App ID, App secret (hidden) and Embedded Signup
+#                        configuration ID, and a webhook verify word (made here once); sets only those lines of
+#                        /opt/callvilo/dashboard.env, restarts the dashboard only, and prints what to paste in
+#                        Meta's App Dashboard (the webhook URL and the verify word)
+#   ./deploy.sh whatsapp live|off  WhatsApp AI chat (dashboard/whatsapp*.py): live talks to Meta's Cloud API and
+#                        answers customers with Sarvam's model (paid per reply); needs whatsapp-app and sarvam-key
+#   ./deploy.sh whatsapp-connect  connects a WhatsApp number to a workspace by hand (Meta's test number, or one
+#                        we set up): asks for the owner's address, which employee answers, the number's two ids
+#                        and its access token (hidden); checks the token with Meta (free, nothing sent)
 #   ./deploy.sh vobiz-app  the Vobiz Application ID bought numbers will be put on: asks here, sets only
 #                        VOBIZ_APP_ID in /opt/callvilo/dashboard.env, restarts the dashboard only
 #   ./deploy.sh vobiz-inventory live|mock  the Vobiz reader: numbers for sale, our numbers and our wallet
@@ -197,7 +206,7 @@ LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashbo
              test_employee_import test_call_records test_routing test_two_calls test_assign_number test_credits
              test_dashboard_calendar test_numbers test_number_buy test_finance test_wallets
              test_grounding test_hire_v2 test_employee_page test_test_calls test_number_requests test_rent_notices test_legal_pages test_calls_out test_outbound test_reminders
-             test_campaigns test_campaign_scripts test_campaign_calls)
+             test_campaigns test_campaign_scripts test_campaign_calls test_whatsapp)
 DRAIN_MAX_S=900   # how long push and env wait for live calls to end
 
 # What push copies: the files git tracks in this directory, as they are on disk (the files
@@ -216,7 +225,7 @@ FORCE=0
 case "${1:-}" in
   owners|fingerprints) ;;  # take paths, for the tests
   # Take an argument of their own (on|off, a number, an employee id); each checks it itself.
-  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|max-call|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|calls-out|campaigns|campaign-calls|campaign-tests|outbound|vobiz-numbers|numbers-admin|email)
+  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|max-call|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|calls-out|campaigns|campaign-calls|campaign-tests|outbound|vobiz-numbers|numbers-admin|email|whatsapp)
      [ -z "${3:-}" ] || { echo "unexpected ${3}: ./deploy.sh $1 takes one argument" >&2; exit 1; } ;;
   # Take two of their own (wallets floor 50, finance losses 7).
   wallets|finance)
@@ -741,6 +750,93 @@ case "${1:-status}" in
     ssh "$HOST" "systemd-run --quiet --pipe --wait --collect --uid=callvilo --gid=callvilo \
       -p EnvironmentFile=$DASHBOARD_ENV -p WorkingDirectory=$APP -E PYTHONDONTWRITEBYTECODE=1 \
       $APP/venv/bin/python -m dashboard.cartesia_api"
+    ;;
+  whatsapp-app)
+    # Our Meta app (dashboard/config.py, WHATSAPP): typed here, the secret hidden, sent over SSH on stdin: never
+    # on a command line, in this machine's .env, in shell history or in any file but the server's dashboard.env.
+    ssh "$HOST" "[ -f $DASHBOARD_ENV ]" || { echo "  set the dashboard up first (./deploy.sh setup-dashboard)" >&2; exit 1; }
+    read -r -p "  Meta App ID (developers.facebook.com > your app > App settings > Basic): " meta_app_id
+    meta_app_id="${meta_app_id//[$'\r\t ']/}"
+    [[ "$meta_app_id" =~ ^[0-9]{5,30}$ ]] || { echo "  an App ID is digits only; nothing changed" >&2; exit 1; }
+    read -r -s -p "  App secret (same page, Show; hidden here: paste, then Enter): " meta_secret; echo
+    meta_secret="${meta_secret//[$'\r\t ']/}"; meta_secret="${meta_secret#[\"\']}"; meta_secret="${meta_secret%[\"\']}"
+    if ! [[ "$meta_secret" =~ ^[A-Za-z0-9]{16,100}$ ]]; then
+      if [ -z "$meta_secret" ]; then why="nothing was entered (a paste shows nothing here: paste once, then press Enter)"
+      else why="${#meta_secret} characters were entered, or a character other than letters and digits"; fi
+      echo "  not saved: $why; nothing changed" >&2; exit 1
+    fi
+    read -r -p "  Embedded Signup configuration ID (Facebook Login for Business > Configurations; Enter to skip): " meta_config
+    meta_config="${meta_config//[$'\r\t ']/}"
+    [ -z "$meta_config" ] || [[ "$meta_config" =~ ^[0-9]{5,30}$ ]] \
+      || { echo "  a configuration ID is digits only; nothing changed" >&2; exit 1; }
+    # Only whether a verify word is there is read (grep -q); a new one is made only when there is none.
+    if ssh "$HOST" "grep -q '^WHATSAPP_VERIFY_TOKEN=.' $DASHBOARD_ENV"; then
+      read -r -p "  The webhook already has a verify word. Make a new one (Meta's webhook must then be saved again)? [y/N] " fresh
+    else
+      fresh=y
+    fi
+    verify=""
+    if [[ "$fresh" =~ ^[Yy]$ ]]; then
+      verify="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
+    fi
+    for pair in "META_APP_ID=$meta_app_id" "META_APP_SECRET=$meta_secret" ${meta_config:+"META_CONFIG_ID=$meta_config"} \
+                ${verify:+"WHATSAPP_VERIFY_TOKEN=$verify"}; do
+      printf '%s\n' "${pair#*=}" | set_dashboard_env "${pair%%=*}" >/dev/null \
+        || { echo "  could not change $DASHBOARD_ENV (${pair%%=*}); stopped" >&2; exit 1; }
+    done
+    unset meta_secret
+    restart_dashboard
+    echo "  saved in $DASHBOARD_ENV; the dashboard restarted (the agent did not)."
+    echo "  In Meta's App Dashboard > WhatsApp > Configuration > Webhook:"
+    echo "    Callback URL:  https://app.callvilo.tech/whatsapp/webhook"
+    if [ -n "$verify" ]; then
+      echo "    Verify token:  $verify"
+    else
+      echo "    Verify token:  the one saved before (unchanged)"
+    fi
+    echo "  then subscribe the fields: messages, account_update, smb_message_echoes, history, smb_app_state_sync."
+    echo "  Meta checks the URL only while WHATSAPP is live or mock (./deploy.sh whatsapp live)."
+    ;;
+  whatsapp)
+    case "${2:-}" in live|off) ;; *) echo "  usage: ./deploy.sh whatsapp live|off" >&2; exit 1 ;; esac
+    if [ "$2" = live ]; then
+      # Only whether the lines are there is read (grep -q), never a value.
+      ssh "$HOST" "grep -q '^META_APP_ID=.' $DASHBOARD_ENV && grep -q '^META_APP_SECRET=.' $DASHBOARD_ENV \
+        && grep -q '^WHATSAPP_VERIFY_TOKEN=.' $DASHBOARD_ENV" \
+        || { echo "  the dashboard has no Meta app yet: run ./deploy.sh whatsapp-app first; nothing changed" >&2; exit 1; }
+      ssh "$HOST" "grep -q '^SARVAM_API_KEY=.' $DASHBOARD_ENV" \
+        || { echo "  the dashboard has no Sarvam key for the replies: run ./deploy.sh sarvam-key first; nothing changed" >&2; exit 1; }
+      echo "  Live: customers who message a connected number get replies from Sarvam's model (paid by us per reply;"
+      echo "  businesses aren't charged for them yet). Each number's AI replies stay off until its owner turns them on."
+      read -r -p "  Switch on? [y/N] " sure
+      [[ "$sure" =~ ^[Yy]$ ]] || { echo "  nothing changed"; exit 0; }
+    fi
+    result="$(printf '%s\n' "$2" | set_dashboard_env WHATSAPP)" \
+      || { echo "  could not change $DASHBOARD_ENV; nothing changed" >&2; exit 1; }
+    restart_dashboard
+    ssh "$HOST" "journalctl -u callvilo-dashboard --since '-10s' -o cat | grep -E 'whatsapp: ' | tail -1"
+    echo "  WHATSAPP=$2 $([ "$result" = SAME ] && echo "(it already was)" || echo "saved"); the dashboard restarted (the agent did not)"
+    ;;
+  whatsapp-connect)
+    # Typed here, the token hidden, sent over SSH on stdin: never on a command line (ps), in shell history or a file.
+    dashboard_ready || { echo "  set the dashboard up first (./deploy.sh setup-dashboard)" >&2; exit 1; }
+    run_admin="cd $APP && systemd-run --quiet --pipe --wait --collect --uid=postgres -p EnvironmentFile=$DASHBOARD_ENV \
+      -p WorkingDirectory=$APP -E PYTHONDONTWRITEBYTECODE=1 $APP/venv/bin/python -m dashboard.whatsapp_admin"
+    read -r -p "  Workspace owner's email: " owner_email
+    [[ "$owner_email" =~ ^[^@[:space:]]+@[^@[:space:]]+$ ]] || { echo "  not an email address; nothing changed" >&2; exit 1; }
+    echo "  Their employees:"
+    printf '%s\n' "$owner_email" | ssh "$HOST" "$run_admin list" || exit 1
+    read -r -p "  Which employee answers (its name, or the start of its id): " employee
+    read -r -p "  Phone number ID (App Dashboard > WhatsApp > API Setup): " wa_phone_id
+    read -r -p "  WhatsApp Business Account ID (same page): " wa_waba_id
+    read -r -s -p "  Access token (hidden; paste, then Enter): " wa_token; echo
+    wa_token="${wa_token//[$'\r\t ']/}"; wa_token="${wa_token#[\"\']}"; wa_token="${wa_token%[\"\']}"
+    [ -n "$employee" ] || { echo "  no employee given; nothing changed" >&2; exit 1; }
+    [[ "$wa_phone_id" =~ ^[0-9]{5,30}$ && "$wa_waba_id" =~ ^[0-9]{5,30}$ ]] \
+      || { echo "  the two ids are digits only; nothing changed" >&2; exit 1; }
+    printf '%s\n%s\n%s\n%s\n%s\n' "$owner_email" "$employee" "$wa_phone_id" "$wa_waba_id" "$wa_token" \
+      | ssh "$HOST" "$run_admin connect"
+    unset wa_token
     ;;
   vobiz-app)
     ssh "$HOST" "[ -f $DASHBOARD_ENV ]" || { echo "  set the dashboard up first (./deploy.sh setup-dashboard)" >&2; exit 1; }
