@@ -243,7 +243,7 @@ for (const form of document.querySelectorAll("form[data-autosubmit]")) {
 }
 
 // An employee card's ⋮ menu: one open at a time; closes on a click outside it or on Escape.
-const cardMenus = Array.from(document.querySelectorAll(".card-menu"));
+const cardMenus = Array.from(document.querySelectorAll(".card-menu, .cal-menu"));  // and the Calendar's Show menu
 if (cardMenus.length) {
   for (const menu of cardMenus) {
     menu.addEventListener("toggle", () => {
@@ -270,4 +270,386 @@ if (cardMenus.length) {
   }
   window.addEventListener("hashchange", openTarget);
   openTarget();
+})();
+
+// Hire: the new employee interviews the owner, one question at a time. Each answer is written into
+// the form's own field (hidden here; without this script the form shows as it is), shows as the
+// owner's message (click one to change it), and the next question follows. An example (or a form
+// sent back) arrives answered: the chat starts at the end, Draft ready.
+// A document instead (a brochure, price list or notes): /hire/read says what it answers, which
+// fills the boxes and shows as one message (tap a line to change it); only what it doesn't say is
+// asked. The file stays in the form's own file box and goes with the answers on Draft.
+for (const form of document.querySelectorAll("[data-hire-chat]")) {
+  if (form.dataset.can !== "1") continue;
+  const qs = [...form.querySelectorAll("[data-q]")];
+  const thread = form.querySelector("[data-thread]");
+  const composer = form.querySelector("[data-composer]");
+  const examples = form.querySelector("[data-examples]");
+  const foot = form.querySelector("[data-foot]");
+  const docInput = form.querySelector("[data-doc]");
+  const el = (tag, cls, text) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  };
+  const isPick = (q) => q.tagName === "FIELDSET";
+  const keyOf = (q) => q.dataset.q;
+  const answerOf = (q) => {
+    if (!isPick(q)) return q.querySelector("input, textarea").value.trim();
+    const picked = [...q.querySelectorAll("input[type=checkbox]:checked")].map((b) => b.dataset.label);
+    const more = q.querySelector("[data-more]");
+    if (more && more.value.trim()) picked.push(more.value.trim());
+    return picked.join(", ");
+  };
+  // The questions asked, as indexes into qs: all of them, or with a document only what it lacks.
+  let order = qs.map((_, i) => i);
+  let at = form.dataset.ready && !form.querySelector("[aria-invalid]") ? order.length : 0;
+  let doc = null;            // { name, passages, file, shown: keys it answered, missing: keys it didn't }
+  let reading = "";          // the name of a file being read
+  let docError = "";
+  const touched = new Set(); // questions the owner answered here: a document doesn't overwrite them
+  const fromDoc = new Set(); // boxes the document filled: a new document replaces them
+  const DOC_ASKS = ["biz", "offer", "hours", "lang", "ask"]; // website and "anything else": the document stands in
+  const SHORT = { biz: "Business", offer: "Services and prices", hours: "Open", lang: "Languages", ask: "Asks callers for",
+                  website: "Website", words: "Rules" };
+  form.classList.add("is-chat");
+  thread.hidden = false;
+  composer.hidden = false;
+
+  const them = (text, fresh) => {
+    const li = el("li", "hc-msg hc-them" + (fresh ? " is-new" : ""));
+    li.append(el("span", "hc-bubble", text));
+    return li;
+  };
+  const me = (text, n) => {
+    const li = el("li", "hc-msg hc-me");
+    const b = el("button", "hc-bubble" + (text ? "" : " is-skip"), text || "Skipped");
+    b.type = "button";
+    b.title = "Change this answer";
+    b.addEventListener("click", () => { at = n; render({ focus: true }); });
+    li.append(b);
+    return li;
+  };
+  const hint = (text) => {
+    composer.querySelector(".hc-hint")?.remove();
+    composer.append(el("p", "hc-hint", text));
+  };
+  const next = () => {
+    touched.add(keyOf(qs[order[at]]));
+    at += 1;
+    render({ typing: true });
+    setTimeout(() => render({ focus: true, scroll: true }), 450);
+  };
+
+  // The document offer, in the first question's message.
+  const offer = el("div", "hc-doc-offer");
+  if (docInput) {
+    const pick = el("button", "hc-chip hc-upload", "Upload a document");
+    pick.type = "button";
+    pick.addEventListener("click", () => docInput.click());
+    offer.append(pick, el("span", "hc-doc-note", "A brochure, price list or your notes (PDF, Word, .txt or .md). "
+                                                + "I'll read it and only ask what it doesn't say."));
+  }
+
+  const applyDoc = (data, file) => {
+    const found = data.found || {};
+    for (const name of fromDoc) if (form.elements[name]) form.elements[name].value = "";
+    fromDoc.clear();
+    for (const name of ["biz", "offer", "hours", "website", "words", "ask_more"]) {
+      const f = form.elements[name];
+      if (f && found[name] && !f.value.trim()) { f.value = found[name]; fromDoc.add(name); }
+    }
+    for (const name of ["lang", "ask"]) {
+      if (!(found[name] || []).length || touched.has(name)) continue;
+      for (const box of form.querySelectorAll(`input[type=checkbox][name=${name}]`)) box.checked = found[name].includes(box.value);
+    }
+    const has = (key) => key === "lang" ? (found.lang || []).length > 0
+                       : key === "ask" ? (found.ask || []).length > 0 || !!found.ask_more
+                       : !!found[key];
+    const known = (q) => touched.has(keyOf(q)) || (isPick(q) ? has(keyOf(q)) : !!answerOf(q));
+    const shown = qs.filter((q) => has(keyOf(q))).map(keyOf);
+    const missing = qs.filter((q) => DOC_ASKS.includes(keyOf(q)) && !known(q)).map(keyOf);
+    doc = { name: data.name || file.name, passages: data.passages || 0, file, shown, missing };
+    order = qs.map((_, i) => i).filter((i) => missing.includes(keyOf(qs[i])));
+    at = 0;
+  };
+
+  const reopen = (i) => {
+    if (!order.includes(i)) order = [...order, i].sort((a, b) => a - b);
+    at = order.indexOf(i);
+    render({ focus: true });
+  };
+
+  // What the document answered, one line a question; a line reopens its question.
+  const found = () => {
+    const li = el("li", "hc-msg hc-them");
+    const box = el("div", "hc-bubble hc-found");
+    const lines = qs.map((q, i) => [q, i]).filter(([q]) => doc.shown.includes(keyOf(q)) && answerOf(q));
+    box.append(el("p", null, lines.length
+      ? `I read ${doc.name}. Here's what I picked up (tap a line to change it):`
+      : `I read ${doc.name}, but it doesn't answer my questions. I'll still draft from it.`));
+    if (lines.length) {
+      const list = el("dl", "hc-found-list");
+      for (const [q, i] of lines) {
+        const row = el("div", "hc-found-row");
+        const b = el("button", "hc-found-v", answerOf(q));
+        b.type = "button";
+        b.title = "Change this";
+        b.addEventListener("click", () => reopen(i));
+        const dd = el("dd");
+        dd.append(b);
+        row.append(el("dt", null, SHORT[keyOf(q)] || q.querySelector(".hc-label").firstChild.textContent.trim()), dd);
+        list.append(row);
+      }
+      box.append(list);
+    }
+    if (doc.missing.length) {
+      box.append(el("p", null, doc.missing.length === 1 ? "Just one thing it doesn't say."
+                                                         : `${doc.missing.length} things it doesn't say, then we're done.`));
+    }
+    li.append(box);
+    return li;
+  };
+
+  const fileBubble = (name) => {
+    const li = el("li", "hc-msg hc-me");
+    const b = el("button", "hc-bubble hc-file", name);
+    b.type = "button";
+    b.title = "Use a different file";
+    b.addEventListener("click", () => docInput.click());
+    li.append(b);
+    return li;
+  };
+
+  docInput?.addEventListener("change", async () => {
+    const file = docInput.files[0];
+    if (!file) return;
+    docError = "";
+    reading = file.name;
+    render({ scroll: true });
+    const body = new FormData();
+    body.append("csrf", form.elements.csrf.value);
+    body.append("doc", file, file.name);
+    let data;
+    try {
+      const r = await fetch("/hire/read", { method: "POST", body, credentials: "same-origin" });
+      data = await r.json().catch(() => ({ ok: false, error: "Something went wrong. Try again." }));
+    } catch {
+      data = { ok: false, error: "That didn't reach us. Check your connection and try again." };
+    }
+    reading = "";
+    if (!data.ok) {
+      docError = `I couldn't read ${file.name}. ${data.error || ""}`.trim();
+      const keep = new DataTransfer(); // the document read before, if any, stays the one sent
+      if (doc && doc.file) keep.items.add(doc.file);
+      docInput.files = keep.files;
+      render({ focus: true, scroll: true });
+      return;
+    }
+    applyDoc(data, file);
+    render({ focus: true, scroll: true });
+  });
+
+  const compose = (focus) => {
+    composer.replaceChildren();
+    foot.hidden = at < order.length || !!reading;
+    if (reading) return;
+    if (at >= order.length) { if (docError) hint(docError); return; }
+    const q = qs[order[at]];
+    const row = el("div", "hc-row");
+    const send = el("button", "btn btn-primary hc-send", isPick(q) ? "Continue" : "Send");
+    send.type = "button";
+    let input;
+    if (isPick(q)) {
+      const opts = el("div", "hc-opts");
+      for (const box of q.querySelectorAll("input[type=checkbox]")) {
+        const b = el("button", "hc-chip hc-toggle" + (box.checked ? " is-on" : ""), box.dataset.label);
+        b.type = "button";
+        b.setAttribute("aria-pressed", String(box.checked));
+        b.addEventListener("click", () => {
+          box.checked = !box.checked;
+          b.classList.toggle("is-on", box.checked);
+          b.setAttribute("aria-pressed", String(box.checked));
+        });
+        opts.append(b);
+      }
+      composer.append(opts);
+      const more = q.querySelector("[data-more]");
+      if (more) {
+        input = el("input", "field hc-input");
+        input.placeholder = more.placeholder;
+        input.value = more.value;
+        input.maxLength = 200;
+        input.setAttribute("aria-label", more.getAttribute("aria-label"));
+        input.addEventListener("input", () => { more.value = input.value; });
+      }
+      send.addEventListener("click", () => {
+        if (q.dataset.q === "lang" && !q.querySelector("input:checked")) return hint("Pick at least one language.");
+        next();
+      });
+    } else {
+      const field = q.querySelector("input, textarea");
+      input = el("input", "field hc-input");
+      input.placeholder = field.placeholder;
+      input.value = field.value;
+      input.maxLength = field.maxLength;
+      if (field.inputMode) input.inputMode = field.inputMode;
+      input.setAttribute("aria-label", q.querySelector(".hc-label").textContent.trim());
+      input.addEventListener("input", () => { field.value = input.value; });
+      send.addEventListener("click", () => {
+        if (!("optional" in q.dataset) && !input.value.trim()) { input.focus(); return hint("I need this one to get started."); }
+        next();
+      });
+    }
+    if (input) {
+      input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); send.click(); } });
+      row.append(input);
+    }
+    row.append(send);
+    if ("optional" in q.dataset) {
+      const skip = el("button", "hc-skip", "Skip");
+      skip.type = "button";
+      skip.addEventListener("click", () => { q.querySelector("input, textarea").value = ""; next(); });
+      row.append(skip);
+    }
+    composer.append(row);
+    if (docError) hint(docError);
+    if (focus) (input || send).focus({ preventScroll: true });
+  };
+
+  const typingDots = () => {
+    const dots = el("li", "hc-msg hc-them");
+    dots.append(el("span", "hc-bubble hc-typing", ""));
+    dots.firstChild.append(el("i"), el("i"), el("i"));
+    return dots;
+  };
+
+  function render({ focus = false, typing = false, scroll = false } = {}) {
+    thread.replaceChildren();
+    const withDoc = !!(doc || reading);
+    if (withDoc) {  // the first question stays as it was asked; the document answers it
+      thread.append(them(qs[0].dataset.ask, false), fileBubble(reading || doc.name));
+      if (reading) {
+        thread.append(typingDots());
+        compose(false);
+        return;
+      }
+      thread.append(found());
+    }
+    order.forEach((i, n) => {
+      if (n > at) return;
+      if (n === at && typing) return;
+      const q = qs[i];
+      const text = withDoc && doc.missing.includes(keyOf(q)) ? (q.dataset.docAsk || q.dataset.ask) : q.dataset.ask;
+      const ask = them(text, n === at);
+      if (!withDoc && i === 0) ask.append(offer, examples);
+      thread.append(ask);
+      if (n < at) thread.append(me(answerOf(q), n));
+    });
+    if (typing) {
+      thread.append(typingDots());
+      composer.replaceChildren();
+      return;
+    }
+    if (at >= order.length) {
+      thread.append(them("Thanks, that's everything I need! Press Draft and I'll write up how I'll answer, for you to check. "
+                         + "Tap any of your answers to change it.", true));
+    }
+    compose(focus);
+    if (scroll) foot.hidden ? composer.scrollIntoView({ block: "nearest", behavior: "smooth" })
+                            : foot.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+  render();
+}
+
+// Home's Call backs: Done, Later (snooze or a picked time) and "Reschedule all" save in the
+// background, then the panel is fetched again so its order and counts stay right. Without
+// script they are plain forms that come back to Home.
+(() => {
+  const panelOf = () => document.querySelector("[data-callbacks]");
+  if (!panelOf()) return;
+  const toast = (text, undo) => {
+    const t = panelOf().querySelector("[data-cb-toast]");
+    if (!t) return;
+    t.textContent = text;
+    if (undo) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "cb-undo";
+      b.textContent = "Undo";
+      b.addEventListener("click", undo, { once: true });
+      t.append(" ", b);
+    }
+    t.hidden = false;
+    clearTimeout(toast.timer);
+    toast.timer = setTimeout(() => { t.hidden = true; }, 7000);
+  };
+  const send = async (action, body) => {
+    const r = await fetch(action, { method: "POST", body: new URLSearchParams(body), credentials: "same-origin",
+                                    headers: { "X-Requested-With": "fetch" } });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok || !data.ok) throw new Error(data.error || "That didn't save. Try again.");
+    return data;
+  };
+  const refresh = async () => {
+    const r = await fetch("/", { credentials: "same-origin" });
+    const fresh = new DOMParser().parseFromString(await r.text(), "text/html").querySelector("[data-callbacks]");
+    const old = panelOf();
+    if (!fresh || !old) return;
+    const staleOpen = old.querySelector(".cb-stale")?.open;
+    old.replaceWith(fresh);
+    const stale = fresh.querySelector(".cb-stale");
+    if (stale && staleOpen) stale.open = true;
+  };
+  document.addEventListener("submit", async (e) => {
+    const form = e.target.closest("[data-callbacks] form[data-cb-action]");
+    if (!form) return;
+    e.preventDefault();
+    const kind = form.dataset.cbAction;
+    const row = form.closest("[data-cb-row]");
+    const name = row ? row.dataset.cbName : "";
+    const body = new FormData(form, e.submitter);
+    const buttons = [...form.querySelectorAll("button")];
+    buttons.forEach((b) => { b.disabled = true; });
+    row?.classList.add("is-leaving");
+    try {
+      const data = await send(form.action, body);
+      let message = "";
+      let undo = null;
+      if (kind === "done") {
+        message = `${name} marked done.`;
+        undo = async () => {
+          const again = new FormData(form);
+          again.set("done", "0");
+          try {
+            await send(form.action, again);
+            await refresh();
+            toast(`${name} is back on the list.`);
+          } catch (err) { toast(err.message); }
+        };
+      } else if (kind === "moved") {
+        message = `${name}'s call-back moved: ${data.when}.`;
+      } else {
+        message = `${data.moved} call-back${data.moved === 1 ? "" : "s"} moved to tomorrow, 10 am.`;
+      }
+      await refresh();
+      toast(message, undo);
+    } catch (err) {
+      row?.classList.remove("is-leaving");
+      buttons.forEach((b) => { b.disabled = false; });
+      toast(err.message);
+    }
+  });
+  // One Later menu open at a time: a click elsewhere or Escape closes it.
+  document.addEventListener("click", (e) => {
+    for (const d of document.querySelectorAll(".cb-later[open]")) if (!d.contains(e.target)) d.open = false;
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    for (const d of document.querySelectorAll(".cb-later[open]")) {
+      d.open = false;
+      d.querySelector("summary").focus();
+    }
+  });
 })();

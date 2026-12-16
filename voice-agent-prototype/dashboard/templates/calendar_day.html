@@ -77,6 +77,8 @@
     <input class="search-input" type="search" name="q" value="{{ state.q }}" maxlength="60" placeholder="Name, phone or what was said"></label>
   <label class="tool-select{% if state.dir %} is-set{% endif %}"><span class="sr-only">Incoming or outgoing</span>
     <select name="dir">{% for k, label in DIRECTIONS.items() %}<option value="{{ k }}"{% if state.dir == k %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+  <label class="tool-select{% if state.lead %} is-set{% endif %}"><span class="sr-only">Calls or leads</span>
+    <select name="lead"><option value="">All calls</option><option value="1"{% if state.lead %} selected{% endif %}>Became leads</option></select></label>
   <label class="tool-select{% if state.outcome %} is-set{% endif %}"><span class="sr-only">Outcome</span>
     <select name="outcome"><option value="">All outcomes</option>{% for code, label in OUTCOMES.items() %}<option value="{{ code }}"{% if state.outcome == code %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
   {% if employees | count > 1 %}
@@ -84,7 +86,7 @@
     <select name="employee"><option value="">All employees</option>{% for e in employees %}<option value="{{ e.id }}"{% if state.employee == e.id | string %} selected{% endif %}>{{ e.name }}</option>{% endfor %}</select></label>
   {% endif %}
   <button class="btn btn-quiet btn-small" type="submit">Apply</button>
-  {% if is_filtered %}<a class="btn-link" href="{{ day_url(q=None, dir=None, outcome=None, employee=None) }}">Clear</a>{% endif %}
+  {% if is_filtered %}<a class="btn-link" href="{{ day_url(q=None, dir=None, outcome=None, employee=None, lead=None) }}">Clear</a>{% endif %}
 </form>
 {% endif %}
 
@@ -110,7 +112,7 @@
   {% endfor %}
 </div>
 {% elif is_filtered %}
-<p class="cal-none">No calls on this day match these filters. <a class="btn-link" href="{{ day_url(q=None, dir=None, outcome=None, employee=None) }}">Clear them</a></p>
+<p class="cal-none">No calls on this day match these filters. <a class="btn-link" href="{{ day_url(q=None, dir=None, outcome=None, employee=None, lead=None) }}">Clear them</a></p>
 {% else %}
 <p class="cal-none">{% if hour is not none %}No calls in this hour.{% elif on > today %}This day hasn't come yet.{% else %}No calls on this day.{% endif %}</p>
 {% endif %}

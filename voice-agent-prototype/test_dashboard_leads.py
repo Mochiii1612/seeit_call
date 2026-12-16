@@ -397,6 +397,7 @@ def pages(urls, root: Path, ids: dict) -> None:
     calendar_page(urls, app, {"owner": owner, **signed_in})
     outgoing(urls, app, {"owner": owner, **signed_in})
     editing(urls, app, {"owner": owner, **signed_in})
+    home_callbacks(urls, app, {"owner": owner, **signed_in})
 
 
 def outgoing(urls, app, cookies: dict) -> None:
@@ -523,6 +524,75 @@ def editing(urls, app, cookies: dict) -> None:
             check(f"  nor delete it", post(other, f"/conversations/{anil}/lead", {"action": "delete"}).status_code == 403
                   and lead_of(anil) is not None)
 
+def home_callbacks(urls, app, cookies: dict) -> None:
+    """15 Dec 2026: Home's Call backs: relative times, due soon apart from stale, and Done, Later
+    and Reschedule all, in the background (JSON) or as plain forms."""
+    print("\nHome's Call backs")
+    tz = ZoneInfo("Asia/Kolkata")
+    fetch = {"x-requested-with": "fetch"}
+    with psycopg.connect(urls.admin, autocommit=True) as admin:
+        anil = str(admin.execute("SELECT id FROM calls WHERE provider_call_id = 'CALL-ANIL'").fetchone()[0])
+        admin.execute("UPDATE leads SET done = false, callback_at = now() - interval '5 days' WHERE call_id = %s", (anil,))
+        admin.execute("UPDATE leads SET done = true WHERE call_id <> %s", (anil,))
+
+    def lead():
+        with psycopg.connect(urls.admin, autocommit=True) as admin:
+            return admin.execute("SELECT callback_at, done FROM leads WHERE call_id = %s", (anil,)).fetchone()
+
+    def panel(text: str) -> str:
+        start = text.index('id="callbacks"')
+        return text[start:text.index("Latest calls", start)]
+
+    def send(client, path, data, headers=None):
+        token = client.cookies.get("cv_csrf")
+        return client.post(path, data={**data, "csrf": token}, headers={"origin": "http://testserver", **(headers or {})})
+
+    client = TestClient(app(), follow_redirects=False)
+    client.cookies.update(cookies["owner"])
+    with client:
+        home = panel(client.get("/").text)
+        check("a 5-day-old call-back is stale, folded apart, with its age as the pill",
+              'class="cb-stale"' in home and "5 days overdue" in home and "Anil" in home.split('class="cb-stale"')[1], home[:400])
+        check("  View all overdue, and Reschedule all", 'href="/calendar/overdue">View all 1 overdue' in home
+              and "Reschedule all 1 to tomorrow, 10 am" in home)
+        check("  Call, Later and Done on the row", 'href="tel:+919800000567"' in home and "<span>Later</span>" in home
+              and f'action="/conversations/{anil}/done"' in home)
+        r = send(client, "/callbacks/stale", {}, fetch)
+        at = lead()[0].astimezone(tz)
+        tomorrow = datetime.now(tz).date().toordinal() + 1
+        check("Reschedule all: moved to 10 am tomorrow, answered in JSON",
+              r.json() == {"ok": True, "moved": 1} and at.date().toordinal() == tomorrow and (at.hour, at.minute) == (10, 0), (r.text, at))
+        home = panel(client.get("/").text)
+        check("  now due soon, nothing stale", 'class="cb-stale"' not in home and "Tomorrow, 10:00 am" in home)
+        r = send(client, f"/conversations/{anil}/callback", {"snooze": "1h"}, fetch)
+        gap = (lead()[0] - datetime.now(tz)).total_seconds()
+        check("Later, in 1 hour: an hour on, to the next 5 minutes", r.json()["ok"] and 55 * 60 < gap <= 65 * 60
+              and r.json()["when"] in ("in 1 h", "in 59 min", "in 58 min", "in 57 min", "in 56 min", "in 55 min"), (r.text, gap))
+        r = send(client, f"/conversations/{anil}/callback", {"at": "2026-12-30T09:15"})
+        check("Reschedule to a picked time, without script: back to Home",
+              r.status_code == 303 and r.headers["location"] == "/#callbacks"
+              and lead()[0].astimezone(tz).strftime("%Y-%m-%d %H:%M") == "2026-12-30 09:15", r.headers.get("location"))
+        check("  an unreadable time is refused", send(client, f"/conversations/{anil}/callback", {"at": "soon"}, fetch).status_code == 400)
+        r = send(client, f"/conversations/{anil}/done", {"done": "1", "next": "/"}, fetch)
+        check("Done in the background: JSON, and gone from Home", r.json() == {"ok": True} and lead()[1]
+              and "Anil" not in panel(client.get("/").text))
+        send(client, f"/conversations/{anil}/done", {"done": "0"}, fetch)
+        check("  Undo puts it back", not lead()[1] and "Anil" in panel(client.get("/").text))
+        r = send(client, f"/conversations/{anil}/done", {"done": "1", "next": "/"})
+        check("  Done without script: back to Home", r.status_code == 303 and r.headers["location"] == "/" and lead()[1])
+        send(client, f"/conversations/{anil}/done", {"done": "0"}, fetch)
+    viewer = TestClient(app(), follow_redirects=False)
+    viewer.cookies.update(cookies["viewer"])
+    with viewer:
+        before = lead()
+        home = viewer.get("/").text
+        check("a viewer sees the call-backs but no actions", "Anil" in panel(home) and "cb-actions" not in home)
+        r = send(viewer, f"/conversations/{anil}/callback", {"snooze": "tomorrow"}, fetch)
+        check("  and cannot move one", r.status_code == 403 and lead() == before, r.text)
+        r = send(viewer, "/callbacks/stale", {}, fetch)
+        check("  nor reschedule them all", r.status_code == 403, r.text)
+
+
 def calendar_page(urls, app, cookies: dict) -> None:
     print("\nthe Calendar: calls and call-backs, by the month, the week and the day")
     tz = ZoneInfo("Asia/Kolkata")
@@ -545,12 +615,47 @@ def calendar_page(urls, app, cookies: dict) -> None:
         grid = text[text.index('class="month-grid"'):]
         check("today's day is marked and counts its calls, opening its log",
               "is-today" in grid and f'href="/calendar/day?d={today.isoformat()}' in grid and "mcell-calls" in grid)
-        overdue = text[text.index('class="cal-overdue"'):text.index('class="cal-totals"')]
-        check("Overdue, above the month: Anil's missed one", "Anil Rao" in overdue, overdue[:0])
+        next_up = text[text.index('class="next-up"'):]
+        check("Next to call, under the month: Anil's missed one, when, what about, a number to ring and Done",
+              "Anil Rao" in next_up and "Missed " in next_up and 'href="tel:+91' in next_up and "/done" in next_up
+              and text.index('class="month-grid"') < text.index('class="next-up"'),
+              next_up[:0])
+        anil_id = next_up.split("Anil Rao")[0].split('href="/conversations/')[-1].split("?")[0]
+        done = post(client, f"/conversations/{anil_id}/done", {"done": "1", "next": "/calendar?show=backs"})
+        check("  Done there marks it and comes back to the Calendar as it was",
+              done.status_code == 303 and done.headers["location"] == "/calendar?show=backs"
+              and "Anil Rao" not in client.get("/calendar").text.split('class="next-up"')[-1])
+        away = post(client, f"/conversations/{anil_id}/done", {"done": "0", "next": "//example.com/calendar"})
+        check("  and never sends anyone off the site", away.headers["location"].startswith(f"/conversations/{anil_id}"))
         later = client.get("/calendar", params={"m": "2030-01"}).text
         check("another month: nothing in it, and a way back to this month",
               "No calls or call-backs in January 2030" in later and 'href="/calendar">This month' in later)
         check("a bad month shows this one", f"{today:%B %Y}" in client.get("/calendar", params={"m": "2026-13"}).text)
+
+        # Show (15 Dec 2026): the month's totals are its filter: calls, became leads, call-backs, overdue.
+        anil_day = datetime.fromtimestamp(CALLBACKS["CALL-ANIL"], tz).date()
+        late = client.get("/calendar", params={"m": f"{anil_day:%Y-%m}", "show": "overdue"}).text
+        check("Show overdue: the filter beside the month, Overdue chosen, its total underlined, shaded in red",
+              re.search(r'class="cal-menu-item f-overdue is-on" href="[^"]*" aria-current="page">Overdue', late) is not None
+              and 'is-late is-on">' in late and "is-show-overdue" in late and 'aria-label="Show: Overdue"' in late
+              and late.index('class="cal-menu"') < late.index('aria-label="Months"'))
+        cell = late[late.index('class="month-grid"'):]
+        check("  Anil's day counts its overdue one and opens that day's overdue call-backs",
+              f'href="/calendar/day?d={anil_day.isoformat()}&amp;tab=backs&amp;show=overdue"' in cell
+              and "</strong> overdue" in cell)
+        check("  the months either side keep the filter", f'href="/calendar?m=' in late and "&amp;show=overdue" in late)
+        lead_view = client.get("/calendar", params={"show": "leads"}).text
+        check("Show leads: today counts its leads and opens only the calls that became leads",
+              f'href="/calendar/day?d={today.isoformat()}&amp;lead=1"' in lead_view and "</strong> lead" in lead_view)
+        only = client.get("/calendar/day", params={"d": today.isoformat(), "lead": "1"}).text
+        check("  that day, narrowed to them: Anil's call, and the filter set",
+              "Anil Rao" in only and '<option value="1" selected>Became leads</option>' in only)
+        backs_view = client.get("/calendar", params={"show": "backs"}).text
+        check("Show call-backs: days open on their call-backs", "&amp;tab=backs" in backs_view
+              and "mcell-calls" in backs_view or "No call-backs in" in backs_view)
+        check("  a filter it does not know shows everything",
+              re.search(r'class="cal-menu-item f-all is-on" href="/calendar\?m=[\d-]+" aria-current="page">All',
+                        client.get("/calendar", params={"show": "x"}).text) is not None)
 
         # The week of Meena's callback (26 h away): her name in its hour, since that hour has only her.
         meena_day = datetime.fromtimestamp(CALLBACKS["CALL-MEENA"], tz).date()
@@ -568,6 +673,13 @@ def calendar_page(urls, app, cookies: dict) -> None:
               "No calls or call-backs this week" in later and 'href="/calendar?from=' in later and ">This week<" in later
               and "7 Jan – 13 Jan 2030" in later)
         check("  a bad date shows this week", client.get("/calendar", params={"from": "x"}).status_code == 200)
+        week_leads = client.get("/calendar", params={"from": meena_day.isoformat(), "show": "leads"}).text
+        check("  the week by leads: counts that open the calls that became leads, no call-back cards",
+              "wk-ev" not in week_leads[week_leads.index('class="week"'):] and "lead=1" in week_leads
+              and "&amp;show=leads" in week_leads)
+        week_backs = client.get("/calendar", params={"from": meena_day.isoformat(), "show": "backs"}).text
+        check("  by call-backs: Meena's card, and no call counts",
+              "Meena" in week_backs and 'class="wk-n" href=' not in week_backs[week_backs.index('class="week"'):])
 
         day = client.get("/calendar/day", params={"d": today.isoformat()}).text
         check("the day's log: its calls, each opening with that day's calls beside it",
@@ -616,6 +728,12 @@ def calendar_page(urls, app, cookies: dict) -> None:
               and 'filename="calls-2026-01-15.csv"' in sheet.headers.get("content-disposition", ""))
         sheet = client.get("/calendar/day.csv", params={"d": "2026-01-15", "hour": "11"})
         check("  and with the hour, that hour's", len(list(csv.reader(io.StringIO(sheet.text)))) == 61)
+        none = client.get("/calendar/day", params={"d": "2026-01-15", "lead": "1"}).text
+        check("  none of them became a lead: Became leads finds none, and its CSV is only the header",
+              "No calls on this day match" in none and len(client.get(
+                  "/calendar/day.csv", params={"d": "2026-01-15", "lead": "1"}).text.strip().splitlines()) == 1)
+        check("  and the month by leads says so",
+              "No calls became leads in January 2026" in client.get("/calendar", params={"m": "2026-01", "show": "leads"}).text)
     with signed_in("outsider") as outsider:
         check("another workspace never sees that busy day",
               "Busy call" not in outsider.get("/calendar/day", params={"d": "2026-01-15"}).text
@@ -660,11 +778,20 @@ def failing_calls(urls, app, cookies: dict) -> None:
 
 
 def times() -> None:
-    from datetime import datetime
+    from datetime import datetime, timedelta
     from zoneinfo import ZoneInfo
+    from dashboard.schedule import relative, snooze_until
     tz = ZoneInfo("Asia/Kolkata")
     now = datetime(2026, 12, 8, 15, 0, tzinfo=tz)
     print("\nhow times and numbers are shown")
+    check("call-backs: days, hours and minutes overdue",
+          [relative(now - timedelta(**k), now) for k in ({"days": 7}, {"days": 1, "hours": 2}, {"hours": 3}, {"minutes": 25})]
+          == ["7 days overdue", "1 day overdue", "3 h overdue", "25 min overdue"])
+    check("  and to come", [relative(now + timedelta(**k), now) for k in ({"minutes": 20}, {"hours": 2}, {"hours": 27})]
+          == ["in 20 min", "in 2 h", "Tomorrow, 6:00 pm"])
+    check("  snoozed: an hour on to the next 5 minutes, or 10 am tomorrow",
+          snooze_until("1h", tz, now.replace(minute=7)) == now.replace(hour=16, minute=10)
+          and snooze_until("tomorrow", tz, now) == now.replace(day=9, hour=10) and snooze_until("x", tz, now) is None)
     check("today", when(datetime(2026, 12, 8, 9, 5, tzinfo=tz), tz, now) == "9:05 am today")
     check("yesterday", when(datetime(2026, 12, 7, 22, 0, tzinfo=tz), tz, now) == "Yesterday")
     check("this year", when(datetime(2026, 12, 6, 9, 0, tzinfo=tz), tz, now) == "6 Dec")

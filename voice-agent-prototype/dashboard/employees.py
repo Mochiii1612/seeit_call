@@ -237,15 +237,18 @@ async def create(db: Database, session: Session, job_key: str, language: str, *,
 MIN_DESCRIPTION_CHARS = 10
 
 
-async def create_described(db: Database, session: Session, words: str, *, site_url: str = "") -> uuid.UUID:
+async def create_described(db: Database, session: Session, words: str, *, site_url: str = "",
+                           doc: tuple[str, list[dict]] | None = None) -> uuid.UUID:
     """Hire flow v2: a draft employee from the owner's description of the business and the job
-    (and their website, read next), at its 'drafting' step. The draft itself is apply_draft's."""
+    (and their website, read next; and a document they gave, `doc`: its file name and passages,
+    read already), at its 'drafting' step. The draft itself is apply_draft's."""
     if not can_edit(session):
         raise Refused("Only the workspace's owner or a manager can hire an employee.")
     words = clean_line(words, catalogue.LIMITS["description"])
     if len(words) < MIN_DESCRIPTION_CHARS:
         raise Refused("Say in a sentence or two what your business does and what this employee should do.")
-    job = catalogue.enquiry_job(catalogue.match_industry(words))
+    doc_text = " ".join(str(p["text"]) for p in doc[1][:30]) if doc else ""
+    job = catalogue.enquiry_job(catalogue.match_industry(f"{words} {doc_text}".strip()))
     spoken = catalogue.languages(job)
     named = [code for code in drafting.languages_named(words) if code in spoken]
     languages = named + [code for code in spoken if code not in named]
@@ -276,7 +279,12 @@ async def create_described(db: Database, session: Session, words: str, *, site_u
         if site_url:
             await q.execute("INSERT INTO knowledge_sources (workspace_id, employee_id, kind, url)"
                             " VALUES (%(ws)s, %(id)s, 'website', %(url)s)", id=row["id"], url=site_url[:300])
-        await activity.add(q, session, "employee.started", target=name, after="Described by the owner")
+        if doc:
+            await q.execute("INSERT INTO knowledge_sources (workspace_id, employee_id, kind, filename, status, fetched_at,"
+                            " passages) VALUES (%(ws)s, %(id)s, 'file', %(filename)s, 'ready', now(), %(passages)s)",
+                            id=row["id"], filename=doc[0][:120], passages=json.dumps(_kept(doc[1]), ensure_ascii=False))
+        await activity.add(q, session, "employee.started", target=name,
+                           after=f"Described by the owner, with {doc[0][:120]}" if doc else "Described by the owner")
     return row["id"]
 
 
@@ -309,15 +317,16 @@ async def drafting_inputs(db: Database, session: Session, employee_id: str) -> d
                             " AND kind = 'owner' ORDER BY created_at DESC LIMIT 1", id=eid)
         site = await q.one("SELECT id, url, status, passages, title FROM knowledge_sources WHERE workspace_id = %(ws)s"
                            " AND employee_id = %(id)s AND kind = 'website' ORDER BY created_at DESC LIMIT 1", id=eid)
+        files = await q.all("SELECT id, filename, passages FROM knowledge_sources WHERE workspace_id = %(ws)s"
+                            " AND employee_id = %(id)s AND kind = 'file' AND status = 'ready' ORDER BY created_at", id=eid)
         workspace = await q.one("SELECT city FROM workspaces WHERE id = %(ws)s")
     return {"id": eid, "words": employee["description"], "owner_id": owner["id"] if owner else None, "site": site,
-            "city": workspace["city"]}
+            "files": files, "city": workspace["city"]}
 
 
-async def site_read(db: Database, session: Session, source_id: uuid.UUID, passages: list[dict], pages: int,
-                    title: str = "") -> None:
-    """A website read for a draft: its passages kept, to check the draft's facts against, and the
-    business's name as the site gives it, for a draft made again later."""
+def _kept(passages: list[dict]) -> list[dict]:
+    """The passages a source keeps, to check a draft's facts against: as many as a draft reads,
+    within the column's size."""
     kept, size = [], 0
     for p in passages[:drafting.MAX_PASSAGES]:
         item = {"text": str(p["text"])[:1200], "source": str(p["source"])[:120]}
@@ -325,10 +334,17 @@ async def site_read(db: Database, session: Session, source_id: uuid.UUID, passag
         if size > 350_000:
             break
         kept.append(item)
+    return kept
+
+
+async def site_read(db: Database, session: Session, source_id: uuid.UUID, passages: list[dict], pages: int,
+                    title: str = "") -> None:
+    """A website read for a draft: its passages kept, to check the draft's facts against, and the
+    business's name as the site gives it, for a draft made again later."""
     async with db.workspace(session.workspace_id, session.user_id) as q:
         await q.execute("UPDATE knowledge_sources SET status = 'ready', fetched_at = now(), pages_read = %(pages)s,"
                         " passages = %(passages)s, title = %(title)s, error = '' WHERE workspace_id = %(ws)s"
-                        " AND id = %(id)s", pages=pages, passages=json.dumps(kept, ensure_ascii=False),
+                        " AND id = %(id)s", pages=pages, passages=json.dumps(_kept(passages), ensure_ascii=False),
                         title=clean_line(title, catalogue.LIMITS["business"]), id=source_id)
 
 

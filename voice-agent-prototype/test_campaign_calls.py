@@ -40,6 +40,7 @@ Needs the laptop's Postgres (dev/compose.yaml).
 import re
 import asyncio
 import json
+import re
 import sys
 import warnings
 from datetime import date, datetime, time, timedelta
@@ -686,9 +687,9 @@ def tests_and_answers(urls) -> None:
                   == [({"campaign_q1": "8", "campaign_q2": "Faster replies"}, "not_interested")])
             convo = client.get(f"/conversations/{call}").text
             check("  its conversation: each answer under its question, a test call",
-                  re.search(r"<dt>(<i [^>]*></i>)?How would you rate us from 0 to 10\?</dt><dd>8</dd>", convo)
-                  and re.search(r"<dt>(<i [^>]*></i>)?What could we do better\?</dt><dd>Faster replies</dd>", convo)
-                  and "test call" in convo,
+                  re.search(r'<dt>(?:<i class="kdot[^"]*"></i>)?How would you rate us from 0 to 10\?</dt><dd>8</dd>', convo)
+                  and re.search(r'<dt>(?:<i class="kdot[^"]*"></i>)?What could we do better\?</dt><dd>Faster replies</dd>',
+                                convo) and "test call" in convo,
                   convo[convo.find('id="lead"'):][:1200])
             page = client.get(f"/calls-out/campaigns/{cid}").text
             check("  the Test calls card: Reached, with the answers in their columns",

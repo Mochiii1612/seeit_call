@@ -119,13 +119,14 @@ class EmployeeDraft:
 
 
 def sources_from(words: str, passages: list[dict], *, owner_id=None, site_id=None) -> list[Source]:
-    """[0] the owner's words, then the site's passages ({"text", "source"}), MAX_PASSAGES at most."""
+    """[0] the owner's words, then the passages ({"text", "source"}; a document's also "kind": "file"
+    and its "source_id"; else the site's), MAX_PASSAGES at most."""
     out = [Source(0, "owner", OWNER_LABEL, clean_line(words, catalogue.LIMITS["description"]), owner_id)]
     for passage in passages[:MAX_PASSAGES]:
         text = clean_line(str(passage.get("text", "")), 1200)
         if text:
             out.append(Source(len(out), str(passage.get("kind") or "website"), str(passage.get("source", ""))[:120],
-                              text, site_id))
+                              text, passage.get("source_id", site_id)))
     return out
 
 
@@ -147,6 +148,90 @@ def sentences(text: str) -> list[str]:
     """The owner's words as sentences (a number's decimal point is not an end)."""
     parts = re.split(r"(?<=[.!?])\s+|\n+|;\s*", text or "")
     return [p.strip() for p in parts if p.strip()]
+
+
+# ------------------------------------------------------------------ a document, for the hire chat
+
+# What the hire chat's questions are answered by, in a document the owner gave (a brochure, a
+# price list, their notes): found by fixed rules, so it is instant and costs no AI action. It
+# only fills the boxes and spares the owner questions; the draft reads the whole document.
+_LABEL = re.compile(r"^(?:opening hours|business hours|working hours|office hours|hours|timings?|open|"
+                    r"website|web|site|prices?|price list|fees?|rates?|services?)\s*[:\-–]\s*", re.I)
+_DESCRIBES = re.compile(r"\b(?:we|our)\b|\b(?:is|are) an?\b|\boffers?\b|\bprovides?\b|\bspeciali[sz]", re.I)
+_CLOCK = re.compile(r"\b\d{1,2}(?:[:.]\d{2})?\s?(?:am|pm|a\.m\.|p\.m\.)|\b24\s?(?:x|/|hours)\s?7?|"
+                    r"\b(?:mon|tues|wednes|thurs|fri|satur|sun)day", re.I)
+_SITE = re.compile(r"(?<![@\w.])(?:https?://)?(?:www\.)?[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*"
+                   r"\.(?:co\.in|in|com|org|net|co|io|biz|info|shop|store|clinic)\b(?:/[^\s,)]*)?", re.I)
+_SPEAKS = re.compile(r"\blanguages?\b|\bspeak|\bspoken\b|\banswer|\btalk|\brepl(?:y|ies)\b|"
+                     r"\bin\s+(?:telugu|english|hindi|kannada|malayalam|tamil(?!\s+nadu))\b", re.I)
+_ASKS = re.compile(r"\b(?:ask|collect|take|note(?: down)?|get|find out|capture|record)\b(?:\s+(?:every|each|the|all))?"
+                   r"(?:\s+(?:callers?|customers?|people|them|parents?|patients?))?(?:\s+(?:for|about))?\s+(.+)", re.I)
+_ASK_KEYS = (("name", re.compile(r"\bnames?\b", re.I)),
+             ("area", re.compile(r"\b(?:area|locality|location|address)\b", re.I)),
+             ("callback", re.compile(r"call\s?-?back|time to call", re.I)),
+             ("need", re.compile(r"\bneeds?\b|\brequirements?\b|\blooking for\b|what they want", re.I)),
+             ("budget", re.compile(r"\bbudget\b", re.I)))
+_RULE = re.compile(r"^(?:please\s+)?(?:never|don'?t|do not|must not|avoid|always)\b", re.I)
+
+
+def _plain(line: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"^(?:#+|[-*•▪–]|\d+[.)])\s+", "", line)).strip()
+
+
+def _joined(parts: list[str], limit: int) -> str:
+    out = ""
+    for part in parts:
+        part = part.strip().rstrip(".") + "."
+        if part != "." and len(out) + len(part) + 1 <= limit:
+            out = f"{out} {part}".strip()
+    return out
+
+
+def doc_brief(lines: list[str]) -> dict:
+    """What a document says that the hire chat asks: {"biz", "offer", "hours", "website", "words",
+    "ask_more"} as text for its boxes ("" where it says nothing), "lang" (language codes it names as
+    spoken) and "ask" (the start form's ask keys it names). Every value is the document's own words."""
+    title = ""
+    said: list[str] = []
+    for line in lines:
+        if line.startswith("## ") or line.startswith("# "):
+            title = title or (_plain(line)[:80] if not said else "")
+            continue
+        said.extend(sentences(_plain(line)))
+    if not title and said and len(said[0]) <= 60 and not said[0].endswith(".") and not _TOPIC_RULES[0][1].search(said[0]):
+        title = said.pop(0)
+    instruction = [s for s in said if _INSTRUCTION.search(s)]
+    stating = [s for s in said if s not in instruction]
+
+    about = next((s for s in stating if _DESCRIBES.search(s) and topic_of(s) not in ("prices", "hours", "contact")), "")
+    if title and about and title.lower() not in about.lower():
+        biz = f"{title.rstrip('.')}. {about.rstrip('.')}"
+    else:
+        biz = (about or title).rstrip(".")
+    timed = [s for s in stating if topic_of(s) == "hours"]
+    hours = [re.sub(r"^(?:we are\s+)?opens?\s+(?=\d|from\b|on\b|every\b|daily\b|\w+day)", "", _LABEL.sub("", s), flags=re.I)
+             for s in timed if any(_CLOCK.search(t) for t in timed)]
+    offer = [_LABEL.sub("", s) for s in stating if s != about and (topic_of(s) in ("prices", "services")
+                                                                   or (topic_of(s) == "other" and _DESCRIBES.search(s)))]
+    website = next((m.group(0).rstrip("./") for s in said for m in [_SITE.search(s)] if m), "")
+
+    spoken = [s for s in said if _SPEAKS.search(s)]
+    lang = languages_named(re.sub(r"\btamil\s+nadu\b", "", " ".join(spoken), flags=re.I))  # a place, not a language
+    ask, more = [], []
+    for s in instruction:
+        found = _ASKS.search(s)
+        if not found or _RULE.search(s):
+            continue
+        for item in re.split(r",\s*(?:and\s+)?|\s+and\s+|\s*;\s*", found.group(1).rstrip(".")):
+            item = re.sub(r"^(?:their|the|a|an|his|her|its)\s+", "", item.strip(), flags=re.I)
+            key = next((k for k, rule in _ASK_KEYS if rule.search(item)), "")
+            if key and key not in ask:
+                ask.append(key)
+            elif not key and item and item.lower() not in (m.lower() for m in more):
+                more.append(item)
+    return {"biz": clean_line(biz, 200), "offer": _joined(offer, 400), "hours": _joined(hours, 120).rstrip("."),
+            "website": website[:200], "lang": lang, "ask": ask,
+            "ask_more": clean_line(", ".join(more), 200), "words": _joined([s for s in instruction if _RULE.search(s)], 400)}
 
 
 def rules_draft(words: str, sources: list[Source]) -> dict:

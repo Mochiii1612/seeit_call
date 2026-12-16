@@ -143,12 +143,13 @@ async def fields_of(q) -> list[dict]:
 
 # The filters the Leads and Conversations lists take (and pass on to a call's page, so the list
 # beside it is the same list): search, outcome, employee, a time range, the order, and for leads
-# only the ones not marked done; for conversations, incoming or outgoing (dir, 14 Dec 2026).
+# only the ones not marked done; for conversations, incoming or outgoing (dir, 14 Dec 2026), and
+# only the calls that became leads (lead, the Calendar's "Became leads", 15 Dec 2026).
 RANGES = {"": "Any time", "today": "Today", "7d": "Last 7 days", "30d": "Last 30 days", "90d": "Last 90 days"}
 RANGE_DAYS = {"7d": 7, "30d": 30, "90d": 90}
 SORTS = {"": "Newest first", "oldest": "Oldest first", "name": "Name, A to Z"}
 DIRECTIONS = {"": "Incoming and outgoing", "in": "Incoming", "out": "Outgoing"}
-FILTERS = ("q", "outcome", "employee", "range", "sort", "open", "dir")
+FILTERS = ("q", "outcome", "employee", "range", "sort", "open", "dir", "lead")
 NO_FILTERS = dict.fromkeys(FILTERS, "")
 
 
@@ -166,7 +167,8 @@ def filters_of(params) -> dict:
             "range": get("range") if get("range") in RANGES else "",
             "sort": get("sort") if get("sort") in SORTS else "",
             "open": "1" if get("open") == "1" else "",
-            "dir": get("dir") if get("dir") in DIRECTIONS else ""}
+            "dir": get("dir") if get("dir") in DIRECTIONS else "",
+            "lead": "1" if get("lead") == "1" else ""}
 
 
 def since(range_key: str, tz: ZoneInfo, now: datetime | None = None) -> datetime | None:
@@ -308,6 +310,42 @@ async def set_done(db: Database, session: Session, call_id: str, done: bool, ip:
     return True
 
 
+async def move_callback(db: Database, session: Session, call_id: str, at: datetime, ip: str | None) -> bool:
+    """Moves the call's lead's call-back to `at` (Home's Snooze and Reschedule); logged. False if
+    there is no such lead, or the user may not."""
+    if not session.can("owner", "manager"):
+        return False
+    try:
+        call_uuid = uuid.UUID(call_id)
+    except ValueError:
+        return False
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        lead = await q.one("SELECT id, caller_number, fields FROM leads WHERE workspace_id = %(ws)s"
+                           " AND call_id = %(id)s FOR UPDATE", id=call_uuid)
+        if lead is None:
+            return False
+        await q.execute("UPDATE leads SET callback_at = %(at)s WHERE workspace_id = %(ws)s AND id = %(id)s",
+                        at=at, id=lead["id"])
+        name = (lead["fields"] or {}).get("name") or mask(lead["caller_number"])
+        await activity.add(q, session, "lead.edited", target=name, after="call-back time", ip=ip)
+    return True
+
+
+async def move_callbacks(db: Database, session: Session, since: datetime, until: datetime, at: datetime,
+                         ip: str | None) -> int | None:
+    """Moves every call-back not done and due between `since` and `until` to `at` (Home's
+    "Reschedule all"); logged once. How many moved; None if the user may not."""
+    if not session.can("owner", "manager"):
+        return None
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        moved = await q.all("UPDATE leads SET callback_at = %(at)s WHERE workspace_id = %(ws)s AND NOT done"
+                            " AND callback_at >= %(a)s AND callback_at < %(b)s RETURNING id", at=at, a=since, b=until)
+        if moved:
+            await activity.add(q, session, "lead.edited", target=f"{len(moved)} stale call-backs",
+                               after="call-back time", ip=ip)
+    return len(moved)
+
+
 EDITABLE_OUTCOMES = ("booked", "call_back", "just_asking", "not_interested", "wrong_number")
 FIELD_CHARS = 200
 
@@ -406,13 +444,15 @@ def _calls_where(f: dict, start: datetime | None, end: datetime | None) -> tuple
     filters `f` and the time span [start, end), either end open when None."""
     return ((" WHERE c.workspace_id = %(ws)s AND (%(outcome)s = '' OR c.outcome = %(outcome)s)"
              " AND (%(dir)s = '' OR c.direction = %(dir)s)"
+             " AND (%(lead)s = '' OR l.id IS NOT NULL)"
              " AND (%(search)s = '' OR c.from_number ILIKE %(like)s OR c.summary ILIKE %(like)s"
              "      OR l.fields::text ILIKE %(like)s)"
              " AND (%(emp)s::uuid IS NULL OR c.employee_id = %(emp)s::uuid)"
              " AND (%(start)s::timestamptz IS NULL OR c.started_at >= %(start)s::timestamptz)"
              " AND (%(end)s::timestamptz IS NULL OR c.started_at < %(end)s::timestamptz)"),
             {"outcome": f["outcome"], "search": f["q"], "like": _like(f["q"]), "emp": f["employee"] or None,
-             "start": start, "end": end, "dir": {"in": "inbound", "out": "outbound"}.get(f["dir"], "")})
+             "start": start, "end": end, "dir": {"in": "inbound", "out": "outbound"}.get(f["dir"], ""),
+             "lead": f.get("lead") or ""})
 
 
 async def calls_list(db: Database, session: Session, filters: dict | None = None, *, tz: ZoneInfo | None = None,

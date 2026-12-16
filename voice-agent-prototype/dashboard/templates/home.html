@@ -34,7 +34,7 @@
 </div>
 {% endif %}
 {% else %}
-<div class="page-head"><h1>Hire an employee</h1></div>
+<div class="page-head{% if hire_v2 %} sr-only{% endif %}"><h1>Hire an employee</h1></div>
 {% endif %}
 
 {% if working %}
@@ -80,29 +80,77 @@
 </section>
 
 <section class="desk" aria-label="Today's work">
-  <div class="panel">
-    <div class="panel-head">
-      <h2 class="section-title">Call back next</h2>
-      <a class="btn-link" href="/calendar">Calendar {{ icon("arrow", 15) }}</a>
+  {% macro cb_row(b, can_edit) %}
+  <li class="row cb-row{% if b.overdue %} is-overdue{% endif %}" data-cb-row data-cb-name="{{ b.name }}">
+    <a class="cb-link" href="/conversations/{{ b.call_id }}?from=leads">
+      <span class="row-main">
+        <strong>{{ b.name }}</strong>
+        <span>{% if b.area %}{{ b.area }}{% endif %}{% if b.area and b.said %} · {% endif %}{% if b.said %}said “{{ b.said }}”{% endif %}{% if not b.area and not b.said %}{{ b.day }}, {{ b.time }}{% endif %}</span>
+      </span>
+      <span class="chip cb-when {{ 'chip-overdue' if b.overdue else 'chip-due' }}" title="{{ b.day }}, {{ b.time }}">{{ b.when }}</span>
+    </a>
+    {% if can_edit %}
+    <div class="cb-actions">
+      {% if b.number %}<a class="cb-btn" href="tel:{{ b.number }}" title="Call {{ b.name }} now">{{ icon("phone", 15) }}<span>Call</span></a>{% endif %}
+      <details class="cb-later">
+        <summary class="cb-btn" title="Snooze or reschedule">{{ icon("clock", 15) }}<span>Later</span></summary>
+        <div class="cb-menu">
+          <form method="post" action="/conversations/{{ b.call_id }}/callback" data-cb-action="moved">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <button type="submit" name="snooze" value="1h">In 1 hour</button>
+            <button type="submit" name="snooze" value="tomorrow">Tomorrow, 10 am</button>
+          </form>
+          <form method="post" action="/conversations/{{ b.call_id }}/callback" class="cb-pick" data-cb-action="moved">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <label>Pick a time<input type="datetime-local" name="at" value="{{ b.at_input }}" required></label>
+            <button type="submit" class="btn btn-primary btn-small">Reschedule</button>
+          </form>
+        </div>
+      </details>
+      <form method="post" action="/conversations/{{ b.call_id }}/done" data-cb-action="done">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="done" value="1">
+        <input type="hidden" name="next" value="/">
+        <button type="submit" class="cb-btn cb-done" title="Mark {{ b.name }} done">{{ icon("check", 15) }}<span>Done</span></button>
+      </form>
     </div>
-    {% if coming_up %}
-    <ul class="rows">
-      {% for b in coming_up %}
-      <li class="row{% if b.overdue %} is-overdue{% endif %}">
-        <a href="/conversations/{{ b.call_id }}?from=leads">
-          <span class="row-when"><strong>{{ b.time }}</strong><span>{{ b.day }}</span></span>
-          <span class="row-main">
-            <strong>{{ b.name }}</strong>
-            <span>{% if b.area %}{{ b.area }}{% endif %}{% if b.area and b.said %} · {% endif %}{% if b.said %}said “{{ b.said }}”{% endif %}</span>
-          </span>
-          {% if b.overdue %}<span class="chip chip-overdue">Overdue</span>{% endif %}
-        </a>
-      </li>
-      {% endfor %}
-    </ul>
+    {% endif %}
+  </li>
+  {% endmacro %}
+  {% set cb = callbacks %}
+  <div class="panel cb-panel" id="callbacks" data-callbacks>
+    <div class="panel-head">
+      <h2 class="section-title">Call backs</h2>
+      <span class="cb-links">
+        {% if cb.overdue_total %}<a class="btn-link cb-all" href="/calendar/overdue">View all {{ cb.overdue_total }} overdue</a>{% endif %}
+        <a class="btn-link" href="/calendar">Calendar {{ icon("arrow", 15) }}</a>
+      </span>
+    </div>
+    {% if cb.soon or cb.stale %}
+    <p class="cb-group">Due soon <span class="cb-count">{{ cb.soon_total }}</span></p>
+    {% if cb.soon %}
+    <ul class="rows cb-rows">{% for b in cb.soon %}{{ cb_row(b, can_hire) }}{% endfor %}</ul>
+    {% else %}
+    <p class="cb-none">Nothing due in the next few days.</p>
+    {% endif %}
+    {% if cb.stale %}
+    <details class="cb-stale">
+      <summary class="cb-group">Stale, over {{ stale_days }} days overdue <span class="cb-count is-late">{{ cb.stale_total }}</span>{{ icon("arrow", 14, "cb-caret") }}</summary>
+      {% if can_hire %}
+      <form method="post" action="/callbacks/stale" class="cb-bulk" data-cb-action="bulk">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <span>Nobody has rung these callers back yet.</span>
+        <button type="submit" class="btn btn-quiet btn-small">Reschedule all {{ cb.stale_total }} to tomorrow, 10 am</button>
+      </form>
+      {% endif %}
+      <ul class="rows cb-rows">{% for b in cb.stale %}{{ cb_row(b, can_hire) }}{% endfor %}</ul>
+      {% if cb.stale_total > cb.stale | count %}<a class="cb-more" href="/calendar/overdue">See the other {{ cb.stale_total - cb.stale | count }} {{ icon("arrow", 14) }}</a>{% endif %}
+    </details>
+    {% endif %}
     {% else %}
     <p class="panel-empty">No call-backs waiting. When a caller asks to be rung back, they show here with the time they agreed.</p>
     {% endif %}
+    <p class="cb-toast" data-cb-toast role="status" aria-live="polite" hidden></p>
   </div>
   <div class="panel">
     <div class="panel-head">
