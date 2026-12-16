@@ -1,15 +1,14 @@
 """What Callvilo charges a workspace, from its credits: the prices live in config, not code.
 
     prices = load_pricing()                      # voice_agent/assets/pricing.json, or PRICING_FILE
-    paise = call_charge(prices, 95, "sarvam")    # a 95 s call in a standard voice: 620 paise
+    paise = call_charge(prices, 95, "sarvam")    # a 95 s call in a standard voice: 792 paise
 
 pricing.json (all amounts in paise, 100 paise = ₹1):
     billing                     "per_minute" (calls at call_per_minute_paise) or "at_cost" (15 Dec 2026:
                                 a call takes what it cost us, with GST, from the credit, and a top-up
                                 keeps at_cost.fee_percent of itself as Callvilo's fee; see at_cost)
-    call_per_minute_paise       {"standard": 391, "premium": 617}: ₹3.91 and ₹6.17 a minute (15 Dec
-                                2026: our cost a minute ÷ 0.7, a 30% margin; ₹5 and ₹7 before), billed
-                                per second (a call is charged seconds × rate / 60, rounded up to a paisa)
+    call_per_minute_paise       {"standard": 500, "premium": 700}: ₹5 and ₹7 a minute, billed per
+                                second (a call is charged seconds × rate / 60, rounded up to a paisa)
     at_cost                     with billing "at_cost": fee_percent (30: ₹100 paid is ₹70 of credit
                                 and a ₹30 fee); most_per_minute_paise, the most a minute has cost
                                 (estimates: campaign reserves, a call's length on the credit left, a

@@ -30,7 +30,7 @@ os.environ.update({
     "TTS_BACKEND": "sarvam", "TAVILY_API_KEY": "tavily-test", "OPS_DB": str(TMP / "calls.db"),
 })
 # Prices for the tests: the real pricing.json at the ₹5 and ₹7 a minute their sums were worked out with.
-# The real price is ₹3.91 and ₹6.17 since 15 Dec 2026 (test_no_credit_call checks the real file).
+# The tests keep their own copy so a change of the real price (test_no_credit_call checks it) leaves their sums alone.
 REAL_PRICING = Path(__file__).resolve().parent / "voice_agent" / "assets" / "pricing.json"
 TEST_PRICING = TMP / "pricing.json"
 TEST_PRICING.write_text(json.dumps({**json.loads(REAL_PRICING.read_text()),

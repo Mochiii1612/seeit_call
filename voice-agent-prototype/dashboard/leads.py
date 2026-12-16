@@ -275,7 +275,7 @@ AT_COST = ", at cost"  # the end of an at-cost call_charge's note (voice_agent/c
 
 def charge_of(row: dict | None) -> dict | None:
     """What the workspace was charged for a call (its call_charge row): rupees and what for, e.g.
-    "1 min 35 s, Starter voice at ₹3.91 a minute". With billing at cost, the total the call took from
+    "1 min 35 s, Starter voice at ₹5 a minute". With billing at cost, the total the call took from
     the credit and its length and voice, never its parts: our costs by provider and margin stay admin
     only (call_finance). None if it was not charged."""
     if row is None:
