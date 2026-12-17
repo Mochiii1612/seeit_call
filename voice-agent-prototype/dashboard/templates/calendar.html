@@ -1,70 +1,88 @@
 {% extends "app.html" %}
 {% block title %}Callvilo · Calendar{% endblock %}
-{% block inner_class %} main-wide{% endblock %}
+{% block inner_class %} main-wide lp-main cal-page{% endblock %}
 {%- macro num(n) %}{{ "{:,}".format(n) }}{% endmacro -%}
 {%- macro plural(n, one, many) %}{{ num(n) }} {{ one if n == 1 else many }}{% endmacro -%}
 {% block main %}
 {% set total_key = {"all": "calls", "leads": "leads", "backs": "backs", "overdue": "late"} %}
-<div class="page-head page-head-row cal-head">
-  <div>
-    <h1>Calendar</h1>
-    <p class="page-sub">Every call, and every call-back a caller agreed, day by day. Open a day for its full log.</p>
-    {% if google_on %}<p class="page-sub cal-google">{% if google and google.status == "connected" %}Agreed call-back times are also added to the “Callvilo” calendar in {{ google.google_email }}'s Google Calendar.{% elif google %}Google Calendar needs <a class="btn-link" href="/settings#calendar">connecting again</a>; agreed times are added once it is.{% else %}<a class="btn-link" href="/settings#calendar">Connect Google Calendar</a> to have each agreed time added there too.{% endif %}</p>{% endif %}
+{#- Laid out as Leads is (17 Dec 2026): the title with its icon, the views and the filter on the right;
+    the totals as cards (each one the filter for the days); then one card with the month or week. -#}
+{% set SHOW_ICONS = {"all": "phone", "leads": "leads", "backs": "callback", "overdue": "alert"} %}
+<header class="lp-head cal-head">
+  <div class="lp-title">
+    <span class="lp-head-icon">{{ icon("calendar", 22) }}</span>
+    <div>
+      <h1>Calendar</h1>
+      <p>Every call, and every call-back a caller agreed, day by day. Open a day for its full log.</p>
+      {% if google_on %}<p class="cal-google">{% if google and google.status == "connected" %}Agreed call-back times are also added to the “Callvilo” calendar in {{ google.google_email }}'s Google Calendar.{% elif google %}Google Calendar needs <a class="btn-link" href="/settings#calendar">connecting again</a>; agreed times are added once it is.{% else %}<a class="btn-link" href="/settings#calendar">Connect Google Calendar</a> to have each agreed time added there too.{% endif %}</p>{% endif %}
+    </div>
   </div>
-  <div class="cal-tools">
+  <div class="lp-actions cal-tools">
+    <details class="cal-menu">
+      <summary class="cal-menu-btn{% if show != 'all' %} is-set{% endif %}{% if show == 'overdue' %} is-late{% endif %}"
+               aria-label="Show: {{ 'All' if show == 'all' else dict(SHOWS)[show] }}"><span class="cal-menu-k">Show</span>{{ "All" if show == "all" else dict(SHOWS)[show] }}</summary>
+      <div class="menu-panel cal-menu-panel">
+        {% for key, name in SHOWS %}{% set n = totals[total_key[key]] %}
+        <a class="cal-menu-item f-{{ key }}{% if key == show %} is-on{% endif %}" href="{{ show_url(show=key, m=first.strftime('%Y-%m')) if view == 'month' else show_url(show=key, week=start) }}"{% if key == show %} aria-current="page"{% endif %}>{{ "All" if key == "all" else name }}<span class="cal-menu-n">{{ num(n) }}{% if key == "all" %} calls{% endif %}</span></a>
+        {% endfor %}
+      </div>
+    </details>
     <nav class="segments cal-views" aria-label="View">
       <a href="{{ show_url(m=month_link.strftime('%Y-%m')) if view == 'week' else show_url() }}"{% if view == "month" %} aria-current="page"{% endif %}>Month</a>
       <a href="{{ show_url(week=(week_link if view == 'month' else start)) }}"{% if view == "week" %} aria-current="page"{% endif %}>Week</a>
       <a href="/calendar/day?d={{ day_link.isoformat() }}">Day</a>
     </nav>
-    <div class="cal-row">
-      <details class="cal-menu">
-        <summary class="cal-menu-btn{% if show != 'all' %} is-set{% endif %}{% if show == 'overdue' %} is-late{% endif %}"
-                 aria-label="Show: {{ 'All' if show == 'all' else dict(SHOWS)[show] }}"><span class="cal-menu-k">Show</span>{{ "All" if show == "all" else dict(SHOWS)[show] }}</summary>
-        <div class="menu-panel cal-menu-panel">
-          {% for key, name in SHOWS %}{% set n = totals[total_key[key]] %}
-          <a class="cal-menu-item f-{{ key }}{% if key == show %} is-on{% endif %}" href="{{ show_url(show=key, m=first.strftime('%Y-%m')) if view == 'month' else show_url(show=key, week=start) }}"{% if key == show %} aria-current="page"{% endif %}>{{ "All" if key == "all" else name }}<span class="cal-menu-n">{{ num(n) }}{% if key == "all" %} calls{% endif %}</span></a>
-          {% endfor %}
-        </div>
-      </details>
-    {% if view == "month" %}
-    <nav class="cal-nav" aria-label="Months">
-      <a class="cal-step" href="{{ show_url(m=prev.strftime('%Y-%m')) }}" aria-label="The month before">‹</a>
-      <span class="cal-range">{{ label }}</span>
-      <a class="cal-step" href="{{ show_url(m=next.strftime('%Y-%m')) }}" aria-label="The month after">›</a>
-    </nav>
-    </div>
-    <div class="cal-jumps">
-      {% if first != this_month %}<a class="btn btn-quiet btn-small" href="{{ show_url() }}">This month</a>{% endif %}
-      <form class="cal-jump" method="get" action="/calendar">
-        {% if show != "all" %}<input type="hidden" name="show" value="{{ show }}">{% endif %}
-        <label><span class="sr-only">Go to a month</span><input class="field" type="month" name="m" value="{{ month_value }}"></label>
-        <button class="btn btn-quiet btn-small" type="submit">Go</button>
-      </form>
-    </div>
-    {% else %}
-    <nav class="cal-nav" aria-label="Weeks">
-      <a class="cal-step" href="{{ show_url(week=prev) }}" aria-label="A week earlier">‹</a>
-      <span class="cal-range">{{ range }}</span>
-      <a class="cal-step" href="{{ show_url(week=next) }}" aria-label="A week later">›</a>
-    </nav>
-    </div>
-    {% if start != this_week %}<div class="cal-jumps"><a class="btn btn-quiet btn-small" href="{{ show_url(week=this_week) }}">This week</a></div>{% endif %}
-    {% endif %}
   </div>
-</div>
+</header>
 
-{# This month's or week's totals; the one the days are shaded by (the filter above) underlined. #}
+{# This month's or week's totals, as cards: each opens the days shaded by it; the chosen one ringed. #}
 <dl class="cal-show" aria-label="{{ label if view == 'month' else range }} in all">
   {% for key, name in SHOWS %}{% set n = totals[total_key[key]] %}
-  <div class="cal-show-item{% if key == 'overdue' and n %} is-late{% endif %}{% if key == show %} is-on{% endif %}">
-    <dt class="cal-show-label">{{ name }}</dt><dd class="cal-show-n">{{ num(n) }}</dd>
+  <div class="cal-show-item f-{{ key }}{% if key == 'overdue' and n %} is-late{% endif %}{% if key == show %} is-on{% endif %}">
+    <dt class="cal-show-label"><span class="cal-show-icon">{{ icon(SHOW_ICONS[key], 19) }}</span><a class="cal-show-link" href="{{ show_url(show=key, m=first.strftime('%Y-%m')) if view == 'month' else show_url(show=key, week=start) }}"{% if key == show %} aria-current="true"{% endif %}>{{ name }}</a></dt>
+    <dd class="cal-show-n">{{ num(n) }}</dd>
   </div>
   {% endfor %}
 </dl>
 
+<section class="lp-card cal-board{% if show == 'overdue' %} is-show-overdue{% endif %}">
+<div class="cal-bar">
+  {% if view == "month" %}
+  <nav class="cal-nav" aria-label="Months">
+    <a class="cal-step" href="{{ show_url(m=prev.strftime('%Y-%m')) }}" aria-label="The month before">{{ icon("chev-left", 18) }}</a>
+    <span class="cal-range">{{ label }}</span>
+    <a class="cal-step" href="{{ show_url(m=next.strftime('%Y-%m')) }}" aria-label="The month after">{{ icon("chev-right", 18) }}</a>
+  </nav>
+  <div class="cal-jumps">
+    {% if first != this_month %}<a class="btn btn-quiet btn-small" href="{{ show_url() }}">This month</a>{% endif %}
+    <form class="cal-jump" method="get" action="/calendar">
+      {% if show != "all" %}<input type="hidden" name="show" value="{{ show }}">{% endif %}
+      <label><span class="sr-only">Go to a month</span><input class="field" type="month" name="m" value="{{ month_value }}"></label>
+      <button class="btn btn-quiet btn-small" type="submit">Go</button>
+    </form>
+  </div>
+  <span class="heat-key" aria-hidden="true">{{ "Fewer" if show != "all" else "Quieter" }}{% for i in [1, 2, 3, 4, 5] %}<i class="heat-{{ i }}"></i>{% endfor %}{{ "More" if show != "all" else "Busier" }}</span>
+  {% else %}
+  <nav class="cal-nav" aria-label="Weeks">
+    <a class="cal-step" href="{{ show_url(week=prev) }}" aria-label="A week earlier">{{ icon("chev-left", 18) }}</a>
+    <span class="cal-range">{{ range }}</span>
+    <a class="cal-step" href="{{ show_url(week=next) }}" aria-label="A week later">{{ icon("chev-right", 18) }}</a>
+  </nav>
+  {% if start != this_week %}<div class="cal-jumps"><a class="btn btn-quiet btn-small" href="{{ show_url(week=this_week) }}">This week</a></div>{% endif %}
+  <ul class="cal-legend{% if show == 'overdue' %} is-show-overdue{% endif %}" aria-label="What the colours mean">
+    {% if show != "leads" %}
+    {% if show != "overdue" %}<li><i class="dot ev-booked"></i>Visit booked</li>
+    <li><i class="dot ev-call_back"></i>Call back</li>{% endif %}
+    <li><i class="dot is-overdue"></i>Overdue</li>
+    {% if show != "overdue" %}<li><i class="dot is-done"></i>Done</li>{% endif %}
+    {% endif %}
+    <li class="heat-key" aria-hidden="true">{{ "Fewer" if show != "all" else "Quieter" }}{% for i in [1, 2, 3, 4, 5] %}<i class="heat-{{ i }}"></i>{% endfor %}{{ "More" if show != "all" else "Busier" }}</li>
+  </ul>
+  {% endif %}
+</div>
+
 {% if view == "month" %}
-<div class="month-wrap{% if show == 'overdue' %} is-show-overdue{% endif %}">
+<div class="month-wrap weeks-{{ weeks | count }}{% if show == 'overdue' %} is-show-overdue{% endif %}">
 <table class="month-grid" aria-label="{{ label }}">
   <thead><tr>{% for w in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] %}<th scope="col">{{ w }}</th>{% endfor %}</tr></thead>
   <tbody>
@@ -98,22 +116,9 @@
   </tbody>
 </table>
 </div>
-<div class="cal-foot{% if show == 'overdue' %} is-show-overdue{% endif %}">
-  <span class="heat-key" aria-hidden="true">{{ "Fewer" if show != "all" else "Quieter" }}{% for i in [1, 2, 3, 4, 5] %}<i class="heat-{{ i }}"></i>{% endfor %}{{ "More" if show != "all" else "Busier" }}</span>
-  {% if not totals[total_key[show]] and (show != "all" or not totals.backs) %}<span class="cal-none">{% if show == "leads" %}No calls became leads in {{ label }}.{% elif show == "backs" %}No call-backs in {{ label }}.{% elif show == "overdue" %}Nothing overdue in {{ label }}.{% else %}No calls or call-backs in {{ label }}.{% endif %}</span>{% endif %}
-</div>
+{% if not totals[total_key[show]] and (show != "all" or not totals.backs) %}<p class="cal-none">{% if show == "leads" %}No calls became leads in {{ label }}.{% elif show == "backs" %}No call-backs in {{ label }}.{% elif show == "overdue" %}Nothing overdue in {{ label }}.{% else %}No calls or call-backs in {{ label }}.{% endif %}</p>{% endif %}
 
 {% else %}
-<ul class="cal-legend{% if show == 'overdue' %} is-show-overdue{% endif %}" aria-label="What the colours mean">
-  {% if show != "leads" %}
-  {% if show != "overdue" %}<li><i class="dot ev-booked"></i>Visit booked</li>
-  <li><i class="dot ev-call_back"></i>Call back</li>{% endif %}
-  <li><i class="dot is-overdue"></i>Overdue</li>
-  {% if show != "overdue" %}<li><i class="dot is-done"></i>Done</li>{% endif %}
-  {% endif %}
-  <li class="heat-key" aria-hidden="true">{{ "Fewer" if show != "all" else "Quieter" }}{% for i in [1, 2, 3, 4, 5] %}<i class="heat-{{ i }}"></i>{% endfor %}{{ "More" if show != "all" else "Busier" }}</li>
-</ul>
-
 <div class="week-wrap{% if show == 'overdue' %} is-show-overdue{% endif %}">
 <table class="week" aria-label="{{ dict(SHOWS)[show] if show != 'all' else 'Calls and call-backs' }}, {{ range }}">
   <thead><tr>
@@ -171,6 +176,7 @@
 <p class="cal-none">{% if show == "leads" %}No calls became leads this week.{% elif show == "backs" %}No call-backs this week.{% elif show == "overdue" %}Nothing overdue this week.{% else %}No calls or call-backs this week.{% endif %}</p>
 {% endif %}
 {% endif %}
+</section>
 
 {% if next_up and next_up["items"] %}{% set here = request.url.path ~ ("?" ~ request.url.query if request.url.query else "") %}
 <section class="next-up" aria-labelledby="next-up-h">

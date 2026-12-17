@@ -1330,7 +1330,6 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             selected["place_key"] = leads.place_key_of(selected, fields)
             selected["money"] = leads.money_of(selected, fields)
             selected["follow"] = leads.follow_up(selected["callback_at"], tz)
-            selected["wave"] = leads.wave(str(selected["id"]))
             selected["intent"] = leads.INTENT.get(selected["outcome"] or "")
             selected["callback_input"] = (selected["callback_at"].astimezone(tz).strftime("%Y-%m-%dT%H:%M")
                                           if selected["callback_at"] else "")
@@ -1971,6 +1970,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             **context, **found,
             "picked": picked, "kinds": leads.KINDS,
             "when": leads.when, "playable": bool(playable and all(p.exists() for p in playable)),
+            "wave": leads.wave(str(found["call"]["id"]), 120),
             "source": source, "items": items, "newer": newer, "older": older,
             "list_query": leads.list_query(source, filters, on.isoformat() if on else ""), "list_filters": filters,
             "list_day": on.isoformat() if on else "", "list_label": list_label, "back_label": back_label,

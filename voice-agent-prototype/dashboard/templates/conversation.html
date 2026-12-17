@@ -64,12 +64,23 @@
 <div class="conversation-grid">
   <section class="transcript-card" aria-label="The call">
     {% if playable %}
-    <div class="player-box">
+    {#- One player, drawn here: play, the call's waveform (click to jump), the time, and a single ⋯
+        for speed and download. The browser's own controls (and their second ⋮) only show without script. -#}
+    <div class="player-box cv-player" data-player>
       <audio class="player" id="call-player" controls preload="metadata" src="/conversations/{{ call.id }}/recording.wav">
         <a href="/conversations/{{ call.id }}/recording.wav?download=1">Download the recording</a>
       </audio>
+      <div class="cv-controls" data-controls hidden>
+        <button class="cv-play" type="button" data-play aria-label="Play the recording"><span class="cv-play-i">{{ icon("play", 18) }}</span><span class="cv-pause-i">{{ icon("pause", 18) }}</span></button>
+        <svg class="cv-wave" viewBox="0 0 {{ wave | count * 3 }} 28" preserveAspectRatio="none" role="slider" tabindex="0"
+             aria-label="Where in the call" aria-valuemin="0" aria-valuemax="{{ call.duration_s or 0 }}" aria-valuenow="0" data-wave>
+          {% for b in wave %}<rect x="{{ b.x }}" y="{{ b.y }}" width="1.8" height="{{ b.h }}" rx="0.9"/>{% endfor %}
+        </svg>
+        <span class="cv-time"><span data-now>00:00</span><span class="cv-total"> / <span data-total>{{ call.duration_s | stopwatch }}</span></span></span>
+        <span class="cv-rate" data-rate-shown hidden></span>
+      </div>
       <details class="player-menu">
-        <summary aria-label="More: playback speed, download" title="Playback speed, download">⋮</summary>
+        <summary aria-label="More: playback speed, download" title="Playback speed, download">{{ icon("dots", 20) }}</summary>
         <div class="menu-panel">
           <div class="speeds" role="group" aria-label="Playback speed" hidden>
             <span class="menu-label">Playback speed</span>
@@ -78,7 +89,7 @@
                     aria-pressed="{{ 'true' if rate == '1' else 'false' }}">{{ "Normal" if rate == "1" else rate ~ "×" }}</button>
             {% endfor %}
           </div>
-          <a class="menu-item" href="/conversations/{{ call.id }}/recording.wav?download=1">Download recording</a>
+          <a class="menu-item" href="/conversations/{{ call.id }}/recording.wav?download=1">{{ icon("download", 16) }}Download recording</a>
         </div>
       </details>
     </div>
@@ -104,10 +115,11 @@
     </ul>
     {% endif %}
     {% set caller_name = (lead.fields.get("name") if lead else None) or "Caller" %}
+    {#- What was said, as a chat: the AI employee on the left, the caller on the right. -#}
     <ol class="transcript"{% if playable %} data-follows="call-player"{% endif %}>
       {% for t in turns %}
       {% set same = loop.previtem is defined and loop.previtem.speaker == t.speaker %}
-      <li id="t{{ t.n }}" class="turn turn-{{ t.speaker }}{% if same %} turn-same{% endif %}{% if t.interrupted %} turn-cut{% endif %}"{% if t.start_s is defined %} data-start="{{ t.start_s }}"{% endif %}>
+      <li id="t{{ t.n }}" class="turn turn-{{ t.speaker }}{% if same %} turn-same{% endif %}{% if t.interrupted %} turn-cut{% endif %}{% if not t.text %} turn-only-note{% endif %}"{% if t.start_s is defined %} data-start="{{ t.start_s }}"{% endif %}>
         <span class="turn-who"><span class="turn-name">{{ (call.employee_name or "AI employee") if t.speaker == "agent" else caller_name }}</span> <span class="turn-clock">{{ t.clock }}</span></span>
         {% if t.text %}<div class="turn-text">{% for p in t.parts %}{% if p.kind %}<mark class="hl k-{{ p.kind }}" title="{{ p.label }}">{{ p.text }}</mark>{% else %}{{ p.text }}{% endif %}{% endfor %}</div>{% endif %}
         {% if t.note %}<span class="turn-note">{{ t.note }}</span>{% endif %}

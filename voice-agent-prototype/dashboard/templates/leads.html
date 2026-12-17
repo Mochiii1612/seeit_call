@@ -283,19 +283,8 @@
         {% endif %}
       </div>
     </div>
-    {% if s.has_recording %}
-    <div class="lp-p-card lp-rec" data-rec>
-      <div class="lp-p-card-head">{{ icon("recording", 19) }}<h3>Call recording</h3></div>
-      <div class="lp-rec-row">
-        <button class="lp-play" type="button" data-rec-play aria-label="Play the recording"><span class="lp-play-i">{{ icon("play", 18) }}</span><span class="lp-pause-i">{{ icon("pause", 18) }}</span></button>
-        <svg class="lp-wave" viewBox="0 0 {{ s.wave | count * 3 }} 28" preserveAspectRatio="none" aria-hidden="true" focusable="false" data-rec-wave>
-          {% for b in s.wave %}<rect x="{{ b.x }}" y="{{ b.y }}" width="1.8" height="{{ b.h }}" rx="0.9"/>{% endfor %}
-        </svg>
-        <span class="lp-rec-time" data-rec-time data-total="{{ s.duration_s or 0 }}">{{ s.duration_s | stopwatch }}</span>
-        <a class="lp-rec-dl" href="/conversations/{{ s.call_id }}/recording.wav" download title="Download the recording">{{ icon("download", 18) }}<span class="sr-only">Download</span></a>
-        <audio preload="none" src="/conversations/{{ s.call_id }}/recording.wav" data-rec-audio></audio>
-      </div>
-    </div>
+    {% if s.has_recording and s.call_id %}
+    <a class="lp-btn lp-btn-quiet lp-btn-block lp-listen" href="/conversations/{{ s.call_id }}{{ list_query }}">{{ icon("recording", 17) }}Listen to the call{% if s.duration_s %} · {{ s.duration_s | stopwatch }}{% endif %}</a>
     {% endif %}
   </section>
 

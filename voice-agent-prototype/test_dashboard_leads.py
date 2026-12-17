@@ -385,6 +385,11 @@ def pages(urls, root: Path, ids: dict) -> None:
         check("the page: speed buttons, a download button, each turn's start for the highlight",
               'data-rate="1.5"' in text and f'href="/conversations/{anil}/recording.wav?download=1"' in text
               and 'data-follows="call-player"' in text and 'data-start="' in text)
+        check("  one player of the page's own: play, the call's waveform, the time, and a single ⋯ menu",
+              "data-controls" in text and 'class="cv-wave"' in text and 'viewBox="0 0 360 28"' in text
+              and text.count('class="player-menu"') == 1 and "data-play" in text)
+        check("  what was said as a chat: AI employee and caller bubbles, the time at each foot",
+              'class="turn turn-agent' in text and 'class="turn turn-caller' in text and 'class="turn-clock"' in text)
         saved = client.get(f"/conversations/{anil}/recording.wav?download=1")
         check("download: the same WAV, saved as a file named by the call's local time",
               saved.status_code == 200 and saved.content == wav.content

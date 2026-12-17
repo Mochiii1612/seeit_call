@@ -148,13 +148,65 @@ if (player && transcript) {
     }
   };
   for (const event of ["timeupdate", "seeked", "play"]) player.addEventListener(event, light);
+  // The page's own controls in place of the browser's: play, the waveform (heard part green,
+  // click or arrow keys to move), the time. The browser's controls stay for no script.
+  const controls = document.querySelector("[data-controls]");
+  if (controls) {
+    player.controls = false;
+    controls.hidden = false;
+    const box = player.closest("[data-player]");
+    const wave = controls.querySelector("[data-wave]");
+    const bars = Array.from(wave.querySelectorAll("rect"));
+    const nowText = controls.querySelector("[data-now]");
+    const totalText = controls.querySelector("[data-total]");
+    const fallback = Number(wave.getAttribute("aria-valuemax")) || 0;
+    const length = () => (player.duration && isFinite(player.duration) ? player.duration : fallback);
+    const mmss = (s) => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+    const draw = () => {
+      const whole = length();
+      const part = whole ? Math.min(1, player.currentTime / whole) : 0;
+      const heard = Math.round(part * bars.length);
+      bars.forEach((b, i) => b.classList.toggle("is-heard", i < heard));
+      nowText.textContent = mmss(player.currentTime);
+      wave.setAttribute("aria-valuenow", String(Math.round(player.currentTime)));
+      wave.setAttribute("aria-valuetext", `${mmss(player.currentTime)} of ${mmss(whole)}`);
+    };
+    const seekTo = (seconds) => {
+      const go = () => { player.currentTime = Math.max(0, Math.min(length() || 0, seconds)); draw(); };
+      if (player.readyState > 0) go(); else player.addEventListener("loadedmetadata", go, { once: true });
+    };
+    controls.querySelector("[data-play]").addEventListener("click", () => { if (player.paused) player.play(); else player.pause(); });
+    player.addEventListener("play", () => box.classList.add("is-playing"));
+    player.addEventListener("pause", () => box.classList.remove("is-playing"));
+    player.addEventListener("ended", () => box.classList.remove("is-playing"));
+    player.addEventListener("timeupdate", draw);
+    player.addEventListener("seeked", draw);
+    player.addEventListener("loadedmetadata", () => { if (player.duration && isFinite(player.duration)) totalText.textContent = mmss(player.duration); });
+    wave.addEventListener("click", (e) => {
+      const rect = wave.getBoundingClientRect();
+      const whole = length();
+      if (whole) seekTo(((e.clientX - rect.left) / rect.width) * whole);
+      if (player.paused) player.play();
+    });
+    wave.addEventListener("keydown", (e) => {
+      const step = { ArrowRight: 5, ArrowLeft: -5, Home: -Infinity, End: Infinity }[e.key];
+      if (step === undefined) return;
+      e.preventDefault();
+      seekTo(Number.isFinite(step) ? player.currentTime + step : (step > 0 ? length() : 0));
+    });
+    const shown = controls.querySelector("[data-rate-shown]");
+    player.addEventListener("ratechange", () => {
+      shown.hidden = player.playbackRate === 1;
+      shown.textContent = `${player.playbackRate}×`;
+    });
+  }
   for (const t of turns) {
     t.li.querySelector(".turn-text")?.addEventListener("click", () => {
       player.currentTime = t.start;
       player.play();
     });
   }
-  // The ⋮ menu beside the player closes on a click outside it, on Escape, and once used.
+  // The ⋯ menu beside the player closes on a click outside it, on Escape, and once used.
   const menu = document.querySelector(".player-menu");
   if (menu) {
     document.addEventListener("click", (e) => { if (!menu.contains(e.target)) menu.removeAttribute("open"); });
@@ -177,7 +229,7 @@ if (player && transcript) {
         menu?.removeAttribute("open");
       });
     }
-    // The browser's own menu can change the speed too: keep the buttons in step.
+    // Keep the buttons in step with the speed, however it was changed.
     player.addEventListener("ratechange", () => {
       for (const b of buttons) {
         const on = parseFloat(b.dataset.rate) === player.playbackRate;
@@ -679,33 +731,6 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
     };
     for (const link of links) link.addEventListener("click", (e) => { e.preventDefault(); show(link); });
     show(links[0]);
-  }
-
-  const rec = document.querySelector("[data-rec]");
-  if (rec) {
-    const audio = rec.querySelector("[data-rec-audio]");
-    const bars = Array.from(rec.querySelectorAll("[data-rec-wave] rect"));
-    const time = rec.querySelector("[data-rec-time]");
-    const total = Number(time.dataset.total) || 0;
-    const mmss = (s) => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
-    const fill = (part) => bars.forEach((b, i) => b.classList.toggle("is-heard", i < Math.round(part * bars.length)));
-    fill(0.62);  // at rest, as designed: the waveform part green
-    rec.querySelector("[data-rec-play]").addEventListener("click", () => { if (audio.paused) audio.play(); else audio.pause(); });
-    audio.addEventListener("play", () => rec.classList.add("is-playing"));
-    audio.addEventListener("pause", () => rec.classList.remove("is-playing"));
-    audio.addEventListener("timeupdate", () => {
-      const length = audio.duration && isFinite(audio.duration) ? audio.duration : total;
-      if (length) fill(audio.currentTime / length);
-      time.textContent = mmss(audio.currentTime);
-    });
-    audio.addEventListener("ended", () => { time.textContent = mmss(total); fill(0.62); });
-    rec.querySelector("[data-rec-wave]").addEventListener("click", (e) => {
-      const box = e.currentTarget.getBoundingClientRect();
-      const length = audio.duration && isFinite(audio.duration) ? audio.duration : total;
-      if (!length) return;
-      const seek = () => { audio.currentTime = ((e.clientX - box.left) / box.width) * length; };
-      if (audio.readyState > 0) seek(); else { audio.addEventListener("loadedmetadata", seek, { once: true }); audio.play(); }
-    });
   }
 
   const modal = document.getElementById("add-lead");

@@ -1020,7 +1020,7 @@ WAVE_BARS = 46
 
 
 def wave(seed: str, n: int = WAVE_BARS) -> list[dict]:
-    """A recording's waveform as drawn on the Leads panel: bar heights made up from the lead's id
+    """A recording's waveform as drawn on the Conversation page's player: bar heights made up from the call's id
     (the same every time), louder in the middle, for an SVG 3 units a bar and 28 high."""
     import random
     rnd = random.Random(seed)
