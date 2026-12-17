@@ -303,6 +303,8 @@
     {% elif charge.what %}<p class="cost-note">{{ charge.what }}.</p>{% endif %}
     {% elif call.outcome == "no_credit" %}
     <p class="summary">Not charged: there was no credit, so the caller heard the busy message.</p>
+    {% elif call.outcome == "closed" %}
+    <p class="summary">Not charged: the AI employee was paused, so the caller heard that the call can't be taken now.</p>
     {% else %}
     <p class="summary">Not charged.</p>
     {% endif %}

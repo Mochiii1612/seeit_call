@@ -5,7 +5,8 @@ call ends with when a paid service has stopped serving the agent) in the agent's
     TTS_BACKEND=sarvam python generate_goodbyes.py   # Bulbul's set, in voice_agent/assets/sarvam/
     python generate_goodbyes.py --takes 3            # keep the clearest of 3 takes per clip
     python generate_goodbyes.py --missing            # only clips this voice does not have yet
-                                                     # (e.g. the busy line, style.BUSY, added for credits)
+                                                     # (e.g. the busy line, style.BUSY, added for credits,
+                                                     # or the closed line, style.CLOSED, for paused numbers)
     python generate_goodbyes.py --speaker rahul      # one Bulbul speaker's nudges and goodbyes, for
                                                      # dashboard employees with that voice
     python generate_goodbyes.py --speaker rahul --cost   # what that would cost; nothing is sent
@@ -39,8 +40,8 @@ import asyncio
 import wave
 
 from voice_agent.config import load_settings
-from voice_agent.goodbye import GOODBYES, _trim_silence, busy_path, call_back_path, clip_path, speaker_set, stamp_clips, voice_dir, write_clip
-from voice_agent.style import BUSY, CALL_BACK, NUDGE_TEXTS
+from voice_agent.goodbye import GOODBYES, _trim_silence, busy_path, call_back_path, clip_path, closed_path, speaker_set, stamp_clips, voice_dir, write_clip
+from voice_agent.style import BUSY, CALL_BACK, CLOSED, NUDGE_TEXTS
 from voice_agent.tts import CARTESIA_VOICES
 from voice_agent.tts_backend import VoiceConfig, cartesia_voice, make_tts
 from exotel_app import NUDGE, PROMPTS  # the texts the agent speaks from cached clips
@@ -59,6 +60,7 @@ def plan(clip_set: str, speaker_only: bool) -> list:
     jobs += [(clip_path(language, clip_set), language, text) for language, text in GOODBYES.items()]
     jobs += [(call_back_path(language, clip_set), language, text) for language, text in CALL_BACK.items()]
     jobs += [(busy_path(language, clip_set), language, text) for language, text in BUSY.items()]
+    jobs += [(closed_path(language, clip_set), language, text) for language, text in CLOSED.items()]
     return jobs
 
 

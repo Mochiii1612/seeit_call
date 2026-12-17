@@ -111,7 +111,8 @@ def practice(row: dict) -> Outbound | None:
 class TestRouter:
     """Stands in for the Router on a test call: the frozen draft answers, whatever is dialled,
     built exactly as a published version is (routing.Router._build: its clips, its voice). If it
-    cannot be built, the phone line's own employee answers, as on a phone call, and the log says why."""
+    cannot be built, the call is closed (the closed line, then it ends), as on a phone call, and the
+    log says why."""
 
     credits = False  # never charged
     booking = False  # never offers or books the owner's real free times

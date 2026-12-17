@@ -25,12 +25,13 @@ from zoneinfo import ZoneInfo
 from dashboard import activity
 from dashboard.auth import Session
 from dashboard.db import Database
-from voice_agent import campaign_script
+from voice_agent import campaign_script, templates
 from voice_agent.style import LANGUAGE_NAMES
 
 OUTCOMES = {"booked": "Booked", "call_back": "Call back", "just_asking": "Just asking",
             "not_interested": "Not interested", "wrong_number": "Wrong number",
-            "no_credit": "Missed – no credit"}  # no_credit: the busy line played (CREDITS=1, migrations/0012)
+            "no_credit": "Missed – no credit",  # no_credit: the busy line played (CREDITS=1, migrations/0012)
+            "closed": "Missed – employee paused"}  # closed: the closed line played (migrations/0039); a call, never a lead
 LIST_LIMIT = 200
 LIST_FIELDS = 3  # the fields after the name shown as columns in the list
 SEARCH_CHARS = 60
@@ -206,6 +207,7 @@ async def lead_list(db: Database, session: Session, filters: dict | None = None,
         rows = await q.all(
             "SELECT l.id, l.call_id, l.wa_chat_id, l.caller_number, l.fields, l.field_checks, l.outcome, l.done,"
             " l.created_at, l.callback_at, l.employee_id, e.name AS employee_name, e.voice AS employee_voice,"
+            " e.template_key,"
             " coalesce(c.summary, w.summary) AS summary, c.started_at, c.duration_s, c.language,"
             " c.recording_path IS NOT NULL AND c.recording_path <> '' AS has_recording"
             " FROM leads l LEFT JOIN calls c ON c.id = l.call_id"
@@ -633,10 +635,12 @@ def calls_csv_text(calls: list[dict], tz: ZoneInfo) -> str:
 async def today(db: Database, session: Session, tz: ZoneInfo) -> dict:
     """Home's counts: calls since midnight, leads since midnight, calls booked since midnight,
     call-backs not done yet, and callers missed since midnight: those who heard the busy line for
-    want of credit (no_credit) or the call-back line because a paid service failed (calls.failure)."""
+    want of credit (no_credit), the closed line because the employee was paused (closed), or the
+    call-back line because a paid service failed (calls.failure)."""
     start = datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0)
     async with db.workspace(session.workspace_id, session.user_id) as q:
-        calls = await q.one("SELECT count(*) AS n, count(*) FILTER (WHERE outcome = 'no_credit' OR failure <> '') AS missed,"
+        calls = await q.one("SELECT count(*) AS n, count(*) FILTER (WHERE outcome IN ('no_credit', 'closed') OR failure <> '')"
+                            " AS missed,"
                             " count(*) FILTER (WHERE outcome = 'booked') AS booked"
                             " FROM calls WHERE workspace_id = %(ws)s AND started_at >= %(start)s", start=start)
         new = await q.one("SELECT count(*) AS n FROM leads WHERE workspace_id = %(ws)s AND created_at >= %(start)s",
@@ -755,17 +759,10 @@ INTENT = {"booked": ("High intent", "high"), "call_back": ("High intent", "high"
           "just_asking": ("Medium intent", "medium"), "not_interested": ("Low intent", "low")}
 # A status chip's icon, by outcome.
 OUTCOME_ICONS = {"booked": "check", "call_back": "callback", "just_asking": "question", "not_interested": "x-circle",
-                 "wrong_number": "alert", "no_credit": "coins"}
-# What a lead asked about, as a kind and its icon: the first kind with one of its words in what
-# they said wins (a repair before a product: "inverter not charging" is a repair).
-ENQUIRY_KINDS = (("Service request", "wrench", ("repair", "clean", "servic", "fix", "not working", "charging", "stopped",
-                                                 "complaint", "problem", "broken", "warranty", "maintenance")),
-                 ("Quotation", "tag", ("quote", "quotation", "price", "pricing", "cost", "rate", "estimate", "compar")),
-                 ("Subsidy & finance", "tag", ("subsidy", "loan", "emi", "finance", "scheme")),
-                 ("Site visit request", "home", ("visit", "survey", "inspection")),
-                 ("Appointment", "calendar", ("appointment", "booking", "slot", "demo", "consult")),
-                 ("Solar installation", "solar", ("solar", "kw", "rooftop", "panel", "inverter", "battery")),
-                 ("Installation", "wrench", ("install", "setup", "set up", "new connection")))
+                 "wrong_number": "alert", "no_credit": "coins", "closed": "pause"}
+# What a lead asked about, as a kind and its icon: its employee's template's kinds
+# (voice_agent/templates.enquiry_kinds: the solar template's own "Solar installation" and "Subsidy &
+# finance", every other business's the general ones), the first with one of its words in what they said.
 _ABOUT = re.compile(r"^(?:the caller\s+)?(?:asked|enquired|called|wanted|wants|was asking|asking|enquiring)"
                     r"\s+(?:about|for|to know about)\s+", re.I)
 MANUAL_KEYS = {"need": "Enquiry", "area": "Area", "note": "Note"}  # a lead added by hand: its own field keys
@@ -823,7 +820,8 @@ def enquiry(lead: dict, fields: list[dict]) -> dict:
     details = [str(values[k]) for k in _keys_of_kind(lead, fields, "detail")]
     what = str(values[need[0]]) if need else (clauses[0] if clauses else (details[0] if details else ""))
     words = f"{what} {' '.join(clauses[:1])}".lower()
-    title, icon = next(((kind, icon) for kind, icon, keys in ENQUIRY_KINDS if any(k in words for k in keys)),
+    kinds = templates.enquiry_kinds(lead.get("template_key") or None)
+    title, icon = next(((kind, icon) for kind, icon, keys in kinds if any(k in words for k in keys)),
                        ("General enquiry", "question"))
     return {"title": title, "sub": what[:1].upper() + what[1:], "icon": icon}
 
@@ -888,7 +886,8 @@ async def lead_detail(db: Database, session: Session, lead_id: str, tz: ZoneInfo
         return None
     async with db.workspace(session.workspace_id, session.user_id) as q:
         lead = await q.one(
-            "SELECT l.*, e.name AS employee_name, e.voice AS employee_voice, coalesce(c.summary, w.summary) AS summary,"
+            "SELECT l.*, e.name AS employee_name, e.voice AS employee_voice, e.template_key,"
+            " coalesce(c.summary, w.summary) AS summary,"
             " c.started_at, c.duration_s, c.language, c.direction,"
             " c.recording_path IS NOT NULL AND c.recording_path <> '' AS has_recording, u.name AS done_by_name"
             " FROM leads l LEFT JOIN calls c ON c.id = l.call_id"

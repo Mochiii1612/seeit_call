@@ -21,6 +21,10 @@ stream pages describe); then checkpoints never answered and the call ended by a 
 (which another Vobiz page lists), so the server's fallback timer and both endings are used.
 In loopback mode the echo must contain the caller's own samples. What came back is written
 to recordings/vobiz-sim/ for listening.
+
+DIALLED is a made-up number: with routing off (the laptop's default) EMPLOYEE answers it. With
+ROUTING=db (the server) a number Postgres does not know is closed (17 Dec 2026): the caller hears
+only the closed line, so the call ends before the WAV has been answered.
 """
 
 import asyncio

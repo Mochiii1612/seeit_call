@@ -12,17 +12,24 @@ the nudges of that voice's clip set. All of that, and converting the clips to th
 (`rates`; `warm` does the same for its goodbyes), happens in a worker thread when the version is
 first looked up: nothing of it runs on the event loop, which every live call shares.
 
-Whatever goes wrong, EMPLOYEE answers, exactly as with routing off:
-  * Postgres takes longer than TIMEOUT_S, is down, or refuses;
-  * the number is not in Postgres, or has no employee, or its employee is not live;
+Whatever goes wrong, the call is CLOSED (picked.closed): the caller hears the closed line
+(style.CLOSED: "Sorry, we can't take your call right now. Please call again later."), from a
+recorded clip, and the call ends. Nobody else's employee ever answers a business's number
+(17 Dec 2026: a paused number was answered by EMPLOYEE, the server's own solar employee):
+  * the number's employee is paused (not live): its own voice says the closed line;
+  * the number is not in Postgres, or has no live employee;
   * the version cannot be built, or its greeting has not been recorded (a call never waits
-    for, or pays for, speech synthesis).
+    for, or pays for, speech synthesis);
+  * Postgres takes longer than TIMEOUT_S, is down, or refuses, and there is no last answer for
+    the number (below).
+Where the business's own voice cannot be had, EMPLOYEE's voice says the line (picked.employee is
+then EMPLOYEE, used for nothing but its clips). EMPLOYEE answers calls only with routing off.
 With credits on (CREDITS=1, `credits=True`), the same look-up sums the workspace's credit_ledger
 (its balance is never stored): at or under zero, the employee still answers, in its own voice,
 but only with the busy line (picked.no_credit; exotel_app.py), and the call ends. That answer
 is cached for FAILED_CACHE_S only, so a top-up is heard within seconds; a workspace with credit
 is cached for CACHE_S like any other, so a call that starts in that minute may take the balance
-a little under zero. Postgres down: EMPLOYEE answers, as above, and nothing is charged.
+a little under zero. Postgres down: the last answer, or the closed line, and nothing is charged.
 A number whose rent was unpaid at 6 PM on its rent date (phone_numbers.rent_stopped_at, set by the
 dashboard: dashboard/rent_notices.py) gets the same busy line, and the same short cache.
 
@@ -32,8 +39,8 @@ is cached for FAILED_CACHE_S, so while Postgres is down calls do not each wait T
 Kept warm (keep_warm, started with the app): every active number (routed_numbers(), migrations/0026)
 is looked up at start-up and every WARM_EVERY_S, with WARM_TIMEOUT_S to finish, so a call finds its
 answer cached and never waits on a cold look-up. If a call's own look-up still fails, the last answer
-Postgres gave for that number (up to LAST_GOOD_S old) is used before EMPLOYEE is. On 14 Dec 2026 the
-first call after a restart took longer than TIMEOUT_S to build its employee, and EMPLOYEE answered in
+Postgres gave for that number (up to LAST_GOOD_S old) is used before the call is closed. On 14 Dec 2026
+the first call after a restart took longer than TIMEOUT_S to build its employee, and EMPLOYEE answered in
 its own voice instead of the business's.
 """
 
@@ -69,10 +76,10 @@ CLIP_RATE = 24000  # recorded clips (exotel_app.PROMPT_RATE)
 
 @dataclass(frozen=True)
 class Picked:
-    employee: EmployeeConfig
-    prompt: bytes  # the greeting at 24 kHz, as the app's state["prompt"]
-    route: Route | None  # the dialled number's workspace, even when EMPLOYEE answers
-    how: str  # for the log: "database" or why it fell back
+    employee: EmployeeConfig  # closed: only its clips are used (the closed line, in its voice)
+    prompt: bytes  # the greeting at 24 kHz, as the app's state["prompt"]; b"" when closed
+    route: Route | None  # the dialled number's workspace, even when the call is closed
+    how: str  # for the log: "database", or "closed: <why>"
     nudge: bytes = b""  # its English nudge at 24 kHz, in its voice's clip set; b"": the call keeps its own
     nudges: dict = field(default_factory=dict)  # language -> its nudge in that language, 24 kHz
     no_credit: bool = False  # CREDITS=1 and the workspace's balance is at or under zero: the busy line only
@@ -80,6 +87,7 @@ class Picked:
     balance_paise: int | None = None  # what the look-up found, for the log; None with credits off
     diary: Diary | None = None  # BOOKING=1: the free times to offer (voice_agent/booking.py); None: ask as before
     diary_why: str = ""  # for the log: why there is no diary, with BOOKING=1
+    closed: bool = False  # nobody answers: the closed line, then the call ends (the module's note)
 
     @property
     def from_database(self) -> bool:
@@ -93,8 +101,8 @@ class Router:
                  warm: Callable[[EmployeeConfig], None] | None = None, credits: bool = False,
                  booking: bool = False) -> None:
         self.url = url
-        self.fallback = fallback
-        self.fallback_prompt = fallback_prompt
+        self.fallback = fallback  # EMPLOYEE: only its voice, for the closed line when the business's can't be had
+        self.fallback_prompt = fallback_prompt  # kept for callers; no call is greeted by EMPLOYEE any more
         self.settings = settings
         self.clip = clip  # the greeting clip at a path, or None if it is not there; never synthesizes
         self.booking = booking  # BOOKING=1: read the workspace's calendar too (voice_agent/booking.py)
@@ -108,8 +116,9 @@ class Router:
         self._last_good: dict[str, tuple[float, Picked]] = {}  # number -> (when, its last answer from Postgres)
         self.lookups = 0  # trips to Postgres, for the tests
 
-    def _fall_back(self, why: str, route: Route | None = None) -> Picked:
-        return Picked(self.fallback, self.fallback_prompt, route, why)
+    def _closed(self, why: str, route: Route | None = None, employee: EmployeeConfig | None = None) -> Picked:
+        """The call is closed: the closed line in `employee`'s voice (EMPLOYEE's without one), then it ends."""
+        return Picked(employee or self.fallback, b"", route, f"closed: {why}", closed=True)
 
     async def pick(self, dialled: str, *, refresh: bool = False, timeout_s: float | None = None,
                    quiet: bool = False) -> Picked:
@@ -122,8 +131,9 @@ class Router:
             return cached[1]
         try:
             picked = await asyncio.wait_for(self._look_up(number), timeout_s or self.timeout_s)
-            keep = self.failed_cache_s if picked.no_credit else self.cache_s
-        except Exception as exc:  # noqa: BLE001 - timeout, Postgres down: the last answer, else EMPLOYEE
+            # No credit or closed: kept briefly, so a top-up or a resumed employee is heard within seconds.
+            keep = self.failed_cache_s if picked.no_credit or picked.closed else self.cache_s
+        except Exception as exc:  # noqa: BLE001 - timeout, Postgres down: the last answer, else closed
             why = "timed out" if isinstance(exc, TimeoutError) else f"{type(exc).__name__}"
             last = self._last_good.get(number)
             if last and now - last[0] <= LAST_GOOD_S:
@@ -131,15 +141,18 @@ class Router:
                             number, why, now - last[0], last[1].employee.id)
                 self._cache[number] = (now + self.failed_cache_s, last[1])
                 return last[1]
-            picked, keep = self._fall_back(f"Postgres {why}"), self.failed_cache_s
+            picked, keep = self._closed(f"Postgres {why}"), self.failed_cache_s
         if picked.from_database:
             self._last_good[number] = (now, picked)
         before = cached[1] if cached else None
         if quiet and before is not None and (before.employee.id, before.how, before.no_credit) == (
                 picked.employee.id, picked.how, picked.no_credit):
             pass  # a background refresh that changed nothing: not logged
+        elif picked.closed:
+            log.warning("routing: %s -> CLOSED (%s): the closed line in %s's voice, then the call ends",
+                        number or "(no number)", picked.how.removeprefix("closed: "), picked.employee.id)
         elif not picked.from_database:
-            log.warning("routing: %s -> %s answers (%s)", number or "(no number)", self.fallback.id, picked.how)
+            log.warning("routing: %s -> %s answers (%s)", number or "(no number)", picked.employee.id, picked.how)
         elif picked.rent_stopped:
             log.warning("routing: %s -> %s, RENT UNPAID (the number is stopped): the busy line, then the call ends",
                         number, picked.employee.id)
@@ -184,15 +197,15 @@ class Router:
 
     async def _look_up(self, number: str) -> Picked:
         if not number:
-            return self._fall_back("no dialled number")
+            return self._closed("no dialled number")
         self.lookups += 1
         conn = await agent_db.connect(self.url, self.timeout_s)
         try:
             route = await route_of(conn, number)
             if route is None:
-                return self._fall_back("number not in Postgres")
+                return self._closed("number not in Postgres")
             if route.employee_id is None or route.version_id is None:
-                return self._fall_back("no live employee on the number", route)
+                return self._closed("no live employee on the number", route)
             async with conn.transaction():
                 await agent_db.enter_workspace(conn, route.workspace_id)
                 employee = await (await conn.execute(
@@ -222,9 +235,12 @@ class Router:
                         diary_why = f"calendar unreadable ({type(exc).__name__})"
         finally:
             await conn.close()
-        if employee is None or employee["status"] != "live" or version is None:
-            return self._fall_back("employee not live", route)
+        if employee is None or version is None:
+            return self._closed("no live employee on the number", route)
         picked = await asyncio.to_thread(self._build, version, facts, route)
+        if employee["status"] != "live":  # paused: its own voice says the closed line, if it can be had
+            return self._closed(f"employee {employee['status']}", route,
+                                picked.employee if picked.from_database else None)
         if balance is not None and picked.from_database:
             picked = replace(picked, balance_paise=int(balance), no_credit=balance <= 0 or rent_stopped,
                              rent_stopped=rent_stopped)
@@ -258,10 +274,10 @@ class Router:
             config = from_version(self.settings, version, [fact_from_row(f) for f in facts],
                                   label=f"db:{str(route.employee_id)[:8]}:v{version['n']}")
         except ValueError as exc:
-            return self._fall_back(f"version unusable ({exc})", route)
+            return self._closed(f"version unusable ({exc})", route)
         prompt = self.clip(config.greeting_clip) if config.greeting_path else None
         if not prompt:
-            return self._fall_back("its greeting is not recorded", route)
+            return self._closed("its greeting is not recorded", route)
         nudge = self.clip(config.nudge_clip) or b""
         nudges = {code: pcm for code in config.languages if code != "en"
                   if (pcm := self.clip(config.nudge_clip_for(code)))}

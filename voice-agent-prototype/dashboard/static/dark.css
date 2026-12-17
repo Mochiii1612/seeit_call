@@ -462,6 +462,7 @@ html[data-theme="dark"] .chip-ledger-call_charge { background: #15192A; color: #
 html[data-theme="dark"] .chip-ledger-number_rent, html[data-theme="dark"] .chip-ledger-number_purchase { background: #171E25; color: #B5C5D6; }
 html[data-theme="dark"] .chip-ledger-adjustment, html[data-theme="dark"] .chip-ledger-refund { background: var(--saffron-tint); color: var(--saffron-ink); }
 html[data-theme="dark"] .chip-no_credit { background: var(--danger-tint); color: var(--danger); }
+html[data-theme="dark"] .chip-closed { background: #191B22; color: #A7AEC8; }
 @media (max-width: 760px) {
   html[data-theme="dark"] .ledger-table tr { border-bottom: 1px solid var(--line); }
   html[data-theme="dark"] .ledger-table tr:last-child { border-bottom: 0; }
@@ -1334,6 +1335,7 @@ html[data-theme="dark"] .lp-chip-not_interested .icon { color: #808A85; }
 html[data-theme="dark"] .lp-chip-wrong_number { background: #171C27; border-color: #4A3027; color: #E69A88; }
 html[data-theme="dark"] .lp-chip-wrong_number .icon { color: #E18D7E; }
 html[data-theme="dark"] .lp-chip-no_credit { background: #171C27; border-color: #4A3027; color: #E69A88; }
+html[data-theme="dark"] .lp-chip-closed { background: #191B22; border-color: #2D313F; color: #A7AEC8; }
 html[data-theme="dark"] .lp-chip-none { background: #181B26; border-color: #2C3346; color: #AEB3B1; }
 html[data-theme="dark"] .lp-done { color: #AEB3B1; }
 html[data-theme="dark"] .lp-foot { border-top: 1px solid #262C3A; color: #B8BDD9; }

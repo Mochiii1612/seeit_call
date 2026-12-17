@@ -66,7 +66,8 @@ from voice_agent.exit_intent import detect_exit_intent
 from voice_agent.facts import claim_kind, honesty
 from voice_agent import failures
 from voice_agent import pricing
-from voice_agent.goodbye import FALLBACK_LANGUAGE, GOODBYES, clips_voice, load_busy, load_call_back, load_goodbye, pick_language
+from voice_agent.goodbye import (FALLBACK_LANGUAGE, GOODBYES, clips_voice, load_busy, load_call_back, load_closed, load_goodbye,
+                                 pick_language)
 from voice_agent.location import CITY_ANSWER, CallerLocation
 from voice_agent.ops import bus, mount_ops
 from voice_agent.language import SCRIPTS, LanguageTracker, base_language, script_of, voice_language
@@ -630,6 +631,15 @@ def busy_at(language: str, sample_rate: int, voice: str) -> bytes | None:
     return resample_pcm(pcm, 24000, sample_rate) if pcm else None
 
 
+@lru_cache(maxsize=32)
+def closed_at(language: str, sample_rate: int, voice: str) -> bytes | None:
+    """The cached closed line (style.CLOSED) in `voice`'s clips, converted once per (language, rate,
+    voice) and kept; None until generate_goodbyes.py --missing has recorded it. Played instead of
+    the greeting when nobody answers the dialled number (routing.Picked.closed)."""
+    pcm = load_closed(language, 24000, voice)
+    return resample_pcm(pcm, 24000, sample_rate) if pcm else None
+
+
 def busy_languages(employee: EmployeeConfig) -> tuple[str, ...]:
     """The languages a no-credit call may play its busy line in: the employee's first, then English."""
     return tuple(dict.fromkeys((*(employee.languages or ())[:1], FALLBACK_LANGUAGE)))
@@ -649,6 +659,7 @@ def load_goodbyes(employee: EmployeeConfig) -> None:
     for language in busy_languages(employee):
         for rate in rates:
             busy_at(language, rate, employee.clips)
+            closed_at(language, rate, employee.clips)  # the same languages: the first, then English
 
 
 def warm_clips(employee: EmployeeConfig, clips: list[bytes]) -> None:
@@ -680,6 +691,9 @@ class LoopbackCall:
         # left (no_credit), the busy line plays instead of the greeting and the call ends.
         self.credits_on = bool(router is not None and router.credits)
         self.no_credit = False
+        # Nobody answers the dialled number (routing.Picked.closed: its employee is paused, or it has
+        # none, or it cannot be found): the closed line plays instead of the greeting and the call ends.
+        self.closed = False
         self.diary = None  # BOOKING=1: the owner's free times to offer (voice_agent/booking.py); None: ask as before
         self.routed = False  # True: an employee version from Postgres answered, not EMPLOYEE
         self.max_seconds: int | None = None  # a test call's own limit (voice_agent/test_calls.py)
@@ -985,6 +999,13 @@ class LoopbackCall:
         self.talk = TalkOver(i.sample_rate, noise_floor=self.noisy_line)
         self.chunk_bytes = self.telephony.chunker(i.sample_rate).chunk_bytes
         self.spawn(self._send_loop(), "sender")
+        if self.closed and self.mode == "agent":
+            if self.placed is not None:  # a call we made, and its employee is paused now: say nothing
+                self.say("outbound: nobody answers for this business now (closed); hanging up without a word")
+                await self.close_stream()
+                return
+            self.answer_closed()
+            return
         if self.no_credit and self.mode == "agent":
             if self.placed is not None:  # a call we made: nothing to say, nothing to charge
                 self.say("outbound: the business has no credit now; hanging up without a word")
@@ -1135,6 +1156,13 @@ class LoopbackCall:
             self.say(f"routing: failed ({type(exc).__name__}: {exc}); {self.employee.id} answers")
             return
         self.route = picked.route
+        if picked.closed:
+            # Only its voice is used: the closed line, in the business's own voice where it could be had.
+            self.closed = True
+            self.employee = picked.employee
+            self.say(f"routing: nobody answers ({picked.how}); the closed line in {self.employee.id}'s voice, "
+                     "then the call ends")
+            return
         if picked.from_database:
             self.routed = True
             self.no_credit = picked.no_credit
@@ -1767,6 +1795,38 @@ class LoopbackCall:
         self._hang_up_after = "busy"
         self.play("busy", clip)
         self.spawn(self._end_by(NO_CREDIT_MAX_S), "no-credit deadline")
+
+    def answer_closed(self) -> None:
+        """Nobody answers the dialled number (routing.Picked.closed: its employee is paused, it has
+        none, or who answers it cannot be found): the closed line ("Sorry, we can't take your call
+        right now. Please call again later."), then the call ends. As with the busy line, nothing
+        paid is used; the call is written as "Missed – employee paused" (not a lead) when the number
+        is a workspace's. Without a recorded closed line the call ends at once: no other line fits
+        (the busy line promises a call back), and no other business's employee may answer."""
+        self.barge_in = False
+        clip, which = self.closed_clip()
+        log.warning("[%6.2f s] CLOSED: nobody answers this number now; %s, then the call ends", self.now(),
+                    f"playing the cached {which}" if clip else
+                    "no closed clip recorded (generate_goodbyes.py --missing), so it ends at once")
+        bus.turn_update(self.call_id, 1, guards=["CLOSED: employee paused or missing, closed line, call ended"])
+        if clip is None:
+            self.spawn(self.close_stream(), "close")
+            return
+        self._hang_up_after = "closed"
+        self.play("closed", clip)
+        self.spawn(self._end_by(NO_CREDIT_MAX_S), "closed deadline")
+
+    def closed_clip(self) -> tuple[bytes | None, str]:
+        """(the clip a closed call plays, what it is, for the log): the closed line in the employee's
+        first language, else English, in its own voice; else in the server's own voice (EMPLOYEE's
+        clip set, the router's fallback)."""
+        languages = busy_languages(self.employee)
+        server = getattr(getattr(self.router, "fallback", None), "clips", self.employee.clips)
+        for voice in dict.fromkeys((self.employee.clips, server)):
+            for code in languages:
+                if (clip := closed_at(code, self.rate, voice)) is not None:
+                    return clip, f"closed line ({code}, {voice})"
+        return None, ""
 
     def busy_clip(self) -> tuple[bytes | None, str]:
         """(the clip a no-credit call plays, what it is, for the log): the busy line in the
@@ -2745,6 +2805,7 @@ class LoopbackCall:
                 route=self.route, version_used=self.routed, usage=tuple(self.usage),
                 failure=self.failure.headline if self.failure else "", callback_at=self.callback_at,
                 voice_backend=self.employee.voice.backend, charge=self.credits_on, no_credit=self.no_credit,
+                closed=self.closed,
                 do_not_call=self.do_not_call, direction="outbound" if self.placed else "inbound",
                 outbound_id=self.placed.id if self.placed else "",
                 outbound_purpose=self.placed.purpose if self.placed else ""))

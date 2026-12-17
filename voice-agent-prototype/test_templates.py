@@ -431,7 +431,28 @@ def spoken_telugu() -> None:
           "A CALL IN TELUGU" not in off and off == note[:note.index("\nA CALL IN TELUGU")])
 
 
+def enquiry_kinds() -> None:
+    print("\nwhat a lead asked about, by its employee's template (the Leads page's Enquiry)")
+    from voice_agent import templates
+
+    solar = [title for title, _, _ in templates.enquiry_kinds("solar_inbound")]
+    general = [title for title, _, _ in templates.enquiry_kinds("business_inbound")]
+    check("the solar template has its own: \"Solar installation\", \"Subsidy & finance\"",
+          "Solar installation" in solar and "Subsidy & finance" in solar, solar)
+    check("any other business has the general ones: nothing about solar or subsidy (17 Dec 2026)",
+          not any("solar" in t.lower() or "subsidy" in t.lower() for t in general)
+          and all(not any(w in ("solar", "subsidy", "rooftop", "panel", "kw") for w in words)
+                  for _, _, words in templates.enquiry_kinds("business_inbound")), general)
+    check("no template (a lead added by hand), or one that cannot be read: the general ones",
+          templates.enquiry_kinds(None) == templates.enquiry_kinds("no_such_template") == templates.GENERAL_ENQUIRY_KINDS)
+    for name in sorted(p.stem for p in templates.TEMPLATE_DIR.glob("*.json") if not p.stem.endswith("_glossary")):
+        kinds = templates.enquiry_kinds(name)
+        check(f"  {name}: every kind has a title, an icon and words",
+              all(title and icon and words for title, icon, words in kinds), kinds)
+
+
 def main() -> None:
+    enquiry_kinds()
     trana_is_unchanged()
     the_solar_employee()
     spoken_telugu()

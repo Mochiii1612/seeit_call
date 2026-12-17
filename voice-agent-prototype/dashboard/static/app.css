@@ -1139,6 +1139,7 @@ body { background: radial-gradient(1100px 700px at 0% 0%, #CED5F3 0%, transparen
 .chip-ledger-number_rent, .chip-ledger-number_purchase { background: #EBF1F7; color: #33475C; }
 .chip-ledger-adjustment, .chip-ledger-refund { background: var(--saffron-tint); color: var(--saffron-ink); }
 .chip-no_credit { background: var(--danger-tint); color: var(--danger); }
+.chip-closed { background: #EEF0F6; color: #4B5578; }
 @media (max-width: 900px) {
   .billing-grid { grid-template-columns: minmax(0, 1fr); }
 }
@@ -3323,6 +3324,7 @@ html[data-theme="dark"] .change-card .btn-primary { background: #F2F5F3; color: 
 .lp-chip-wrong_number { background: #E9EDF7; border-color: #F1CFC4; color: #A23A22; }
 .lp-chip-wrong_number .icon { color: #B6402B; }
 .lp-chip-no_credit { background: #E9EDF7; border-color: #F1CFC4; color: #A23A22; }
+.lp-chip-closed { background: #EEF0F6; border-color: #D5DAEA; color: #4B5578; }
 .lp-chip-none { background: #E9ECF6; border-color: #C9D3EB; color: #6A716D; }
 .lp-wa { display: inline-block; padding: 0 7px; font-size: 10.5px; font-weight: 600; line-height: 17px; border-radius: 999px; }
 .lp-done { display: inline-flex; align-items: center; gap: 3px; margin-left: 6px; font-size: 11.5px; font-weight: 600; color: #6A716D; }

@@ -1,6 +1,7 @@
 """Routing by the dialled number (ROUTING=db, voice_agent/routing.py): the number's live employee
-answers; EMPLOYEE answers whenever Postgres is slow, down or has nothing live for it; answers
-are cached. Needs the laptop's Postgres (dev/compose.yaml); makes and drops its own database.
+answers; whenever Postgres is slow (with no last answer), down or has nothing live for it, the
+call is CLOSED: the closed line, never EMPLOYEE answering (17 Dec 2026: a paused number was
+answered by the server's own solar employee). Answers are cached. Needs the laptop's Postgres (dev/compose.yaml); makes and drops its own database.
 Fakes for the phone line (call_fakes.py): no network, no API key, no real call.
 
     python test_routing.py
@@ -80,27 +81,33 @@ async def main_async(urls, ids, settings, trana) -> None:
     await quick.pick(NUMBER)
     check("after CACHE_S it asks Postgres again (an edit reaches calls within a minute)", quick.lookups == 2)
 
-    print("\nEMPLOYEE answers instead")
+    print("\nnobody answers: the call is closed (the closed line), never EMPLOYEE")
     unknown = await router().pick("+918000009999")
-    check("a number Postgres does not know", not unknown.from_database and unknown.employee is trana
-          and unknown.prompt == b"TRANA" and unknown.how == "number not in Postgres", unknown.how)
+    check("a number Postgres does not know: closed, in EMPLOYEE's voice (its clips only, no greeting)",
+          unknown.closed and not unknown.from_database and unknown.employee is trana
+          and unknown.prompt == b"" and unknown.how == "closed: number not in Postgres", unknown.how)
     blank = await router().pick("")
-    check("no dialled number at all", not blank.from_database and blank.how == "no dialled number", blank.how)
+    check("no dialled number at all: closed", blank.closed and blank.how == "closed: no dialled number", blank.how)
     no_clip = await Router(urls.agent, fallback=trana, fallback_prompt=b"TRANA", settings=settings,
                            clip=lambda path: None).pick(NUMBER)
-    check("its greeting is not recorded (never synthesized during a call)",
-          not no_clip.from_database and "greeting" in no_clip.how and no_clip.route is not None, no_clip.how)
+    check("its greeting is not recorded (never synthesized during a call): closed",
+          no_clip.closed and "greeting" in no_clip.how and no_clip.route is not None, no_clip.how)
     with psycopg.connect(urls.admin) as conn:
         conn.execute("UPDATE employees SET status = 'paused' WHERE id = %s", (ids["employee_id"],))
     paused = await router().pick(NUMBER)
-    check("its employee is paused; the call is still the workspace's (for the record)",
-          not paused.from_database and paused.how == "employee not live"
+    check("its employee is paused: closed, in its own voice; the call is still the workspace's (for the record)",
+          paused.closed and not paused.from_database and paused.how == "closed: employee paused"
+          and paused.employee.business == "Example Solar" and paused.prompt == b""
           and paused.route.workspace_id == ids["workspace_id"], paused.how)
+    paused_router = router()
+    await paused_router.pick(NUMBER)
+    check("  a closed answer is kept briefly (FAILED_CACHE_S), so a resumed employee answers within seconds",
+          paused_router._cache[agent_db.e164(NUMBER)][0] - time.monotonic() <= paused_router.failed_cache_s)
     with psycopg.connect(urls.admin) as conn:
         conn.execute("UPDATE employees SET status = 'live' WHERE id = %s", (ids["employee_id"],))
         conn.execute("UPDATE workspaces SET status = 'paused' WHERE id = %s", (ids["workspace_id"],))
     closed = await router().pick(NUMBER)
-    check("its workspace is paused", not closed.from_database, closed.how)
+    check("its workspace is paused: closed", closed.closed and not closed.from_database, closed.how)
     with psycopg.connect(urls.admin) as conn:
         conn.execute("UPDATE workspaces SET status = 'active' WHERE id = %s", (ids["workspace_id"],))
 
@@ -108,7 +115,7 @@ async def main_async(urls, ids, settings, trana) -> None:
     started = time.perf_counter()
     first = await down.pick(NUMBER)
     took = time.perf_counter() - started
-    check(f"Postgres is down: at once ({took * 1000:.0f} ms)", not first.from_database and took < 1.0, first.how)
+    check(f"Postgres is down: closed at once ({took * 1000:.0f} ms)", first.closed and took < 1.0, first.how)
     started = time.perf_counter()
     await down.pick(NUMBER)
     check("and while it stays down, calls do not each try again (FAILED_CACHE_S)",
@@ -119,8 +126,8 @@ async def main_async(urls, ids, settings, trana) -> None:
     started = time.perf_counter()
     late = await slow.pick(NUMBER)
     took = time.perf_counter() - started
-    check(f"Postgres accepts but never answers: EMPLOYEE after the time limit ({took:.2f} s)",
-          not late.from_database and late.how == "Postgres timed out" and 0.25 < took < 0.6, (late.how, took))
+    check(f"Postgres accepts but never answers: closed after the time limit ({took:.2f} s)",
+          late.closed and late.how == "closed: Postgres timed out" and 0.25 < took < 0.6, (late.how, took))
 
     print("\nkept warm, and the last answer when Postgres is slow (14 Dec 2026)")
     hanging = f"postgresql://callvilo_agent@127.0.0.1:{hang.sockets[0].getsockname()[1]}/none"
@@ -149,10 +156,10 @@ async def main_async(urls, ids, settings, trana) -> None:
     warm._last_good[number] = (time.monotonic() - routing.LAST_GOOD_S - 1, warm._last_good[number][1])
     warm._cache.clear()
     old_answer = await warm.pick(NUMBER)
-    check("  a last answer over a day old: EMPLOYEE, as before", not old_answer.from_database
-          and old_answer.how == "Postgres timed out", old_answer.how)
+    check("  a last answer over a day old: closed", old_answer.closed
+          and old_answer.how == "closed: Postgres timed out", old_answer.how)
     cold = router(url=hanging, timeout_s=0.3)
-    check("  never answered from Postgres: EMPLOYEE", not (await cold.pick(NUMBER)).from_database)
+    check("  never answered from Postgres: closed", (await cold.pick(NUMBER)).closed)
     down_warm = router(url=f"postgresql://callvilo_agent@127.0.0.1:{closed_port()}/none")
     task = asyncio.create_task(down_warm.keep_warm(every_s=0.02))
     await asyncio.sleep(0.15)
@@ -171,8 +178,8 @@ async def main_async(urls, ids, settings, trana) -> None:
     call2, _ = phone_call(FakeLLM(), employee=trana)
     call2.router = down
     await call2.pick_employee(NUMBER)
-    check("with Postgres down the call is Trana's, exactly as with routing off",
-          not call2.routed and call2.employee is trana and call2.route is None)
+    check("with Postgres down the call is closed: Trana's voice for the closed line only, nothing routed",
+          call2.closed and not call2.routed and call2.employee is trana and call2.route is None)
     for c in (call, call2):
         for task in c._tasks:
             task.cancel()

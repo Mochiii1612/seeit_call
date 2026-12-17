@@ -346,9 +346,10 @@ def main() -> None:
         greeting_path.write_bytes(greeting.read_bytes())
         ids = import_employee.load(urls.admin, import_employee.export("examplesolar"), owner_email="o@example.com",
                                    number="+918000000001")
-        with psycopg.connect(urls.admin) as conn:  # B's number: the same workspace, no employee on it
-            conn.execute("INSERT INTO phone_numbers (workspace_id, e164) VALUES (%s, '+918000000002')",
-                         (ids["workspace_id"],))
+        # B's number: another business with its own live employee. (A number with no live employee is
+        # closed now, never answered by EMPLOYEE: test_routing.py, test_closed_call.py.)
+        ids_b = import_employee.load(urls.admin, import_employee.export("examplesolar"), owner_email="b@example.com",
+                                     number="+918000000002")
 
         with Server() as server:
             print(f"baseline: caller A alone ({CALL_S:.0f} s)")
@@ -376,8 +377,8 @@ def main() -> None:
         log = LOG.text()
         check("A's number: its employee from Postgres answered (Example Solar's routed version)",
               f"routing: db:{str(ids['employee_id'])[:8]}:v1 answers (database)" in log)
-        check("B's number: no employee on it, so EMPLOYEE (Trana) answered",
-              "routing: default answers (no live employee on the number)" in log)
+        check("B's number: its own business's employee answered (another workspace's routed version)",
+              f"routing: db:{str(ids_b['employee_id'])[:8]}:v1 answers (database)" in log)
         check("two calls live at once (/ops/live)", server.live_max == 2, server.live_max)
 
         print("\nlatency and audio")
@@ -421,15 +422,15 @@ def main() -> None:
                 " (SELECT string_agg(text, ' | ' ORDER BY n) FROM transcript_turns t WHERE t.call_id = c.id AND speaker = 'caller')"
                 " FROM calls c WHERE provider_call_id IN (%s, %s) ORDER BY provider_call_id", (a.uuid, b.uuid)).fetchall()
         got = {r[0]: r[1:] for r in rows}
-        check("both calls are in Postgres, A answered by its version, B by EMPLOYEE",
-              got.get(a.uuid, (None,))[0] is True and got.get(b.uuid, (None,))[0] is False, got)
+        check("both calls are in Postgres, each answered by its own business's version",
+              got.get(a.uuid, (None,))[0] is True and got.get(b.uuid, (None,))[0] is True, got)
         a_row, b_row = got.get(a.uuid) or (None, "", ""), got.get(b.uuid) or (None, "", "")
         check("each with its own transcript", a_row[2].count("A") == 3 and "B1" not in a_row[2]
               and b_row[2].count("B") == 3 and "A1" not in b_row[2], got)
         check("A has its summary (its employee collects details, so the post-call request runs)",
               a_row[1] == "Caller A asked three things.", a_row)
-        check("B has none: EMPLOYEE (Trana) collects no details, so no post-call request is made",
-              b_row[1] == "", b_row)
+        check("B has its own summary too, made from its own call only",
+              b_row[1] == "Caller B asked three things.", b_row)
         print(f"  event loop stalls over 20 ms in the two-call run: {[round(s * 1000) for _, s in server.stalls]} ms"
               " (each at a call's start: the greeting is resampled on the loop; see the README)")
 

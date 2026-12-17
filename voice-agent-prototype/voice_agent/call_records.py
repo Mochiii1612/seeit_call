@@ -80,6 +80,8 @@ REMINDER_RESULTS = {"booked": "Confirmed the visit", "call_back": "Wants another
                     "not_interested": "Wants to cancel: call them", "wrong_number": "Wrong number",
                     "just_asking": "Talked; no change noted", "": "Talked; no change noted"}
 NO_CREDIT = "no_credit"  # the workspace had no credit: the caller heard the busy line (migrations/0012)
+CLOSED = "closed"  # nobody answered: the employee was paused (the closed line; migrations/0039). A call, not a lead
+CLOSED_SUMMARY = "Your AI employee was paused, so the caller heard that the call can't be taken right now."
 PHONE = re.compile(r"^\+[1-9][0-9]{7,14}$")  # a number the do-not-call list takes
 CONFIRMED = ("confirmed", "corrected")  # the caller said yes to it
 NO_LEAD_UNCONFIRMED = ("just_asking",)  # outcomes that need a confirmed name or area
@@ -91,6 +93,8 @@ def is_lead(record: "CallRecord") -> bool:
     someone not interested (those are only in Conversations), and, if they were only asking,
     they confirmed their name or their area. A campaign call they spoke on always does (its
     answers, its outcome: the Leads page leaves the not-leads among them out)."""
+    if record.closed:
+        return False  # the employee was paused: the owner chose not to take calls (Conversations shows it)
     if record.no_credit:
         return True  # who called while there was no credit: the owner calls them back
     if not record.caller_spoke:
@@ -151,6 +155,7 @@ class CallRecord:
     voice_backend: str = ""  # who spoke for the employee ("sarvam", "cartesia"): its price tier
     charge: bool = False  # CREDITS=1: charge the call to the workspace's credits
     no_credit: bool = False  # the workspace had no credit: the busy line played, the call ended
+    closed: bool = False  # nobody answered (the employee paused): the closed line played, the call ended
     do_not_call: bool = False  # the caller asked not to be called: their number goes on the list (0024)
     outbound_id: str = ""  # a callback we placed: its queue row, closed with this record (0025)
     outbound_purpose: str = ""  # its purpose: "callback", or "reminder" (0027: no lead written)
@@ -161,7 +166,7 @@ def record_from(call: dict, *, provider: str, greeting: str, language: str, end_
                 version_used: bool = False, direction: str = "inbound", usage: tuple = (),
                 failure: str = "", callback_at: float | None = None, voice_backend: str = "",
                 charge: bool = False, no_credit: bool = False, do_not_call: bool = False,
-                outbound_id: str = "", outbound_purpose: str = "") -> CallRecord:
+                outbound_id: str = "", outbound_purpose: str = "", closed: bool = False) -> CallRecord:
     """The record of a finished call, from its ops dict (OpsBus.calls[call_id])."""
     started = float(call.get("started") or time.time())
     turns: list[Turn] = [Turn("agent", greeting, at_ms=0)] if greeting else []
@@ -197,13 +202,14 @@ def record_from(call: dict, *, provider: str, greeting: str, language: str, end_
         to_number=agent_db.e164(call.get("callee", "")) or (call.get("callee") or "")[:20],
         started_at=started, ended_at=call.get("ended"), language=language.split("-")[0],
         languages=tuple(languages), end_reason=end_reason[:200], recording_path=recording_path,
-        summary=summary, outcome=NO_CREDIT if no_credit else outcome if outcome in OUTCOMES else "",
+        summary=CLOSED_SUMMARY if closed and not summary else summary,
+        outcome=CLOSED if closed else NO_CREDIT if no_credit else outcome if outcome in OUTCOMES else "",
         turns=tuple(turns), details=details,
         checks=checks,
         caller_spoke=any(t.speaker == "caller" for t in turns), questions=tuple(questions), route=route,
         version_used=version_used, usage=tuple(usage), failure=failure[:80], callback_at=callback_at,
         voice_backend=voice_backend, charge=charge, no_credit=no_credit, do_not_call=do_not_call,
-        outbound_id=outbound_id, outbound_purpose=outbound_purpose)
+        outbound_id=outbound_id, outbound_purpose=outbound_purpose, closed=closed)
 
 
 @dataclass(frozen=True)
@@ -249,7 +255,7 @@ def charge_of(record: CallRecord) -> Charge:
     """What to charge (price_of), or nothing when the call is not charged: CREDITS off, the busy
     line (no credit), EMPLOYEE answered rather than the workspace's own employee, or it never
     connected. Raises PricingError/OSError when pricing.json cannot be used."""
-    if not record.charge or record.no_credit or not record.version_used or not record.ended_at:
+    if not record.charge or record.no_credit or record.closed or not record.version_used or not record.ended_at:
         return Charge(0, "")
     return price_of(record)
 
@@ -264,6 +270,8 @@ def finance_of(record: CallRecord, charge: int, pricing_failed: bool = False) ->
         why = "pricing_error"
     elif record.no_credit:
         why = "no_credit"
+    elif record.closed:
+        why = "closed"
     elif not record.ended_at or seconds <= 0:
         why = "not_connected"
     elif not record.version_used:
@@ -296,7 +304,7 @@ async def write(url: str, record: CallRecord) -> str:
         route = record.route or await route_of(conn, record.to_number)
         if route is None:
             return f"not written: no workspace has the dialled number {record.to_number or '(none)'}"
-        outcome = NO_CREDIT if record.no_credit else record.outcome
+        outcome = CLOSED if record.closed else NO_CREDIT if record.no_credit else record.outcome
         pricing_failed = False
         try:
             billed = charge_of(record)
@@ -381,7 +389,7 @@ async def write(url: str, record: CallRecord) -> str:
                else f" ({record.outcome.replace('_', ' ')}: a call, not a lead)" if record.outcome in NOT_LEADS
                else f" ({record.outcome.replace('_', ' ')}, no name or area confirmed)")
         return (f"written: {len(record.turns)} turn(s), "
-                f"{'a lead (missed: no credit)' if record.no_credit else 'a lead' if lead else 'no lead' + why}, "
+                f"{'no lead (closed: the employee is paused)' if record.closed else 'a lead (missed: no credit)' if record.no_credit else 'a lead' if lead else 'no lead' + why}, "
                 f"{len(record.questions)} unanswered question(s), {len(record.usage)} usage row(s)"
                 + (", their number on the do-not-call list (they asked)" if blocked else "")
                 + (f"; the callback is now {closed or 'unchanged (no longer being called)'}" if record.outbound_id else "")

@@ -24,7 +24,7 @@ from voice_agent import call_cost
 PROVIDERS = ("vobiz", "sarvam", "cartesia", "groq", "other")
 NOT_CHARGED = {"": "charged", "credits_off": "credits off", "no_credit": "no credit (busy line)",
                "fallback": "answered by the fallback employee", "not_connected": "never connected",
-               "pricing_error": "pricing.json unusable"}
+               "pricing_error": "pricing.json unusable", "closed": "closed (employee paused)"}
 DEFAULT_GST_PERCENT = Decimal("18")
 _PLACES = Decimal("0.0001")
 INDIA = ZoneInfo("Asia/Kolkata")

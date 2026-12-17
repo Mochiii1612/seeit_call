@@ -51,6 +51,8 @@ def not_charged_of(call: dict, charge: int, seconds: float) -> str:
         return ""
     if call["outcome"] == "no_credit":
         return "no_credit"
+    if call["outcome"] == "closed":
+        return "closed"
     if seconds <= 0:
         return "not_connected"
     if call["employee_version_id"] is None:

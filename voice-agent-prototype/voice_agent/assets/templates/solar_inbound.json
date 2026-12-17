@@ -13,6 +13,15 @@
   {"key": "ownership", "label": "Own or rented", "ask": "whether they own the property or rent it"},
   {"key": "subsidy_interest", "label": "Interested in subsidy", "ask": "whether they are interested in the PM Surya Ghar subsidy"}
  ],
+ "enquiry_kinds": [
+  ["Service request", "wrench", ["repair", "clean", "servic", "fix", "not working", "charging", "stopped", "complaint", "problem", "broken", "warranty", "maintenance"]],
+  ["Quotation", "tag", ["quote", "quotation", "price", "pricing", "cost", "rate", "estimate", "compar"]],
+  ["Subsidy & finance", "tag", ["subsidy", "loan", "emi", "finance", "scheme"]],
+  ["Site visit request", "home", ["visit", "survey", "inspection"]],
+  ["Appointment", "calendar", ["appointment", "booking", "slot", "demo", "consult"]],
+  ["Solar installation", "solar", ["solar", "kw", "rooftop", "panel", "inverter", "battery"]],
+  ["Installation", "wrench", ["install", "setup", "set up", "new connection"]]
+ ],
  "languages": ["en", "te", "hi", "ta"],
  "web_search": false,
  "keeps_locality": true,

@@ -116,6 +116,20 @@ def load_busy(language: str, sample_rate: int, voice: str | None = None) -> byte
     return _load_clip(path, sample_rate, "Busy clip") if path.exists() else None
 
 
+def closed_path(language: str, voice: str | None = None) -> Path:
+    """The closed line (style.CLOSED) in `voice`'s clips: what a caller hears when the number's
+    employee is paused or cannot be found (voice_agent/routing.py, Picked.closed)."""
+    return voice_dir(voice or configured_tts_backend()) / f"closed_{language}.wav"
+
+
+@lru_cache(maxsize=None)
+def load_closed(language: str, sample_rate: int, voice: str | None = None) -> bytes | None:
+    """16-bit mono PCM for the closed line in `language` and `voice`, or None until
+    generate_goodbyes.py --missing has recorded it. Never raises."""
+    path = closed_path(language, voice)
+    return _load_clip(path, sample_rate, "Closed clip") if path.exists() else None
+
+
 def pick_language(stt_language: str | None, phrase_language: str | None) -> str:
     """Choose which goodbye to play.
 

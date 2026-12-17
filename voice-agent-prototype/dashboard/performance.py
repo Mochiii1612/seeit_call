@@ -322,8 +322,10 @@ async def report(db: Database, session: Session, tz: ZoneInfo, period: Period, e
         bar["label_short"] = bar["label"]
     busiest = max(range(24), key=lambda h: (per_hour[h], -h)) if total else None
 
-    # "Missed – no credit" (the busy line, CREDITS=1) only when it happened: not a 0 row for everyone.
-    shown = ([(code, label) for code, label in OUTCOMES.items() if code != "no_credit" or outcomes.get(code)]
+    # "Missed – no credit" (the busy line, CREDITS=1) and "Missed – employee paused" only when they
+    # happened: not a 0 row for everyone.
+    shown = ([(code, label) for code, label in OUTCOMES.items()
+              if code not in ("no_credit", "closed") or outcomes.get(code)]
              + ([("", "Not noted")] if outcomes.get("") else []))
     outcome_rows = [{"code": code, "label": label, "n": outcomes.get(code, 0),
                      "pct": round(100 * outcomes.get(code, 0) / total) if total else 0} for code, label in shown]
@@ -463,7 +465,7 @@ async def home(db: Database, session: Session, tz: ZoneInfo, range_key: str = "7
     first = min(week_before, datetime.combine(chart_first, time(0), tz))
     async with db.workspace(session.workspace_id, session.user_id) as q:
         calls = await q.all(
-            "SELECT c.started_at, c.outcome, (c.outcome = 'no_credit' OR c.failure <> '') AS missed,"
+            "SELECT c.started_at, c.outcome, (c.outcome IN ('no_credit', 'closed') OR c.failure <> '') AS missed,"
             " (l.id IS NOT NULL) AS lead"
             " FROM calls c LEFT JOIN leads l ON l.workspace_id = c.workspace_id AND l.call_id = c.id"
             " WHERE c.workspace_id = %(ws)s AND c.started_at >= %(first)s AND c.started_at < %(end)s",

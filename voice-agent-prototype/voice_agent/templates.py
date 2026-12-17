@@ -16,6 +16,7 @@ time, a cut-off reply, and the reminder of which language to answer in.
 from __future__ import annotations
 
 import json
+from functools import lru_cache
 from pathlib import Path
 
 from voice_agent.facts import Glossary
@@ -67,6 +68,32 @@ def exact_lines(template: dict, business: str, city: str = "") -> dict[str, tupl
     business named: the words its prompt's quoted lines must be said in, in each language."""
     return {language: tuple((label, fill(line, business, city)) for label, line in lines.items())
             for language, lines in (template.get("exact_lines") or {}).items()}
+
+
+# What a lead asked about, as (title, icon, words) for the Leads page (dashboard/leads.py enquiry): the
+# first kind with one of its words in what they said wins, so a repair comes before a product. Any
+# business's, unless its template has its own "enquiry_kinds" (the solar one: "Solar installation",
+# "Subsidy & finance"; 17 Dec 2026: those showed on every business's leads).
+GENERAL_ENQUIRY_KINDS = (
+    ("Service request", "wrench", ("repair", "servic", "fix", "not working", "stopped", "complaint", "problem",
+                                   "broken", "warranty", "maintenance")),
+    ("Quotation", "tag", ("quote", "quotation", "price", "pricing", "cost", "rate", "estimate", "compar", "fee")),
+    ("Site visit request", "home", ("visit", "survey", "inspection")),
+    ("Appointment", "calendar", ("appointment", "booking", "book", "slot", "demo", "consult", "reserve")),
+)
+
+
+@lru_cache(maxsize=64)
+def enquiry_kinds(name: str | None) -> tuple[tuple[str, str, tuple[str, ...]], ...]:
+    """The template's lead kinds (its "enquiry_kinds": [[title, icon, [words]], ...]), else the general
+    ones; the general ones too for no template (a lead added by hand) or one that cannot be read."""
+    try:
+        kinds = load(name).get("enquiry_kinds") if name else None
+    except (OSError, ValueError):
+        kinds = None
+    if not kinds:
+        return GENERAL_ENQUIRY_KINDS
+    return tuple((str(title), str(icon), tuple(str(w).lower() for w in words)) for title, icon, words in kinds)
 
 
 def glossary(template: dict) -> Glossary | None:

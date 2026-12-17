@@ -132,6 +132,19 @@ BUSY = {
     "kn": "Sorry, ಈಗ ನಾವು busy ಆಗಿದ್ದೀವಿ. ನಿಮಗೆ ಬೇಗ call back ಮಾಡ್ತೀವಿ.",
     "ml": "Sorry, ഇപ്പോൾ ഞങ്ങൾ busy ആണ്. ഉടനെ ഞങ്ങൾ നിങ്ങളെ call back ചെയ്യാം.",
 }
+# The closed line (voice_agent/routing.py, Picked.closed): what a caller hears when the number's
+# employee is paused, the number has no live employee, or who answers it cannot be found. Never
+# another business's employee (17 Dec 2026: a paused number was answered by the server's own
+# solar employee). A recorded clip (generate_goodbyes.py --missing), never the live TTS; nothing is
+# paid for on such a call, and nobody is promised a call back. Needs native-speaker review (all but English).
+CLOSED = {
+    "en": "Sorry, we can't take your call right now. Please call again later.",
+    "hi": "Sorry, अभी हम आपकी call नहीं ले सकते। थोड़ी देर बाद फिर से call कीजिए।",
+    "te": "Sorry అండి, ఇప్పుడు మేము మీ call తీసుకోలేము. కొంచెం సేపటి తర్వాత మళ్ళీ call చేయండి.",
+    "ta": "Sorry, இப்போ உங்க call-ஐ எடுக்க முடியல. கொஞ்ச நேரம் கழிச்சு மறுபடியும் call பண்ணுங்க.",
+    "kn": "Sorry, ಈಗ ನಿಮ್ಮ call ತಗೊಳ್ಳೋಕೆ ಆಗ್ತಿಲ್ಲ. ಸ್ವಲ್ಪ ಹೊತ್ತು ಆದ್ಮೇಲೆ ಮತ್ತೆ call ಮಾಡಿ.",
+    "ml": "Sorry, ഇപ്പോൾ നിങ്ങളുടെ call എടുക്കാൻ പറ്റില്ല. കുറച്ച് കഴിഞ്ഞ് വീണ്ടും call ചെയ്യൂ.",
+}
 # Web search (voice_agent/search.py). Spoken through the live TTS, not from clips: the filler
 # while a search runs, and the line for a search that failed or took too long. Needs
 # native-speaker review (all but English).
