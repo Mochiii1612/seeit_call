@@ -809,19 +809,34 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
 
   const modal = document.getElementById("add-lead");
   if (modal) {
-    const close = () => { if (window.location.hash === "#add-lead") history.replaceState(null, "", window.location.pathname + window.location.search); modal.classList.remove("is-open"); };
+    // Opened by its address (/leads#add-lead: the Calendar's Schedule callback, or Add lead coming
+    // back with an error) it shows through :target, which only a move to another fragment clears:
+    // history.replaceState alone left the card open after Cancel (17 Dec 2026). So it is held open
+    // by the class instead and the #add-lead dropped at once, by such a move.
+    const dropTarget = () => {
+      if (!modal.matches(":target") && window.location.hash !== "#add-lead") return;
+      window.location.replace("#");
+      history.replaceState(null, "", window.location.pathname + window.location.search);
+    };
+    const open = () => { modal.classList.add("is-open"); modal.querySelector("input[name=name]").focus(); };
+    const close = () => {
+      dropTarget();
+      if (modal.contains(document.activeElement)) document.activeElement.blur();
+      modal.classList.remove("is-open");
+    };
+    if (window.location.hash === "#add-lead") { open(); dropTarget(); }
     for (const link of modal.querySelectorAll("[data-close-add]")) link.addEventListener("click", (e) => { e.preventDefault(); close(); });
-    for (const open of document.querySelectorAll("[data-open-add]")) {
-      open.addEventListener("click", (e) => { e.preventDefault(); modal.classList.add("is-open"); modal.querySelector("input[name=name]").focus(); });
-    }
-    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && (modal.classList.contains("is-open") || window.location.hash === "#add-lead")) close(); });
+    for (const link of document.querySelectorAll("[data-open-add]")) link.addEventListener("click", (e) => { e.preventDefault(); open(); });
+    window.addEventListener("hashchange", () => { if (modal.matches(":target")) { open(); dropTarget(); } });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && modal.classList.contains("is-open")) close(); });
   }
 })();
 
-// The Leads page's pop-overs and the menu's workspace and ⋮ menus: one open at a time; a click
+// The Leads page's pop-overs, the Calendar's and Outbound campaigns' ⋮, and the menu's workspace and ⋮ menus: one open at a time; a click
 // outside or Escape closes them.
 (function () {
-  const pops = Array.from(document.querySelectorAll(".lp-more, .lp-row-menu, .lp-resched, .ws-switch, .user-menu"));
+  // .row-menu: Outbound campaigns' ⋮ (it stayed open on a click outside, 17 Dec 2026).
+  const pops = Array.from(document.querySelectorAll(".lp-more, .lp-row-menu, .lp-resched, .ws-switch, .user-menu, .row-menu"));
   if (!pops.length) return;
   for (const pop of pops) {
     pop.addEventListener("toggle", () => { if (pop.open) for (const other of pops) if (other !== pop) other.removeAttribute("open"); });
