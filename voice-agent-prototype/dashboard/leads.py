@@ -1018,6 +1018,57 @@ async def add_lead(db: Database, session: Session, form: dict, tz: ZoneInfo, ip:
     return "", str(row["id"])
 
 
+SCHEDULE_KINDS = {"call_back": "Callback", "booked": "Appointment / visit"}
+
+
+async def schedule_callback(db: Database, session: Session, form: dict, tz: ZoneInfo, ip: str | None,
+                            now: datetime | None = None) -> tuple[str, str, str]:
+    """The Calendar's Schedule callback (17 Dec 2026): a call-back (or a visit) on a date and time
+    for someone; (error, "", "") or ("", the lead's id, "added" or "moved"). A number with an open
+    lead already gets that lead's time moved, not a second lead; a visit marks it booked, and a
+    call-back leaves its outcome as it was (so it never newly becomes one the AI dials back). Else
+    a lead is added as Add lead does: no call, so no AI ever dials it."""
+    from dashboard.phones import normalize_phone
+    if not session.can("owner", "manager"):
+        return "Only the owner or a manager can schedule a call-back.", "", ""
+    now = (now or datetime.now(tz)).astimezone(tz)
+    day, clock_text = (form.get("callback_date") or "").strip(), (form.get("callback_time") or "").strip()
+    at, readable = callback_from(f"{day}T{clock_text}" if day and clock_text else "", tz)
+    if at is None or not readable:
+        return "Pick a date and a time.", "", ""
+    if at < now - timedelta(minutes=5):
+        return "That time has passed. Pick one from now on.", "", ""
+    kind = form.get("kind") if form.get("kind") in SCHEDULE_KINDS else "call_back"
+    name = " ".join((form.get("name") or "").split())[:NAME_CHARS]
+    phone = normalize_phone(form.get("phone") or "")
+    if not name:
+        return "Write their name.", "", ""
+    if phone is None:
+        return "That phone number doesn't look right: ten digits, starting 6 to 9.", "", ""
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        open_lead = await q.one(
+            "SELECT id, outcome, fields FROM leads WHERE workspace_id = %(ws)s AND caller_number = %(phone)s"
+            " AND NOT done AND coalesce(outcome, '') NOT IN ('wrong_number', 'not_interested')"
+            " ORDER BY created_at DESC LIMIT 1", phone=phone)
+        if open_lead is not None:
+            fields = dict(open_lead["fields"] or {})
+            fields.setdefault("name", name)
+            for key in MANUAL_KEYS:
+                value = " ".join((form.get(key) or "").split())[:FIELD_CHARS]
+                if value and not fields.get(key):
+                    fields[key] = value
+            await q.execute("UPDATE leads SET callback_at = %(at)s, fields = %(fields)s::jsonb,"
+                            " outcome = CASE WHEN %(kind)s = 'booked' THEN 'booked' ELSE outcome END"
+                            " WHERE workspace_id = %(ws)s AND id = %(id)s",
+                            at=at, fields=json.dumps(fields, ensure_ascii=False), kind=kind, id=open_lead["id"])
+            await activity.add(q, session, "lead.edited", target=fields.get("name") or name,
+                               after="call-back time" if kind == "call_back" else "visit booked", ip=ip)
+            return "", str(open_lead["id"]), "moved"
+    error, lead_id = await add_lead(db, session, {**{k: form.get(k, "") for k in ("name", "phone", *MANUAL_KEYS)},
+                                                  "outcome": kind, "callback_at": f"{at:%Y-%m-%dT%H:%M}"}, tz, ip)
+    return error, lead_id, "" if error else "added"
+
+
 def mask_short(phone: str) -> str:
     """+919800000567 -> +91 98•••567: the Leads page's compact mask."""
     if phone.startswith("+91") and len(phone) == 13:

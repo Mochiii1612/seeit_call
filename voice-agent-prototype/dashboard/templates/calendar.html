@@ -32,10 +32,11 @@
     <a class="cal-google" href="/settings#calendar" title="Have each agreed call-back time added to your Google Calendar too."><span class="cal-g" aria-hidden="true">G</span>Connect Google Calendar</a>
     {% endif %}
     {% endif %}
-    {% if can_edit %}<a class="lp-btn lp-btn-green" href="/leads#add-lead">{{ icon("plus", 18) }}Schedule callback</a>{% endif %}
+    {% if can_edit %}<a class="lp-btn lp-btn-green" href="#schedule-callback" data-open-modal="schedule-callback">{{ icon("plus", 18) }}Schedule callback</a>{% endif %}
   </div>
 </header>
 
+{% if notice %}<p class="alert alert-notice lp-notice" role="status">{{ notice }}</p>{% endif %}
 <section class="kpis lp-kpis cal-kpis" aria-label="Your calendar at a glance">
   {% for c in cards %}{{ kpi(c.href, c.label, c.icon, c, c.tone) }}{% endfor %}
 </section>
@@ -89,7 +90,7 @@
     <td class="mcell{% if not d.in %} is-out{% endif %}{% if d.today %} is-today{% endif %}{% if d.sel %} is-sel{% endif %}{% if d.future %} is-future{% endif %}">
       {% if d.in %}
       <a class="mcell-pick" href="{{ show_url(m=month_value, sel=d.date.isoformat()) }}" aria-label="Show {{ d.date.strftime('%A') }} {{ d.num }} beside the month"></a>
-      <span class="mcell-top"><a class="mcell-num" href="{{ d.href }}" title="The log of {{ d.date.strftime('%A') }} {{ d.num }}">{{ d.num }}</a>{% if d.today %}<span class="mcell-today">Today</span>{% endif %}</span>
+      <span class="mcell-top"><a class="mcell-num" href="{{ d.href }}" title="The log of {{ d.date.strftime('%A') }} {{ d.num }}">{{ d.num }}</a>{% if d.today %}<span class="mcell-today">Today</span>{% endif %}{% if can_edit and not (d.date < attention.today) %}<a class="mcell-add" href="#schedule-callback" data-open-modal="schedule-callback" data-cb-date="{{ d.date.isoformat() }}" title="Schedule a callback on {{ d.date.strftime('%a') }} {{ d.num }}" aria-label="Schedule a callback on {{ d.date.strftime('%A') }} {{ d.num }}">{{ icon("plus", 14) }}</a>{% endif %}</span>
       <span class="mcell-chips">
         {% if show == "leads" %}
           {% if d.leads %}<a class="mchip mchip-calls mcell-calls" href="{{ d.calls_href }}">{{ icon("leads", 13) }}<strong>{{ num(d.leads) }}</strong> lead{{ "s" if d.leads != 1 }}</a>{% endif %}
@@ -208,7 +209,7 @@
   {% endif %}
   </div>
   <div class="cal-dayp-foot">
-    {% if can_edit %}<a class="lp-btn lp-btn-quiet" href="/leads#add-lead">{{ icon("plus", 17) }}Add event</a>{% endif %}
+    {% if can_edit and not (agenda.on < attention.today) %}<a class="lp-btn lp-btn-quiet" href="#schedule-callback" data-open-modal="schedule-callback" data-cb-date="{{ agenda.on.isoformat() }}">{{ icon("plus", 17) }}Add event</a>{% endif %}
     <a class="lp-btn lp-btn-quiet" href="{{ agenda.href }}">View day in calendar{{ icon("arrow", 16) }}</a>
   </div>
 </aside>
@@ -284,4 +285,40 @@
   </table>
   </div>
 </section>
+
+{#- Schedule callback (17 Dec 2026): someone to call back, or a visit, on a day and time, without
+    leaving the Calendar. A number with an open lead gets that lead's time moved. -#}
+{% if can_edit %}
+<div class="lp-modal" id="schedule-callback" role="dialog" aria-modal="true" aria-labelledby="sc-title">
+  <a class="lp-modal-back" href="#" aria-label="Close" data-close-modal></a>
+  <form class="lp-modal-card" method="post" action="/calendar/callback">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="back" value="{{ here }}">
+    <div class="lp-modal-head">
+      <h2 id="sc-title">Schedule callback</h2>
+      <a class="lp-p-close" href="#" data-close-modal title="Close">{{ icon("close", 21) }}<span class="sr-only">Close</span></a>
+    </div>
+    <p class="lp-modal-sub">It shows on the Calendar and under Needs your attention when it comes due. If the number already has an open lead, that lead's time is moved instead of adding another.</p>
+    {% if cb_error %}<p class="alert alert-error" role="alert">{{ cb_error }}</p>{% endif %}
+    <fieldset class="sc-kinds">
+      <legend class="sr-only">What it is</legend>
+      {% for key, name in SCHEDULE_KINDS.items() %}
+      <label class="sc-kind k-{{ key }}"><input type="radio" name="kind" value="{{ key }}"{% if loop.first %} checked{% endif %}>{{ icon("callback" if key == "call_back" else "calendar", 16) }}{{ name }}</label>
+      {% endfor %}
+    </fieldset>
+    <div class="lp-modal-grid">
+      <label class="field-label">Name<input class="field" name="name" maxlength="80" required autocomplete="off"></label>
+      <label class="field-label">Phone<input class="field" name="phone" type="tel" inputmode="tel" maxlength="20" placeholder="98765 43210" required autocomplete="off"></label>
+      <label class="field-label">Date<input class="field" type="date" name="callback_date" value="{{ cb_default.date }}" min="{{ cb_default.min }}" required></label>
+      <label class="field-label">Time<input class="field" type="time" name="callback_time" value="{{ cb_default.time }}" step="300" required></label>
+      <label class="field-label lp-span-2">About<input class="field" name="need" maxlength="200" placeholder="e.g. Quote for a 5 kW rooftop"></label>
+      <label class="field-label lp-span-2">Note<textarea class="field" name="note" maxlength="200" rows="2" placeholder="Anything to remember on the call"></textarea></label>
+    </div>
+    <div class="lp-modal-foot">
+      <a class="lp-btn lp-btn-quiet" href="#" data-close-modal>Cancel</a>
+      <button class="lp-btn lp-btn-green" type="submit">{{ icon("check", 18) }}Schedule</button>
+    </div>
+  </form>
+</div>
+{% endif %}
 {% endblock %}

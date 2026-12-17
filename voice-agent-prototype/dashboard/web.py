@@ -1475,6 +1475,10 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         return render(request, "calendar.html", {
             **context, **view, "cell_chips": schedule.CELL_CHIPS, "SHOWS": schedule.SHOWS,
             "employee": employee, "employees": hired, "sel": sel,
+            "cb_error": params.get("cb_error", "")[:200], "SCHEDULE_KINDS": leads.SCHEDULE_KINDS,
+            "cb_default": schedule.callback_default(sel, tz),
+            "notice": {"added": "Callback scheduled.", "moved": "They already had an open lead, so its callback was moved.",
+                       "done": "Marked done.", "reopened": "Marked not done."}.get(params.get("saved", ""), ""),
             "agenda": await schedule.day_agenda(db, session, tz, sel, employee),
             "attention": await schedule.attention(db, session, tz, employee),
             "cards": await schedule.calendar_cards(db, session, tz, employee),
@@ -1482,6 +1486,30 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                 path, show, week, **{"employee": employee, **more}),
             "google": await gcal.connection(db, session) if settings.google_enabled else None,
             "google_on": settings.google_enabled})
+
+    @app.post("/calendar/callback")
+    async def calendar_schedule(request: Request) -> Response:
+        """The Calendar's Schedule callback form: back to the month of the day it was set for, that
+        day chosen, with a notice; or back where it was sent from with the form open and why not."""
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        tz = (await shell(request, session, "/calendar"))["tz"]
+        error, _, how = await leads.schedule_callback(db, session, fields, tz, client_ip(request))
+        back = urlsplit(fields.get("back", ""))
+        keep = [(k, v) for k, v in parse_qsl(back.query) if k in ("employee", "show", "from", "m", "sel")]
+        if back.path != "/calendar" or back.netloc or back.scheme:
+            keep = []
+        if error:
+            return RedirectResponse("/calendar?" + urlencode(keep + [("cb_error", error)]) + "#schedule-callback",
+                                    status_code=303)
+        day = fields.get("callback_date", "")
+        keep = [(k, v) for k, v in keep if k in ("employee", "show")]
+        return RedirectResponse("/calendar?" + urlencode(keep + [("m", day[:7]), ("sel", day), ("saved", how)]),
+                                status_code=303)
 
     def calendar_day_state(request: Request, tz: ZoneInfo) -> dict:
         """A Calendar day's place from its query: the day, the tab, the hour, the call-backs'

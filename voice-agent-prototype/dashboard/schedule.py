@@ -689,3 +689,14 @@ async def calendar_cards(db: Database, session: Session, tz: ZoneInfo, employee:
          "change": percent_change(calls_now, calls_before), "note": "" if calls_before else "Last 7 days",
          "wave": wave([calls.get(d, 0) for d in week])},
     ]
+
+
+def callback_default(on: date, tz: ZoneInfo, now: datetime | None = None) -> dict:
+    """What the Schedule callback form starts with: the chosen day (today if that has passed) at
+    10 am, or today at the next whole hour once 10 am has gone; the earliest date it takes."""
+    now = (now or datetime.now(tz)).astimezone(tz)
+    day = max(on, now.date())
+    at = datetime.combine(day, time(10), tz)
+    if at <= now:
+        at = (now + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
+    return {"date": f"{at:%Y-%m-%d}", "time": f"{at:%H:%M}", "min": f"{now:%Y-%m-%d}"}

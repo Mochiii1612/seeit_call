@@ -3597,14 +3597,14 @@ html:not([data-theme="dark"]) .theme-word.theme-to-dark, html[data-theme="dark"]
 .cal-page .mcell.is-today.is-sel { box-shadow: inset 0 0 0 2px #08552F !important; }
 .cal-page .mcell-pick { position: absolute; inset: 0; z-index: 0; }
 .cal-page .mcell:not(.is-out):not(.is-today):hover { background: #FAFCFA !important; }
-.cal-page .mcell-top { position: relative; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 6px;
+.cal-page .mcell-top { position: relative; z-index: 1; display: flex; align-items: center; justify-content: flex-start; gap: 6px;
   pointer-events: none; }
 .cal-page .mcell-num { pointer-events: auto; margin: 0; width: auto; height: auto; font-size: 13.5px; font-weight: 600; color: var(--lp-ink);
   text-decoration: none; }
 .cal-page .mcell-num:hover { color: var(--lp-green); text-decoration: underline; }
 .cal-page .mcell-num.is-out { color: #B9B3A8; font-weight: 500; }
 .cal-page .mcell.is-today .mcell-num { color: #FFFFFF; background: none; box-shadow: none; font-size: 14px; }
-.cal-page .mcell-today { padding: 2px 7px; border-radius: 999px; background: #FFFFFF; color: #0B6A3D; font-size: 10.5px; font-weight: 700; }
+.cal-page .mcell-today { margin-left: auto; padding: 2px 7px; border-radius: 999px; background: #FFFFFF; color: #0B6A3D; font-size: 10.5px; font-weight: 700; }
 .cal-page .mcell-chips { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: flex-start; gap: 3px;
   margin-top: 6px; pointer-events: none; }
 .cal-page .mchip { pointer-events: auto; display: inline-flex; align-items: center; gap: 4px; max-width: 100%; box-sizing: border-box;
@@ -3628,6 +3628,27 @@ html:not([data-theme="dark"]) .theme-word.theme-to-dark, html[data-theme="dark"]
 .cal-page .cal-keys .k-late { background: #D2553A; }
 .cal-page .week-wrap { margin: 0 16px; border: 1px solid var(--lp-line); border-radius: 12px; background: transparent; }
 .cal-page .cal-none { margin: 10px 16px 0; }
+
+/* A day's +: Schedule callback on that day; shown while the day is hovered (always on a touch screen). */
+.cal-page .mcell-add { pointer-events: auto; flex: none; margin-left: auto; width: 22px; height: 22px; border-radius: 6px;
+  display: inline-flex; align-items: center; justify-content: center; background: #EEF6F1; color: var(--lp-green);
+  opacity: 0; transition: opacity 0.12s; }
+.cal-page .mcell-today + .mcell-add { margin-left: 0; }
+.cal-page .mcell:hover .mcell-add, .cal-page .mcell-add:focus-visible { opacity: 1; }
+.cal-page .mcell-add:hover { background: var(--lp-green); color: #FFFFFF; }
+.cal-page .mcell.is-today .mcell-add { background: rgba(255, 255, 255, 0.18); color: #FFFFFF; }
+@media (hover: none) { .cal-page .mcell-add { opacity: 1; } }
+
+/* Schedule callback: Callback or Appointment / visit as two cards, then the form as Add lead's. */
+.sc-kinds { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 4px 0 14px; padding: 0; border: 0; }
+.sc-kind { position: relative; display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 14px; border-radius: 12px;
+  border: 1px solid #E2DCD1; background: var(--lp-card, #FFFFFF); font-size: 14px; font-weight: 500; cursor: pointer; }
+.sc-kind input { position: absolute; opacity: 0; pointer-events: none; }
+.sc-kind .icon { color: #C0661F; }
+.sc-kind.k-booked .icon { color: #5546B8; }
+.sc-kind:has(input:checked) { border-color: var(--lp-green, #0B6A3D); background: #F1F8F3; box-shadow: 0 0 0 1px var(--lp-green, #0B6A3D);
+  font-weight: 600; }
+.sc-kind:has(input:focus-visible) { outline: 3px solid rgba(11, 106, 61, 0.3); outline-offset: 2px; }
 
 /* The chosen day, beside the month: as tall as the month's card, its timeline scrolling inside. */
 .cal-page .cal-dayp { display: flex; flex-direction: column; min-width: 0; height: 0; min-height: 100%; overflow: hidden; }

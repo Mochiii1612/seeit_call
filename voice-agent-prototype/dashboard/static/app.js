@@ -807,29 +807,6 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
     show(links[0]);
   }
 
-  const modal = document.getElementById("add-lead");
-  if (modal) {
-    // Opened by its address (/leads#add-lead: the Calendar's Schedule callback, or Add lead coming
-    // back with an error) it shows through :target, which only a move to another fragment clears:
-    // history.replaceState alone left the card open after Cancel (17 Dec 2026). So it is held open
-    // by the class instead and the #add-lead dropped at once, by such a move.
-    const dropTarget = () => {
-      if (!modal.matches(":target") && window.location.hash !== "#add-lead") return;
-      window.location.replace("#");
-      history.replaceState(null, "", window.location.pathname + window.location.search);
-    };
-    const open = () => { modal.classList.add("is-open"); modal.querySelector("input[name=name]").focus(); };
-    const close = () => {
-      dropTarget();
-      if (modal.contains(document.activeElement)) document.activeElement.blur();
-      modal.classList.remove("is-open");
-    };
-    if (window.location.hash === "#add-lead") { open(); dropTarget(); }
-    for (const link of modal.querySelectorAll("[data-close-add]")) link.addEventListener("click", (e) => { e.preventDefault(); close(); });
-    for (const link of document.querySelectorAll("[data-open-add]")) link.addEventListener("click", (e) => { e.preventDefault(); open(); });
-    window.addEventListener("hashchange", () => { if (modal.matches(":target")) { open(); dropTarget(); } });
-    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && modal.classList.contains("is-open")) close(); });
-  }
 })();
 
 // The Leads page's pop-overs, the Calendar's and Outbound campaigns' ⋮, and the menu's workspace and ⋮ menus: one open at a time; a click
@@ -870,5 +847,46 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
       const first = box.querySelector("[data-attn-panel]:not([hidden]) input[data-check]");
       if (first) first.dispatchEvent(new Event("change"));
     });
+  }
+})();
+
+// Pop-up forms (.lp-modal): Add lead on Leads, Schedule callback on the Calendar. Opened by a
+// [data-open-modal] link (a Calendar day's + sets the form's date from data-cb-date) or by the
+// address (#add-lead: an error coming back, or a link from another page), which shows it through
+// :target. Only a move to another fragment clears :target (history.replaceState alone left the
+// card open after Cancel, 17 Dec 2026), so it is held open by the class and its # dropped at once.
+// Cancel, the cross, the backdrop and Escape close it.
+(function () {
+  for (const modal of document.querySelectorAll(".lp-modal[id]")) {
+    const hash = "#" + modal.id;
+    const dropTarget = () => {
+      if (!modal.matches(":target") && window.location.hash !== hash) return;
+      window.location.replace("#");
+      history.replaceState(null, "", window.location.pathname + window.location.search);
+    };
+    const open = (from) => {
+      const date = modal.querySelector("input[name=callback_date]");
+      const time = modal.querySelector("input[name=callback_time]");
+      if (date && from && from.dataset.cbDate) {
+        date.value = from.dataset.cbDate;
+        // A later day starts at 10 am; today keeps the page's own start (the next hour once 10 am has gone).
+        if (time) time.value = from.dataset.cbDate > date.min ? "10:00" : time.defaultValue;
+      }
+      modal.classList.add("is-open");
+      const first = modal.querySelector("input[name=name]");
+      if (first) first.focus();
+    };
+    const close = () => {
+      dropTarget();
+      if (modal.contains(document.activeElement)) document.activeElement.blur();
+      modal.classList.remove("is-open");
+    };
+    if (window.location.hash === hash) { open(); dropTarget(); }
+    for (const link of modal.querySelectorAll("[data-close-modal]")) link.addEventListener("click", (e) => { e.preventDefault(); close(); });
+    for (const link of document.querySelectorAll(`[data-open-modal="${modal.id}"]`)) {
+      link.addEventListener("click", (e) => { e.preventDefault(); open(link); });
+    }
+    window.addEventListener("hashchange", () => { if (window.location.hash === hash) { open(); dropTarget(); } });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && modal.classList.contains("is-open")) close(); });
   }
 })();

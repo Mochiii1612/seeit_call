@@ -322,6 +322,44 @@ def pages(urls, root: Path, ids: dict) -> None:
             db_admin.execute("UPDATE leads SET done = false, done_at = NULL, done_by = NULL WHERE id = ANY(%s::uuid[])", (pair,))
             db_admin.execute("DELETE FROM leads WHERE id = %s", (added[0],))
 
+            # Schedule callback, on the Calendar (17 Dec 2026).
+            r = post(client, "/calendar/callback", {"name": "Kavya", "phone": "98765 43277", "callback_date": "2030-01-04",
+                                                    "callback_time": "11:30", "need": "Inverter quote", "kind": "call_back",
+                                                    "back": "/calendar?employee=x&show=backs&m=2026-12"})
+            kavya = one("SELECT id, callback_at, outcome, call_id, fields->>'need' FROM leads WHERE caller_number = '+919876543277'")
+            check("Schedule callback on the Calendar: a lead with that time, never one the AI dials, back on that day",
+                  r.status_code == 303
+                  and r.headers["location"] == "/calendar?employee=x&show=backs&m=2030-01&sel=2030-01-04&saved=added"
+                  and kavya is not None and kavya[2] == "call_back" and kavya[3] is None and kavya[4] == "Inverter quote"
+                  and kavya[1].astimezone(leads.ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d %H:%M") == "2030-01-04 11:30",
+                  (r.headers.get("location"), kavya))
+            page = client.get(r.headers["location"]).text
+            check("  the Calendar says so, and has the form", "Callback scheduled." in page and 'id="schedule-callback"' in page
+                  and 'action="/calendar/callback"' in page)
+            r = post(client, "/calendar/callback", {"name": "Kavya R", "phone": "+919876543277", "callback_date": "2030-01-05",
+                                                    "callback_time": "10:00", "kind": "booked", "back": "/calendar"})
+            again = one("SELECT count(*), max(outcome), max(callback_at), max(fields->>'name') FROM leads"
+                        " WHERE caller_number = '+919876543277'")
+            check("  the same number again moves its open lead (a visit now), no second lead",
+                  r.headers["location"] == "/calendar?m=2030-01&sel=2030-01-05&saved=moved" and again[0] == 1
+                  and again[1] == "booked" and again[3] == "Kavya"
+                  and again[2].astimezone(leads.ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d %H:%M") == "2030-01-05 10:00",
+                  (r.headers.get("location"), again))
+            r = post(client, "/calendar/callback", {"name": "Old", "phone": "9876543278", "callback_date": "2020-01-01",
+                                                    "callback_time": "10:00", "back": "/calendar?m=2026-12"})
+            check("  a time that has passed is refused, back with the form open and why",
+                  r.headers["location"].startswith("/calendar?m=2026-12&cb_error=That+time+has+passed")
+                  and r.headers["location"].endswith("#schedule-callback")
+                  and one("SELECT count(*) FROM leads WHERE caller_number = '+919876543278'")[0] == 0, r.headers.get("location"))
+            r = post(client, "/calendar/callback", {"name": "Bad", "phone": "12345", "callback_date": "2030-01-04",
+                                                    "callback_time": "10:00", "back": "https://example.com/calendar"})
+            check("  so is a phone number that isn't one, and never sent off the site",
+                  r.headers["location"].startswith("/calendar?cb_error=That+phone+number"), r.headers.get("location"))
+            check("  the error shows in the form", "That time has passed" in client.get(
+                "/calendar", params={"cb_error": "That time has passed. Pick one from now on."}).text)
+            check("  without the form's token: refused", post(client, "/calendar/callback", {"name": "X"}, csrf=False).status_code == 403)
+            db_admin.execute("DELETE FROM leads WHERE caller_number = '+919876543277'")
+
         print("\nConversations")
         text = client.get("/conversations").text
         charged = text[text.index('id="calls-charged"'):][:700]

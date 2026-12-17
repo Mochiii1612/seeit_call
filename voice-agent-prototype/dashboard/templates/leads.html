@@ -37,7 +37,7 @@
       <button class="sr-only" type="submit">Show</button>
     </form>
     <a class="lp-pill" href="/leads.csv{{ base_q }}" download>{{ icon("download", 18) }}Download CSV</a>
-    {% if can_edit %}<a class="lp-btn lp-btn-green" href="#add-lead" data-open-add>{{ icon("plus", 18) }}Add lead</a>{% endif %}
+    {% if can_edit %}<a class="lp-btn lp-btn-green" href="#add-lead" data-open-modal="add-lead">{{ icon("plus", 18) }}Add lead</a>{% endif %}
   </div>
 </header>
 
@@ -315,12 +315,12 @@
 
 {% if can_edit %}
 <div class="lp-modal" id="add-lead" role="dialog" aria-modal="true" aria-labelledby="add-lead-title">
-  <a class="lp-modal-back" href="#" aria-label="Close" data-close-add></a>
+  <a class="lp-modal-back" href="#" aria-label="Close" data-close-modal></a>
   <form class="lp-modal-card" method="post" action="/leads/new">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <div class="lp-modal-head">
       <h2 id="add-lead-title">Add lead</h2>
-      <a class="lp-p-close" href="#" data-close-add title="Close">{{ icon("close", 21) }}<span class="sr-only">Close</span></a>
+      <a class="lp-p-close" href="#" data-close-modal title="Close">{{ icon("close", 21) }}<span class="sr-only">Close</span></a>
     </div>
     <p class="lp-modal-sub">Someone you heard from another way: a walk-in, a referral, a missed call. Your AI employee never calls a lead added here.</p>
     {% if add_error %}<p class="alert alert-error" role="alert">{{ add_error }}</p>{% endif %}
@@ -335,7 +335,7 @@
       <label class="field-label lp-span-2">Note<textarea class="field" name="note" maxlength="200" rows="2"></textarea></label>
     </div>
     <div class="lp-modal-foot">
-      <a class="lp-btn lp-btn-quiet" href="#" data-close-add>Cancel</a>
+      <a class="lp-btn lp-btn-quiet" href="#" data-close-modal>Cancel</a>
       <button class="lp-btn lp-btn-green" type="submit">{{ icon("plus", 18) }}Add lead</button>
     </div>
   </form>
