@@ -211,7 +211,7 @@ async def lead_list(db: Database, session: Session, filters: dict | None = None,
             " FROM leads l LEFT JOIN calls c ON c.id = l.call_id"
             " LEFT JOIN whatsapp_chats w ON w.workspace_id = l.workspace_id AND w.id = l.wa_chat_id"
             " LEFT JOIN employees e ON e.workspace_id = l.workspace_id AND e.id = l.employee_id"
-            " WHERE l.workspace_id = %(ws)s AND (%(outcome)s = '' OR l.outcome = %(outcome)s)"
+            " WHERE l.workspace_id = %(ws)s AND (%(outcome)s = '' OR l.outcome = %(outcome)s)" + SHOWN_L +
             " AND (%(search)s = '' OR l.caller_number ILIKE %(like)s OR l.fields::text ILIKE %(like)s"
             "      OR c.summary ILIKE %(like)s OR w.summary ILIKE %(like)s)"
             " AND (%(emp)s::uuid IS NULL OR l.employee_id = %(emp)s::uuid)"
@@ -226,12 +226,12 @@ async def lead_list(db: Database, session: Session, filters: dict | None = None,
             outcome=f["outcome"], search=f["q"], like=_like(f["q"]), emp=f["employee"] or None, start=start,
             open=bool(f["open"]), limit=limit, stage=f["stage"], area=f["area"], places=places,
             new_since=datetime.now(tz or ZoneInfo("Asia/Kolkata")) - timedelta(days=NEW_DAYS))
-        week = await q.all("SELECT outcome, count(*) AS n FROM leads WHERE workspace_id = %(ws)s"
+        week = await q.all("SELECT outcome, count(*) AS n FROM leads WHERE workspace_id = %(ws)s" + SHOWN +
                            " AND created_at > now() - interval '7 days' GROUP BY outcome")
         totals = await q.one(
             "SELECT count(*) AS total, count(*) FILTER (WHERE outcome = 'booked') AS booked,"
             " count(*) FILTER (WHERE outcome = 'call_back' AND NOT done) AS call_back,"
-            " count(*) FILTER (WHERE NOT done) AS open FROM leads WHERE workspace_id = %(ws)s")
+            " count(*) FILTER (WHERE NOT done) AS open FROM leads WHERE workspace_id = %(ws)s" + SHOWN)
         employees = await q.all("SELECT id, name FROM employees WHERE workspace_id = %(ws)s AND hire_step = 'done'"
                                 " ORDER BY created_at")
     counts = {row["outcome"]: row["n"] for row in week}
@@ -247,7 +247,8 @@ async def conversation(db: Database, session: Session, call_id: str) -> dict | N
     except ValueError:
         return None
     async with db.workspace(session.workspace_id, session.user_id) as q:
-        call = await q.one(f"SELECT c.*, e.name AS employee_name, {WHY_CALLED} AS why_called, o.appointment_at,"
+        call = await q.one(f"SELECT c.*, e.name AS employee_name, e.voice AS employee_voice, {WHY_CALLED} AS why_called,"
+                           " o.appointment_at,"
                            " g.kind AS campaign_kind, g.script AS campaign_script, g.name AS campaign_name,"
                            " g.id AS campaign_id"
                            " FROM calls c LEFT JOIN employees e ON e.id = c.employee_id"
@@ -360,6 +361,13 @@ async def move_callbacks(db: Database, session: Session, since: datetime, until:
     return len(moved)
 
 
+# Not leads (17 Dec 2026, the owner's word): a wrong number or someone not interested is a call,
+# not a lead. Such calls are only in Conversations; the agent no longer makes them leads
+# (voice_agent/call_records.is_lead), and the Leads page, its cards and counts leave out the ones
+# made before (and a campaign's, kept for its answers).
+NOT_LEADS = ("wrong_number", "not_interested")
+SHOWN = " AND coalesce(outcome, '') NOT IN ('wrong_number', 'not_interested')"
+SHOWN_L = SHOWN.replace("coalesce(outcome", "coalesce(l.outcome")
 EDITABLE_OUTCOMES = ("booked", "call_back", "just_asking", "not_interested", "wrong_number")
 FIELD_CHARS = 200
 
@@ -568,11 +576,12 @@ async def side_list(db: Database, session: Session, source: str, filters: dict |
         listing = await lead_list(db, session, filters, tz=tz)
         return [{"id": row["call_id"], "name": (row["fields"] or {}).get("name") or "Caller",
                  "at": row["started_at"] or row["created_at"], "summary": row["summary"] or "",
-                 "outcome": row["outcome"] or "", "duration_s": row["duration_s"]}
+                 "outcome": row["outcome"] or "", "duration_s": row["duration_s"], "lead": True,
+                 "named": bool((row["fields"] or {}).get("name"))}
                 for row in listing["leads"] if row["call_id"]]
     return [{"id": row["id"], "name": row["name"] or mask(row["from_number"] or "") or "Unknown number",
              "at": row["started_at"], "summary": row["summary"] or "", "outcome": row["outcome"] or "",
-             "duration_s": row["duration_s"]}
+             "duration_s": row["duration_s"], "lead": bool(row["lead"]), "named": bool(row["name"])}
             for row in await calls_list(db, session, filters, tz=tz, between=between if source == "calendar" else None)]
 
 
@@ -842,14 +851,14 @@ async def board(db: Database, session: Session, tz: ZoneInfo, fields: list[dict]
             " count(l.id) FILTER (WHERE l.outcome = 'call_back') AS backs"
             " FROM generate_series(%(first)s::date, %(last)s::date, interval '1 day') d"
             " LEFT JOIN leads l ON l.workspace_id = %(ws)s AND (l.created_at AT TIME ZONE %(tz)s)::date = d::date"
-            " GROUP BY d ORDER BY d", first=first, last=today, tz=str(tz))
+            + SHOWN_L + " GROUP BY d ORDER BY d", first=first, last=today, tz=str(tz))
         stages = await q.one(
             "SELECT count(*) AS total, count(*) FILTER (WHERE created_at >= %(new_since)s) AS new,"
             " count(*) FILTER (WHERE outcome = 'call_back' AND NOT done) AS follow,"
             " count(*) FILTER (WHERE outcome = 'booked') AS booked, count(*) FILTER (WHERE done) AS closed"
-            " FROM leads WHERE workspace_id = %(ws)s", new_since=datetime.now(tz) - timedelta(days=NEW_DAYS))
+            " FROM leads WHERE workspace_id = %(ws)s" + SHOWN, new_since=datetime.now(tz) - timedelta(days=NEW_DAYS))
         places = await q.all("SELECT min(kv.value) AS place FROM leads l, jsonb_each_text(l.fields) kv"
-                             " WHERE l.workspace_id = %(ws)s AND kv.key = ANY(%(keys)s) AND kv.value <> ''"
+                             " WHERE l.workspace_id = %(ws)s AND kv.key = ANY(%(keys)s) AND kv.value <> ''" + SHOWN_L +
                              " GROUP BY lower(kv.value) ORDER BY 1 LIMIT 60", keys=place_keys(fields))
     # The cards as on Home (performance.home): this week's days as a wave, against the week before.
     from dashboard.performance import percent_change, wave
@@ -991,7 +1000,7 @@ async def add_lead(db: Database, session: Session, form: dict, tz: ZoneInfo, ip:
     if phone is None:
         return "That phone number doesn't look right: ten digits, starting 6 to 9.", ""
     outcome = form.get("outcome", "")
-    if outcome and outcome not in EDITABLE_OUTCOMES:
+    if outcome and (outcome not in EDITABLE_OUTCOMES or outcome in NOT_LEADS):
         return "Choose a status.", ""
     callback, readable = callback_from(form.get("callback_at", ""), tz)
     if not readable:

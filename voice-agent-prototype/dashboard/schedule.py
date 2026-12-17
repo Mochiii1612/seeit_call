@@ -108,6 +108,19 @@ def show_url(path: str, show: str, week: date | None = None, **params: object) -
     return path + ("?" + urlencode(params) if params else "")
 
 
+def parse_employee(text: str) -> str:
+    """The ?employee= AI employee's id, or "" (everyone) for anything that is not one."""
+    try:
+        return str(uuid.UUID(text))
+    except (TypeError, ValueError, AttributeError):
+        return ""
+
+
+def _emp(employee: str, column: str = "employee_id") -> str:
+    """The SQL narrowing a query to one AI employee (%(emp)s), or nothing for everyone."""
+    return f" AND {column} = %(emp)s" if employee else ""
+
+
 def _day_href(on: date, show: str, hour: int | None = None, backs_first: bool = False) -> str:
     """Where a day (or one hour of it) opens for the month's or week's filter: its calls, only
     those that became leads, its call-backs, or only the overdue ones."""
@@ -155,7 +168,6 @@ def _block(row: dict, tz: ZoneInfo, now: datetime) -> dict:
 
 
 CELL_CHIPS = 2  # names shown in an hour of the week grid; past that, the hour shows its count
-NEXT_LATE, NEXT_SOON = 3, 2  # Next to call: the latest missed call-backs, then the next due today
 PAGE = 100  # rows of a day's list a page
 HEAT = 5  # shades of busy, in the month and the week
 STATUSES = (("booked", "Visit booked"), ("call_back", "Call back"), ("overdue", "Overdue"), ("done", "Done"))
@@ -174,49 +186,6 @@ async def _overdue(q, now: datetime) -> list[dict]:
     """The call-backs whose time passed in the last OVERDUE_DAYS and that are not marked done."""
     return await q.all(_COLUMNS + " WHERE workspace_id = %(ws)s AND NOT done AND callback_at >= %(a)s"
                        " AND callback_at < %(now)s ORDER BY callback_at", a=now - timedelta(days=OVERDUE_DAYS), now=now)
-
-
-def _when(at: datetime, now: datetime) -> str:
-    """"Missed 25 min ago", "Missed 3 h ago", "Missed yesterday, 6:00 pm"; "Due in 20 min", "Due 4:30 pm"."""
-    minutes = int(abs((now - at).total_seconds()) // 60)
-    if at < now:
-        if minutes < 60:
-            return f"Missed {max(minutes, 1)} min ago"
-        if at.date() == now.date():
-            return f"Missed {minutes // 60} h ago"
-        day = day_name(at, now.date())
-        return f"Missed {day.lower() if day == 'Yesterday' else day}, {clock(at)}"
-    return f"Due in {max(minutes, 1)} min" if minutes < 60 else f"Due {clock(at)}"
-
-
-async def _next_to_call(q, tz: ZoneInfo, now: datetime) -> dict:
-    """The Calendar's Next to call: how many call-backs are overdue (missed in the last
-    OVERDUE_DAYS, not done) and how many more are due later today, and the few to call first:
-    the latest missed (the callers who still remember asking), then the next due today. Each
-    with what the call was about and the number to call."""
-    end = datetime.combine(now.date() + timedelta(days=1), time(0), tz)
-    span = {"a": now - timedelta(days=OVERDUE_DAYS), "now": now, "end": end}
-    counts = await q.one(
-        "SELECT count(*) FILTER (WHERE callback_at < %(now)s) AS late, count(*) FILTER (WHERE callback_at >= %(now)s) AS soon"
-        " FROM leads WHERE workspace_id = %(ws)s AND NOT done AND callback_at >= %(a)s AND callback_at < %(end)s", **span)
-    late = await q.all(_COLUMNS + " WHERE workspace_id = %(ws)s AND NOT done AND callback_at >= %(a)s"
-                       " AND callback_at < %(now)s ORDER BY callback_at DESC LIMIT %(n)s", **span, n=NEXT_LATE + NEXT_SOON)
-    soon = await q.all(_COLUMNS + " WHERE workspace_id = %(ws)s AND NOT done AND callback_at >= %(now)s"
-                       " AND callback_at < %(end)s ORDER BY callback_at LIMIT %(n)s", **span, n=NEXT_LATE + NEXT_SOON)
-    room = NEXT_LATE + NEXT_SOON
-    rows = late[:max(NEXT_LATE, room - len(soon))]
-    rows += soon[:room - len(rows)]
-    about = {r["id"]: r for r in await q.all(
-        "SELECT c.id, c.summary, e.name AS employee FROM calls c"
-        " LEFT JOIN employees e ON e.workspace_id = c.workspace_id AND e.id = c.employee_id"
-        " WHERE c.workspace_id = %(ws)s AND c.id = ANY(%(ids)s)", ids=[r["call_id"] for r in rows if r["call_id"]])}
-    items = []
-    for r in rows:
-        b = _block(r, tz, now)
-        call = about.get(r["call_id"], {})
-        items.append({**b, "when": _when(b["at"], now), "phone": r["caller_number"] or "",
-                      "summary": call.get("summary") or "", "employee": call.get("employee") or ""})
-    return {"late": counts["late"], "soon": counts["soon"], "items": items}
 
 
 def heat(values: list[int]):
@@ -259,26 +228,32 @@ def _listing(blocks: list[dict], show: str, group) -> dict:
 
 
 async def month(db: Database, session: Session, tz: ZoneInfo, first: date, now: datetime | None = None,
-                show: str = "all") -> dict:
+                show: str = "all", employee: str = "", sel: date | None = None) -> dict:
     """The month from `first` (a 1st): each day's calls, how many became leads, its call-backs and
-    how many of those are overdue, and a shade for how busy it was; the month's totals; and, while
-    it is this month, who to call next (_next_to_call). `show` (SHOWS) picks what the days are shaded by
-    and where they open."""
+    how many of those are overdue, and a shade for how busy it was; and the month's totals. `show` (SHOWS) picks what the days are shaded by
+    and where they open. `employee` narrows it to one AI employee's calls and leads; `sel` is the day
+    chosen beside the month (Calendar 17 Dec 2026), ringed. Each day also counts its booked visits
+    (appointments, with the name when there is one) apart from its other call-backs."""
     now = (now or datetime.now(tz)).astimezone(tz)
     show = parse_show(show)
     today, end = now.date(), _month_add(first, 1)
-    span = {"a": datetime.combine(first, time(0), tz), "b": datetime.combine(end, time(0), tz), "tz": str(tz)}
+    span = {"a": datetime.combine(first, time(0), tz), "b": datetime.combine(end, time(0), tz), "tz": str(tz),
+            "emp": employee or None}
     async with db.workspace(session.workspace_id, session.user_id) as q:
         calls = await q.all(
             "SELECT (c.started_at AT TIME ZONE %(tz)s)::date AS d, count(*) AS n, count(l.id) AS leads"
             " FROM calls c LEFT JOIN leads l ON l.call_id = c.id"
-            " WHERE c.workspace_id = %(ws)s AND c.started_at >= %(a)s AND c.started_at < %(b)s GROUP BY 1", **span)
+            " WHERE c.workspace_id = %(ws)s AND c.started_at >= %(a)s AND c.started_at < %(b)s"
+            + _emp(employee, "c.employee_id") + " GROUP BY 1", **span)
         backs = await q.all(
             "SELECT (callback_at AT TIME ZONE %(tz)s)::date AS d, count(*) AS n,"
-            " count(*) FILTER (WHERE NOT done AND callback_at < %(now)s) AS late FROM leads"
-            " WHERE workspace_id = %(ws)s AND callback_at >= %(a)s AND callback_at < %(b)s GROUP BY 1", **span, now=now)
+            " count(*) FILTER (WHERE NOT done AND callback_at < %(now)s) AS late,"
+            " count(*) FILTER (WHERE outcome = 'booked') AS appts,"
+            " count(*) FILTER (WHERE NOT done AND callback_at < %(now)s AND outcome IS DISTINCT FROM 'booked') AS late_cb,"
+            " min(nullif(fields->>'name', '')) FILTER (WHERE outcome = 'booked') AS appt_name FROM leads"
+            " WHERE workspace_id = %(ws)s AND callback_at >= %(a)s AND callback_at < %(b)s" + _emp(employee)
+            + " GROUP BY 1", **span, now=now)
         current = first <= today < end
-        next_up = await _next_to_call(q, tz, now) if current else None
     calls_on = {r["d"]: r for r in calls}
     backs_on = {r["d"]: r for r in backs}
     def measure(d: date) -> int:
@@ -292,11 +267,16 @@ async def month(db: Database, session: Session, tz: ZoneInfo, first: date, now: 
         for _ in range(7):
             c, b = calls_on.get(d, {}), backs_on.get(d, {})
             n_calls, n_backs = c.get("n", 0), b.get("n", 0)
+            appts = b.get("appts", 0)
             week.append({"date": d, "num": d.day, "in": first <= d < end, "today": d == today, "future": d > today,
                          "weekend": d.weekday() >= 5, "calls": n_calls, "leads": c.get("leads", 0),
-                         "backs": n_backs, "late": b.get("late", 0),
+                         "backs": n_backs, "late": b.get("late", 0), "appts": appts,
+                         "appt_name": (b.get("appt_name") or "") if appts == 1 else "",
+                         "cbs": n_backs - appts - b.get("late_cb", 0), "sel": d == sel,
                          "heat": shade(measure(d)) if first <= d < end else 0,
-                         "href": _day_href(d, show, backs_first=d > today and n_backs > 0)})
+                         "href": _day_href(d, show, backs_first=d > today and n_backs > 0),
+                         "calls_href": _day_href(d, "leads" if show == "leads" else "all"),
+                         "backs_href": _day_href(d, "backs"), "late_href": _day_href(d, "overdue")})
             d += timedelta(days=1)
         weeks.append(week)
     return {
@@ -304,37 +284,36 @@ async def month(db: Database, session: Session, tz: ZoneInfo, first: date, now: 
         "prev": _month_add(first, -1), "next": end, "this_month": today.replace(day=1), "weeks": weeks,
         "totals": {"calls": sum(r["n"] for r in calls), "leads": sum(r["leads"] for r in calls),
                    "backs": sum(r["n"] for r in backs), "late": sum(r["late"] for r in backs)},
-        "next_up": next_up,
         "week_link": monday(today if current else first), "day_link": today if current else first,
     }
 
 
 async def week(db: Database, session: Session, tz: ZoneInfo, start: date, now: datetime | None = None,
-               show: str = "all") -> dict:
+               show: str = "all", employee: str = "") -> dict:
     """The DAYS from `start` (a Monday) by the hour: each hour's calls and call-backs as counts,
-    with the call-backs' names where an hour has no more than CELL_CHIPS; and, this week, the
-    overdue call-backs. `show` (SHOWS) picks what the hours are shaded by and what they show."""
+    with the call-backs' names where an hour has no more than CELL_CHIPS. `show` (SHOWS) picks what the hours are shaded by and what they show."""
     now = (now or datetime.now(tz)).astimezone(tz)
     show = parse_show(show)
     first = datetime.combine(start, time(0), tz)
-    span = {"a": first, "b": first + timedelta(days=DAYS), "tz": str(tz)}
+    span = {"a": first, "b": first + timedelta(days=DAYS), "tz": str(tz), "emp": employee or None}
     async with db.workspace(session.workspace_id, session.user_id) as q:
         call_cells = await q.all(
             "SELECT (c.started_at AT TIME ZONE %(tz)s)::date AS d,"
             " extract(hour FROM c.started_at AT TIME ZONE %(tz)s)::int AS h, count(*) AS n, count(l.id) AS leads"
             " FROM calls c LEFT JOIN leads l ON l.call_id = c.id"
-            " WHERE c.workspace_id = %(ws)s AND c.started_at >= %(a)s AND c.started_at < %(b)s GROUP BY 1, 2", **span)
+            " WHERE c.workspace_id = %(ws)s AND c.started_at >= %(a)s AND c.started_at < %(b)s"
+            + _emp(employee, "c.employee_id") + " GROUP BY 1, 2", **span)
         back_cells = await q.all(
             "SELECT (callback_at AT TIME ZONE %(tz)s)::date AS d, extract(hour FROM callback_at AT TIME ZONE %(tz)s)::int AS h,"
             " count(*) AS n, count(*) FILTER (WHERE NOT done AND callback_at < %(now)s) AS late FROM leads"
-            " WHERE workspace_id = %(ws)s AND callback_at >= %(a)s AND callback_at < %(b)s GROUP BY 1, 2", **span, now=now)
+            " WHERE workspace_id = %(ws)s AND callback_at >= %(a)s AND callback_at < %(b)s" + _emp(employee)
+            + " GROUP BY 1, 2", **span, now=now)
         named = await q.all(
             "SELECT * FROM (SELECT id, call_id, callback_at, outcome, done, fields, caller_number, employee_id,"
             " count(*) OVER (PARTITION BY date_trunc('hour', callback_at AT TIME ZONE %(tz)s)) AS cell_n FROM leads"
-            " WHERE workspace_id = %(ws)s AND callback_at >= %(a)s AND callback_at < %(b)s) x"
+            " WHERE workspace_id = %(ws)s AND callback_at >= %(a)s AND callback_at < %(b)s" + _emp(employee) + ") x"
             " WHERE cell_n <= %(chips)s ORDER BY callback_at", **span, chips=CELL_CHIPS)
         this_week = start == monday(now.date())
-        next_up = await _next_to_call(q, tz, now) if this_week else None
         names = await _names(q)
     days = [start + timedelta(days=i) for i in range(DAYS)]
     calls_at = {(r["d"], r["h"]): r["n"] for r in call_cells}
@@ -368,7 +347,7 @@ async def week(db: Database, session: Session, tz: ZoneInfo, start: date, now: d
                 "backs": sum(r["n"] for (d, _), r in backs_at.items() if d == day),
                 "late": sum(r["late"] for (d, _), r in backs_at.items() if d == day)} for day in days]
     return {
-        "view": "week", "show": show, "hours": hours, "next_up": next_up,
+        "view": "week", "show": show, "hours": hours,
         "days": [{"date": d, "dow": f"{d:%a}", "num": d.day, "month": f"{d:%b}", "today": d == now.date(),
                   "weekend": d.weekday() >= 5, "href": _day_href(d, show), **per_day[i]} for i, d in enumerate(days)],
         "total": sum(r["n"] for r in back_cells), "calls_total": sum(calls_at.values()),
@@ -542,3 +521,171 @@ def snooze_until(choice: str, tz: ZoneInfo, now: datetime | None = None) -> date
     if choice == "tomorrow":
         return datetime.combine(now.date() + timedelta(days=1), time(SNOOZE_HOUR), tz)
     return None
+
+
+# The Calendar as designed (17 Dec 2026): four cards over the month, the chosen day beside it as a
+# timeline of its calls and call-backs, and under it the call-backs that need someone: overdue,
+# due today, upcoming. Each narrowed to one AI employee when the page is.
+AGENDA = 30  # events in the chosen day's timeline; past that, the day's own log has them all
+ATTENTION = 8  # rows in each of Needs your attention's tabs
+UPCOMING_DAYS = 7  # how far ahead Upcoming looks
+APPT_DAYS = 30  # the Appointments booked card counts this many days, against as many before
+
+
+def late_by(at: datetime, now: datetime) -> str:
+    """How long ago `at` passed: "25 min", "10 hr 24 min", "2 days 3 hr" (and, turned round, how
+    long until it comes: late_by(now, at))."""
+    minutes = max(int((now - at).total_seconds() // 60), 1)
+    if minutes < 60:
+        return f"{minutes} min"
+    if minutes < 24 * 60:
+        hours, rest = divmod(minutes, 60)
+        return f"{hours} hr {rest} min" if rest else f"{hours} hr"
+    days, rest = divmod(minutes, 24 * 60)
+    return f"{days} day{'' if days == 1 else 's'}" + (f" {rest // 60} hr" if rest // 60 else "")
+
+
+def duration(seconds: int | None) -> str:
+    """"37 s", "4 min 5 s", "12 min"."""
+    seconds = int(seconds or 0)
+    if seconds < 60:
+        return f"{seconds} s"
+    minutes, rest = divmod(seconds, 60)
+    return f"{minutes} min {rest} s" if rest and minutes < 10 else f"{minutes} min"
+
+
+_BACK_ROWS = ("SELECT l.id, l.call_id, l.callback_at, l.outcome, l.done, l.fields, l.caller_number, l.employee_id,"
+              " c.summary, e.name AS employee_name, e.voice AS employee_voice FROM leads l"
+              " LEFT JOIN calls c ON c.workspace_id = l.workspace_id AND c.id = l.call_id"
+              " LEFT JOIN employees e ON e.workspace_id = l.workspace_id AND e.id = l.employee_id"
+              " WHERE l.workspace_id = %(ws)s")
+
+
+def _back(row: dict, tz: ZoneInfo, now: datetime) -> dict:
+    """A call-back for the chosen day and Needs your attention: _block's, with what the call was
+    about, who took it, how late it is, and where it opens (its call, else the lead on Leads)."""
+    b = _block(row, tz, now)
+    return {**b, "summary": row["summary"] or b["reason"] or "", "employee": row["employee_name"] or "",
+            "employee_voice": row["employee_voice"] or "", "appt": b["outcome"] == "booked",
+            "late_by": late_by(b["at"], now) if b["overdue"] else "", "when": f"{b['day']}, {b['time']}",
+            "due": "" if b["overdue"] or b["done"] else "In " + late_by(now, b["at"]),
+            "href": f"/conversations/{row['call_id']}?from=leads" if row["call_id"] else f"/leads?sel={row['id']}"}
+
+
+async def day_agenda(db: Database, session: Session, tz: ZoneInfo, on: date, employee: str = "",
+                     now: datetime | None = None) -> dict:
+    """The day chosen beside the month: its calls and its call-backs (visits booked apart) counted,
+    and the first AGENDA of them in time order, as one timeline."""
+    now = (now or datetime.now(tz)).astimezone(tz)
+    start = datetime.combine(on, time(0), tz)
+    span = {"a": start, "b": start + timedelta(days=1), "emp": employee or None, "n": AGENDA}
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        counts = await q.one(
+            "SELECT (SELECT count(*) FROM calls c WHERE c.workspace_id = %(ws)s AND c.started_at >= %(a)s"
+            " AND c.started_at < %(b)s" + _emp(employee, "c.employee_id") + ") AS calls,"
+            " (SELECT count(*) FILTER (WHERE outcome IS DISTINCT FROM 'booked') FROM leads WHERE workspace_id = %(ws)s"
+            " AND callback_at >= %(a)s AND callback_at < %(b)s" + _emp(employee) + ") AS backs,"
+            " (SELECT count(*) FILTER (WHERE outcome = 'booked') FROM leads WHERE workspace_id = %(ws)s"
+            " AND callback_at >= %(a)s AND callback_at < %(b)s" + _emp(employee) + ") AS appts", **span)
+        calls = await q.all(
+            "SELECT c.id, c.started_at, c.duration_s, c.direction, c.from_number, c.to_number, c.outcome,"
+            " l.fields->>'name' AS name FROM calls c"
+            " LEFT JOIN leads l ON l.workspace_id = c.workspace_id AND l.call_id = c.id"
+            " WHERE c.workspace_id = %(ws)s AND c.started_at >= %(a)s AND c.started_at < %(b)s"
+            + _emp(employee, "c.employee_id") + " ORDER BY c.started_at LIMIT %(n)s", **span)
+        backs = await q.all(_BACK_ROWS + " AND l.callback_at >= %(a)s AND l.callback_at < %(b)s"
+                            + _emp(employee, "l.employee_id") + " ORDER BY l.callback_at LIMIT %(n)s", **span)
+    events = []
+    for c in calls:
+        at = c["started_at"].astimezone(tz)
+        out = c["direction"] == "outbound"
+        events.append({"kind": "call", "at": at, "time": clock(at), "out": out,
+                       "title": f"{'Outgoing' if out else 'Incoming'} call · {duration(c['duration_s'])}",
+                       "name": c["name"] or "", "number": (c["to_number"] if out else c["from_number"]) or "",
+                       "outcome": c["outcome"] or "", "href": f"/conversations/{c['id']}?from=calendar&d={on.isoformat()}"})
+    for r in backs:
+        b = _back(r, tz, now)
+        events.append({**b, "kind": "back",
+                       "title": ("Appointment" if b["appt"] else "Callback") + (" (Overdue)" if b["overdue"] else "")})
+    events.sort(key=lambda e: e["at"])
+    shown = events[:AGENDA]
+    return {"on": on, "title": f"{on:%A}, {on.day} {on:%B %Y}", "today": on == now.date(), "counts": counts,
+            "events": shown, "more": counts["calls"] + counts["backs"] + counts["appts"] - len(shown),
+            "href": day_url({"d": on.isoformat()})}
+
+
+async def attention(db: Database, session: Session, tz: ZoneInfo, employee: str = "",
+                    now: datetime | None = None) -> dict:
+    """Needs your attention: the call-backs not done that were missed (in the last OVERDUE_DAYS),
+    are due later today, or are due in the UPCOMING_DAYS after; how many of each and the first
+    ATTENTION, the most overdue and the soonest first."""
+    now = (now or datetime.now(tz)).astimezone(tz)
+    tomorrow = datetime.combine(now.date() + timedelta(days=1), time(0), tz)
+    spans = {"overdue": (now - timedelta(days=OVERDUE_DAYS), now, "ASC"), "today": (now, tomorrow, "ASC"),
+             "upcoming": (tomorrow, tomorrow + timedelta(days=UPCOMING_DAYS), "ASC")}
+    tabs = []
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        for key, (a, b, order) in spans.items():
+            where = " AND NOT l.done AND l.callback_at >= %(a)s AND l.callback_at < %(b)s" + _emp(employee, "l.employee_id")
+            n = (await q.one("SELECT count(*) AS n FROM leads l WHERE l.workspace_id = %(ws)s" + where,
+                             a=a, b=b, emp=employee or None))["n"]
+            rows = await q.all(_BACK_ROWS + where + f" ORDER BY l.callback_at {order} LIMIT %(n)s",
+                               a=a, b=b, emp=employee or None, n=ATTENTION)
+            tabs.append({"key": key, "n": n, "rows": [_back(r, tz, now) for r in rows]})
+    return {"tabs": tabs, "total": sum(t["n"] for t in tabs), "today": now.date()}
+
+
+async def calendar_cards(db: Database, session: Session, tz: ZoneInfo, employee: str = "",
+                         now: datetime | None = None) -> list[dict]:
+    """The four cards over the Calendar, as on Home and Leads: today's call-backs (done and to
+    go), the overdue ones, the visits booked in the last APPT_DAYS against the APPT_DAYS before,
+    and the calls of the last 7 days against the 7 before; each with its last 7 days as a wave."""
+    from dashboard.performance import percent_change, wave
+    now = (now or datetime.now(tz)).astimezone(tz)
+    today = now.date()
+    week = [today - timedelta(days=6 - i) for i in range(7)]
+    midnight = datetime.combine(today, time(0), tz)
+    span = {"tz": str(tz), "emp": employee or None, "now": now, "today": midnight,
+            "tomorrow": midnight + timedelta(days=1), "wk": midnight - timedelta(days=13),
+            "appt": midnight - timedelta(days=2 * APPT_DAYS - 1), "late": now - timedelta(days=OVERDUE_DAYS)}
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        calls = {r["d"]: r["n"] for r in await q.all(
+            "SELECT (started_at AT TIME ZONE %(tz)s)::date AS d, count(*) AS n FROM calls"
+            " WHERE workspace_id = %(ws)s AND started_at >= %(wk)s" + _emp(employee) + " GROUP BY 1", **span)}
+        booked = {r["d"]: r["n"] for r in await q.all(
+            "SELECT (created_at AT TIME ZONE %(tz)s)::date AS d, count(*) AS n FROM leads"
+            " WHERE workspace_id = %(ws)s AND outcome = 'booked' AND created_at >= %(appt)s" + _emp(employee)
+            + " GROUP BY 1", **span)}
+        backs = {r["d"]: r for r in await q.all(
+            "SELECT (callback_at AT TIME ZONE %(tz)s)::date AS d, count(*) AS n,"
+            " count(*) FILTER (WHERE NOT done AND callback_at < %(now)s) AS late FROM leads"
+            " WHERE workspace_id = %(ws)s AND callback_at >= %(wk)s AND callback_at < %(tomorrow)s" + _emp(employee)
+            + " GROUP BY 1", **span)}
+        now_counts = await q.one(
+            "SELECT count(*) FILTER (WHERE callback_at >= %(today)s AND callback_at < %(tomorrow)s) AS today,"
+            " count(*) FILTER (WHERE done AND callback_at >= %(today)s AND callback_at < %(tomorrow)s) AS done,"
+            " count(*) FILTER (WHERE NOT done AND callback_at >= %(late)s AND callback_at < %(now)s) AS late"
+            " FROM leads WHERE workspace_id = %(ws)s AND callback_at >= %(late)s" + _emp(employee), **span)
+
+    def total(counts: dict, days: int, back: int = 0) -> int:
+        first = today - timedelta(days=days * (back + 1) - 1)
+        return sum(n for d, n in counts.items() if first <= d <= first + timedelta(days=days - 1))
+
+    to_go = now_counts["today"] - now_counts["done"]
+    calls_now, calls_before = total(calls, 7), total(calls, 7, 1)
+    appts_now, appts_before = total(booked, APPT_DAYS), total(booked, APPT_DAYS, 1)
+    day_href = day_url({"d": today.isoformat(), "tab": "backs"})
+    return [
+        {"label": "Today's callbacks", "n": now_counts["today"], "href": day_href, "icon": "callback", "tone": "green",
+         "note": f"{now_counts['done']} done · {to_go} to go" if now_counts["today"] else "None due today",
+         "wave": wave([backs.get(d, {}).get("n", 0) for d in week])},
+        {"label": "Overdue callbacks", "n": now_counts["late"], "href": "/calendar/overdue", "icon": "alert",
+         "tone": "red", "note": "Needs your attention" if now_counts["late"] else "All caught up",
+         "wave": wave([backs.get(d, {}).get("late", 0) for d in week])},
+        {"label": "Appointments booked", "n": appts_now, "href": "/leads?stage=booked", "icon": "calendar",
+         "tone": "violet", "change": percent_change(appts_now, appts_before), "vs": "vs last month",
+         "note": "" if appts_before else f"Last {APPT_DAYS} days", "wave": wave([booked.get(d, 0) for d in week])},
+        {"label": "Total calls", "n": calls_now, "href": "/conversations", "icon": "phone", "tone": "green",
+         "change": percent_change(calls_now, calls_before), "note": "" if calls_before else "Last 7 days",
+         "wave": wave([calls.get(d, 0) for d in week])},
+    ]

@@ -16,6 +16,7 @@ import os
 import sys
 import tempfile
 import time
+import uuid
 import warnings
 import wave
 from datetime import datetime
@@ -296,6 +297,12 @@ def pages(urls, root: Path, ids: dict) -> None:
             check("  a wrong number is refused, saying why, and nothing is added",
                   bad.status_code == 303 and "add_error=" in bad.headers["location"]
                   and one("SELECT count(*) FROM leads WHERE fields->>'name' = 'Wrong'")[0] == 0)
+            notlead = post(client, "/leads/new", {"name": "Nope", "phone": "9876543299", "outcome": "wrong_number"})
+            check("  a lead added as a wrong number is refused: that is a call, not a lead (17 Dec 2026)",
+                  notlead.status_code == 303 and "add_error=" in notlead.headers["location"]
+                  and one("SELECT count(*) FROM leads WHERE fields->>'name' = 'Nope'")[0] == 0)
+            check("  and the Leads page has no Wrong number or Not interested to filter by",
+                  '<option value="wrong_number"' not in client.get("/leads").text)
             check("  without the form's token: refused",
                   post(client, "/leads/new", {"name": "X", "phone": "9876543211"}, csrf=False).status_code == 403)
             r = post(client, f"/leads/{added[0]}/callback", {"at": "2030-01-03T11:00", "back": f"/leads?sel={added[0]}"})
@@ -343,7 +350,7 @@ def pages(urls, root: Path, ids: dict) -> None:
         text = r.text
         check("its page: name, incoming, length, language, who answered",
               r.status_code == 200 and "<h1>Anil Rao</h1>" in text and "Incoming" in text and "1 min 35 s" in text
-              and "English" in text and "answered by Enquiry assistant" in text)
+              and "English" in text and "Handled by Enquiry assistant" in text)
         check("the transcript: the greeting, then caller and agent in turn",
               text.count('class="turn turn-agent') == 5 and text.count('class="turn turn-caller') == 4)
         check("an interruption is marked", "turn-cut" in text and "talked over this" in text
@@ -365,13 +372,13 @@ def pages(urls, root: Path, ids: dict) -> None:
         check("a call that was not charged says so", "Not charged." in other[other.index('id="call-charge"'):][:400])
         check("its details, confirmed: no Check this", 'class="check-flag"' not in text)
         page = client.get(f"/conversations/{call_ids['CALL-MEENA']}").text
-        details = page[page.index("Details collected"):]
+        details = page[page.index("Lead details"):]
         details = details[:details.index("</section>")]
         check("Meena's: Check this on both, saying why",
               details.count('class="check-flag">Check this') == 2
               and "The caller corrected this on the call" in details and "Not confirmed by the caller" in details, details)
         nope = client.get(f"/conversations/{call_ids['CALL-NOPE']}")
-        details = nope.text[nope.text.index("Details collected"):]
+        details = nope.text[nope.text.index("Lead details"):]
         details = details[:details.index("</section>")]
         check("the not-interested call is under Conversations, its page saying why it is not a lead",
               nope.status_code == 200 and 'id="not-a-lead"' in details and "Not given" not in details
@@ -420,8 +427,8 @@ def pages(urls, root: Path, ids: dict) -> None:
         check("  back goes to Leads with the same filter", 'href="/leads?outcome=call_back"' in page)
         page = client.get(f"/conversations/{anil}").text
         side = page[page.index('class="call-list"'):page.index("</aside>")]
-        check("from Conversations: every call beside it", side.count('<li><a class="call-item') == 5, side.count('<li><a class="call-item'))
-        check("  newer and older links in the same list", "‹ Newer" in page and "Older ›" in page
+        check("from Conversations: every call beside it", side.count('<a class="call-item') == 5, side.count('<a class="call-item'))
+        check("  newer and older links in the same list", "</svg>Newer</" in page and "Older<svg" in page
               and page.count('href="/conversations/') >= 7)
         r = post(client, f"/conversations/{meena_id}/done", {"done": "1", "from": "leads", "outcome": "call_back"})
         check("mark as done keeps the list it was opened from",
@@ -552,7 +559,7 @@ def outgoing(urls, app, cookies: dict) -> None:
         check("and the test call says so", "Outgoing</span>: a test call" in
               client.get(f"/conversations/{ids['CALL-OUT-TEST']}").text)
         check("an incoming call's page says Incoming, with no Outgoing tag",
-              "Incoming ·" in (got := client.get(f"/conversations/{inbound_id}").text) and "chip-out" not in got)
+              "Incoming call</span>" in (got := client.get(f"/conversations/{inbound_id}").text) and "chip-out" not in got)
         rows = list(csv.reader(io.StringIO(client.get("/conversations.csv", params={"dir": "out"}).text)))
         check("the CSV has a Direction column, and keeps the filter",
               rows[0][-1] == "Direction" and len(rows) == 3 and {r[-1] for r in rows[1:]} == {"Outgoing"}, rows[:3])
@@ -723,18 +730,40 @@ def calendar_page(urls, app, cookies: dict) -> None:
         grid = text[text.index('class="month-grid"'):]
         check("today's day is marked and counts its calls, opening its log",
               "is-today" in grid and f'href="/calendar/day?d={today.isoformat()}' in grid and "mcell-calls" in grid)
-        next_up = text[text.index('class="next-up"'):]
-        check("Next to call, under the month: Anil's missed one, when, what about, a number to ring and Done",
-              "Anil Rao" in next_up and "Missed " in next_up and 'href="tel:+91' in next_up and "/done" in next_up
-              and text.index('class="month-grid"') < text.index('class="next-up"'),
-              next_up[:0])
-        anil_id = next_up.split("Anil Rao")[0].split('href="/conversations/')[-1].split("?")[0]
+        check("four cards over it: today's call-backs, the overdue ones, visits booked, calls",
+              all(f'<span class="kpi-label">{name}</span>' in text for name in
+                  ("Today&#39;s callbacks", "Overdue callbacks", "Appointments booked", "Total calls")))
+        check("beside it today, as a timeline", 'id="day"' in text and f"{today:%A}, {today.day} {today:%B %Y}" in text
+              and "Today</span>" in text[text.index('id="day"'):])
+        attn = text[text.index('class="lp-card cal-attn"'):]
+        check("Needs your attention, under the month: Anil's missed one, how late, a number to ring and Mark done",
+              "Anil Rao" in attn and "ag-chip-late" in attn and 'href="tel:+91' in attn and "/done" in attn
+              and 'data-attn-tab="overdue" aria-selected="true"' in attn
+              and text.index('class="month-grid"') < text.index('class="lp-card cal-attn"'))
+        anil_id = re.search(r'href="/conversations/([0-9a-f-]{36})\?from=leads"><strong>Anil Rao', attn).group(1)
+        anil_lead = re.search(r'value="([0-9a-f-]{36})" data-check aria-label="Select Anil Rao"', attn).group(1)
         done = post(client, f"/conversations/{anil_id}/done", {"done": "1", "next": "/calendar?show=backs"})
         check("  Done there marks it and comes back to the Calendar as it was",
               done.status_code == 303 and done.headers["location"] == "/calendar?show=backs"
-              and "Anil Rao" not in client.get("/calendar").text.split('class="next-up"')[-1])
+              and "Anil Rao" not in client.get("/calendar").text.split('class="lp-card cal-attn"')[-1])
         away = post(client, f"/conversations/{anil_id}/done", {"done": "0", "next": "//example.com/calendar"})
         check("  and never sends anyone off the site", away.headers["location"].startswith(f"/conversations/{anil_id}"))
+        done = post(client, f"/leads/{anil_lead}/done", {"done": "1", "back": "/calendar?show=backs"})
+        check("  its Mark done button comes back to the Calendar too",
+              done.status_code == 303 and done.headers["location"] == "/calendar?show=backs&saved=done")
+        away = post(client, f"/leads/{anil_lead}/done", {"done": "0", "back": "//example.com/calendar"})
+        check("  and not off the site", away.headers["location"].startswith("/leads?saved=reopened"))
+        day_of_call = client.get("/calendar", params={"m": f"{call_day:%Y-%m}", "sel": call_day.isoformat()}).text
+        panel = day_of_call[day_of_call.index('id="day"'):day_of_call.index('class="lp-card cal-attn"')]
+        check("a day picked in the month shows beside it: its calls, opening with that day's calls beside them",
+              f"{call_day:%A}, {call_day.day} {call_day:%B %Y}" in panel and "Incoming call · " in panel
+              and f"?from=calendar&amp;d={call_day.isoformat()}" in panel
+              and ("mcell is-sel" in day_of_call or "is-today is-sel" in day_of_call))
+        stranger = str(uuid.uuid4())
+        nobody = client.get("/calendar", params={"employee": stranger}).text
+        check("an AI employee with no calls: an empty month and day, and the filter kept in the links",
+              "No calls or call-backs in" in nobody and "Nothing on this day for this AI employee" in nobody
+              and "Anil Rao" not in nobody and f'href="/calendar?employee={stranger}&amp;m=' in nobody)
         later = client.get("/calendar", params={"m": "2030-01"}).text
         check("another month: nothing in it, and a way back to this month",
               "No calls or call-backs in January 2030" in later and 'href="/calendar">This month' in later)
@@ -743,10 +772,9 @@ def calendar_page(urls, app, cookies: dict) -> None:
         # Show (15 Dec 2026): the month's totals are its filter: calls, became leads, call-backs, overdue.
         anil_day = datetime.fromtimestamp(CALLBACKS["CALL-ANIL"], tz).date()
         late = client.get("/calendar", params={"m": f"{anil_day:%Y-%m}", "show": "overdue"}).text
-        check("Show overdue: the filter beside the month, Overdue chosen, its total underlined, shaded in red",
-              re.search(r'class="cal-menu-item f-overdue is-on" href="[^"]*" aria-current="page">Overdue', late) is not None
-              and 'is-late is-on">' in late and "is-show-overdue" in late and 'aria-label="Show: Overdue"' in late
-              and late.index('class="cal-menu"') < late.index('aria-label="Months"'))
+        check("Show overdue: the events filter beside the month, Overdue chosen and marked red",
+              '<option value="overdue" selected>Overdue callbacks</option>' in late
+              and "cal-select is-late" in late and "is-show-overdue" in late)
         cell = late[late.index('class="month-grid"'):]
         check("  Anil's day counts its overdue one and opens that day's overdue call-backs",
               f'href="/calendar/day?d={anil_day.isoformat()}&amp;tab=backs&amp;show=overdue"' in cell
@@ -759,11 +787,11 @@ def calendar_page(urls, app, cookies: dict) -> None:
         check("  that day, narrowed to them: Anil's call, and the filter set",
               "Anil Rao" in only and '<option value="1" selected>Became leads</option>' in only)
         backs_view = client.get("/calendar", params={"show": "backs"}).text
-        check("Show call-backs: days open on their call-backs", "&amp;tab=backs" in backs_view
-              and "mcell-calls" in backs_view or "No call-backs in" in backs_view)
+        check("Show call-backs: days open on their call-backs, and show no calls", "&amp;tab=backs" in backs_view
+              and ("mchip-cb" in backs_view or "mchip-appt" in backs_view or "No call-backs in" in backs_view)
+              and "mchip-calls" not in backs_view)
         check("  a filter it does not know shows everything",
-              re.search(r'class="cal-menu-item f-all is-on" href="/calendar\?m=[\d-]+" aria-current="page">All',
-                        client.get("/calendar", params={"show": "x"}).text) is not None)
+              '<option value="all" selected>All events</option>' in client.get("/calendar", params={"show": "x"}).text)
 
         # The week of Meena's callback (26 h away): her name in its hour, since that hour has only her.
         meena_day = datetime.fromtimestamp(CALLBACKS["CALL-MEENA"], tz).date()

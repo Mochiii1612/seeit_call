@@ -82,19 +82,23 @@ REMINDER_RESULTS = {"booked": "Confirmed the visit", "call_back": "Wants another
 NO_CREDIT = "no_credit"  # the workspace had no credit: the caller heard the busy line (migrations/0012)
 PHONE = re.compile(r"^\+[1-9][0-9]{7,14}$")  # a number the do-not-call list takes
 CONFIRMED = ("confirmed", "corrected")  # the caller said yes to it
-NO_LEAD_UNCONFIRMED = ("just_asking", "not_interested")  # outcomes that need a confirmed name or area
+NO_LEAD_UNCONFIRMED = ("just_asking",)  # outcomes that need a confirmed name or area
+NOT_LEADS = ("wrong_number", "not_interested")  # a call, never a lead (the owner, 17 Dec 2026)
 
 
 def is_lead(record: "CallRecord") -> bool:
-    """Whether the call goes on the Leads page: the caller spoke, and, if they were only asking
-    or not interested, confirmed their name or their area. A campaign call they spoke on always
-    does (its answers, its outcome)."""
+    """Whether the call goes on the Leads page: the caller spoke, it was not a wrong number or
+    someone not interested (those are only in Conversations), and, if they were only asking,
+    they confirmed their name or their area. A campaign call they spoke on always does (its
+    answers, its outcome: the Leads page leaves the not-leads among them out)."""
     if record.no_credit:
         return True  # who called while there was no credit: the owner calls them back
     if not record.caller_spoke:
         return False
     if record.outbound_purpose == "campaign":
         return True  # someone on the owner's own list: what they said is the campaign's result
+    if record.outcome in NOT_LEADS:
+        return False
     return (record.outcome not in NO_LEAD_UNCONFIRMED
             or any(record.checks.get(key) in CONFIRMED for key in READ_BACK_KEYS))
 
@@ -374,6 +378,7 @@ async def write(url: str, record: CallRecord) -> str:
                         route.workspace_id, call_id, _ts(record.started_at), money))
         why = ("" if lead or not record.caller_spoke
                else " (a reminder: its answer is on the queue row)" if record.outbound_purpose == "reminder"
+               else f" ({record.outcome.replace('_', ' ')}: a call, not a lead)" if record.outcome in NOT_LEADS
                else f" ({record.outcome.replace('_', ' ')}, no name or area confirmed)")
         return (f"written: {len(record.turns)} turn(s), "
                 f"{'a lead (missed: no credit)' if record.no_credit else 'a lead' if lead else 'no lead' + why}, "

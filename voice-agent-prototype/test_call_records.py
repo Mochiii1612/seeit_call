@@ -205,11 +205,14 @@ async def leads_or_not(urls) -> None:
     check("the checks come from the ops record, for the fields with a value",
           nobody.checks == {"name": "unconfirmed"}, nobody.checks)
     said = await call_records.write(urls.agent, nobody)
-    check("not interested, nothing confirmed: the call is written, no lead",
-          said.startswith("written:") and "no lead (not interested, no name or area confirmed)" in said, said)
+    check("not interested: the call is written, no lead",
+          said.startswith("written:") and "no lead (not interested: a call, not a lead)" in said, said)
     named = made("CALL-N2", "not_interested", ("name", "Ravi", "confirmed"), ("locality", "Old Tonw", "unconfirmed"))
     said = await call_records.write(urls.agent, named)
-    check("not interested, but the name confirmed: a lead", ", a lead," in said, said)
+    check("not interested, even with the name confirmed: no lead (17 Dec 2026: only Conversations)",
+          "no lead (not interested: a call, not a lead)" in said, said)
+    wrong = made("CALL-N10", "wrong_number", ("name", "Ravi", "confirmed"))
+    check("a wrong number: never a lead", not call_records.is_lead(wrong))
     # 9 Dec 2026, Phase 4: "just asking" follows the same rule, and only the name or the area counts.
     asking = made("CALL-N5", "just_asking", ("name", "Rvai", "unconfirmed"), ("locality", "Old Tonw", "unconfirmed"))
     said = await call_records.write(urls.agent, asking)
@@ -238,7 +241,6 @@ async def leads_or_not(urls) -> None:
     check("the call that is not a lead keeps its transcript, for Conversations", rows.get("CALL-N1", 0) is None
           and "CALL-N1" in rows and turns > 0, (rows, turns))
     check("each lead holds which of its fields the caller confirmed", {k: v for k, v in rows.items() if v} == {
-        "CALL-N2": {"name": "confirmed", "locality": "unconfirmed"},
         "CALL-N3": {"name": "corrected", "locality": "unconfirmed"},
         "CALL-N4": {"name": "unconfirmed"},
         "CALL-N6": {"name": "unconfirmed", "locality": "corrected"}}, rows)
@@ -259,7 +261,7 @@ async def leads_or_not(urls) -> None:
           marked == [{"name": "unconfirmed"}, {}, {"locality": "unconfirmed"}], marked)
     check("and leaves the leads written with checks as they were",
           rows_after.get("CALL-N3") == {"name": "corrected", "locality": "unconfirmed"}
-          and rows_after.get("CALL-N2") == {"name": "confirmed", "locality": "unconfirmed"}, rows_after)
+          and rows_after.get("CALL-N6") == {"name": "unconfirmed", "locality": "corrected"}, rows_after)
     check("a check that is not one of the three is dropped",
           made("CALL-N5", "call_back", ("name", "Ravi", "sure")).checks == {})
 

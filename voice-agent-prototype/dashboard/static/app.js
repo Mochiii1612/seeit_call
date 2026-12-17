@@ -119,11 +119,13 @@ if (nameInput && nameSets.length) {
   }
 }
 
-// A call's recording on the Conversation page: the turn being heard is lit (and kept in view),
-// a click on a turn plays the call from there, and the ⋮ menu sets how fast it plays.
+// A call's page (17 Dec 2026 design): the player (play, the time, the waveform, the speed, the volume,
+// one ⋮ to download), the turn being heard lit and kept in view, a click on a turn plays from there;
+// the tabs (Conversation, AI Summary, Key Details, Timeline); the list beside it searched and filtered.
 const player = document.getElementById("call-player");
 const transcript = player && document.querySelector('.transcript[data-follows="call-player"]');
 if (player && transcript) {
+  const scroller = transcript.closest(".cvp-panel") || transcript;
   const turns = Array.from(transcript.querySelectorAll(".turn[data-start]"))
     .map((li) => ({ li, start: parseFloat(li.dataset.start) }))
     .filter((t) => !Number.isNaN(t.start));
@@ -141,15 +143,25 @@ if (player && transcript) {
     lit = found;
     if (!lit) return;
     lit.classList.add("turn-playing");
-    if (!player.paused) {
+    if (!player.paused && lit.offsetParent) {
+      // Kept in view: inside the conversation's own box when it scrolls by itself (a wide window), else the page.
       const box = lit.getBoundingClientRect();
-      const top = document.querySelector(".player-box")?.getBoundingClientRect().bottom ?? 0;
-      if (box.top < top || box.bottom > window.innerHeight) lit.scrollIntoView({ block: "center", behavior: "smooth" });
+      const own = scroller.scrollHeight > scroller.clientHeight + 1 && getComputedStyle(scroller).overflowY === "auto";
+      const area = own ? scroller.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+      if (box.top < area.top || box.bottom > area.bottom) {
+        if (own) scroller.scrollBy({ top: box.top - area.top - (area.bottom - area.top - box.height) / 2, behavior: "smooth" });
+        else lit.scrollIntoView({ block: "center", behavior: "smooth" });
+      }
     }
   };
   for (const event of ["timeupdate", "seeked", "play"]) player.addEventListener(event, light);
-  // The page's own controls in place of the browser's: play, the waveform (heard part green,
-  // click or arrow keys to move), the time. The browser's controls stay for no script.
+  for (const t of turns) {
+    t.li.querySelector(".turn-text")?.addEventListener("click", () => {
+      player.currentTime = t.start;
+      player.play();
+    });
+  }
+  // The page's own controls in place of the browser's (which stay for no script).
   const controls = document.querySelector("[data-controls]");
   if (controls) {
     player.controls = false;
@@ -161,15 +173,15 @@ if (player && transcript) {
     const totalText = controls.querySelector("[data-total]");
     const fallback = Number(wave.getAttribute("aria-valuemax")) || 0;
     const length = () => (player.duration && isFinite(player.duration) ? player.duration : fallback);
-    const mmss = (s) => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+    const mss = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
     const draw = () => {
       const whole = length();
       const part = whole ? Math.min(1, player.currentTime / whole) : 0;
       const heard = Math.round(part * bars.length);
       bars.forEach((b, i) => b.classList.toggle("is-heard", i < heard));
-      nowText.textContent = mmss(player.currentTime);
+      nowText.textContent = mss(player.currentTime);
       wave.setAttribute("aria-valuenow", String(Math.round(player.currentTime)));
-      wave.setAttribute("aria-valuetext", `${mmss(player.currentTime)} of ${mmss(whole)}`);
+      wave.setAttribute("aria-valuetext", `${mss(player.currentTime)} of ${mss(whole)}`);
     };
     const seekTo = (seconds) => {
       const go = () => { player.currentTime = Math.max(0, Math.min(length() || 0, seconds)); draw(); };
@@ -181,7 +193,7 @@ if (player && transcript) {
     player.addEventListener("ended", () => box.classList.remove("is-playing"));
     player.addEventListener("timeupdate", draw);
     player.addEventListener("seeked", draw);
-    player.addEventListener("loadedmetadata", () => { if (player.duration && isFinite(player.duration)) totalText.textContent = mmss(player.duration); });
+    player.addEventListener("loadedmetadata", () => { if (player.duration && isFinite(player.duration)) totalText.textContent = mss(player.duration); });
     wave.addEventListener("click", (e) => {
       const rect = wave.getBoundingClientRect();
       const whole = length();
@@ -194,51 +206,112 @@ if (player && transcript) {
       e.preventDefault();
       seekTo(Number.isFinite(step) ? player.currentTime + step : (step > 0 ? length() : 0));
     });
-    const shown = controls.querySelector("[data-rate-shown]");
-    player.addEventListener("ratechange", () => {
-      shown.hidden = player.playbackRate === 1;
-      shown.textContent = `${player.playbackRate}×`;
+    const mute = controls.querySelector("[data-mute]");
+    mute?.addEventListener("click", () => { player.muted = !player.muted; });
+    player.addEventListener("volumechange", () => {
+      box.classList.toggle("is-muted", player.muted);
+      mute?.setAttribute("aria-pressed", player.muted ? "true" : "false");
+      mute?.setAttribute("aria-label", player.muted ? "Unmute" : "Mute");
     });
   }
-  for (const t of turns) {
-    t.li.querySelector(".turn-text")?.addEventListener("click", () => {
-      player.currentTime = t.start;
-      player.play();
-    });
-  }
-  // The ⋯ menu beside the player closes on a click outside it, on Escape, and once used.
-  const menu = document.querySelector(".player-menu");
-  if (menu) {
-    document.addEventListener("click", (e) => { if (!menu.contains(e.target)) menu.removeAttribute("open"); });
-    document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && menu.open) { menu.removeAttribute("open"); menu.querySelector("summary").focus(); }
-    });
-    menu.querySelector(".menu-item")?.addEventListener("click", () => menu.removeAttribute("open"));
+  // The speed pill (1x ⌄) and the ⋮: each closes on a click outside, on Escape, and once used.
+  const pops = Array.from(document.querySelectorAll(".player-menu, .cv-speed"));
+  document.addEventListener("click", (e) => { for (const p of pops) if (p.open && !p.contains(e.target)) p.removeAttribute("open"); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    for (const p of pops) if (p.open) { p.removeAttribute("open"); p.querySelector("summary").focus(); }
+  });
+  for (const item of document.querySelectorAll(".player-menu .menu-item")) {
+    item.addEventListener("click", () => item.closest("details").removeAttribute("open"));
   }
   const speeds = document.querySelector(".speeds");
   if (speeds) {
     speeds.hidden = false;
     const buttons = Array.from(speeds.querySelectorAll("button[data-rate]"));
+    const shown = document.querySelector("[data-rate-shown]");
     for (const button of buttons) {
       button.addEventListener("click", () => {
         player.playbackRate = parseFloat(button.dataset.rate);
-        for (const b of buttons) {
-          b.classList.toggle("speed-on", b === button);
-          b.setAttribute("aria-pressed", b === button ? "true" : "false");
-        }
-        menu?.removeAttribute("open");
+        button.closest("details")?.removeAttribute("open");
       });
     }
-    // Keep the buttons in step with the speed, however it was changed.
+    // Keep the buttons and the pill in step with the speed, however it was changed.
     player.addEventListener("ratechange", () => {
       for (const b of buttons) {
         const on = parseFloat(b.dataset.rate) === player.playbackRate;
         b.classList.toggle("speed-on", on);
         b.setAttribute("aria-pressed", on ? "true" : "false");
       }
+      if (shown) shown.textContent = `${player.playbackRate}x`;
     });
   }
 }
+
+(function () {
+  // The tabs: one panel at a time (all of them, one under the other, without script).
+  const bar = document.querySelector("[data-cvp-tabs]");
+  if (!bar) return;
+  const links = Array.from(bar.querySelectorAll("a[role=tab]"));
+  const show = (id) => {
+    for (const link of links) {
+      const on = link.getAttribute("aria-controls") === id;
+      link.setAttribute("aria-selected", on ? "true" : "false");
+      const panel = document.getElementById(link.getAttribute("aria-controls"));
+      if (panel) panel.hidden = !on;
+    }
+  };
+  for (const link of links) link.addEventListener("click", (e) => { e.preventDefault(); show(link.getAttribute("aria-controls")); });
+  // Links into a tab (the snapshot's "7 details", a turn's "Where it was said") open it first.
+  for (const go of document.querySelectorAll("[data-tab-go]")) {
+    go.addEventListener("click", () => show(go.dataset.tabGo));
+  }
+  for (const chip of document.querySelectorAll(".picked .pchip[href^='#t']")) chip.addEventListener("click", () => show("cv-talk"));
+  const target = window.location.hash.slice(1);
+  show(links.some((l) => l.getAttribute("aria-controls") === target) ? target : "cv-talk");
+  // Edit this lead, from the Next action ⋯: opens the form under the lead's details.
+  for (const open of document.querySelectorAll("[data-open-edit]")) {
+    open.addEventListener("click", () => {
+      const edit = document.getElementById("lead-edit");
+      if (edit) { edit.open = true; open.closest("details")?.removeAttribute("open"); }
+    });
+  }
+  // Reschedule and the ⋯ beside it: one open at a time, closed by a click outside or Escape.
+  const pops = Array.from(document.querySelectorAll(".cvp-pop"));
+  for (const pop of pops) pop.addEventListener("toggle", () => { if (pop.open) for (const o of pops) if (o !== pop) o.removeAttribute("open"); });
+  document.addEventListener("click", (e) => { for (const p of pops) if (p.open && !p.contains(e.target)) p.removeAttribute("open"); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") for (const p of pops) p.removeAttribute("open"); });
+})();
+
+(function () {
+  // The list beside the call: search it, and All / Leads / Booked / Callback.
+  const tools = document.querySelector("[data-cl-tools]");
+  if (!tools) return;
+  tools.hidden = false;
+  const items = Array.from(document.querySelectorAll("[data-cl-item]"));
+  const none = document.querySelector("[data-cl-none]");
+  const search = tools.querySelector("[data-cl-search]");
+  const pills = Array.from(tools.querySelectorAll("[data-cl-filter]"));
+  let kind = "all";
+  const apply = () => {
+    const words = search.value.trim().toLowerCase();
+    let shown = 0;
+    for (const li of items) {
+      const fits = (kind === "all" || (kind === "lead" ? li.dataset.lead === "1" : li.dataset.outcome === kind))
+        && (!words || li.textContent.toLowerCase().includes(words));
+      li.hidden = !fits;
+      if (fits) shown += 1;
+    }
+    if (none) none.hidden = shown > 0 || !items.length;
+  };
+  search.addEventListener("input", apply);
+  for (const pill of pills) {
+    pill.addEventListener("click", () => {
+      kind = pill.dataset.clFilter;
+      for (const p of pills) { p.classList.toggle("is-on", p === pill); p.setAttribute("aria-pressed", p === pill ? "true" : "false"); }
+      apply();
+    });
+  }
+})();
 
 // A call's page: its list scrolls to the open call (only the list, not the page).
 const openItem = document.querySelector(".call-items .is-open");
@@ -709,7 +782,8 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
       const on = checks.filter((c) => c.checked);
       ids.value = on.map((c) => c.value).join(",");
       count.textContent = `${on.length} selected`;
-      bulk.hidden = on.length < 2;  // one tick is the lead open beside the list: its own actions are there
+      // On Leads one tick is the lead open beside the list (its own actions are there); the Calendar shows it at one.
+      bulk.hidden = on.length < (Number(bulk.dataset.bulkMin) || 2);
       if (all) { all.checked = on.length === checks.length; all.indeterminate = on.length > 1 && on.length < checks.length; }
     };
     for (const c of checks) c.addEventListener("change", sync);
@@ -757,4 +831,29 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
     if (e.key !== "Escape") return;
     for (const pop of pops) if (pop.open) { pop.removeAttribute("open"); pop.querySelector("summary").focus(); }
   });
+})();
+
+// The Calendar's Needs your attention (17 Dec 2026): its tabs (Overdue, Due today, Upcoming) switch
+// without a reload; ticks belong to the tab shown, so switching clears them.
+(function () {
+  const box = document.querySelector("[data-attn]");
+  if (!box) return;
+  const tabs = Array.from(box.querySelectorAll("[data-attn-tab]"));
+  const when = box.querySelector("[data-attn-when]");
+  const all = box.querySelector("input[data-check-all]");
+  const show = (tab) => {
+    for (const t of tabs) t.setAttribute("aria-selected", t === tab ? "true" : "false");
+    for (const panel of box.querySelectorAll("[data-attn-panel]")) panel.hidden = panel.dataset.attnPanel !== tab.dataset.attnTab;
+    if (when) when.textContent = tab.dataset.attnTab === "overdue" ? "Overdue by" : "Due";
+    for (const c of box.querySelectorAll("input[data-check]:checked")) { c.checked = false; c.dispatchEvent(new Event("change")); }
+  };
+  for (const t of tabs) t.addEventListener("click", () => show(t));
+  if (all) {
+    // Tick every row of the tab shown only (the Leads handler ticks them all; this runs after it).
+    all.addEventListener("change", () => {
+      for (const c of box.querySelectorAll("[data-attn-panel][hidden] input[data-check]")) { c.checked = false; }
+      const first = box.querySelector("[data-attn-panel]:not([hidden]) input[data-check]");
+      if (first) first.dispatchEvent(new Event("change"));
+    });
+  }
 })();

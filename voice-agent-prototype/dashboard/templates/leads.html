@@ -2,7 +2,7 @@
 {% from "_avatar.html" import avatar %}
 {% from "_kpi.html" import kpi %}
 {% block title %}Callvilo · Leads{% endblock %}
-{% block inner_class %} main-wide lp-main{% endblock %}
+{% block inner_class %} main-wide lp-main{% if leads and view != "cards" %} fit-page{% endif %}{% endblock %}
 {% block main %}
 {#- The Leads page as designed (17 Dec 2026): four stat cards, a filter card (search, stage tabs, AI employee,
     Location, More filters), the list, and beside it the chosen lead (?sel=, the first on the page by default). -#}
@@ -81,7 +81,7 @@
           <div class="lp-pop lp-more-pop">
             <label class="lp-pop-field">Outcome
               <select name="outcome"><option value="">All outcomes</option>
-                {% for code, label in OUTCOMES.items() %}<option value="{{ code }}"{% if filters.outcome == code %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                {% for code, label in OUTCOMES.items() if code not in NOT_LEADS %}<option value="{{ code }}"{% if filters.outcome == code %} selected{% endif %}>{{ label }}</option>{% endfor %}
               </select></label>
             <label class="lp-pop-field">Order
               <select name="sort">{% for k, label in SORTS.items() %}<option value="{{ k }}"{% if filters.sort == k %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>

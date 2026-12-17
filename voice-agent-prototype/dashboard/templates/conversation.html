@@ -1,227 +1,314 @@
 {% extends "app.html" %}
+{% from "_avatar.html" import avatar %}
 {% set name = (lead.fields.get("name") if lead else None) or (call.from_number | pretty) or "Unknown caller" %}
 {% block title %}Callvilo · {{ name }}{% endblock %}
-{% block inner_class %} main-wide{% endblock %}
+{% block inner_class %} main-wide fit-call{% endblock %}
+{%- macro dur(s) %}{% if s is none %}{% elif s >= 60 %}{{ s // 60 }}m {{ s % 60 }}s{% else %}{{ s }}s{% endif %}{% endmacro -%}
 {% block main %}
-<div class="split">
+{#- A call's page as designed (17 Dec 2026): the list it was opened from on the left (search, All / Leads /
+    Booked / Callback); the call's title and actions; the player; the call snapshot (what it picked up);
+    the conversation, its AI summary, key details and timeline as tabs; on the right the caller, the summary,
+    the lead's details and the next action. On a wide window each column scrolls in its own box. -#}
+{% set KIND_ICONS = {"person": "user", "place": "pin", "need": "home", "money": "bolt", "time": "calendar", "detail": "tag"} %}
+{% set caller_name = (lead.fields.get("name") if lead else None) or "Caller" %}
+{% set emp_name = call.employee_name or "AI employee" %}
+{% set can_edit = session.can("owner", "manager") %}
+{% set here = request.url.path ~ ("?" ~ request.url.query if request.url.query else "") %}
+<div class="split cvp">
 <aside class="call-list" aria-label="{{ list_label }}">
   <div class="call-list-head">
-    <span class="side-label">{{ list_label }}{% if is_filtered %} · filtered{% endif %}</span>
-    <a href="{{ back }}">See all</a>
+    <h2 class="cl-title">{{ list_label }} <span class="cl-n">({{ items | count }})</span>{% if is_filtered %}<span class="cl-filtered"> · filtered</span>{% endif %}</h2>
+    <a class="cl-all" href="{{ back }}">See all {{ icon("arrow", 14) }}</a>
+  </div>
+  <div class="cl-tools" data-cl-tools hidden>
+    <label class="cl-search">{{ icon("search", 15) }}<span class="sr-only">Search this list</span>
+      <input type="search" placeholder="Search number, name or summary…" data-cl-search></label>
+    <div class="cl-pills" role="group" aria-label="Show">
+      {% for key, label in (("all", "All"), ("lead", "Leads"), ("booked", "Booked"), ("call_back", "Callback")) %}
+      <button type="button" class="cl-pill{% if key == 'all' %} is-on{% endif %}" data-cl-filter="{{ key }}" aria-pressed="{{ 'true' if key == 'all' else 'false' }}">{{ label }}</button>
+      {% endfor %}
+    </div>
   </div>
   <ol class="call-items">
     {% for item in items %}
     {% set open = item.id | string == call.id | string %}
-    <li><a class="call-item{% if open %} is-open{% endif %}" href="/conversations/{{ item.id }}{{ list_query }}"{% if open %} aria-current="page"{% endif %}>
-      <span class="call-item-top"><span class="call-item-name">{{ item.name }}</span><span class="call-item-when">{{ when(item.at, tz) }}</span></span>
-      <span class="call-item-line">{{ item.summary or "No summary" }}</span>
-      <span class="call-item-meta">{% if item.outcome %}<span class="chip chip-{{ item.outcome }}">{{ item.outcome | outcome }}</span>{% endif %}{% if item.duration_s is not none %}<span>{{ item.duration_s | length }}</span>{% endif %}</span>
+    <li data-cl-item data-outcome="{{ item.outcome }}" data-lead="{{ '1' if item.lead else '' }}"><a class="call-item{% if open %} is-open{% endif %}" href="/conversations/{{ item.id }}{{ list_query }}"{% if open %} aria-current="page"{% endif %}>
+      <span class="ci-av{% if not item.named %} is-phone{% endif %}" aria-hidden="true">{% if item.named %}{{ item.name | initials }}{% else %}{{ icon("phone", 15) }}{% endif %}</span>
+      <span class="ci-body">
+        <span class="call-item-top"><span class="call-item-name">{{ item.name }}</span><span class="call-item-when">{{ when(item.at, tz) }}</span></span>
+        <span class="call-item-line">{{ item.summary or "No summary" }}</span>
+        <span class="call-item-meta">{% if item.outcome %}<span class="chip chip-{{ item.outcome }}">{{ item.outcome | outcome }}</span>{% endif %}{% if item.duration_s is not none %}<span class="ci-len">{{ icon("wave", 13) }}{{ dur(item.duration_s) }}</span>{% endif %}</span>
+      </span>
     </a></li>
     {% else %}
     <li class="call-items-empty">Nothing here.</li>
     {% endfor %}
+    <li class="call-items-empty" data-cl-none hidden>No calls match.</li>
   </ol>
 </aside>
 <div class="conversation">
 <div class="conv-nav">
-  <a class="back" href="{{ back }}">← {{ back_label }}</a>
+  <a class="back" href="{{ back }}">{{ icon("arrow", 15, "pager-back") }}{{ back_label }}</a>
   {% if newer or older %}
   <span class="conv-steps">
-    {% if newer %}<a href="/conversations/{{ newer.id }}{{ list_query }}" title="{{ newer.name }}">‹ Newer</a>{% else %}<span class="conv-step-off">‹ Newer</span>{% endif %}
-    {% if older %}<a href="/conversations/{{ older.id }}{{ list_query }}" title="{{ older.name }}">Older ›</a>{% else %}<span class="conv-step-off">Older ›</span>{% endif %}
+    {% if newer %}<a href="/conversations/{{ newer.id }}{{ list_query }}" title="{{ newer.name }}">{{ icon("chev-left", 15) }}Newer</a>{% else %}<span class="conv-step-off">{{ icon("chev-left", 15) }}Newer</span>{% endif %}
+    {% if older %}<a href="/conversations/{{ older.id }}{{ list_query }}" title="{{ older.name }}">Older{{ icon("chev-right", 15) }}</a>{% else %}<span class="conv-step-off">Older{{ icon("chev-right", 15) }}</span>{% endif %}
   </span>
   {% endif %}
 </div>
-<div class="page-head page-head-row">
+<div class="page-head page-head-row cvp-head">
   <div>
     <h1>{{ name }}</h1>
-    <p class="page-sub">
-      {% if call.direction == "inbound" %}Incoming{% else %}<span class="chip chip-out">{{ icon("callout", 12) }}Outgoing</span>{% if call.why_called %}: {{ call.why_called | why_called }}{% if call.why_called == "reminder" and call.appointment_at %} ({{ when(call.appointment_at, tz) }}){% endif %}{% endif %}{% endif %} · {{ when(call.started_at, tz) }}
-      {% if call.duration_s is not none %} · {{ call.duration_s | length }}{% endif %}
-      {% if call.language %} · {{ call.language | language }}{% endif %}
-      {% if call.employee_name %} · answered by {{ call.employee_name }}{% endif %}
+    <p class="page-sub cvp-sub">
+      {% if call.direction == "inbound" %}<span class="cvp-dir">{{ icon("phone", 16) }}Incoming call</span>{% else %}<span class="chip chip-out">{{ icon("callout", 12) }}Outgoing</span>{% if call.why_called %}: {{ call.why_called | why_called }}{% if call.why_called == "reminder" and call.appointment_at %} ({{ when(call.appointment_at, tz) }}){% endif %}{% endif %}{% endif %}
+      <i class="cvp-dot"></i>{{ when(call.started_at, tz) }}{% set at = call.started_at.astimezone(tz) %}, {{ at.strftime("%I:%M").lstrip("0") }} {{ at.strftime("%p") }}
+      {% if call.duration_s is not none %}<i class="cvp-dot"></i>{{ call.duration_s | length }}{% endif %}
+      {% if call.language %}<i class="cvp-dot"></i>{{ call.language | language }}{% endif %}
+      {% if call.employee_name %}<i class="cvp-dot"></i><span class="cvp-by">{{ avatar(call.employee_id, avatar_gender(call.employee_name, call.employee_voice), 22, "cvp-face") }}Handled by {{ call.employee_name }}</span>{% endif %}
     </p>
   </div>
   <div class="head-actions">
-    {% if lead and session.can("owner", "manager") %}
+    {% if lead and can_edit %}
     <form method="post" action="/conversations/{{ call.id }}/done">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       {% if source == "leads" %}<input type="hidden" name="from" value="leads">{% elif source == "calendar" %}<input type="hidden" name="from" value="calendar"><input type="hidden" name="d" value="{{ list_day }}">{% endif %}
       {% for k, v in list_filters.items() if v %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
       {% if lead.done %}
       <input type="hidden" name="done" value="0">
-      <button class="btn btn-quiet" type="submit">Done · mark as not done</button>
+      <button class="btn btn-quiet" type="submit">{{ icon("check", 17) }}Done · mark as not done</button>
       {% else %}
       <input type="hidden" name="done" value="1">
-      <button class="btn btn-quiet" type="submit">Mark as done</button>
+      <button class="btn btn-quiet" type="submit">{{ icon("check", 17) }}Mark as done</button>
       {% endif %}
     </form>
     {% endif %}
-    {% if call.from_number %}<a class="btn btn-primary" href="tel:{{ call.from_number }}">Call back now</a>{% endif %}
+    {% if call.from_number %}<a class="btn btn-primary" href="tel:{{ call.from_number }}">{{ icon("phone", 17) }}Call back now</a>{% endif %}
   </div>
 </div>
 
 <div class="conversation-grid">
-  <section class="transcript-card" aria-label="The call">
-    {% if playable %}
-    {#- One player, drawn here: play, the call's waveform (click to jump), the time, and a single ⋯
-        for speed and download. The browser's own controls (and their second ⋮) only show without script. -#}
+<div class="cvp-main">
+  {% if playable %}
+  {#- One player, drawn here: play, the time, the call's waveform (click to jump), the speed, the volume and
+      one ⋮ (download). The browser's own controls only show without script. -#}
+  <section class="cvp-card cvp-player-card" aria-label="Recording">
     <div class="player-box cv-player" data-player>
       <audio class="player" id="call-player" controls preload="metadata" src="/conversations/{{ call.id }}/recording.wav">
         <a href="/conversations/{{ call.id }}/recording.wav?download=1">Download the recording</a>
       </audio>
       <div class="cv-controls" data-controls hidden>
         <button class="cv-play" type="button" data-play aria-label="Play the recording"><span class="cv-play-i">{{ icon("play", 18) }}</span><span class="cv-pause-i">{{ icon("pause", 18) }}</span></button>
+        <span class="cv-time"><span data-now>0:00</span><span class="cv-total"> / <span data-total>{{ (call.duration_s or 0) // 60 }}:{{ "%02d" % ((call.duration_s or 0) % 60) }}</span></span></span>
         <svg class="cv-wave" viewBox="0 0 {{ wave | count * 3 }} 28" preserveAspectRatio="none" role="slider" tabindex="0"
              aria-label="Where in the call" aria-valuemin="0" aria-valuemax="{{ call.duration_s or 0 }}" aria-valuenow="0" data-wave>
           {% for b in wave %}<rect x="{{ b.x }}" y="{{ b.y }}" width="1.8" height="{{ b.h }}" rx="0.9"/>{% endfor %}
         </svg>
-        <span class="cv-time"><span data-now>00:00</span><span class="cv-total"> / <span data-total>{{ call.duration_s | stopwatch }}</span></span></span>
-        <span class="cv-rate" data-rate-shown hidden></span>
-      </div>
-      <details class="player-menu">
-        <summary aria-label="More: playback speed, download" title="Playback speed, download">{{ icon("dots", 20) }}</summary>
-        <div class="menu-panel">
-          <div class="speeds" role="group" aria-label="Playback speed" hidden>
-            <span class="menu-label">Playback speed</span>
+        <details class="cv-speed">
+          <summary aria-label="Playback speed"><span data-rate-shown>1x</span>{{ icon("chevron", 13) }}</summary>
+          <div class="menu-panel speeds" role="group" aria-label="Playback speed" hidden>
             {% for rate in ("0.75", "1", "1.25", "1.5", "2") %}
             <button type="button" class="speed{% if rate == '1' %} speed-on{% endif %}" data-rate="{{ rate }}"
-                    aria-pressed="{{ 'true' if rate == '1' else 'false' }}">{{ "Normal" if rate == "1" else rate ~ "×" }}</button>
+                    aria-pressed="{{ 'true' if rate == '1' else 'false' }}">{{ rate | replace(".0", "") }}x</button>
             {% endfor %}
           </div>
+        </details>
+        <button class="cv-vol" type="button" data-mute aria-label="Mute" aria-pressed="false"><span class="cv-vol-on">{{ icon("volume", 19) }}</span><span class="cv-vol-off">{{ icon("muted", 19) }}</span></button>
+      </div>
+      <details class="player-menu">
+        <summary aria-label="More: download the recording" title="Download">{{ icon("dots-v", 19) }}</summary>
+        <div class="menu-panel">
           <a class="menu-item" href="/conversations/{{ call.id }}/recording.wav?download=1">{{ icon("download", 16) }}Download recording</a>
         </div>
       </details>
     </div>
-    {% else %}
-    <p class="player-missing"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/><path d="M19 11a7 7 0 0 1-14 0M12 18v3M3 3l18 18"/></svg>
-      <span>No recording for this call.{% if turns %} The transcript below is what was said.{% endif %}</span></p>
-    {% endif %}
-    {% if picked %}
-    <section class="picked" aria-label="Picked up on the call">
-      <div class="picked-head"><span class="side-label">Picked up on the call</span>
-        <span class="picked-count">{{ picked | count }} detail{{ "s" if picked | count != 1 }}</span></div>
-      <ul class="picked-chips">
-        {% for c in picked %}
-        <li><a class="pchip k-{{ c.kind }}" {% if c.turn is not none %}href="#t{{ c.turn }}" title="Where it was said"{% else %}title="Not said in the transcript"{% endif %}>
-          <span class="pchip-kind">{{ c.label }}</span><span class="pchip-val">{{ c.value }}</span></a></li>
-        {% endfor %}
-      </ul>
-    </section>
-    {% endif %}
-    {% if turns %}
-    <ul class="hl-legend" aria-label="Underlines in the transcript">
-      {% for k, label in kinds.items() if k != "detail" %}<li><i class="k-{{ k }}"></i>{{ label }}</li>{% endfor %}
-    </ul>
-    {% endif %}
-    {% set caller_name = (lead.fields.get("name") if lead else None) or "Caller" %}
-    {#- What was said, as a chat: the AI employee on the left, the caller on the right. -#}
-    <ol class="transcript"{% if playable %} data-follows="call-player"{% endif %}>
-      {% for t in turns %}
-      {% set same = loop.previtem is defined and loop.previtem.speaker == t.speaker %}
-      <li id="t{{ t.n }}" class="turn turn-{{ t.speaker }}{% if same %} turn-same{% endif %}{% if t.interrupted %} turn-cut{% endif %}{% if not t.text %} turn-only-note{% endif %}"{% if t.start_s is defined %} data-start="{{ t.start_s }}"{% endif %}>
-        <span class="turn-who"><span class="turn-name">{{ (call.employee_name or "AI employee") if t.speaker == "agent" else caller_name }}</span> <span class="turn-clock">{{ t.clock }}</span></span>
-        {% if t.text %}<div class="turn-text">{% for p in t.parts %}{% if p.kind %}<mark class="hl k-{{ p.kind }}" title="{{ p.label }}">{{ p.text }}</mark>{% else %}{{ p.text }}{% endif %}{% endfor %}</div>{% endif %}
-        {% if t.note %}<span class="turn-note">{{ t.note }}</span>{% endif %}
-      </li>
-      {% endfor %}
-    </ol>
   </section>
+  {% else %}
+  <p class="player-missing cvp-card">{{ icon("recording", 18) }}<span>No recording for this call.{% if turns %} The transcript below is what was said.{% endif %}</span></p>
+  {% endif %}
 
-  <aside class="conversation-side">
-    <section class="side-card">
-      <span class="side-label">Summary</span>
-      <p class="summary">{{ call.summary or "No summary for this call." }}</p>
-      {% if call.outcome %}<span class="chip chip-{{ call.outcome }}">{{ call.outcome | outcome }}</span>{% endif %}
-    </section>
-    <section class="side-card" id="lead">
-      <span class="side-label">Details collected</span>
-      {% if lead_saved %}<p class="form-ok" role="status">Saved.</p>{% endif %}
-      {% set not_a_lead = not lead and call.outcome in ("just_asking", "not_interested") %}
-      {% if not_a_lead %}
-      <p class="check-note" id="not-a-lead">Not on Leads: the caller {{ "was only asking" if call.outcome == "just_asking" else "wasn't interested" }} and confirmed neither their name nor their area.</p>
-      {% endif %}
-      {% if not not_a_lead and fields %}
-      {% set ns = namespace(got=0) %}{% for f in fields if lead and lead.fields.get(f.key) %}{% set ns.got = ns.got + 1 %}{% endfor %}
-      <div class="collect-meter">
-        <span class="collect-n"><strong>{{ ns.got }}</strong> of {{ fields | count }} collected</span>
-        <progress class="collect-bar" max="{{ fields | count }}" value="{{ ns.got }}">{{ ns.got }} of {{ fields | count }}</progress>
-      </div>
-      {% endif %}
-      <dl class="details">
-        {% for f in fields if not not_a_lead and lead and lead.fields.get(f.key) %}
-        {% set note = check_note(lead, f.key) %}
-        <div><dt><i class="kdot k-{{ f.key | field_kind }}"></i>{{ f.label }}</dt><dd>{{ lead.fields.get(f.key) }}{% if note %} <span class="check-flag">Check this</span><span class="check-note">{{ note }}</span>{% endif %}</dd></div>
+  {% if picked %}
+  <section class="cvp-card picked" aria-label="Call snapshot">
+    <div class="picked-head"><h2 class="cvp-h">{{ icon("book", 18) }}Call snapshot</h2>
+      <a class="picked-count" href="#cv-details" data-tab-go="cv-details">{{ picked | count }} detail{{ "s" if picked | count != 1 }}{{ icon("chev-right", 14) }}</a></div>
+    <ul class="picked-chips">
+      {% for c in picked %}
+      <li class="{{ 'is-tile' if loop.index <= 4 else 'is-pill' }}"><a class="pchip k-{{ c.kind }}" {% if c.turn is not none %}href="#t{{ c.turn }}" title="Where it was said"{% else %}title="Not said in the transcript"{% endif %}>
+        {{ icon(KIND_ICONS.get(c.kind, "tag"), 18 if loop.index <= 4 else 15, "pchip-i") }}<span class="pchip-kind">{{ c.label }}{% if loop.index > 4 %}:{% endif %}</span> <span class="pchip-val">{{ c.value }}</span></a></li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+
+  <section class="cvp-card transcript-card" aria-label="The call">
+    <nav class="cvp-tabs" role="tablist" aria-label="About this call" data-cvp-tabs>
+      <a role="tab" href="#cv-talk" aria-controls="cv-talk" aria-selected="true">{{ icon("chat", 17) }}Conversation</a>
+      <a role="tab" href="#cv-summary" aria-controls="cv-summary" aria-selected="false">{{ icon("sparkles", 17) }}AI Summary</a>
+      <a role="tab" href="#cv-details" aria-controls="cv-details" aria-selected="false">{{ icon("list", 17) }}Key Details</a>
+      <a role="tab" href="#cv-timeline" aria-controls="cv-timeline" aria-selected="false">{{ icon("clock", 17) }}Timeline</a>
+    </nav>
+    <div class="cvp-panel" id="cv-talk" role="tabpanel">
+      {% if turns %}
+      <ul class="hl-legend" aria-label="Underlines in the transcript">
+        {% for k, label in kinds.items() if k != "detail" %}<li><i class="k-{{ k }}"></i>{{ label }}</li>{% endfor %}
+      </ul>
+      {% else %}<p class="cvp-empty">Nothing was said on this call.</p>{% endif %}
+      {#- What was said: each turn with who said it (the AI employee's face, the caller's initial), the words in a
+          bubble (green for the AI employee, grey for the caller) and the time on the right. -#}
+      <ol class="transcript"{% if playable %} data-follows="call-player"{% endif %}>
+        {% for t in turns %}
+        {% set same = loop.previtem is defined and loop.previtem.speaker == t.speaker %}
+        <li id="t{{ t.n }}" class="turn turn-{{ t.speaker }}{% if same %} turn-same{% endif %}{% if t.interrupted %} turn-cut{% endif %}{% if not t.text %} turn-only-note{% endif %}"{% if t.start_s is defined %} data-start="{{ t.start_s }}"{% endif %}>
+          <span class="turn-av" aria-hidden="true">{% if t.speaker == "agent" %}{{ avatar(call.employee_id, avatar_gender(call.employee_name or "", call.employee_voice), 34, "turn-face") }}{% else %}{{ caller_name | initials if caller_name != "Caller" else caller_name[0] }}{% endif %}</span>
+          <span class="turn-who"><span class="turn-name">{{ emp_name ~ " (AI)" if t.speaker == "agent" else caller_name }}</span> <span class="turn-clock">{{ t.clock }}</span></span>
+          {% if t.text %}<div class="turn-text">{% for p in t.parts %}{% if p.kind %}<mark class="hl k-{{ p.kind }}" title="{{ p.label }}">{{ p.text }}</mark>{% else %}{{ p.text }}{% endif %}{% endfor %}</div>{% endif %}
+          {% if t.note %}<span class="turn-note">{{ t.note }}</span>{% endif %}
+        </li>
         {% endfor %}
-        <div><dt>Phone</dt><dd>{{ (call.from_number | pretty) or "Not known" }}</dd></div>
-        {% if lead and lead.callback_at %}{% set cb = lead.callback_at.astimezone(tz) %}
-        <div><dt>On the calendar</dt><dd><a href="/calendar/day?d={{ cb.date().isoformat() }}#h{{ cb.hour }}">{{ cb.strftime("%a %d %b") }}, {{ cb.strftime("%I:%M").lstrip("0") }} {{ cb.strftime("%p").lower() }}</a></dd></div>
-        {% endif %}
+      </ol>
+    </div>
+    <div class="cvp-panel" id="cv-summary" role="tabpanel">
+      <div class="cvp-summary">{{ icon("sparkles", 18) }}<p>{{ call.summary or "No summary for this call." }}</p></div>
+      {% if call.outcome %}<p class="cvp-outcome">What came of it: <span class="chip chip-{{ call.outcome }}">{{ call.outcome | outcome }}</span></p>{% endif %}
+    </div>
+    <div class="cvp-panel" id="cv-details" role="tabpanel">
+      {% if picked %}
+      <dl class="cvp-kv">
+        {% for c in picked %}<div><dt>{{ icon(KIND_ICONS.get(c.kind, "tag"), 17) }}{{ c.label }}</dt><dd>{{ c.value }}{% if c.turn is not none %} <a class="btn-link" href="#t{{ c.turn }}" data-tab-go="cv-talk">Where it was said</a>{% endif %}</dd></div>{% endfor %}
       </dl>
-      {% set missing = [] %}{% for f in fields if not not_a_lead and not (lead and lead.fields.get(f.key)) %}{% set _ = missing.append(f) %}{% endfor %}
-      {% if missing %}
-      <div class="missing">
-        <span class="missing-head">Not given yet</span>
-        <ul>{% for f in missing %}<li>{{ f.label }}{% set note = check_note(lead, f.key) %}{% if note %} <span class="check-flag">Check this</span>{% endif %}</li>{% endfor %}</ul>
-      </div>
+      {% else %}<p class="cvp-empty">No details were picked up on this call.</p>{% endif %}
+    </div>
+    <div class="cvp-panel" id="cv-timeline" role="tabpanel">
+      <ol class="cvp-timeline">
+        <li><span class="cvp-tl-i">{{ icon("phone", 15) }}</span><span><strong>{{ "Call came in" if call.direction == "inbound" else "We called" }}</strong><time>{{ when(call.started_at, tz) }}, {{ at.strftime("%I:%M").lstrip("0") }} {{ at.strftime("%p") }}</time></span></li>
+        {% if call.duration_s is not none %}<li><span class="cvp-tl-i">{{ icon("clock", 15) }}</span><span><strong>Call ended after {{ call.duration_s | length }}</strong><time>{{ emp_name }} answered</time></span></li>{% endif %}
+        {% if lead %}<li><span class="cvp-tl-i">{{ icon("users", 15) }}</span><span><strong>Added to Leads</strong><time>{{ when(lead.created_at, tz) }}</time></span></li>{% endif %}
+        {% if lead and lead.callback_at %}{% set cb = lead.callback_at.astimezone(tz) %}<li><span class="cvp-tl-i">{{ icon("calendar", 15) }}</span><span><strong>Follow-up on the calendar</strong><time>{{ cb.strftime("%a %d %b") }}, {{ cb.strftime("%I:%M").lstrip("0") }} {{ cb.strftime("%p") }}</time></span></li>{% endif %}
+        {% if lead and lead.done %}<li><span class="cvp-tl-i">{{ icon("check", 15) }}</span><span><strong>Marked done</strong></span></li>{% endif %}
+      </ol>
+    </div>
+  </section>
+</div>
+
+<aside class="conversation-side">
+  <section class="side-card cvp-who">
+    <span class="lp-av cvp-av" aria-hidden="true">{{ caller_name | initials if caller_name != "Caller" else "C" }}</span>
+    <span class="cvp-who-text"><strong>{{ caller_name }}</strong>{% if call.from_number %}<span>{{ icon("phone", 14) }}{{ call.from_number | mask_short }}</span>{% endif %}</span>
+    {% if call.from_number %}<span class="cvp-who-acts">
+      <a class="cvp-round" href="tel:{{ call.from_number }}" aria-label="Call {{ caller_name }}">{{ icon("phone", 17) }}</a>
+      <a class="cvp-round" href="https://wa.me/{{ call.from_number | replace('+', '') }}" target="_blank" rel="noopener noreferrer" aria-label="WhatsApp {{ caller_name }}">{{ icon("whatsapp", 17) }}</a>
+    </span>{% endif %}
+  </section>
+  <section class="side-card cvp-sum">
+    <h2 class="cvp-h">{{ icon("sparkles", 18) }}Summary</h2>
+    <div class="cvp-sum-box"><p class="summary">{{ call.summary or "No summary for this call." }}</p>
+    {% if call.outcome %}<span class="chip chip-{{ call.outcome }}">{{ call.outcome | outcome }}</span>{% endif %}</div>
+  </section>
+  <section class="side-card" id="lead">
+    <h2 class="cvp-h">{{ icon("users", 18) }}Lead details</h2>
+    {% if lead_saved %}<p class="form-ok" role="status">Saved.</p>{% elif lead_moved %}<p class="form-ok" role="status">Follow-up moved.</p>{% endif %}
+    {% set not_a_lead = not lead and call.outcome in ("just_asking", "not_interested", "wrong_number") %}
+    {% if not_a_lead %}
+    <p class="check-note" id="not-a-lead">Not on Leads: {% if call.outcome == "wrong_number" %}a wrong number is a call, not a lead.{% elif call.outcome == "not_interested" %}the caller wasn't interested, so it stays a call here.{% else %}the caller was only asking and confirmed neither their name nor their area.{% endif %}</p>
+    {% endif %}
+    <dl class="details">
+      {% for f in fields if not not_a_lead and lead and lead.fields.get(f.key) %}
+      {% set note = check_note(lead, f.key) %}
+      <div><dt>{{ icon(KIND_ICONS.get(f.key | field_kind, "tag"), 16) }}{{ f.label }}</dt><dd>{{ lead.fields.get(f.key) }}{% if note %} <span class="check-flag">Check this</span><span class="check-note">{{ note }}</span>{% endif %}</dd></div>
+      {% endfor %}
+      <div><dt>{{ icon("phone", 16) }}Phone</dt><dd>{{ (call.from_number | pretty) or "Not known" }}</dd></div>
+      {% if lead and lead.callback_at %}{% set cb = lead.callback_at.astimezone(tz) %}
+      <div><dt>{{ icon("calendar", 16) }}On the calendar</dt><dd><a href="/calendar/day?d={{ cb.date().isoformat() }}#h{{ cb.hour }}">{{ cb.strftime("%a %d %b") }}, {{ cb.strftime("%I:%M").lstrip("0") }} {{ cb.strftime("%p").lower() }}</a></dd></div>
       {% endif %}
-      {% if lead and session.can("owner", "manager") %}
-      <details class="lead-edit" id="lead-edit"{% if lead_error %} open{% endif %}>
-        <summary class="btn btn-quiet btn-small"><span class="when-closed">Edit this lead</span><span class="when-open">Close without saving</span></summary>
-        <form method="post" action="/conversations/{{ call.id }}/lead" class="lead-form">
+    </dl>
+    {% set missing = [] %}{% for f in fields if not not_a_lead and not (lead and lead.fields.get(f.key)) %}{% set _ = missing.append(f) %}{% endfor %}
+    {% if missing %}
+    <details class="missing">
+      <summary class="missing-head">Not given yet · {{ missing | count }}</summary>
+      <ul>{% for f in missing %}<li>{{ f.label }}{% set note = check_note(lead, f.key) %}{% if note %} <span class="check-flag">Check this</span>{% endif %}</li>{% endfor %}</ul>
+    </details>
+    {% endif %}
+    {% if lead and session.can("owner", "manager") %}
+    <details class="lead-edit" id="lead-edit"{% if lead_error %} open{% endif %}>
+      <summary class="btn btn-quiet btn-small"><span class="when-closed">Edit this lead</span><span class="when-open">Close without saving</span></summary>
+      <form method="post" action="/conversations/{{ call.id }}/lead" class="lead-form">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        {% if source == "leads" %}<input type="hidden" name="from" value="leads">{% elif source == "calendar" %}<input type="hidden" name="from" value="calendar"><input type="hidden" name="d" value="{{ list_day }}">{% endif %}
+        {% for k, v in list_filters.items() if v %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+        {% if lead_error %}<p class="field-error" role="alert">{{ lead_error }}</p>{% endif %}
+        {% for f in fields %}
+        <label class="field-label" for="lead-{{ f.key }}">{{ f.label }}
+          <input class="field" id="lead-{{ f.key }}" name="field_{{ f.key }}" maxlength="200" value="{{ lead.fields.get(f.key, '') }}">
+        </label>
+        {% endfor %}
+        <label class="field-label" for="lead-outcome">What came of it
+          <select class="field" id="lead-outcome" name="lead_outcome">
+            {% if (lead.outcome or "") not in outcomes %}<option value="{{ lead.outcome or '' }}" selected>{{ (lead.outcome or "") | outcome }}</option>{% endif %}
+            {% for key, label in outcomes.items() %}<option value="{{ key }}"{% if lead.outcome == key %} selected{% endif %}>{{ label }}</option>{% endfor %}
+          </select>
+        </label>
+        <label class="field-label" for="lead-callback">Call back or visit at
+          <input class="field" id="lead-callback" type="datetime-local" name="lead_callback_at"
+                 value="{{ lead.callback_at.astimezone(tz).strftime('%Y-%m-%dT%H:%M') if lead.callback_at else '' }}">
+          <span class="check-note">Empty: not on the calendar.{% if lead.calendar_state == "added" %} It's already in your Google Calendar: change it there too.{% endif %}</span>
+        </label>
+        <div class="lead-form-actions">
+          <button class="btn btn-primary" type="submit" name="action" value="save">Save changes</button>
+        </div>
+      </form>
+      <details class="lead-delete">
+        <summary class="btn-link danger-link">Delete this lead…</summary>
+        <form method="post" action="/conversations/{{ call.id }}/lead">
           <input type="hidden" name="csrf" value="{{ csrf }}">
           {% if source == "leads" %}<input type="hidden" name="from" value="leads">{% elif source == "calendar" %}<input type="hidden" name="from" value="calendar"><input type="hidden" name="d" value="{{ list_day }}">{% endif %}
           {% for k, v in list_filters.items() if v %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
-          {% if lead_error %}<p class="field-error" role="alert">{{ lead_error }}</p>{% endif %}
-          {% for f in fields %}
-          <label class="field-label" for="lead-{{ f.key }}">{{ f.label }}
-            <input class="field" id="lead-{{ f.key }}" name="field_{{ f.key }}" maxlength="200" value="{{ lead.fields.get(f.key, '') }}">
-          </label>
-          {% endfor %}
-          <label class="field-label" for="lead-outcome">What came of it
-            <select class="field" id="lead-outcome" name="lead_outcome">
-              {% if (lead.outcome or "") not in outcomes %}<option value="{{ lead.outcome or '' }}" selected>{{ (lead.outcome or "") | outcome }}</option>{% endif %}
-              {% for key, label in outcomes.items() %}<option value="{{ key }}"{% if lead.outcome == key %} selected{% endif %}>{{ label }}</option>{% endfor %}
-            </select>
-          </label>
-          <label class="field-label" for="lead-callback">Call back or visit at
-            <input class="field" id="lead-callback" type="datetime-local" name="lead_callback_at"
-                   value="{{ lead.callback_at.astimezone(tz).strftime('%Y-%m-%dT%H:%M') if lead.callback_at else '' }}">
-            <span class="check-note">Empty: not on the calendar.{% if lead.calendar_state == "added" %} It's already in your Google Calendar: change it there too.{% endif %}</span>
-          </label>
-          <div class="lead-form-actions">
-            <button class="btn btn-primary" type="submit" name="action" value="save">Save changes</button>
-          </div>
+          <p class="check-note">It leaves Leads and the calendar{% if lead.outcome == "call_back" %}, and a waiting AI call-back is cancelled{% endif %}. The call and what was said stay in Conversations.</p>
+          <button class="btn btn-danger btn-small" type="submit" name="action" value="delete">Delete the lead</button>
         </form>
-        <details class="lead-delete">
-          <summary class="btn-link danger-link">Delete this lead…</summary>
-          <form method="post" action="/conversations/{{ call.id }}/lead">
-            <input type="hidden" name="csrf" value="{{ csrf }}">
-            {% if source == "leads" %}<input type="hidden" name="from" value="leads">{% elif source == "calendar" %}<input type="hidden" name="from" value="calendar"><input type="hidden" name="d" value="{{ list_day }}">{% endif %}
-            {% for k, v in list_filters.items() if v %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
-            <p class="check-note">It leaves Leads and the calendar{% if lead.outcome == "call_back" %}, and a waiting AI call-back is cancelled{% endif %}. The call and what was said stay in Conversations.</p>
-            <button class="btn btn-danger btn-small" type="submit" name="action" value="delete">Delete the lead</button>
-          </form>
-        </details>
       </details>
-      {% endif %}
-    </section>
-    {% if session.can("owner", "manager") %}
-    <section class="side-card" id="call-charge">
-      <span class="side-label">Charged for this call</span>
-      {% if charge %}
-      <p class="cost-total">{{ charge.rupees | money }}</p>
-      {% if charge.at_cost %}
-      <p class="cost-note">{{ charge.what }}. Taken from your credit for this call.</p>
-      {% elif charge.what %}<p class="cost-note">{{ charge.what }}.</p>{% endif %}
-      {% elif call.outcome == "no_credit" %}
-      <p class="summary">Not charged: there was no credit, so the caller heard the busy message.</p>
-      {% else %}
-      <p class="summary">Not charged.</p>
-      {% endif %}
-    </section>
+    </details>
     {% endif %}
-  </aside>
+  </section>
+  {% if lead and can_edit %}
+  <section class="side-card cvp-next">
+    <h2 class="cvp-h">{{ icon("leads", 18) }}Next action</h2>
+    <div class="cvp-next-row">
+      {% if call.from_number %}<a class="btn btn-primary" href="tel:{{ call.from_number }}">{{ icon("phone", 17) }}Call now</a>{% endif %}
+      <details class="cvp-pop cvp-resched">
+        <summary class="btn btn-quiet">{{ icon("calendar", 17) }}Reschedule</summary>
+        <form class="cvp-pop-panel" method="post" action="/leads/{{ lead.id }}/callback">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="{{ here }}">
+          <label class="field-label">Follow up at<input class="field" type="datetime-local" name="at" required
+            value="{{ lead.callback_at.astimezone(tz).strftime('%Y-%m-%dT%H:%M') if lead.callback_at else '' }}"></label>
+          <button class="btn btn-primary btn-small" type="submit">Save</button>
+        </form>
+      </details>
+      <details class="cvp-pop cvp-more">
+        <summary class="btn btn-quiet cvp-square" aria-label="More for {{ caller_name }}">{{ icon("dots", 18) }}</summary>
+        <div class="cvp-pop-panel cvp-menu">
+          <a href="#lead-edit" data-open-edit>{{ icon("settings", 16) }}Edit this lead</a>
+          <a href="/leads?sel={{ lead.id }}">{{ icon("users", 16) }}Open in Leads</a>
+          {% if playable %}<a href="/conversations/{{ call.id }}/recording.wav?download=1">{{ icon("download", 16) }}Download recording</a>{% endif %}
+        </div>
+      </details>
+    </div>
+  </section>
+  {% endif %}
+  {% if session.can("owner", "manager") %}
+  <section class="side-card" id="call-charge">
+    <span class="side-label">Charged for this call</span>
+    {% if charge %}
+    <p class="cost-total">{{ charge.rupees | money }}</p>
+    {% if charge.at_cost %}
+    <p class="cost-note">{{ charge.what }}. Taken from your credit for this call.</p>
+    {% elif charge.what %}<p class="cost-note">{{ charge.what }}.</p>{% endif %}
+    {% elif call.outcome == "no_credit" %}
+    <p class="summary">Not charged: there was no credit, so the caller heard the busy message.</p>
+    {% else %}
+    <p class="summary">Not charged.</p>
+    {% endif %}
+  </section>
+  {% endif %}
+</aside>
 </div>
 </div>
 </div>

@@ -1,5 +1,5 @@
 {#- A stat card as on Home (Overview) and Leads: an icon, the number, its change against the 7 days before
-    (or a note), and a soft wave of the last 7 days behind it. card: {n, change, wave, note?}. -#}
+    (or a note), and a soft wave of the last 7 days behind it. card: {n, change, wave, note?, vs?}. -#}
 {% macro kpi(href, label, ic, card, tone) %}
 <a class="kpi kpi-{{ tone }}" href="{{ href }}" title="{{ label }}, day by day: {{ card.wave["values"] | join(', ') }}">
   <svg class="kpi-wave" viewBox="0 0 120 48" preserveAspectRatio="none" aria-hidden="true" focusable="false">
@@ -13,7 +13,7 @@
   <span class="kpi-body">
     <span class="kpi-label">{{ label }}</span>
     <span class="kpi-value">{{ card.n }}</span>
-    <span class="kpi-change">{% if card.note %}{{ card.note }}{% elif card.change %}<span class="delta {{ 'is-good' if card.change.good else 'is-bad' }}">{% if card.change.dir == "up" %}▲ {% elif card.change.dir == "down" %}▼ {% endif %}{{ card.change.text }}</span> vs last week{% else %}Last 7 days{% endif %}</span>
+    <span class="kpi-change">{% if card.note %}{{ card.note }}{% elif card.change %}<span class="delta {{ 'is-good' if card.change.good else 'is-bad' }}">{% if card.change.dir == "up" %}▲ {% elif card.change.dir == "down" %}▼ {% endif %}{{ card.change.text }}</span> {{ card.vs or "vs last week" }}{% else %}Last 7 days{% endif %}</span>
   </span>
 </a>
 {% endmacro %}

@@ -750,7 +750,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                 request.state.seen = ",".join(f"{k}:{v}" for k, v in seen.items())
             since = {key: datetime.fromtimestamp(seen.get(key, midnight), timezone.utc) for key in SEEN_PAGES.values()}
             counts = await q.one(
-                "SELECT (SELECT count(*) FROM leads WHERE workspace_id = %(ws)s AND created_at > %(leads)s) AS new_leads,"
+                "SELECT (SELECT count(*) FROM leads WHERE workspace_id = %(ws)s AND created_at > %(leads)s"
+                + leads.SHOWN + ") AS new_leads,"
                 " (SELECT count(*) FROM leads WHERE workspace_id = %(ws)s AND callback_at IS NOT NULL AND NOT done"
                 "  AND created_at > %(calendar)s) AS new_backs,"
                 " (SELECT count(*) FROM calls WHERE workspace_id = %(ws)s AND started_at > %(calls)s) AS new_calls",
@@ -1347,7 +1348,9 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                                                "selected": selected, "sel": sel, "here": here,
                                                "STAGES": leads.STAGES, "INTENT": leads.INTENT,
                                                "OUTCOME_ICONS": leads.OUTCOME_ICONS,
-                                               "EDITABLE_OUTCOMES": leads.EDITABLE_OUTCOMES,
+                                               "EDITABLE_OUTCOMES": [k for k in leads.EDITABLE_OUTCOMES
+                                                                     if k not in leads.NOT_LEADS],
+                                               "NOT_LEADS": leads.NOT_LEADS,
                                                "add_error": request.query_params.get("add_error", "")[:200],
                                                "notice": {"added": "Lead added.", "done": "Marked done.",
                                                           "reopened": "Marked not done.",
@@ -1355,10 +1358,12 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                                                    request.query_params.get("saved", ""), "")})
 
     def leads_back(fields: dict, saved: str = "") -> str:
-        """Back to the Leads page the form was sent from (never off it), with ?saved= for its notice."""
+        """Back to the Leads page (or the call's page, or the Calendar) the form was sent from, never off the site,
+        with ?saved= for its notice."""
         back = fields.get("back", "")
         parts = urlsplit(back)
-        if parts.path != "/leads" or parts.netloc or parts.scheme or "\\" in back:
+        on_call = re.fullmatch(r"/conversations/[0-9a-f-]{36}", parts.path) is not None  # a call's page
+        if (parts.path not in ("/leads", "/calendar") and not on_call) or parts.netloc or parts.scheme or "\\" in back:
             parts = urlsplit("/leads")
         query = [(k, v) for k, v in parse_qsl(parts.query) if k not in ("saved", "add_error")]
         if saved:
@@ -1439,22 +1444,42 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     @app.get("/calendar")
     async def calendar_page(request: Request) -> Response:
         """The month (?m=2026-12; this month by default), or with ?from= the week of that date;
-        either counted and shaded by ?show= (schedule.SHOWS: leads, backs, overdue; all by default)."""
+        either counted and shaded by ?show= (schedule.SHOWS: leads, backs, overdue; all by default)
+        and narrowed to one AI employee by ?employee=. Beside it the day ?sel= (today, or the first
+        day shown), and under it the call-backs that need someone; over it four cards."""
         session = await app_session(request)
         if session is None:
             return RedirectResponse("/login", status_code=303)
         context = await shell(request, session, "/calendar")
-        today = datetime.now(context["tz"]).date()
-        show = schedule.parse_show(request.query_params.get("show", ""))
-        if "from" in request.query_params:
-            start = schedule.parse_start(request.query_params.get("from", ""), today)
-            view = await schedule.week(db, session, context["tz"], start, show=show)
+        tz = context["tz"]
+        today = datetime.now(tz).date()
+        params = request.query_params
+        show = schedule.parse_show(params.get("show", ""))
+        employee = schedule.parse_employee(params.get("employee", ""))
+        if "from" in params:
+            start = schedule.parse_start(params.get("from", ""), today)
+            days = (start, start + timedelta(days=schedule.DAYS))
         else:
-            view = await schedule.month(db, session, context["tz"],
-                                        schedule.parse_month(request.query_params.get("m", ""), today), show=show)
+            start = schedule.parse_month(params.get("m", ""), today)
+            days = (start, schedule._month_add(start, 1))
+        sel = schedule.parse_day(params.get("sel", ""), today)
+        if not days[0] <= sel < days[1]:
+            sel = today if days[0] <= today < days[1] else days[0]
+        if "from" in params:
+            view = await schedule.week(db, session, tz, start, show=show, employee=employee)
+        else:
+            view = await schedule.month(db, session, tz, start, show=show, employee=employee, sel=sel)
+        async with db.workspace(session.workspace_id, session.user_id) as q:
+            hired = await q.all("SELECT id, name FROM employees WHERE workspace_id = %(ws)s AND hire_step = 'done'"
+                                " ORDER BY created_at")
         return render(request, "calendar.html", {
             **context, **view, "cell_chips": schedule.CELL_CHIPS, "SHOWS": schedule.SHOWS,
-            "show_url": lambda path="/calendar", show=show, week=None, **params: schedule.show_url(path, show, week, **params),
+            "employee": employee, "employees": hired, "sel": sel,
+            "agenda": await schedule.day_agenda(db, session, tz, sel, employee),
+            "attention": await schedule.attention(db, session, tz, employee),
+            "cards": await schedule.calendar_cards(db, session, tz, employee),
+            "show_url": lambda path="/calendar", show=show, week=None, **more: schedule.show_url(
+                path, show, week, **{"employee": employee, **more}),
             "google": await gcal.connection(db, session) if settings.google_enabled else None,
             "google_on": settings.google_enabled})
 
@@ -1978,6 +2003,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             "outcomes": {k: leads.OUTCOMES[k] for k in leads.EDITABLE_OUTCOMES},
             "lead_error": request.query_params.get("lead_error", "")[:200],
             "lead_saved": request.query_params.get("saved") == "lead",
+            "lead_moved": request.query_params.get("saved") == "moved",
             "back": back})
 
     @app.post("/conversations/{call_id}/lead")

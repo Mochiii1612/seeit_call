@@ -1,6 +1,6 @@
 {% extends "app.html" %}
 {% block title %}Callvilo · Conversations{% endblock %}
-{% block inner_class %} main-wide{% endblock %}
+{% block inner_class %} main-wide{% if calls %} fit-page{% endif %}{% endblock %}
 {% block main %}
 <div class="page-head page-head-row">
   <div class="head-main">
@@ -48,6 +48,7 @@
 
 {% if calls %}
 {% set show_who = employees | count > 1 %}
+<section class="cv-list-box">
 <div class="table-wrap">
 <table class="table">
   <thead><tr><th scope="col">Caller</th><th scope="col">Summary</th>{% if show_who %}<th scope="col">Employee</th>{% endif %}
@@ -70,6 +71,7 @@
 </table>
 </div>
 {% with noun="conversation" %}{% include "_pager.html" %}{% endwith %}
+</section>
 {% elif is_filtered %}
 <section class="empty empty-center">
   <span class="empty-icon">{{ icon("search", 22) }}</span>
