@@ -1152,6 +1152,14 @@ html[data-theme="dark"] .employee-card .avatar-face .face { box-shadow: 0 0 0 3p
 html[data-theme="dark"] .employee-card .avatar-face .status-dot { border: 2.5px solid #262626; }
 html[data-theme="dark"] .hc-avatar.hc-avatar-face { background: transparent; box-shadow: none; }
 html[data-theme="dark"] .hc-avatar-face .face { box-shadow: 0 0 0 4px #141414, 0 10px 24px -12px rgba(22, 36, 30, 0.45); }
+html[data-theme="dark"] .hc-body { background: #141414; border: 1px solid var(--line); box-shadow: 0 24px 60px -40px rgba(30,49,86,.45); }
+html[data-theme="dark"] .hc-body > .hc-form { border: 0; box-shadow: none; }
+html[data-theme="dark"] .hc-art { background: linear-gradient(180deg, #17231B 0%, #1D2B23 100%); border-right: 1px solid #2B382F; }
+html[data-theme="dark"] .hc-art-hi { color: #B5DAC8; }
+html[data-theme="dark"] .hc-them > .hire-girl.hc-face { background: #1E2D24; box-shadow: 0 0 0 2px #141414; }
+@media (max-width: 900px) {
+  html[data-theme="dark"] .hc-art { border-right: 0; border-bottom: 1px solid #2B382F; }
+}
 html[data-theme="dark"] .heat-1 { background-color: #172018; }
 html[data-theme="dark"] .heat-2 { background-color: #1D291F; }
 html[data-theme="dark"] .heat-3 { background-color: #243329; }

@@ -2826,6 +2826,22 @@ h1, h2, h3, .page-head h1, .head-main h1, .section-title, .card > h2, .empty h2,
 .hc-avatar-face .face { width: 72px; height: 72px; box-shadow: 0 0 0 4px #FFFFFF, 0 10px 24px -12px rgba(22, 36, 30, 0.45); }
 .hc-them { position: relative; padding-left: 42px; }
 .hc-them > .hc-face { position: absolute; left: 0; top: 2px; width: 34px; height: 34px; }
+/* Hire as designed (17 Dec 2026): the new employee as a cartoon on a mint panel beside the chat. */
+.hc:has(.hc-art) { max-width: 1080px; }
+.hc-body { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 0; align-items: stretch; border-radius: 22px;
+  background: #fff; border: 1px solid var(--line); box-shadow: 0 24px 60px -40px rgba(30,49,86,.45); overflow: hidden; }
+.hc-body > .hc-form { border: 0; border-radius: 0; box-shadow: none; padding: 28px 28px 24px; }
+.hc-art { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 28px 22px;
+  background: linear-gradient(180deg, #EEF7F1 0%, #E1F1E8 100%); border-right: 1px solid #E3EFE7; }
+.hc-art .hire-girl { width: 100%; max-width: 240px; height: auto; }
+.hc-art-hi { margin: 0; max-width: 230px; text-align: center; font-size: 14px; line-height: 1.45; color: #2E5C46; }
+.hc-them > .hire-girl.hc-face { background: #DDEFE4; box-shadow: 0 0 0 2px #FFFFFF; }
+@media (max-width: 900px) {
+  .hc-body { grid-template-columns: 1fr; }
+  .hc-art { flex-direction: row; justify-content: flex-start; padding: 16px 18px; border-right: 0; border-bottom: 1px solid #E3EFE7; }
+  .hc-art .hire-girl { width: 96px; }
+  .hc-art-hi { text-align: left; }
+}
 .wa-by { display: inline-flex; align-items: center; gap: 6px; }
 .wa-face { width: 22px; height: 22px; }
 

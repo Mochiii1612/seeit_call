@@ -5,17 +5,21 @@
 {% set g = guided or example_form or {"lang": ["te", "en"], "ask": ["name", "callback"]} %}
 {% set off = "disabled" if not can_hire else "" %}
 {% set example_icons = {"clinic": "health", "coaching": "book", "restaurant": "food", "solar": "sun"} %}
-{% from "_avatar.html" import avatar %}
+{% from "_hire_art.html" import hire_girl %}
 <section class="hire start hc" id="hire" aria-labelledby="start-heading">
-  <template data-hc-face>{{ avatar("new-front-desk", "female", 34, "hc-face") }}</template>
+  <template data-hc-face>{{ hire_girl(34, head=True, cls="hc-face") }}</template>
   <header class="hc-head">
-    <span class="hc-avatar hc-avatar-face" aria-hidden="true">{{ avatar("new-front-desk", "female", 72) }}</span>
     <div>
       <h2 id="start-heading" class="hc-title">Let's hire your new front-desk employee</h2>
       <p class="hc-sub">It asks a few questions about your business, like any new hire would. About two minutes.</p>
     </div>
   </header>
 
+  <div class="hc-body">
+  <aside class="hc-art" aria-hidden="true">
+    {{ hire_girl(240) }}
+    <p class="hc-art-hi">Hi! I'll answer your calls, in your callers' language, day and night.</p>
+  </aside>
   <form method="post" action="/hire/new" class="hc-form" id="describe" data-hire-chat enctype="multipart/form-data"
         data-ready="{{ '1' if (guided or example_form) else '' }}" data-can="{{ '1' if can_hire else '' }}">
     <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -91,5 +95,6 @@
       <button class="btn btn-primary hc-submit" type="submit" data-submit {{ off }}>Draft my employee {{ icon("arrow", 16) }}</button>
     </div>
   </form>
+  </div>
   <p class="start-alt"><a class="btn-link" href="/hire?templates=1">Or pick a ready-made template instead</a></p>
 </section>
