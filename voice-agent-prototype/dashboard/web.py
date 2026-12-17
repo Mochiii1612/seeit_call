@@ -2416,10 +2416,13 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                 await employees.publish(db, session, employee_id, client_ip(request), recorder=recorder,
                                         require_test_call=test_call_gate(),
                                         meter=meter(session))
-                if fields.get("attach_number"):  # the review's "Answer calls on +91 ..." (a free number)
+                # The review's "Answer calls on +91 ..." (a free number) or "Move +91 ... here" (another
+                # employee's, ticked by the owner: that one stops answering it).
+                attach_to, moving = fields.get("attach_number") or fields.get("move_number"), not fields.get("attach_number")
+                if attach_to:
                     try:
-                        await number_requests.attach(db, session, employee_id, fields["attach_number"],
-                                                     client_ip(request))
+                        await number_requests.attach(db, session, employee_id, attach_to, client_ip(request),
+                                                     move=moving)
                     except employees.Refused as exc:  # hired all the same; the number is still free
                         return with_error(went_live(employee_id), str(exc))
                 return RedirectResponse(went_live(employee_id), status_code=303)
@@ -2834,7 +2837,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
 
     @app.post("/employees/{employee_id}/number/attach")
     async def number_attach(request: Request, employee_id: str) -> Response:
-        """(a) "Answer calls on +91 ...": one of the workspace's free numbers, on this employee."""
+        """(a) "Answer calls on +91 ...": one of the workspace's free numbers, on this employee; or
+        (a2) "Move it here": one another employee answers, once the owner ticked that it stops."""
         fields = await form(request)
         if fields is None:
             return forbidden()
@@ -2842,8 +2846,12 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if isinstance(session, Response):
             return session
         back = number_back(employee_id, fields)
+        moving = fields.get("move") == "1"
+        if moving and fields.get("confirm") != "1":
+            return with_error(back, "Tick that the other employee stops answering it, then move it.")
         try:
-            await number_requests.attach(db, session, employee_id, fields.get("number", ""), client_ip(request))
+            await number_requests.attach(db, session, employee_id, fields.get("number", ""), client_ip(request),
+                                         move=moving)
         except employees.Refused as exc:
             return with_error(back, str(exc))
         return RedirectResponse(number_back(employee_id, fields, attached="1"), status_code=303)

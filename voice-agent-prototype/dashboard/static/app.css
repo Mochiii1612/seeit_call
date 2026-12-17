@@ -4086,3 +4086,8 @@ html[data-theme="dark"] .stat-cards .stat .stat-sub { color: #FFFFFF; }
 .golive-item.is-done .golive-mark { background: var(--teal); border-color: var(--teal); color: #FFFFFF; }
 .golive-item.is-todo { color: var(--muted); }
 @media (max-width: 720px) { .golive-list { grid-template-columns: minmax(0, 1fr); } }
+
+/* The Phone number card's "Or use a number you have": a number another employee answers, moved here (17 Dec 2026). */
+.number-move { border-top: 1px solid var(--line); padding-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+.number-move-title { margin: 0; font-size: 14px; font-weight: 600; color: var(--ink); }
+.number-move-form { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }

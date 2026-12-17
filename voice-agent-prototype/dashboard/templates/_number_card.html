@@ -2,7 +2,8 @@
    first the workspace can do of (a) a free number of its own, (b) buying one (NUMBERS), (c) asking
    us (NUMBER_REQUESTS); or the request already made. `back` is where its forms return: "review",
    "overview" or "phone". Imported with context: editable, csrf, tz, free_numbers, number_request,
-   numbers_on, can_buy, number_requests_on. #}
+   numbers_on, can_buy, number_requests_on, taken_numbers (the workspace's numbers another employee
+   answers: offered to move here, unticked, when it has no free one). #}
 {% macro requested_on(request) %}{% set at = request.created_at.astimezone(tz) %}{{ at.day }} {{ at.strftime("%b") }}{% endmacro %}
 
 {% macro number_card(employee, back) %}
@@ -52,6 +53,25 @@
   <p class="card-sub">Ask the workspace's owner or a manager to ask Callvilo for a number for {{ employee.name }}.</p>
 {% else %}
   <div class="number-actions"><button class="btn btn-teal" type="button" disabled>Get a number (coming soon)</button></div>
+{% endif %}
+{% if taken_numbers and not free_numbers and editable %}
+  <div class="number-move">
+    <p class="number-move-title">Or use a number you have</p>
+    {% for n in taken_numbers %}
+    {% if back == "review" %}
+    <p class="card-sub">{{ n.e164 | pretty }} is answered by {{ n.name }}. {{ "Tick" if taken_numbers | count == 1 else "Pick" }} “Move {{ n.e164 | pretty }} here” beside Finish hiring and {{ employee.name }} answers it once hired; {{ n.name }} stops answering it.</p>
+    {% else %}
+    <form method="post" action="/employees/{{ employee.id }}/number/attach" class="number-move-form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="back" value="{{ back }}">
+      <input type="hidden" name="number" value="{{ n.e164 }}">
+      <input type="hidden" name="move" value="1">
+      <label class="check-inline"><input type="checkbox" name="confirm" value="1" required> {{ n.name }} stops answering {{ n.e164 | pretty }}</label>
+      <button class="btn btn-quiet" type="submit">Move {{ n.e164 | pretty }} here</button>
+    </form>
+    {% endif %}
+    {% endfor %}
+  </div>
 {% endif %}
 </div>
 {% endmacro %}

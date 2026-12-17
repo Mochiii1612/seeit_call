@@ -1663,3 +1663,5 @@ html[data-theme="dark"] .golive-item { color: var(--ink); }
 html[data-theme="dark"] .golive-mark { border: 1.5px solid var(--line); background: var(--#141414); }
 html[data-theme="dark"] .golive-item.is-done .golive-mark { background: var(--teal); border-color: var(--teal); color: #FFFFFF; }
 html[data-theme="dark"] .golive-item.is-todo { color: var(--muted); }
+html[data-theme="dark"] .number-move { border-top: 1px solid var(--line); }
+html[data-theme="dark"] .number-move-title { color: var(--ink); }

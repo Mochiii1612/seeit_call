@@ -163,6 +163,14 @@
     <span class="hire-foot-end">
       {% if not number and free_numbers %}
       <label class="check-inline"><input type="checkbox" name="attach_number" value="{{ free_numbers[0] }}" checked> Answer calls on {{ free_numbers[0] | pretty }}</label>
+      {% elif not number and taken_numbers | count == 1 %}
+      <label class="check-inline"><input type="checkbox" name="move_number" value="{{ taken_numbers[0].e164 }}"> Move {{ taken_numbers[0].e164 | pretty }} here ({{ taken_numbers[0].name }} stops answering it)</label>
+      {% elif not number and taken_numbers %}
+      <label class="sr-only" for="move-number">A number to move here</label>
+      <select id="move-number" name="move_number" class="field field-small">
+        <option value="" selected>Don't move a number</option>
+        {% for n in taken_numbers %}<option value="{{ n.e164 }}">Move {{ n.e164 | pretty }} here ({{ n.name }} stops answering it)</option>{% endfor %}
+      </select>
       {% elif not number and number_request %}
       <span class="hire-foot-note">A number is requested: {{ employee.name }} answers it once connected.</span>
       {% elif not number and number_requests_on %}
@@ -175,7 +183,7 @@
 </form>
 {% endblock %}
 {% block side %}
-{% if not number and (free_numbers or number_request or number_requests_on) %}
+{% if not number and (free_numbers or taken_numbers or number_request or number_requests_on) %}
 <section class="side-card" aria-labelledby="number-heading">
   <h3 class="side-title" id="number-heading">Phone number</h3>
   {{ number_card.number_card(employee, "review") }}

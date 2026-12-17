@@ -203,6 +203,39 @@ def main() -> None:
                   urls, "SELECT employee_id::text FROM phone_numbers WHERE e164 = '+918000000073'") == [(second,)]
                   and "chip-live" in client.get(r.headers["location"]).text, r.headers["location"])
 
+            print("\n(a2) a number another employee answers: moved here, only when ticked")
+            third = hire(client, urls, "Kiran")
+            text = client.get(f"/hire/{third}/review").text
+            check("the review offers the workspace's numbers to move, none picked, saying who stops answering",
+                  '<option value="" selected>Don\'t move a number</option>' in text
+                  and '<option value="+918000000073">Move +91 80000 00073 here (Meera stops answering it)</option>' in text
+                  and '<option value="+918000000071">Move +91 80000 00071 here (Asha stops answering it)</option>' in text
+                  and "Or use a number you have" in text and "+91 80000 00073 is answered by Meera. Pick" in text,
+                  text[text.find('id="move-number"'):text.find('id="move-number"') + 400])
+            r = post(client, f"/hire/{third}/review", {**WHO, "name": "Kiran", "action": "live",
+                                                       "move_number": "+918000000073"})
+            moved = db(urls, "SELECT employee_id::text FROM phone_numbers WHERE e164 = '+918000000073'")
+            check("  Finish hiring with it ticked: Kiran answers it, Meera no longer", "error" not in r.headers["location"]
+                  and moved == [(third,)], (r.headers["location"], moved))
+            check("  logged in Activity: from Meera to Kiran", db(
+                  urls, "SELECT target, before, after FROM activity_log WHERE action = 'number.moved'")
+                  == [("Kiran", "+91 80000 00073 answered by Meera", "answers +91 80000 00073")])
+            text = client.get(f"/employees/{second}?tab=phone").text
+            check("Meera's phone tab: move it back, with a box to tick that Kiran stops answering it",
+                  'name="move" value="1"' in text and "Kiran stops answering +91 80000 00073" in text
+                  and "Move +91 80000 00073 here" in text, text[:0])
+            r = post(client, f"/employees/{second}/number/attach", {"back": "phone", "number": "+918000000073", "move": "1"})
+            check("  not ticked: refused, the number stays with Kiran", "error=" in r.headers["location"] and db(
+                  urls, "SELECT employee_id::text FROM phone_numbers WHERE e164 = '+918000000073'") == [(third,)])
+            r = post(client, f"/employees/{second}/number/attach", {"back": "phone", "number": "+918000000073"})
+            check("  nor without saying move: 'already answers for Kiran'", "Kiran" in r.headers["location"]
+                  and "already" in r.headers["location"], r.headers["location"])
+            r = post(client, f"/employees/{second}/number/attach", {"back": "phone", "number": "+918000000073",
+                                                                    "move": "1", "confirm": "1"})
+            check("  ticked: back on Meera", "error" not in r.headers["location"] and db(
+                  urls, "SELECT employee_id::text FROM phone_numbers WHERE e164 = '+918000000073'") == [(second,)],
+                  r.headers["location"])
+
             print("\n(b) buying (NUMBERS on)")
             db(urls, "UPDATE phone_numbers SET employee_id = NULL, status = 'released' WHERE e164 = '+918000000073'")
         with TestClient(app(NUMBERS="1"), follow_redirects=False) as client:

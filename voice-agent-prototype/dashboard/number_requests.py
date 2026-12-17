@@ -6,6 +6,8 @@ The Phone number card shows the first of these that the workspace can do:
       employee at once (attach), logged in Activity; calls reach it within a minute (the agent's
       routing cache, voice_agent/routing.py)
   (b) number buying (NUMBERS, dashboard/number_buy.py): "Get a number", this employee chosen
+  (a2) a number of its own that another employee answers (17 Dec 2026): "Move +91 ... here", never
+      ticked for the owner; the other employee stops answering it (attach with move=True), logged
   (c) neither (NUMBER_REQUESTS): "Ask us to connect a number", with a note. The request is kept
       (migrations/0022) and we are alerted; ./deploy.sh numbers-admin requests lists the open ones,
       and ./deploy.sh assign-number fulfils one
@@ -33,12 +35,17 @@ def pretty(number: str) -> str:
 
 
 async def standing(q: Scoped, eid) -> dict:
-    """What the card needs: the employee's open request, and the workspace's free numbers."""
+    """What the card needs: the employee's open request, the workspace's free numbers, and its numbers
+    another employee answers (to move here): [{"e164", "name"}]."""
     request = await q.one("SELECT id, note, created_at FROM number_requests WHERE workspace_id = %(ws)s"
                           " AND employee_id = %(id)s AND status = 'open'", id=eid)
     free = await q.all("SELECT e164 FROM phone_numbers WHERE workspace_id = %(ws)s AND employee_id IS NULL"
                        " AND status = 'active' ORDER BY created_at LIMIT %(n)s", n=FREE_SHOWN)
-    return {"number_request": request, "free_numbers": [r["e164"] for r in free]}
+    taken = await q.all("SELECT p.e164, e.name FROM phone_numbers p JOIN employees e ON e.workspace_id = p.workspace_id"
+                        " AND e.id = p.employee_id WHERE p.workspace_id = %(ws)s AND p.employee_id <> %(id)s"
+                        " AND p.status = 'active' ORDER BY p.created_at LIMIT %(n)s", id=eid, n=FREE_SHOWN)
+    return {"number_request": request, "free_numbers": [r["e164"] for r in free],
+            "taken_numbers": [{"e164": r["e164"], "name": r["name"]} for r in taken]}
 
 
 async def _target(q: Scoped, eid) -> dict:
@@ -80,10 +87,13 @@ async def cancel(db: Database, session: Session, employee_id: str, ip: str | Non
             await activity.add(q, session, "number.request_cancelled", target=row["name"], ip=ip)
 
 
-async def attach(db: Database, session: Session, employee_id: str, raw_number: str, ip: str | None) -> str:
-    """Puts one of the workspace's free numbers on the employee; returns the number. Refused if the
-    employee hasn't gone live (a number on a draft would reach the fallback employee) or is paused,
-    or the number is not this workspace's, or is taken."""
+async def attach(db: Database, session: Session, employee_id: str, raw_number: str, ip: str | None, *,
+                 move: bool = False) -> str:
+    """Puts one of the workspace's free numbers on the employee; returns the number. With `move`, a
+    number another of its employees answers too: that one stops answering it (it keeps its versions,
+    and shows as needing a number). Refused if the employee hasn't gone live (a number on a draft is
+    answered by no one: the closed line) or is paused, or the number is not this workspace's, or is
+    taken and not moved."""
     eid = employees._editable(session, employee_id)
     number = to_e164(raw_number or "")
     if not number:
@@ -98,12 +108,21 @@ async def attach(db: Database, session: Session, employee_id: str, raw_number: s
                            " AND e164 = %(n)s FOR UPDATE", n=number)
         if held is None or held["status"] != "active":
             raise employees.Refused(f"{pretty(number)} isn't one of this workspace's numbers.")
+        before = None
         if held["employee_id"] is not None:
-            raise employees.Refused(f"{pretty(number)} already answers for another employee.")
+            before = await q.one("SELECT name FROM employees WHERE workspace_id = %(ws)s AND id = %(e)s",
+                                 e=held["employee_id"])
+            if not move:
+                raise employees.Refused(f"{pretty(number)} already answers for {before['name'] if before else 'another employee'}.")
         await q.execute("UPDATE phone_numbers SET employee_id = %(id)s WHERE workspace_id = %(ws)s AND id = %(p)s",
                         id=eid, p=held["id"])
-        await activity.add(q, session, "number.assigned", target=employee["name"], after=f"answers {pretty(number)}",
-                           ip=ip)
+        if before is not None:
+            await activity.add(q, session, "number.moved", target=employee["name"],
+                               before=f"{pretty(number)} answered by {before['name']}", after=f"answers {pretty(number)}",
+                               ip=ip)
+        else:
+            await activity.add(q, session, "number.assigned", target=employee["name"],
+                               after=f"answers {pretty(number)}", ip=ip)
     return number
 
 
