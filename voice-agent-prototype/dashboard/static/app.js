@@ -320,19 +320,19 @@ if (openItem) {
   list.scrollTop = openItem.offsetTop - list.offsetTop - list.clientHeight / 3;
 }
 
-// Light or dark: the sun / moon button at the menu's top changes the page at once and remembers
+// Light or dark: the two buttons in the menu change the page at once and remember
 // it (cv_theme, which the server reads for the next page). Without script, the form posts to /theme.
 for (const form of document.querySelectorAll("[data-theme-switch]")) {
-  const button = form.querySelector("button[name=theme]");
-  button.addEventListener("click", (event) => {
-    event.preventDefault();
-    const theme = button.value === "dark" ? "dark" : "light";
-    document.documentElement.dataset.theme = theme;
-    document.cookie = `cv_theme=${theme}; path=/; max-age=34560000; SameSite=Lax${location.protocol === "https:" ? "; Secure" : ""}`;
-    button.value = theme === "dark" ? "light" : "dark";
-    button.title = theme === "dark" ? "Light theme" : "Dark theme";
-    button.querySelector(".sr-only").textContent = theme === "dark" ? "Switch to the light theme" : "Switch to the dark theme";
-  });
+  const buttons = Array.from(form.querySelectorAll("button[name=theme]"));
+  for (const button of buttons) {
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      const theme = button.value === "dark" ? "dark" : "light";
+      document.documentElement.dataset.theme = theme;
+      document.cookie = `cv_theme=${theme}; path=/; max-age=34560000; SameSite=Lax${location.protocol === "https:" ? "; Secure" : ""}`;
+      for (const b of buttons) b.setAttribute("aria-pressed", b === button ? "true" : "false");
+    });
+  }
 }
 
 // List filters: a menu applies as soon as it changes (the Apply button is for no script).

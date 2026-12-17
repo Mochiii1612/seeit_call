@@ -85,6 +85,7 @@ PAGE_SIZE = 15  # rows a page on Leads and Conversations
 # The menu's numbers: what is new since this browser last opened the page (cv_seen holds when,
 # "leads:1765900000,calendar:...", in seconds); opening the page clears its number. Never opened: since midnight.
 THEME_COOKIE = "cv_theme"  # "dark", or light (the default)
+THEMES = ("light", "dark")
 SEEN_COOKIE = "cv_seen"
 SEEN_PAGES = {"/leads": "leads", "/calendar": "calendar", "/conversations": "calls"}
 
@@ -800,7 +801,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                 if money and settings.credits_on else None,
                 "rent_warning": rent_warning,
                 "today": f"{now:%A}, {now.day} {now:%B}",
-                "theme": "dark" if request.cookies.get(THEME_COOKIE) == "dark" else "light"}
+                "theme": request.cookies.get(THEME_COOKIE) if request.cookies.get(THEME_COOKIE) in THEMES else "light"}
 
     async def app_session(request: Request) -> auth.Session | None:
         """The signed-in user, in a workspace: one who belongs to none (removed from the one
@@ -1298,7 +1299,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             back = "/"
         response = RedirectResponse(back, status_code=303)
         # Not HttpOnly: the switch's script sets it too, so the page changes without a reload.
-        response.set_cookie(THEME_COOKIE, "dark" if data.get("theme") == "dark" else "light", max_age=400 * 86400,
+        response.set_cookie(THEME_COOKIE, data.get("theme") if data.get("theme") in THEMES else "light", max_age=400 * 86400,
                             path="/", secure=settings.cookie_secure, samesite="lax")
         return response
 

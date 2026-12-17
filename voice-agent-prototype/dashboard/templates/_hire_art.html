@@ -5,22 +5,22 @@
 {% macro hire_girl(size=260, head=False, cls="") -%}
 <svg class="hire-girl{% if head %} face{% endif %}{% if cls %} {{ cls }}{% endif %}" width="{{ size }}" height="{{ size if head else (size * 7 / 6) | round | int }}"
      viewBox="{{ '72 40 96 96' if head else '0 0 240 280' }}" aria-hidden="true" focusable="false">
-{%- if head %}<rect x="72" y="40" width="96" height="96" fill="#DDEFE4"/>{% endif %}
+{%- if head %}<rect x="72" y="40" width="96" height="96" fill="#E1E7FC"/>{% endif %}
 {%- if not head %}
-  <circle cx="120" cy="150" r="104" fill="#CFE8D9"/>
-  <circle cx="120" cy="150" r="80" fill="#E3F2E9"/>
-  <g stroke="#2C9A6A" stroke-width="4.5" stroke-linecap="round">
+  <circle cx="120" cy="150" r="104" fill="#D5DDFB"/>
+  <circle cx="120" cy="150" r="80" fill="#E9EDFD"/>
+  <g stroke="#5B7DF2" stroke-width="4.5" stroke-linecap="round">
     <path d="M190 90v14"/><path d="M200 80v34"/><path d="M210 87v20"/><path d="M220 93v8"/>
   </g>
   <g fill="#F5B83D"><path d="M44 70l3 7 7 3-7 3-3 7-3-7-7-3 7-3z"/><circle cx="62" cy="52" r="2.5"/></g>
 {%- endif %}
   <path d="M80 112C74 62 96 40 120 40s46 22 40 72c3 24 10 44 18 60-14 14-38 16-58 16s-44-2-58-16c8-16 15-36 18-60z" fill="#2B1D17"/>
   <rect x="108" y="128" width="24" height="34" rx="10" fill="#E2A982"/>
-  <path d="M40 280c2-64 36-94 80-98 44 4 78 34 80 98z" fill="#1F7A5A"/>
+  <path d="M40 280c2-64 36-94 80-98 44 4 78 34 80 98z" fill="#4466EC"/>
   <path d="M102 182q18 8 36 0l-18 40z" fill="#FFFFFF"/>
-  <path d="M100 184l20 44-12 14-26-44z" fill="#17654A"/>
-  <path d="M140 184l-20 44 12 14 26-44z" fill="#17654A"/>
-  <circle cx="148" cy="228" r="3" fill="#CFE8D9"/>
+  <path d="M100 184l20 44-12 14-26-44z" fill="#2F4FD6"/>
+  <path d="M140 184l-20 44 12 14 26-44z" fill="#2F4FD6"/>
+  <circle cx="148" cy="228" r="3" fill="#D5DDFB"/>
   <ellipse cx="90" cy="104" rx="6" ry="9" fill="#E2A982"/>
   <ellipse cx="150" cy="104" rx="6" ry="9" fill="#E2A982"/>
   <ellipse cx="120" cy="100" rx="30" ry="35" fill="#F0C4A0"/>

@@ -60,10 +60,10 @@
         <div class="user-menu-pop">
           <form class="theme-switch" method="post" action="/theme" data-theme-switch>
             <input type="hidden" name="csrf" value="{{ csrf }}">
-            <button type="submit" name="theme" value="{{ 'light' if theme == 'dark' else 'dark' }}" title="{{ 'Light theme' if theme == 'dark' else 'Dark theme' }}">
-              <span class="theme-to-dark">{{ icon("moon", 16) }}</span><span class="theme-to-light">{{ icon("sun", 16) }}</span>
-              <span class="theme-word theme-to-dark">Dark theme</span><span class="theme-word theme-to-light">Light theme</span>
-              <span class="sr-only">{{ "Switch to the light theme" if theme == "dark" else "Switch to the dark theme" }}</span></button>
+            {% for key, word, ic in (("light", "Light", "sun"), ("dark", "Dark", "moon")) %}
+            <button type="submit" name="theme" value="{{ key }}" class="theme-pick t-{{ key }}" title="{{ word }} theme"
+                    aria-pressed="{{ 'true' if theme == key else 'false' }}">{{ icon(ic, 15) }}<span class="theme-word">{{ word }}</span></button>
+            {% endfor %}
           </form>
           <form class="signout" method="post" action="/logout">
             <input type="hidden" name="csrf" value="{{ csrf }}">

@@ -208,7 +208,7 @@ def pages(urls, root: Path, ids: dict) -> None:
         check("  and opening Leads remembers when, so the number goes",
               seen.startswith("leads:") and int(seen.split(":")[1].split(",")[0]) > time.time() - 60
               and 'title="Leads · ' not in client.get("/calendar", cookies={"cv_seen": seen}).text, seen)
-        check("light by default: the light theme, dark.css linked, and the sun / moon switch",
+        check("light by default: the light theme, dark.css linked, and the theme switch",
               '<html lang="en" data-theme="light">' in text and "/static/dark.css?v=" in text and 'action="/theme"' in text)
         theme = lambda value, referer: client.post("/theme", data={"theme": value, "csrf": client.cookies.get("cv_csrf")},
                                                    headers={"referer": referer})
@@ -222,6 +222,8 @@ def pages(urls, root: Path, ids: dict) -> None:
         check("  never sent off the site, and anything else is light",
               away.headers["location"] == "/" and away.cookies.get("cv_theme") == "light"
               and 'data-theme="light"' in client.get("/leads", cookies={"cv_theme": "neon"}).text)
+        check("  the switch: Light and Dark, the one in use ticked",
+              re.search(r'value="light"[^>]*aria-pressed="true"', text) is not None and 'value="dark"' in text)
         check("Showing 3 leads", "Showing 1–3 of 3 leads" in text)
         check("outcomes as chips", re.search(r'lp-chip-booked">.*?</svg>Booked</span>', text, re.S) is not None
               and re.search(r'lp-chip-call_back">.*?</svg>Call back</span>', text, re.S) is not None)
