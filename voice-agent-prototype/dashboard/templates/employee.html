@@ -259,7 +259,7 @@
       <input class="field" value="{{ number | pretty }}" readonly aria-readonly="true"></label>
   </div>
   <p class="card-sub">{% if state == "live" %}Calls to this number are answered by {{ employee.name }}{% if live %}, using version {{ live.n }}{% endif %}.{% else %}{{ employee.name }} is paused, so it isn't answering calls to this number. Resume it to answer them again.{% endif %}
-    To change the number, contact Callvilo.</p>
+    To give this number to another of your employees, open that employee's Phone number tab and move it there.</p>
   {% else %}
   <p class="card-sub">{{ employee.name }} has no phone number yet, so it isn't answering calls.{% if state == "ready" %} It's ready: it starts answering as soon as it has one.{% elif state == "paused" %} It's paused too: resume it before it gets a number.{% endif %}</p>
   {{ get_number() }}
@@ -299,7 +299,7 @@
 {% if request.query_params.get("requested") == "1" %}<div class="alert alert-notice" role="status">Asked. We'll connect a number to {{ employee.name }} and it will show here.</div>{% endif %}
 {% if request.query_params.get("attached") == "1" and number and not moved_from %}<div class="alert alert-notice" role="status">{{ employee.name }} now answers calls to {{ number | pretty }}.</div>{% endif %}
 {% if moved_from and number %}
-{# A number just moved here from another employee: said bottom-left, with Undo (app.js data-move-toast). #}
+{# A number just moved here from another employee: said bottom-right until closed, with Undo (app.js data-move-toast). #}
 <div class="move-toast" role="status" data-move-toast>
   <div class="move-toast-text">
     <strong>{{ employee.name }} is now answering {{ number | pretty }}</strong>

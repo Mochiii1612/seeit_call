@@ -4092,8 +4092,8 @@ html[data-theme="dark"] .stat-cards .stat .stat-sub { color: #FFFFFF; }
 .number-move-title { margin: 0; font-size: 14px; font-weight: 600; color: var(--ink); }
 .number-move-form { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
 
-/* After a number moves to this employee: a notice bottom-left, with Undo (17 Dec 2026; app.js data-move-toast). */
-.move-toast { position: fixed; left: 24px; bottom: 24px; z-index: 60; display: flex; align-items: flex-start; gap: 14px;
+/* After a number moves to this employee: a notice bottom-right, with Undo, until closed (17 Dec 2026; app.js data-move-toast). */
+.move-toast { position: fixed; right: 24px; bottom: 24px; z-index: 60; display: flex; align-items: flex-start; gap: 14px;
   max-width: 420px; padding: 14px 16px; border-radius: 14px; background: var(--night); color: #FFFFFF;
   box-shadow: 0 12px 32px rgba(15, 23, 42, .28); animation: move-toast-in .25s ease-out; }
 .move-toast[hidden] { display: none; }
@@ -4109,7 +4109,3 @@ html[data-theme="dark"] .stat-cards .stat .stat-sub { color: #FFFFFF; }
 @media (prefers-reduced-motion: reduce) { .move-toast { animation: none; } }
 @media (max-width: 520px) { .move-toast { left: 12px; right: 12px; bottom: 12px; max-width: none; } }
 html[data-theme="dark"] .move-toast { background: #26345F; border: 1px solid #3A4A80; }
-@media (min-width: 761px) {
-  .shell .move-toast { left: 242px; }   /* just right of the menu (218px), never over it */
-  .shell.is-rail .move-toast { left: 104px; }
-}

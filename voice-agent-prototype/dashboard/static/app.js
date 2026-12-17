@@ -891,20 +891,12 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
   }
 })();
 
-// After a number moves to an employee (templates/employee.html): the notice bottom-left closes by
-// itself after 10 s (not while the pointer or focus is on it), or with its ×; a reload doesn't bring it back.
+// After a number moves to an employee (templates/employee.html): the notice bottom-right stays until
+// its × is pressed (the owner's wish, 18 Dec 2026); a reload doesn't bring it back.
 (() => {
   for (const toast of document.querySelectorAll("[data-move-toast]")) {
-    let timer = 0;
-    const hide = () => { toast.hidden = true; };
-    const wait = () => { clearTimeout(timer); timer = setTimeout(hide, 10000); };
-    wait();
-    toast.addEventListener("mouseenter", () => clearTimeout(timer));
-    toast.addEventListener("mouseleave", wait);
-    toast.addEventListener("focusin", () => clearTimeout(timer));
-    toast.addEventListener("focusout", wait);
     const close = toast.querySelector("[data-move-toast-close]");
-    if (close) close.addEventListener("click", hide);
+    if (close) close.addEventListener("click", () => { toast.hidden = true; });
     const url = new URL(window.location.href);
     if (url.searchParams.has("moved_from")) {
       url.searchParams.delete("moved_from");
