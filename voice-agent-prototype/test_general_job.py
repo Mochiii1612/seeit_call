@@ -3,8 +3,9 @@
 Offline: no network, no database, no API key. Checks the business_inbound template the way
 test_templates.py checks the solar one (every quoted Guardrails line is an exact line, in every
 language), that every industry on the hiring page has an enquiry job (Solar's still on its own
-template), and that an employee composed for a clinic is a prompt and settings the phone agent
-loads (dashboard/compose.py -> voice_agent/employee_db.py).
+template, and clinics, real estate, coaching, local services and restaurants on theirs since 17 Dec
+2026: test_industry_templates.py), and that an employee composed for a jewellery shop is a prompt and
+settings the phone agent loads (dashboard/compose.py -> voice_agent/employee_db.py).
 
     venv/bin/python test_general_job.py
 """
@@ -72,11 +73,12 @@ def the_catalogue() -> None:
     check("Solar's job is as it was: its own template, its steps and rules",
           solar.template == "solar_inbound" and solar.steps == catalogue.SOLAR_STEPS
           and "Promising the subsidy" in solar.never_say)
-    others = [catalogue.enquiry_job(i.key) for i in catalogue.INDUSTRIES if i.key != "solar"]
+    others = [catalogue.enquiry_job(i.key) for i in catalogue.INDUSTRIES
+              if i.key != "solar" and i.key not in catalogue.OWN_TEMPLATES]
     check("the rest run on the general template, with the general steps",
-          all(j.template == "business_inbound" and j.steps == catalogue.GENERAL_STEPS for j in others))
+          others and all(j.template == "business_inbound" and j.steps == catalogue.GENERAL_STEPS for j in others))
     check("an industry's own rule comes after the general ones",
-          catalogue.job("health_enquiry").never_say[-1] == "Giving medical advice or a diagnosis"
+          catalogue.job("retail_enquiry").never_say[-1] == "Quoting today's gold rate unless it is in your facts"
           and catalogue.job("other_enquiry").never_say == catalogue.GENERAL_NEVER_SAY)
     check("an unknown kind gets the general job for any business",
           catalogue.enquiry_job("bakery").key == "other_enquiry")
@@ -91,33 +93,33 @@ def the_catalogue() -> None:
         if catalogue.match_industry(words) != kind:
             check(f"{words!r} -> {kind}", False, catalogue.match_industry(words))
     check("an owner's words pick the closest kind of business, whole words only (\"care\" is no car)", True)
-    drafted = catalogue.with_words(catalogue.starting_point(catalogue.job("health_enquiry")), "  Answer   calls  ")
+    drafted = catalogue.with_words(catalogue.starting_point(catalogue.job("retail_enquiry")), "  Answer   calls  ")
     check("without the assistant, their words become the second step, tidied",
           drafted.steps[1] == {"title": "What this job is for", "body": "Answer calls"}
           and len(drafted.steps) == len(catalogue.GENERAL_STEPS) + 1
-          and catalogue.with_words(catalogue.starting_point(catalogue.job("health_enquiry")), " ").steps[1]["title"]
+          and catalogue.with_words(catalogue.starting_point(catalogue.job("retail_enquiry")), " ").steps[1]["title"]
           == "Understand the need")
     check("every kind of business has a card blurb", all(i.blurb for i in catalogue.INDUSTRIES))
     check("the jobs that call out wait for outbound calling",
           all(not j.available and j.why_not for j in catalogue.JOBS if j.tag == "Calls out"))
 
 
-def a_clinic() -> None:
-    print("\nan employee for a clinic, composed and loaded by the phone agent")
-    job = catalogue.job("health_enquiry")
+def a_shop() -> None:
+    print("\nan employee for a jewellery shop (the general template), composed and loaded by the phone agent")
+    job = catalogue.job("retail_enquiry")
     draft = catalogue.starting_point(job)
-    employee = {"name": "Asha", "job_type": job.key, "business_name": "Sri Sai Clinic", "languages": ["te", "en"],
-                "opening_line": catalogue.opening_line(job, "te", "Sri Sai Clinic", "Nellore"),
+    employee = {"name": "Asha", "job_type": job.key, "business_name": "Sri Sai Jewellers", "languages": ["te", "en"],
+                "opening_line": catalogue.opening_line(job, "te", "Sri Sai Jewellers", "Nellore"),
                 "steps": draft.steps, "never_say": draft.never_say, "script_strictness": "balanced",
                 "voice": {"speaker": "priya"}, "service_areas": []}
     settings_, prompt = compose.compose(employee, draft.fields, {"name": "Asha's workspace", "city": "Nellore"})
     check("Identity: the employee, the business and what kind it is",
-          "You are Asha, an AI phone assistant for Sri Sai Clinic, a clinic in Nellore." in prompt)
+          "You are Asha, an AI phone assistant for Sri Sai Jewellers, a jewellery and clothing shop in Nellore." in prompt)
     check("the general Style, Situations and Guardrails, word for word",
-          all(compose.sections(templates.system_prompt(templates.load("business_inbound"), "Sri Sai Clinic",
+          all(compose.sections(templates.system_prompt(templates.load("business_inbound"), "Sri Sai Jewellers",
                                                         "Nellore"))[s] in prompt for s in ("Style", "Situations")))
-    check("its own rule in Guardrails: no medical advice",
-          "never to do this: giving medical advice or a diagnosis." in prompt)
+    check("its own rule in Guardrails: no gold rate of its own",
+          "never to do this: quoting today's gold rate unless it is in your facts." in prompt)
     check("the details to collect: name, need and callback time first, the area if it fits",
           "their name; what they are looking for, in a few words; when the team should call them back. "
           "Then, only if it fits naturally: which area or locality they are in." in prompt)
@@ -125,16 +127,16 @@ def a_clinic() -> None:
     check("settings: the general template, its details, it keeps the caller's area",
           settings_["template"] == "business_inbound" and settings_["keeps_locality"]
           and [d["key"] for d in settings_["details"]] == ["name", "need", "callback_time", "locality"]
-          and settings_["job"] == "health_enquiry")
-    check("the opening line is the template's Telugu greeting with the clinic's name",
-          settings_["greeting"].startswith("నమస్తే అండి, నేను Sri Sai Clinic assistant"), settings_["greeting"])
+          and settings_["job"] == "retail_enquiry")
+    check("the opening line is the template's Telugu greeting with the shop's name",
+          settings_["greeting"].startswith("నమస్తే అండి, నేను Sri Sai Jewellers assistant"), settings_["greeting"])
     agent = from_version(load_settings(), {"settings": settings_, "system_prompt": prompt, "greeting_clip": ""},
                          [fact_from_row({"id": "00000000-0000-0000-0000-000000000001", "fact_key": "", "topic": "",
-                                         "text": "The clinic is open 9 am to 8 pm, Monday to Saturday.",
+                                         "text": "The shop is open 10 am to 9 pm, every day.",
                                          "keywords": [], "pinned": False, "source_note": "Typed by the owner"})],
-                         label="db:clinic")
+                         label="db:shop")
     check("the phone agent loads it", agent.system_prompt == prompt and agent.languages == ("te", "en")
-          and agent.business == "Sri Sai Clinic" and agent.keeps_locality and not agent.web_search)
+          and agent.business == "Sri Sai Jewellers" and agent.keeps_locality and not agent.web_search)
     te = agent.language_note("te")
     check("its Telugu note gives the general exact lines, not solar's",
           templates.load("business_inbound")["exact_lines"]["te"]["Advice"] in te and "subsidy" not in te.lower()
@@ -146,7 +148,7 @@ def a_clinic() -> None:
 def main() -> None:
     the_template()
     the_catalogue()
-    a_clinic()
+    a_shop()
     print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")
     sys.exit(1 if failures else 0)
 

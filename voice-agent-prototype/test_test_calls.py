@@ -49,7 +49,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 import exotel_app  # noqa: E402
 from dashboard import test_calls as dash_calls  # noqa: E402
 from dashboard.otp import FakeSender  # noqa: E402
-from dashboard.testdb import throwaway_database  # noqa: E402
+from dashboard.testdb import ready_to_go_live, throwaway_database  # noqa: E402
 from dashboard.web import create_app  # noqa: E402
 from test_dashboard_auth import post, settings, sign_in  # noqa: E402
 from test_dashboard_hire import fixture_fetch  # noqa: E402
@@ -392,6 +392,16 @@ def whole(urls, clips_dir: Path) -> None:
               and "deleted after 7 days" in page.text)
         check("  someone else's id: not found", client.get(f"/employees/{eid}/test-calls/{uuid.uuid4()}").status_code
               == 404)
+        ready_to_go_live(urls.admin, eid, test_call=False)  # its facts: what it offers, hours, address
+        secs = db(urls, "SELECT seconds FROM test_calls WHERE id = %s", started["id"])[0][0]
+        review = client.get(f"/hire/{eid}/review").text
+        check("the go-live checklist: a test call under 15 s doesn't count", secs < 15
+              and "it needs one test call: talk to it from this page first" in review, secs)
+        db(urls, "UPDATE test_calls SET seconds = 20 WHERE id = %s", started["id"])
+        review = client.get(f"/hire/{eid}/review").text
+        check("  one of 20 s, the caller heard and answered, does: nothing left to do",
+              "Before it can go live" not in review and "Before you can finish hiring" not in review
+              and "<span>One test call</span>" in review and "is-todo" not in review)
         post(client, f"/hire/{eid}/review", {"name": "Asha", "business_name": "Example Solar", "city": "Sampletown",
                                              "opening_line": "Namaskaram, Example Solar nundi Asha. Ela help cheyagalanu?",
                                              "voice": "priya", "lang_te": "1", "lang_en": "1", "primary": "te",

@@ -1,0 +1,16 @@
+{# The go-live checklist (dashboard/compose.py checklist): what an employee needs before it first goes live, ticked. #}
+{% from "_icons.html" import icon %}
+{% if checklist %}
+<section class="panel golive" aria-labelledby="golive-heading">
+  <h2 id="golive-heading" class="panel-title">Ready to go live?</h2>
+  <p class="panel-sub">Your employee answers only from what you give it. Before it takes its first call, it needs:</p>
+  <ul class="golive-list">
+    {% for item in checklist %}
+    <li class="golive-item {{ 'is-done' if item.ok else 'is-todo' }}">
+      <span class="golive-mark" aria-hidden="true">{{ icon("tick", 14) if item.ok else "" }}</span>
+      <span>{{ item.label }}</span><span class="sr-only">{{ ": done" if item.ok else ": still needed" }}</span>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}

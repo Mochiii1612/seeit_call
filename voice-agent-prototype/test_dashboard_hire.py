@@ -36,7 +36,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from dashboard import assign_number, assistant, catalogue, clips, compose, employees, knowledge  # noqa: E402
 from dashboard.config import ConfigError, load_dashboard_settings  # noqa: E402
 from dashboard.otp import FakeSender  # noqa: E402
-from dashboard.testdb import throwaway_database  # noqa: E402
+from dashboard.testdb import ready_to_go_live, throwaway_database  # noqa: E402
 from dashboard.web import create_app  # noqa: E402
 from test_dashboard_auth import post, settings, sign_in  # noqa: E402
 from voice_agent import templates  # noqa: E402
@@ -681,7 +681,18 @@ def flow(urls, clips_dir: Path) -> None:
                                                             "rule_4": "Discounts on old panels"})
         text = client.get(review).text
         check("a rule added, another removed", "Discounts on old panels" in text and "Promising the subsidy" not in text)
-        check("ready now", "Before it can go live" not in text)
+        check("the go-live checklist: what is there ticked, what it lacks not", '<li class="golive-item is-done">' in text
+              and re.search(r'is-todo">\s*<span class="golive-mark" aria-hidden="true"></span>\s*<span>What you offer</span>', text)
+              is not None and re.search(r'is-done">\s*<span class="golive-mark"[^>]*><svg[^<]*', text) is not None
+              and "<span>One test call</span>" in text, re.findall(r'golive-item[^"]*">\s*<span[^>]*>(?:<svg.*?</svg>)?</span>\s*<span>([^<]*)', text))
+        check("  and Go live held back until it knows what the business offers", "a fact on what the business offers" in text
+              and re.search(r'value="live"\s+disabled', text) is not None)
+        r = post(client, f"/employees/{eid}/save/review", {**form, "action": "live"})
+        check("  pressed anyway: refused, saying why", "error=" in r.headers["location"]
+              and "what%20the%20business%20offers" in r.headers["location"], r.headers.get("location"))
+        ready_to_go_live(urls.admin, eid)
+        text = client.get(review).text
+        check("ready now, every item ticked", "Before it can go live" not in text and "is-todo" not in text)
         r = post(client, f"/employees/{eid}/save/review", {**form, "new_rule": "", "rule_1": "Promising an exact callback time",
                                                             "rule_2": "Promising a zero electricity bill",
                                                             "rule_3": "Discounts on old panels", "action": "live"})
@@ -956,8 +967,8 @@ def flow(urls, clips_dir: Path) -> None:
             job_type, template, steps = admin.execute(
                 "SELECT job_type, template_key, steps FROM employees WHERE id = %s",
                 (r.headers["location"].split("/")[2],)).fetchone()
-        check("  a clinic's, on the general template", job_type == "health_enquiry" and template == "business_inbound",
-              (job_type, template))
+        check("  a clinic's, on the clinic template (17 Dec 2026)", job_type == "health_enquiry"
+              and template == "clinic_inbound", (job_type, template))
         check("  their words as \"What this job is for\", the second step",
               steps[1] == {"title": "What this job is for",
                            "body": "Answer calls for my dental clinic: timings, fees and appointments."}, steps[:2])

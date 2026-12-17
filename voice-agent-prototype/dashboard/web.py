@@ -2414,6 +2414,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                 return RedirectResponse(f"/hire/{employee_id}/drafting", status_code=303)
             if action == "live":
                 await employees.publish(db, session, employee_id, client_ip(request), recorder=recorder,
+                                        require_test_call=test_call_gate(),
                                         meter=meter(session))
                 if fields.get("attach_number"):  # the review's "Answer calls on +91 ..." (a free number)
                     try:
@@ -2454,8 +2455,12 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         return {**found, "numbers_on": settings.numbers_on, "can_buy": credits.can_see_money(session),
                 "number_requests_on": settings.number_requests_on}
 
+    def test_call_gate() -> bool:
+        """Test calls are on here, so an employee's first go-live waits for one (compose.FACT_TOPICS)."""
+        return bool(settings.test_calls_on and recorder is not None and recorder.mode != "off")
+
     async def employee_context(request: Request, session: auth.Session, employee_id: str, path: str) -> dict | None:
-        found = await employees.load(db, session, employee_id)
+        found = await employees.load(db, session, employee_id, require_test_call=test_call_gate())
         if found is None:
             return None
         return {**await shell(request, session, path), **found, "editable": employees.can_edit(session),
@@ -2678,6 +2683,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                 return RedirectResponse(back_to(employee_id, "business"), status_code=303)
             if section == "review" and fields.get("action") == "live":
                 await employees.publish(db, session, employee_id, client_ip(request), recorder=recorder,
+                                        require_test_call=test_call_gate(),
                                         meter=meter(session))
                 return RedirectResponse(went_live(employee_id), status_code=303)
         except employees.Refused as exc:
@@ -2760,7 +2766,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         instruction = fields.get("instruction", "").strip()
         if len(instruction) < 5:
             return with_error(back, "Say what to change, in a sentence.")
-        found = await employees.load(db, session, employee_id)
+        found = await employees.load(db, session, employee_id, require_test_call=test_call_gate())
         if found is None:
             return refused("No such employee in this workspace.", 404)
         try:
@@ -2873,7 +2879,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if not settings.test_calls_on:
             return refused("Not found", 404)
         found = await test_calls.one(db, session, employee_id, call_id)
-        employee = await employees.load(db, session, employee_id) if found else None
+        employee = await employees.load(db, session, employee_id, require_test_call=test_call_gate()) if found else None
         if found is None or employee is None:
             return refused("No such test call.", 404)
         context = {**await shell(request, session, "/employees"), "call": found, "when": leads.when,
@@ -2893,6 +2899,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         tab = fields.get("tab", "script")
         try:
             n = await employees.publish(db, session, employee_id, client_ip(request), recorder=recorder,
+                                        require_test_call=test_call_gate(),
                                         meter=meter(session))
         except employees.Refused as exc:
             return with_error(back_to(employee_id, "", tab), str(exc))

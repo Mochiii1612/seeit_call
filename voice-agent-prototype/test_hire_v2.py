@@ -29,7 +29,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from dashboard import assistant, drafting, grounding  # noqa: E402
 from dashboard.config import ConfigError, load_dashboard_settings  # noqa: E402
 from dashboard.otp import FakeSender  # noqa: E402
-from dashboard.testdb import throwaway_database  # noqa: E402
+from dashboard.testdb import ready_to_go_live, throwaway_database  # noqa: E402
 from dashboard.web import EXAMPLES, create_app, guided_words  # noqa: E402
 from test_dashboard_auth import post, settings, sign_in  # noqa: E402
 from test_dashboard_hire import PAGES, fixture_fetch  # noqa: E402
@@ -184,8 +184,10 @@ def flow(urls, clips_dir: Path) -> None:
                                          " WHERE e.id = %s", eid)[0][0] == "Sampletown")
         text = client.get(f"/hire/{eid}/review").text
         missing = re.search(r"Before (?:it can go live|you can finish hiring), it needs ([^<]*)", text)
-        check("the review: answered, skipped, nothing missing", "it's now a fact under Location" in text
-              and (not others or "will take a message for this" in text) and missing is None,
+        check("the review: answered, skipped; only the go-live checklist's offer and test call left",
+              "it's now a fact under Location" in text
+              and (not others or "will take a message for this" in text) and missing is not None
+              and missing.group(1) == "a fact on what the business offers, one test call: talk to it from this page first.",
               (text[missing.start():missing.start() + 300] if missing else "", "now a fact" in text,
                "take a message for this" in text))
         if others:
@@ -222,6 +224,7 @@ def flow(urls, clips_dir: Path) -> None:
               numbers_sourced(urls, eid))
 
         print("\ngo live")
+        ready_to_go_live(urls.admin, eid)  # what it offers, and its test call
         r = post(client, f"/hire/{eid}/review", {**form, f"answer_{location[0]}": "", "skip": "", "action": "live"})
         check("Go live: version 1, to its page", r.status_code == 303
               and r.headers["location"] == f"/employees/{eid}?tab=overview&live=1", r.headers.get("location"))

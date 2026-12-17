@@ -1658,3 +1658,8 @@ html[data-theme="dark"] .stat-cards .stat:nth-child(4n+3) { background: linear-g
 html[data-theme="dark"] .stat-cards .stat:nth-child(4n+4) { background: linear-gradient(140deg, #5A234C 0%, #743665 100%); border-color: transparent; box-shadow: 0 18px 34px -22px #743665; }
 html[data-theme="dark"] .stat-cards .stat .stat-label, html[data-theme="dark"] .stat-cards .stat .stat-value, html[data-theme="dark"] .stat-cards .stat .stat-sub, html[data-theme="dark"] .stat-cards .stat .stat-sub *, html[data-theme="dark"] .stat-cards .stat-link:hover { color: #FFFFFF; }
 html[data-theme="dark"] .stat-cards .stat .stat-icon { background: rgba(20, 20, 20, 0.24); color: #FFFFFF; border-color: transparent; }
+html[data-theme="dark"] .golive .panel-sub { color: var(--muted); }
+html[data-theme="dark"] .golive-item { color: var(--ink); }
+html[data-theme="dark"] .golive-mark { border: 1.5px solid var(--line); background: var(--#141414); }
+html[data-theme="dark"] .golive-item.is-done .golive-mark { background: var(--teal); border-color: var(--teal); color: #FFFFFF; }
+html[data-theme="dark"] .golive-item.is-todo { color: var(--muted); }

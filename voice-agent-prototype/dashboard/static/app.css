@@ -4076,3 +4076,13 @@ html[data-theme="dark"] .stat-cards .stat:nth-child(4n+4) { background: linear-g
 html[data-theme="dark"] .stat-cards .stat .stat-icon { background: rgba(255, 255, 255, 0.2); color: #FFFFFF; }
 html[data-theme="dark"] .stat-cards .stat .stat-label, html[data-theme="dark"] .stat-cards .stat .stat-value,
 html[data-theme="dark"] .stat-cards .stat .stat-sub { color: #FFFFFF; }
+
+/* The go-live checklist on the hire review (17 Dec 2026): what an employee needs before its first call, ticked. */
+.golive .panel-sub { margin: 2px 0 12px; color: var(--muted); font-size: 14px; }
+.golive-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 18px; }
+.golive-item { display: flex; align-items: center; gap: 10px; font-size: 14px; color: var(--ink); }
+.golive-mark { width: 22px; height: 22px; border-radius: 50%; flex: none; display: inline-flex; align-items: center; justify-content: center;
+  border: 1.5px solid var(--line); background: var(--white); }
+.golive-item.is-done .golive-mark { background: var(--teal); border-color: var(--teal); color: #FFFFFF; }
+.golive-item.is-todo { color: var(--muted); }
+@media (max-width: 720px) { .golive-list { grid-template-columns: minmax(0, 1fr); } }

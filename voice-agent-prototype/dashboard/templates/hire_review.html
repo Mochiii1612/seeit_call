@@ -60,6 +60,7 @@
     </section>
   </div>
 
+  {% include "_checklist.html" %}
   {% if missing %}
   <div class="alert alert-notice" role="status">{{ "Before it can go live" if number else "Before you can finish hiring" }}, it needs {{ missing | join(", ") }}.</div>
   {% endif %}

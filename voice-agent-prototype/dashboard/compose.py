@@ -56,6 +56,17 @@ STRICTNESS_LINES = {
 BUSINESS_PLACEHOLDER = "[business name]"
 
 
+# The go-live checklist (17 Dec 2026): before an employee first goes live, its facts must say what the
+# business offers, when it is open and where it is (the questions callers ask most), and the owner must
+# have talked to it once in a test call (when test calls are on). An employee that is live already is
+# never held back by these: they are checked once, at the first go-live.
+FACT_TOPICS = (("services", "What you offer", "a fact on what the business offers"),
+               ("hours", "Opening hours", "a fact on its opening hours (and the days it is closed)"),
+               ("location", "Address", "a fact on where it is: the address, or a landmark callers know"))
+TEST_CALL_SECONDS = 15  # a test call this long, in which the owner spoke, counts as the one test call
+TEST_CALL_MISSING = "one test call: talk to it from this page first"
+
+
 class NotReady(ValueError):
     """What the employee still needs before it can go live, in words for the owner."""
 
@@ -127,8 +138,11 @@ def areas(employee: dict) -> list[str]:
     return out[:catalogue.LIMITS["areas"]]
 
 
-def check(employee: dict, fields: list[dict], workspace: dict, facts: int) -> list[str]:
-    """What is missing before it can go live (empty: ready)."""
+def check(employee: dict, fields: list[dict], workspace: dict, facts: int, *, topics: set[str] | None = None,
+          tested: bool | None = None) -> list[str]:
+    """What is missing before it can go live (empty: ready). With `topics` (the topics its enabled facts
+    speak to) and `tested` (whether it has had its test call; None: not asked for), the go-live
+    checklist's own items too: at the first go-live only (FACT_TOPICS)."""
     missing = []
     business = business_name(employee, workspace)
     if not business or onboarding.is_default_name(business):
@@ -148,17 +162,45 @@ def check(employee: dict, fields: list[dict], workspace: dict, facts: int) -> li
         missing.append("at least one step in the call script")
     if not facts:
         missing.append("at least one fact it may use")
+    if topics is not None:
+        missing += [what for topic, _, what in FACT_TOPICS if topic not in topics]
+        if not any(f.get("required") for f in fields):
+            missing.append("at least one detail it always asks callers for")
+    if tested is False:
+        missing.append(TEST_CALL_MISSING)
     job = catalogue.job(employee.get("job_type", ""))
     if job is None or not job.available or not job.template:
         missing.append("a job that can be hired today")
     return missing
 
 
-def compose(employee: dict, fields: list[dict], workspace: dict, facts: int = 1) -> tuple[dict, str]:
+def checklist(employee: dict, fields: list[dict], workspace: dict, facts: int, topics: set[str],
+              tested: bool | None) -> list[dict]:
+    """The go-live checklist as the review page shows it, each item ticked or not: [{"label", "ok"}]."""
+    missing = check(employee, fields, workspace, facts)
+    business = business_name(employee, workspace)
+    items = [
+        ("Business name and city", bool(business) and not onboarding.is_default_name(business)
+         and bool(clean_line(workspace.get("city", ""), 80))),
+        ("Employee's name, language and opening line", not any(
+            m.startswith(("the employee's name", "an opening line", "the business's name in the opening", "a language"))
+            for m in missing)),
+        ("Call script", bool(any(clean_line(s.get("title", "") or s.get("body", ""), 400)
+                                 for s in employee.get("steps") or []))),
+        ("Details it collects", any(f.get("required") for f in fields)),
+        *((label, topic in topics) for topic, label, _ in FACT_TOPICS),
+    ]
+    if tested is not None:
+        items.append(("One test call", tested))
+    return [{"label": label, "ok": bool(ok)} for label, ok in items]
+
+
+def compose(employee: dict, fields: list[dict], workspace: dict, facts: int = 1, *, topics: set[str] | None = None,
+            tested: bool | None = None) -> tuple[dict, str]:
     """(settings, system_prompt) for `employee` (an employees row as a dict), its `fields`
     (employee_fields rows, in order) in `workspace` ({"name", "city"}). NotReady if it lacks
     something; ValueError if its template is broken."""
-    missing = check(employee, fields, workspace, facts)
+    missing = check(employee, fields, workspace, facts, topics=topics, tested=tested)
     if missing:
         raise NotReady("Before it can go live, it needs " + ", ".join(missing) + ".")
     job = catalogue.job(employee["job_type"])

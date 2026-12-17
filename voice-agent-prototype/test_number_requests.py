@@ -26,7 +26,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from dashboard import numbers_admin  # noqa: E402
 from dashboard.otp import FakeSender  # noqa: E402
-from dashboard.testdb import throwaway_database  # noqa: E402
+from dashboard.testdb import ready_to_go_live, throwaway_database  # noqa: E402
 from dashboard.web import create_app  # noqa: E402
 from test_dashboard_auth import post, settings, sign_in  # noqa: E402
 from test_dashboard_hire import fixture_fetch  # noqa: E402
@@ -59,10 +59,12 @@ class Alerts(logging.Handler):
         self.lines.append(record.getMessage())
 
 
-def hire(client: TestClient, name: str = "Asha") -> str:
+def hire(client: TestClient, urls, name: str = "Asha") -> str:
+    """A drafted employee on its review, with what its first go-live needs besides (testdb.ready_to_go_live)."""
     r = post(client, "/hire/new", {"words": WORDS, "website": ""})
     eid = r.headers["location"].split("/")[2]
     wait_for_review(client, eid)
+    ready_to_go_live(urls.admin, eid)
     post(client, f"/hire/{eid}/review", {**WHO, "name": name, "action": "save"})
     return eid
 
@@ -80,7 +82,7 @@ def main() -> None:
         with TestClient(app(), follow_redirects=False) as client:
             sign_in(client, sender, "9800000061")
             owner = dict(client.cookies)
-            eid = hire(client)
+            eid = hire(client, urls)
             ws = db(urls, "SELECT workspace_id FROM employees WHERE id = %s", eid)[0][0]
             review = f"/hire/{eid}/review"
 
@@ -187,7 +189,7 @@ def main() -> None:
 
             print("\n(a) on the review page: answered once hired")
             db(urls, "INSERT INTO phone_numbers (workspace_id, e164) VALUES (%s, '+918000000073')", ws)
-            second = hire(client, "Meera")
+            second = hire(client, urls, "Meera")
             text = client.get(f"/hire/{second}/review").text
             check("a tick box beside Finish hiring, ticked", re.search(
                   r'<input type="checkbox" name="attach_number" value="\+918000000073" checked> Answer calls on '

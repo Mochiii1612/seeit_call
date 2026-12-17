@@ -25,7 +25,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from dashboard import employees  # noqa: E402
 from dashboard.otp import FakeSender  # noqa: E402
-from dashboard.testdb import throwaway_database  # noqa: E402
+from dashboard.testdb import ready_to_go_live, throwaway_database  # noqa: E402
 from dashboard.web import create_app  # noqa: E402
 from test_dashboard_auth import post, settings, sign_in  # noqa: E402
 from test_dashboard_hire import fixture_fetch  # noqa: E402
@@ -82,6 +82,8 @@ def flow(urls, clips_dir: Path) -> None:
         eid = r.headers["location"].split("/")[2]
         page = f"/employees/{eid}"
         text = wait_for_review(client, eid)
+        ready_to_go_live(urls.admin, eid)  # what it offers, hours, address, its test call
+        text = client.get(f"/hire/{eid}/review").text
         check("Finish hiring, not Go live", ">Finish hiring</button>" in text and ">Go live</button>" not in text)
         check("beside it, Get a number (coming soon), off", re.search(
               r'<button class="btn btn-quiet" type="button" disabled>Get a number \(coming soon\)</button>', text) is not None)

@@ -53,7 +53,7 @@ CORE_TOPICS = ("services", "hours", "location")
 TOPIC_QUESTIONS = {
     "services": "What do you offer? Name your main services or products.",
     "prices": "What are your prices or fees, exactly as callers should hear them?",
-    "hours": "What are your opening hours, and on which days?",
+    "hours": "What are your opening hours, and which days are you closed (weekly off, holidays)?",
     "location": "Where are you? Give the address, or a landmark callers know.",
     "contact": "Which number or WhatsApp should callers use to reach your team?",
     "other": "What else should callers be told?",
@@ -132,6 +132,12 @@ def sources_from(words: str, passages: list[dict], *, owner_id=None, site_id=Non
 
 def topic_of(text: str) -> str:
     return next((topic for topic, rule in _TOPIC_RULES if rule.search(text)), "other")
+
+
+def topics_in(text: str) -> set[str]:
+    """Every topic a fact speaks to ("Open 10 to 8, near the bus stand": hours and location), for the
+    go-live checklist (dashboard/compose.py); topic_of picks only the first."""
+    return {topic for topic, rule in _TOPIC_RULES if rule.search(text or "")}
 
 
 def languages_named(words: str) -> list[str]:

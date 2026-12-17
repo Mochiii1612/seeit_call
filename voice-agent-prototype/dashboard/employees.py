@@ -136,8 +136,9 @@ async def employee_list(db: Database, session: Session) -> list[dict]:
     return rows
 
 
-async def load(db: Database, session: Session, employee_id: str) -> dict | None:
-    """One employee with everything its pages show; None if it is not in this workspace."""
+async def load(db: Database, session: Session, employee_id: str, *, require_test_call: bool = False) -> dict | None:
+    """One employee with everything its pages show; None if it is not in this workspace.
+    `require_test_call`: test calls are on, so its first go-live waits for one (compose.FACT_TOPICS)."""
     eid = _uuid(employee_id)
     if eid is None:
         return None
@@ -171,6 +172,7 @@ async def load(db: Database, session: Session, employee_id: str) -> dict | None:
                              " AND status = 'active' ORDER BY created_at LIMIT 1", id=eid)
         workspace = await q.one("SELECT name, city FROM workspaces WHERE id = %(ws)s")
         taken = await _names_taken(q, eid)
+        topics, tested = await _readiness(q, eid, employee, facts, require_test_call)
     live = next((v for v in versions if v["id"] == employee["live_version_id"]), None)
     enabled = sum(1 for f in facts if f["enabled"])
     return {
@@ -182,7 +184,10 @@ async def load(db: Database, session: Session, employee_id: str) -> dict | None:
         "enabled_facts": enabled, "flagged_facts": sum(1 for f in facts if f["flagged"] and f["enabled"]),
         "reading": any(s["status"] == "pending" for s in sources),
         "unpublished": bool(live and employee["updated_at"] > live["published_at"]),
-        "missing": compose.check(employee, fields, workspace, enabled),
+        "missing": compose.check(employee, fields, workspace, enabled, topics=topics, tested=tested),
+        # The go-live checklist, ticked (None once it has gone live: it is never held back again).
+        "checklist": (compose.checklist(employee, fields, workspace, enabled, topics, tested)
+                      if topics is not None else None),
         "workspace_name": workspace["name"], "workspace_city": workspace["city"],
         "name_options": name_options(taken),
     }
@@ -912,25 +917,52 @@ async def settle_proposal(db: Database, session: Session, employee_id: str, keep
 # ------------------------------------------------------------------ going live
 
 
-async def _composed(q, eid) -> tuple[dict, dict, list[dict]]:
-    """(the employee, its version settings and prompt, its enabled facts); Refused if not ready."""
+async def _readiness(q, eid, employee: dict, facts: list[dict], require_test_call: bool
+                     ) -> tuple[set[str] | None, bool | None]:
+    """The go-live checklist's inputs (dashboard/compose.py FACT_TOPICS): the topics its enabled facts
+    speak to, and whether the owner has had a test call with it (None: test calls are off). (None, None)
+    for an employee that has gone live before: the checklist holds back only the first go-live."""
+    if employee.get("live_version_id") is not None:
+        return None, None
+    topics: set[str] = set()
+    for fact in facts:
+        if fact.get("enabled", True):
+            topics |= {fact.get("topic") or ""} | drafting.topics_in(fact.get("text") or "")
+    tested = None
+    if require_test_call:
+        tested = (await q.one(
+            "SELECT count(*) AS n FROM test_calls WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
+            " AND ended_at IS NOT NULL AND seconds >= %(secs)s"
+            " AND jsonb_array_length(coalesce(transcript->'turns', '[]'::jsonb)) > 0",
+            id=eid, secs=compose.TEST_CALL_SECONDS))["n"] > 0
+    return topics, tested
+
+
+async def _composed(q, eid, *, ready_checks: bool = False, require_test_call: bool = False
+                    ) -> tuple[dict, dict, list[dict]]:
+    """(the employee, its version settings and prompt, its enabled facts); Refused if not ready.
+    `ready_checks`: going live, so the go-live checklist applies (its first go-live only); a test
+    call's draft is composed without it."""
     employee = await _employee(q, eid, lock=True)
     if employee is None:
         raise Refused("No such employee in this workspace.")
     workspace = await q.one("SELECT name, city FROM workspaces WHERE id = %(ws)s")
     fields = await q.all("SELECT key, label, ask, required FROM employee_fields WHERE workspace_id = %(ws)s"
                          " AND employee_id = %(id)s ORDER BY position, key", id=eid)
-    facts = await q.all("SELECT id FROM facts WHERE workspace_id = %(ws)s AND employee_id = %(id)s AND enabled"
-                        " ORDER BY position, created_at", id=eid)
+    facts = await q.all("SELECT id, topic, text FROM facts WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
+                        " AND enabled ORDER BY position, created_at", id=eid)
+    topics, tested = (await _readiness(q, eid, employee, facts, require_test_call) if ready_checks
+                      else (None, None))
     try:
-        settings, prompt = compose.compose(employee, fields, workspace, len(facts))
+        settings, prompt = compose.compose(employee, fields, workspace, len(facts), topics=topics, tested=tested)
     except compose.NotReady as exc:
         raise Refused(str(exc)) from None
     return employee, {"settings": settings, "prompt": prompt}, facts
 
 
 async def publish(db: Database, session: Session, employee_id: str, ip: str | None, *,
-                  recorder: Recorder | None = None, meter: Meter | None = None) -> int:
+                  recorder: Recorder | None = None, meter: Meter | None = None,
+                  require_test_call: bool = False) -> int:
     """Freezes the employee as a new version and makes it the live one; returns its number.
     Refused, saying what is missing, if it is not ready. With a recorder, the version names
     its greeting clip, recorded first (outside the transaction) if its line or voice is new."""
@@ -938,13 +970,13 @@ async def publish(db: Database, session: Session, employee_id: str, ip: str | No
     clip = ""
     if recorder is not None and recorder.mode != "off":
         async with db.workspace(session.workspace_id, session.user_id) as q:
-            _, version, _ = await _composed(q, eid)
+            _, version, _ = await _composed(q, eid, ready_checks=True, require_test_call=require_test_call)
         try:
             clip = await recorder.clip_for(eid, version["settings"], meter)
         except (LimitReached, ClipError) as exc:
             raise Refused(str(exc)) from None
     async with db.workspace(session.workspace_id, session.user_id) as q:
-        employee, version, facts = await _composed(q, eid)
+        employee, version, facts = await _composed(q, eid, ready_checks=True, require_test_call=require_test_call)
         settings, prompt = version["settings"], version["prompt"]
         if recorder is not None and recorder.mode != "off":
             try:
