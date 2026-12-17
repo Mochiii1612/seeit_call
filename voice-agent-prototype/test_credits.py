@@ -241,7 +241,8 @@ def pages(urls, ids) -> None:
 
         leads_page = client.get("/leads").text
         check("Leads lists who called while there was no credit, as \"Missed – no credit\"",
-              'chip-no_credit">Missed – no credit<' in leads_page, leads_page.count("no_credit"))
+              'lp-chip-no_credit">' in leads_page and "</svg>Missed – no credit</span>" in leads_page,
+              leads_page.count("no_credit"))
 
         print("\nlow credit")
         with psycopg.connect(urls.admin, autocommit=True) as admin:

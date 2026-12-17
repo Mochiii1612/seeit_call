@@ -44,23 +44,7 @@
 {% from "_chart.html" import chart %}
 {% set n = numbers %}
 {# ------------------------------------------------ the last 7 days: four numbers, each against the 7 days before #}
-{% macro kpi(href, label, ic, card, tone) %}
-<a class="kpi kpi-{{ tone }}" href="{{ href }}" title="{{ label }}, day by day: {{ card.wave["values"] | join(', ') }}">
-  <svg class="kpi-wave" viewBox="0 0 120 48" preserveAspectRatio="none" aria-hidden="true" focusable="false">
-    <defs><linearGradient id="wave-{{ tone }}-{{ ic }}" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="currentColor" stop-opacity="0.24"/><stop offset="1" stop-color="currentColor" stop-opacity="0.02"/>
-    </linearGradient></defs>
-    <path d="{{ card.wave.area }}" fill="url(#wave-{{ tone }}-{{ ic }})"/>
-    <path d="{{ card.wave.line }}" fill="none" stroke="currentColor" stroke-opacity="0.3" stroke-width="1.2" vector-effect="non-scaling-stroke"/>
-  </svg>
-  <span class="kpi-icon">{{ icon(ic, 20) }}</span>
-  <span class="kpi-body">
-    <span class="kpi-label">{{ label }}</span>
-    <span class="kpi-value">{{ card.n }}</span>
-    <span class="kpi-change">{% if card.change %}<span class="delta {{ 'is-good' if card.change.good else 'is-bad' }}">{% if card.change.dir == "up" %}▲ {% elif card.change.dir == "down" %}▼ {% endif %}{{ card.change.text }}</span> vs last week{% else %}Last 7 days{% endif %}</span>
-  </span>
-</a>
-{% endmacro %}
+{% from "_kpi.html" import kpi %}
 <section class="kpis" aria-label="The last 7 days">
   {{ kpi("/conversations?range=7d", "Calls answered", "phone", n.cards.answered, "green") }}
   {{ kpi("/leads?range=7d", "New leads", "user", n.cards.leads, "green") }}

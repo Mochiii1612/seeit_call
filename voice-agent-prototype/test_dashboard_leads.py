@@ -173,13 +173,30 @@ def pages(urls, root: Path, ids: dict) -> None:
         check("the page, under Leads in the sidebar", r.status_code == 200 and 'href="/leads" aria-current="page"' in text)
         check("a lead for each caller who spoke, newest first (no lead for the silent call)",
               text.index("Anil Rao") < text.index("Meena") < text.index("=HYPERLINK") and "+91 90" not in text)
-        check("phone numbers masked in the list", "+91 98••• ••567" in text and "+919800000567" not in text)
-        check("columns from the employee's fields; a missing value says so",
-              "Area / locality" in text and "Monthly electricity bill" in text and "Not given" in text)
-        check("the cards: 3 leads, 1 booked, 1 waiting for a call back, 3 not done yet",
-              [s.split("</span>")[0] for s in text.split('class="stat-value">')[1:]] == ["3", "1", "1", "3"])
-        check("each card opens the leads it counts", 'href="/leads?outcome=call_back&amp;open=1"' in text
-              and 'href="/leads?open=1"' in text)
+        listed = text.split('class="lp-table"')[1].split("</table>")[0]
+        check("phone numbers masked in the list", "+91 98•••567" in listed and "+919800000567" not in listed)
+        check("the Location column from the employee's place field, its money field beside the lead",
+              ">Location<" in text and "Lake View Colony" in text and "₹1,900 / month" in text)
+        check("the cards: 3 leads, 1 needing follow-up, 1 booked, 3 new this week",
+              [s.split("</span>")[0] for s in text.split('class="kpi-value">')[1:]] == ["3", "1", "1", "3"])
+        check("each card opens the leads it counts", 'href="/leads?stage=follow"' in text
+              and 'href="/leads?stage=booked"' in text and 'href="/leads?stage=new"' in text)
+        rows_of = lambda page: page.count("data-row-href=")
+        stage = lambda k: client.get("/leads", params={"stage": k}).text
+        check("  and so do the stage tabs: Follow-up, Booked, New, Closed",
+              rows_of(stage("follow")) == 1 and "Meena" in stage("follow") and rows_of(stage("booked")) == 1
+              and "Anil Rao" in stage("booked") and rows_of(stage("new")) == 3 and "No leads match" in stage("closed"))
+        check("  an unknown stage shows all", rows_of(stage("x")) == 3)
+        check("the first lead open beside the list: its summary, details and next action",
+              'class="lp-panel"' in text and "Next action" in text and 'href="tel:+919800000567"' in text
+              and 'class="lp-row is-selected"' in text)
+        check("  ?sel=none closes it", 'class="lp-panel"' not in client.get("/leads", params={"sel": "none"}).text)
+        check("  and another workspace's lead (or nonsense) is never shown",
+              'class="lp-panel"' not in client.get("/leads", params={"sel": "00000000-0000-0000-0000-000000000000"}).text
+              and 'class="lp-panel"' not in client.get("/leads", params={"sel": "x"}).text)
+        check("the Location menu lists the places leads gave, and filters by one",
+              '<option value="Station Road">' in text
+              and rows_of(client.get("/leads", params={"area": "station road"}).text) == 1)
         check("the sidebar: an icon per link, and on Leads itself no number (opening it clears it)",
               text.count('<span class="nav-icon">') >= 10 and 'title="Leads · ' not in text, text[:0])
         before = client.get("/calendar", cookies={"cv_seen": "leads:0"}).text
@@ -204,11 +221,12 @@ def pages(urls, root: Path, ids: dict) -> None:
         check("  never sent off the site, and anything else is light",
               away.headers["location"] == "/" and away.cookies.get("cv_theme") == "light"
               and 'data-theme="light"' in client.get("/leads", cookies={"cv_theme": "neon"}).text)
-        check("Showing 3 leads", "Showing <strong>3</strong> leads" in text)
-        check("outcomes as chips", 'chip chip-booked">Booked' in text and 'chip chip-call_back">Call back' in text)
+        check("Showing 3 leads", "Showing 1–3 of 3 leads" in text)
+        check("outcomes as chips", re.search(r'lp-chip-booked">.*?</svg>Booked</span>', text, re.S) is not None
+              and re.search(r'lp-chip-call_back">.*?</svg>Call back</span>', text, re.S) is not None)
         for q, who in (("lake view", "Anil Rao"), ("99000", "Meena"), ("survey", "Anil Rao")):
             found = client.get("/leads", params={"q": q}).text
-            check(f"search {q!r} finds {who} only", who in found and found.count('class="cell-name"') == 1)
+            check(f"search {q!r} finds {who} only", who in found and rows_of(found) == 1)
         meena = text[text.index("Meena"):]
         meena = meena[:meena.index("</tr>")]
         anil_row = text[text.index("Anil Rao"):]
@@ -223,7 +241,6 @@ def pages(urls, root: Path, ids: dict) -> None:
         booked = client.get("/leads", params={"outcome": "call_back"}).text
         check("the outcome filter", "Meena" in booked and "Anil Rao" not in booked
               and '<option value="call_back" selected>' in booked and "Clear filters" in booked)
-        rows_of = lambda page: page.count('class="cell-name"')
         # The leads were 30, 90 and 200 minutes ago: just after midnight, some were yesterday.
         midnight = leads.since("today", leads.ZoneInfo("Asia/Kolkata")).timestamp()
         today = sum(time.time() - m * 60 >= midnight for m in (30, 90, 200))
@@ -240,8 +257,7 @@ def pages(urls, root: Path, ids: dict) -> None:
               and "?from=leads&amp;outcome=booked" in cards, cards[:0])
         check("a filter for one employee that is not theirs: none", "No leads match" in client.get(
             "/leads", params={"employee": "00000000-0000-0000-0000-000000000000"}).text)
-        check("an unknown outcome shows all", client.get("/leads", params={"outcome": "x' OR 1=1"}).text.count(
-            'class="cell-name"') == 3)
+        check("an unknown outcome shows all", rows_of(client.get("/leads", params={"outcome": "x' OR 1=1"}).text) == 3)
 
         r = client.get("/leads.csv")
         rows = list(csv.reader(io.StringIO(r.text)))
@@ -257,6 +273,47 @@ def pages(urls, root: Path, ids: dict) -> None:
               and next(row for row in rows if "Meena" in row)[-4] == "Name, Area / locality", rows)
         check("CSV: the filter applies", len(list(csv.reader(io.StringIO(
             client.get("/leads.csv", params={"outcome": "booked"}).text)))) == 2)
+
+        print("\nLeads: added by hand, and the panel's actions")
+        with psycopg.connect(urls.admin, autocommit=True) as db_admin:
+            one = lambda sql, *a: db_admin.execute(sql, a).fetchone()
+            r = post(client, "/leads/new", {"name": "Walk In", "phone": "98765 43210", "need": "5 kW rooftop",
+                                            "area": "Kondapur", "outcome": "call_back", "callback_at": "2030-01-02T10:30"})
+            loc = r.headers.get("location", "")
+            added = one("SELECT id, call_id, caller_number, fields, outcome, callback_at FROM leads"
+                        " WHERE fields->>'name' = 'Walk In'")
+            check("Add lead: saved with what was written, no call, and opened beside the list",
+                  r.status_code == 303 and added is not None and added[1] is None and added[2] == "+919876543210"
+                  and added[3].get("area") == "Kondapur" and added[3].get("need") == "5 kW rooftop"
+                  and added[4] == "call_back" and f"sel={added[0]}" in loc and "saved=added" in loc, (loc, added))
+            check("  never queued for the AI to call, though it is a call back",
+                  one("SELECT count(*) FROM outbound_calls WHERE lead_id = %s", added[0])[0] == 0)
+            page = client.get(loc).text
+            check("  its panel: added by hand, its enquiry and place", "Lead added." in page and "Added by hand" in page
+                  and "5 kW rooftop" in page and "Kondapur" in page, page[:0])
+            check("  logged", one("SELECT count(*) FROM activity_log WHERE action = 'lead.added'")[0] == 1)
+            bad = post(client, "/leads/new", {"name": "Wrong", "phone": "12345"})
+            check("  a wrong number is refused, saying why, and nothing is added",
+                  bad.status_code == 303 and "add_error=" in bad.headers["location"]
+                  and one("SELECT count(*) FROM leads WHERE fields->>'name' = 'Wrong'")[0] == 0)
+            check("  without the form's token: refused",
+                  post(client, "/leads/new", {"name": "X", "phone": "9876543211"}, csrf=False).status_code == 403)
+            r = post(client, f"/leads/{added[0]}/callback", {"at": "2030-01-03T11:00", "back": f"/leads?sel={added[0]}"})
+            moved = one("SELECT callback_at FROM leads WHERE id = %s", added[0])[0]
+            check("Reschedule moves the follow-up, back to the page it was on",
+                  r.status_code == 303 and r.headers["location"] == f"/leads?sel={added[0]}&saved=moved"
+                  and moved.astimezone(leads.ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d %H:%M") == "2030-01-03 11:00",
+                  (r.headers.get("location"), moved))
+            r = post(client, f"/leads/{added[0]}/done", {"done": "1", "back": "https://example.com/leads"})
+            check("Mark done by the lead's own id, never sent off the site",
+                  r.status_code == 303 and r.headers["location"] == "/leads?saved=done"
+                  and one("SELECT done FROM leads WHERE id = %s", added[0])[0] is True, r.headers.get("location"))
+            pair = [str(one("SELECT id FROM leads WHERE call_id = %s", call_ids[c])[0]) for c in ("CALL-ANIL", "CALL-MEENA")]
+            r = post(client, "/leads/done", {"ids": ",".join(pair + ["nonsense"]), "back": "/leads?stage=follow"})
+            check("ticked rows marked done at once", r.status_code == 303 and r.headers["location"] == "/leads?stage=follow&saved=done"
+                  and one("SELECT count(*) FROM leads WHERE done AND id = ANY(%s::uuid[])", pair)[0] == 2)
+            db_admin.execute("UPDATE leads SET done = false, done_at = NULL, done_by = NULL WHERE id = ANY(%s::uuid[])", (pair,))
+            db_admin.execute("DELETE FROM leads WHERE id = %s", (added[0],))
 
         print("\nConversations")
         text = client.get("/conversations").text
@@ -371,7 +428,7 @@ def pages(urls, root: Path, ids: dict) -> None:
 
         r = post(client, f"/conversations/{anil}/done", {"done": "1"})
         check("mark as done", r.status_code == 303 and "Done · mark as not done" in client.get(f"/conversations/{anil}").text)
-        check("shown as done in the list", 'class="done-mark">Done' in client.get("/leads").text)
+        check("shown as done in the list", 'class="lp-done">' in client.get("/leads").text)
         check("mark done without the form's token is refused",
               post(client, f"/conversations/{anil}/done", {"done": "0"}, csrf=False).status_code == 403)
         post(client, f"/conversations/{anil}/done", {"done": "0"})
@@ -392,6 +449,13 @@ def pages(urls, root: Path, ids: dict) -> None:
         sign_in(viewer_client, sender, "9800000002")
         signed_in = {"viewer": dict(viewer_client.cookies)}
         print("\na viewer")
+        nil = "00000000-0000-0000-0000-000000000000"
+        check("has no Add lead, and may not add, mark done or reschedule a lead",
+              "Add lead" not in viewer_client.get("/leads").text
+              and "add_error=" in post(viewer_client, "/leads/new", {"name": "V", "phone": "9876543212"}).headers.get("location", "")
+              and post(viewer_client, f"/leads/{nil}/done", {"done": "1"}).status_code == 403
+              and post(viewer_client, f"/leads/{nil}/callback", {"at": "2030-01-01T10:00"}).status_code == 403
+              and post(viewer_client, "/leads/done", {"ids": nil}).status_code == 403)
         check("sees the leads and conversations", "Anil Rao" in viewer_client.get("/leads").text
               and viewer_client.get(f"/conversations/{anil}").status_code == 200)
         check("does not see what the call was charged", 'id="call-charge"' not in viewer_client.get(f"/conversations/{anil}").text)

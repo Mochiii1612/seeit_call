@@ -1,54 +1,113 @@
 {% extends "app.html" %}
+{% from "_avatar.html" import avatar %}
+{% from "_kpi.html" import kpi %}
 {% block title %}Callvilo · Leads{% endblock %}
-{% block inner_class %} main-wide{% endblock %}
+{% block inner_class %} main-wide lp-main{% endblock %}
 {% block main %}
-<div class="page-head page-head-row">
-  <div class="head-main">
-    <span class="head-icon">{{ icon("leads", 22) }}</span>
+{#- The Leads page as designed (17 Dec 2026): four stat cards, a filter card (search, stage tabs, AI employee,
+    Location, More filters), the list, and beside it the chosen lead (?sel=, the first on the page by default). -#}
+{% set RANGE_LABELS = {"": "Any time", "today": "Today", "7d": "This week", "30d": "Last 30 days", "90d": "Last 90 days"} %}
+{% set can_edit = session.can("owner", "manager") %}
+{% set base_q = page_query(filters) %}
+{% set page_part = ("&page=" ~ pager.page) if pager and pager.page > 1 else "" %}
+{% macro sel_href(id) -%}/leads{{ base_q }}{{ "&" if base_q else "?" }}sel={{ id }}{{ page_part }}{%- endmacro %}
+{% macro keep(skip) -%}
+  {%- for k, v in filters.items() if v and k not in skip and k not in ("dir", "lead") %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor -%}
+  {%- if view and "view" not in skip %}<input type="hidden" name="view" value="{{ view }}">{% endif -%}
+{%- endmacro %}
+{% macro status_chip(outcome, done=False) -%}
+  {%- if outcome %}<span class="lp-chip lp-chip-{{ outcome }}">{{ icon(OUTCOME_ICONS.get(outcome, "info"), 15) }}{{ outcome | outcome }}</span>
+  {%- else %}<span class="lp-chip lp-chip-none">{{ icon("info", 15) }}Not noted</span>{% endif -%}
+{%- endmacro %}
+
+<header class="lp-head">
+  <div class="lp-title">
+    <span class="lp-head-icon">{{ icon("users", 23) }}</span>
     <div>
-      <span class="eyebrow">Results</span>
       <h1>Leads</h1>
-      <p class="page-sub">Everyone your AI employee spoke to, with the details they gave.</p>
+      <p>Manage enquiries and follow-ups from your AI employees.</p>
     </div>
   </div>
-  <div class="head-actions">
-    <a class="btn btn-quiet btn-small btn-icon" href="/leads{{ page_query(filters, view=view) }}" title="Refresh">{{ icon("refresh", 17) }}<span class="sr-only">Refresh</span></a>
-    <a class="btn btn-quiet btn-small" href="/leads.csv{{ page_query(filters) }}" download>{{ icon("download", 17) }}Download CSV</a>
+  <div class="lp-actions">
+    <form class="lp-range" method="get" action="/leads" data-autosubmit>
+      {{ keep(("range",)) }}
+      <label class="lp-pill lp-select">{{ icon("calendar", 18) }}<span class="sr-only">When</span>
+        <select name="range">{% for k, label in RANGE_LABELS.items() %}<option value="{{ k }}"{% if filters.range == k %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+        {{ icon("chevron", 15, "lp-chev") }}</label>
+      <button class="sr-only" type="submit">Show</button>
+    </form>
+    <a class="lp-pill" href="/leads.csv{{ base_q }}" download>{{ icon("download", 18) }}Download CSV</a>
+    {% if can_edit %}<a class="lp-btn lp-btn-green" href="#add-lead" data-open-add>{{ icon("plus", 18) }}Add lead</a>{% endif %}
   </div>
-</div>
+</header>
 
-<section class="stats stat-cards" aria-label="All your leads">
-  <a class="stat stat-link" href="/leads">
-    <span class="stat-top"><span class="stat-label">Total leads</span><span class="stat-icon">{{ icon("leads", 17) }}</span></span>
-    <span class="stat-value">{{ totals.total }}</span>
-    <span class="stat-sub">{{ week_total }} new this week</span>
-  </a>
-  <a class="stat stat-link stat-teal" href="/leads?outcome=booked">
-    <span class="stat-top"><span class="stat-label">Booked</span><span class="stat-icon">{{ icon("check", 17) }}</span></span>
-    <span class="stat-value">{{ totals.booked }}</span>
-    <span class="stat-sub">{{ week.get("booked", 0) }} this week</span>
-  </a>
-  <a class="stat stat-link stat-saffron" href="/leads?outcome=call_back&amp;open=1">
-    <span class="stat-top"><span class="stat-label">Waiting for a call back</span><span class="stat-icon">{{ icon("phone", 17) }}</span></span>
-    <span class="stat-value">{{ totals.call_back }}</span>
-    <span class="stat-sub">Not marked done</span>
-  </a>
-  <a class="stat stat-link stat-red" href="/leads?open=1">
-    <span class="stat-top"><span class="stat-label">Not done yet</span><span class="stat-icon">{{ icon("inbox", 17) }}</span></span>
-    <span class="stat-value">{{ totals.open }}</span>
-    <span class="stat-sub">Leads nobody has dealt with</span>
-  </a>
+{% if notice %}<p class="alert alert-notice lp-notice" role="status">{{ notice }}</p>{% endif %}
+
+<section class="kpis lp-kpis" aria-label="Your leads at a glance">
+  {% for c in cards %}{{ kpi(c.href, c.label, c.icon, c, c.tone) }}{% endfor %}
 </section>
 
+<div class="lp-layout{% if selected %} has-panel{% endif %}">
+<div class="lp-left">
+
+
 {% if totals.total %}
-{% with base="/leads", views=True, open_filter=True, noun="lead", shown=leads | count, search_hint="Search name, phone or area" %}{% include "_list_tools.html" %}{% endwith %}
+<section class="lp-card lp-filters">
+  <form method="get" action="/leads" role="search" data-autosubmit>
+    {{ keep(("q", "employee", "area", "outcome", "sort", "open")) }}
+    <label class="lp-search">{{ icon("search", 19) }}<span class="sr-only">Search</span>
+      <input type="search" name="q" value="{{ filters.q }}" maxlength="60" placeholder="Search by name, phone, location or enquiry...">
+    </label>
+    <div class="lp-filter-row">
+      <nav class="lp-tabs" aria-label="Stage">
+        {% for k, label in STAGES.items() %}
+        <a class="lp-tab" href="/leads{{ page_query(filters, stage=k) }}"{% if filters.stage == k %} aria-current="page"{% endif %}>{{ label }}{% if k in ("new", "follow", "booked") %}<span class="lp-tab-n">{{ stage_counts[k] }}</span>{% endif %}</a>
+        {% endfor %}
+      </nav>
+      <div class="lp-menus">
+        {% if employees %}
+        <label class="lp-pill lp-select{% if filters.employee %} is-set{% endif %}"><span class="sr-only">AI employee</span>
+          <select name="employee"><option value="">AI employee</option>
+            {% for e in employees %}<option value="{{ e.id }}"{% if filters.employee == e.id | string %} selected{% endif %}>{{ e.name }}</option>{% endfor %}
+          </select>{{ icon("chevron", 15, "lp-chev") }}</label>
+        {% endif %}
+        <label class="lp-pill lp-select{% if filters.area %} is-set{% endif %}"><span class="sr-only">Location</span>
+          <select name="area"><option value="">Location</option>
+            {% for p in places %}<option value="{{ p }}"{% if filters.area | lower == p | lower %} selected{% endif %}>{{ p }}</option>{% endfor %}
+          </select>{{ icon("chevron", 15, "lp-chev") }}</label>
+        {% set more_n = [filters.outcome, filters.sort, filters.open, view] | select | list | count %}
+        <details class="lp-more">
+          <summary class="lp-pill{% if more_n %} is-set{% endif %}">{{ icon("funnel", 17) }}More filters{% if more_n %}<span class="lp-tab-n">{{ more_n }}</span>{% endif %}</summary>
+          <div class="lp-pop lp-more-pop">
+            <label class="lp-pop-field">Outcome
+              <select name="outcome"><option value="">All outcomes</option>
+                {% for code, label in OUTCOMES.items() %}<option value="{{ code }}"{% if filters.outcome == code %} selected{% endif %}>{{ label }}</option>{% endfor %}
+              </select></label>
+            <label class="lp-pop-field">Order
+              <select name="sort">{% for k, label in SORTS.items() %}<option value="{{ k }}"{% if filters.sort == k %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+            <label class="lp-pop-check"><input type="checkbox" name="open" value="1"{% if filters.open %} checked{% endif %}> Not done yet</label>
+            <span class="lp-pop-field">Show as
+              <span class="lp-pop-views">
+                <a href="/leads{{ base_q }}"{% if not view %} aria-current="page"{% endif %}>{{ icon("list", 16) }}List</a>
+                <a href="/leads{{ page_query(filters) }}{{ '&' if base_q else '?' }}view=cards"{% if view == "cards" %} aria-current="page"{% endif %}>{{ icon("cards", 16) }}Cards</a>
+              </span></span>
+            <span class="lp-pop-foot">
+              {% if is_filtered or view %}<a class="btn-link" href="/leads">Clear filters</a>{% endif %}
+              <button class="lp-btn lp-btn-green lp-btn-small" type="submit">Apply</button>
+            </span>
+          </div>
+        </details>
+      </div>
+    </div>
+  </form>
+</section>
 {% endif %}
 
 {% if leads and view == "cards" %}
 <ul class="lead-cards">
   {% for l in leads %}{% set name = l.fields.get("name") or "Caller" %}
   <li class="lead-card{% if l.done %} is-done{% endif %}">
-    <a class="lead-card-link" {% if l.call_id %}href="/conversations/{{ l.call_id }}{{ list_query }}"{% elif l.wa_chat_id %}href="/whatsapp/chats/{{ l.wa_chat_id }}"{% endif %}>
+    <a class="lead-card-link" {% if l.call_id %}href="/conversations/{{ l.call_id }}{{ list_query }}"{% elif l.wa_chat_id %}href="/whatsapp/chats/{{ l.wa_chat_id }}"{% else %}href="/leads{{ base_q }}{{ '&' if base_q else '?' }}sel={{ l.id }}"{% endif %}>
       <span class="lead-card-top">
         <span class="avatar-sm" aria-hidden="true">{{ name | initials }}</span>
         <span class="lead-card-who"><span class="lead-card-name">{{ name }}</span><span class="lead-card-phone">{{ l.caller_number | mask }}</span></span>
@@ -72,49 +131,225 @@
 </ul>
 {% with noun="lead" %}{% include "_pager.html" %}{% endwith %}
 {% elif leads %}
-{% set show_who = employees | count > 1 %}
-{% set show_due = leads | selectattr("callback_at") | list | count > 0 %}
-<div class="table-wrap">
-<table class="table">
-  <thead><tr>
-    <th scope="col">Name</th><th scope="col">Phone</th>
-    {% for f in columns %}<th scope="col">{{ f.label }}</th>{% endfor %}
-    {% if show_who %}<th scope="col">Employee</th>{% endif %}
-    <th scope="col">Outcome</th>{% if show_due %}<th scope="col">Call back</th>{% endif %}<th scope="col">When</th>
-  </tr></thead>
-  <tbody>
-  {% for l in leads %}{% set name = l.fields.get("name") or "Caller" %}
-  <tr{% if l.done %} class="is-done"{% endif %}>
-    <td class="cell-name"><span class="name-with-avatar"><span class="avatar-sm" aria-hidden="true">{{ name | initials }}</span><span class="name-line">
-      {% if l.call_id %}<a class="lead-name" href="/conversations/{{ l.call_id }}{{ list_query }}">{{ name }}</a>{% elif l.wa_chat_id %}<a class="lead-name" href="/whatsapp/chats/{{ l.wa_chat_id }}">{{ name }}</a> <span class="chip chip-wa">WhatsApp</span>{% else %}<span class="lead-name">{{ name }}</span>{% endif %}
-      {% set note = check_note(l, "name") %}{% if note %}<span class="check-flag" title="{{ note }}">Check this<span class="sr-only">: {{ note }}</span></span>{% endif %}
-      {% if l.done %}<span class="done-mark">Done</span>{% endif %}
-    </span></span></td>
-    <td class="cell-phone">{{ l.caller_number | mask }}</td>
-    {% for f in columns %}{% set note = check_note(l, f.key) %}<td>{{ l.fields.get(f.key) or "" }}{% if not l.fields.get(f.key) %}<span class="not-given">Not given</span>{% endif %}{% if note %} <span class="check-flag" title="{{ note }}">Check this<span class="sr-only">: {{ note }}</span></span>{% endif %}</td>{% endfor %}
-    {% if show_who %}<td class="cell-muted">{{ l.employee_name or "" }}</td>{% endif %}
-    <td>{% if l.outcome %}<span class="chip chip-{{ l.outcome }}">{{ l.outcome | outcome }}</span>{% else %}<span class="not-given">Not noted</span>{% endif %}</td>
-    {% if show_due %}<td class="cell-when">{% if l.callback_at and not l.done %}<a href="/calendar?from={{ l.callback_at.astimezone(tz).date().isoformat() }}">{{ due(l.callback_at, tz) }}</a>{% endif %}</td>{% endif %}
-    <td class="cell-when">{{ when(l.started_at or l.created_at, tz) }}</td>
-  </tr>
-  {% endfor %}
-  </tbody>
-</table>
-</div>
-{% with noun="lead" %}{% include "_pager.html" %}{% endwith %}
+<section class="lp-card lp-list">
+  {% if can_edit %}
+  <form class="lp-bulk" method="post" action="/leads/done" data-bulk hidden>
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="back" value="{{ here }}">
+    <input type="hidden" name="ids" value="" data-bulk-ids>
+    <span class="lp-bulk-n" data-bulk-n>2 selected</span>
+    <button class="lp-btn lp-btn-green lp-btn-small" type="submit">{{ icon("check", 16) }}Mark done</button>
+    <button class="lp-btn lp-btn-quiet lp-btn-small" type="button" data-bulk-clear>Clear</button>
+  </form>
+  {% endif %}
+  <div class="lp-table-wrap">
+  <table class="lp-table">
+    <colgroup><col class="c-check"><col class="c-lead"><col class="c-enq"><col class="c-loc"><col class="c-emp"><col class="c-status"><col class="c-fu"><col class="c-more"></colgroup>
+    <thead><tr>
+      <th class="lp-c-check" scope="col">{% if can_edit %}<input type="checkbox" data-check-all aria-label="Select every lead on this page">{% endif %}</th>
+      <th scope="col">Lead</th><th scope="col">Enquiry</th><th scope="col">Location</th><th scope="col">AI employee</th>
+      <th scope="col">Status</th><th scope="col">Follow-up</th><th scope="col"><span class="sr-only">More</span></th>
+    </tr></thead>
+    <tbody>
+    {% for l in leads %}{% set name = l.fields.get("name") or "Caller" %}{% set on = selected and selected.id == l.id %}
+    <tr class="lp-row{% if on %} is-selected{% endif %}{% if l.done %} is-done{% endif %}" data-row-href="{{ sel_href(l.id) }}">
+      <td class="lp-c-check">{% if can_edit %}<input type="checkbox" value="{{ l.id }}" data-check{% if on %} checked{% endif %} aria-label="Select {{ name }}">{% endif %}</td>
+      <td><a class="lp-who" href="{{ sel_href(l.id) }}"{% if on %} aria-current="true"{% endif %}>
+        <span class="lp-av" aria-hidden="true">{{ name | initials }}</span>
+        <span class="lp-two"><strong>{{ name }}{% set note = check_note(l, "name") %}{% if note %} <span class="check-flag" title="{{ note }}">Check this<span class="sr-only">: {{ note }}</span></span>{% endif %}</strong><span>{{ l.caller_number | mask_short }}</span></span></a></td>
+      <td><span class="lp-enq">{{ icon(l.enquiry.icon, 21) }}<span class="lp-two"><strong title="{{ l.enquiry.title }}">{{ l.enquiry.title }}</strong>{% if l.enquiry.sub %}<span title="{{ l.enquiry.sub }}">{{ l.enquiry.sub }}</span>{% endif %}</span></span></td>
+      <td>{% if l.place %}{% set bits = l.place.split(",", 1) %}<span class="lp-two lp-place"><strong>{{ bits[0] }}</strong>{% if bits | count > 1 %}<strong>{{ bits[1] | trim }}</strong>{% endif %}{% set note = check_note(l, l.place_key) %}{% if note %}<span><span class="check-flag" title="{{ note }}">Check this<span class="sr-only">: {{ note }}</span></span></span>{% endif %}</span>{% else %}<span class="lp-muted">Not given</span>{% endif %}</td>
+      <td>{% if l.employee_name %}<span class="lp-emp">{{ avatar(l.employee_id, avatar_gender(l.employee_name, l.employee_voice), 32, "lp-face") }}<span class="lp-two"><strong>{{ l.employee_name }}</strong>{% if l.wa_chat_id %}<span><span class="chip chip-wa lp-wa">WhatsApp</span></span>{% else %}<span>{{ l.language | language if l.language else "" }}</span>{% endif %}</span></span>
+          {% elif l.wa_chat_id %}<span class="chip chip-wa lp-wa">WhatsApp</span>{% else %}<span class="lp-muted">Added by you</span>{% endif %}</td>
+      <td>{{ status_chip(l.outcome) }}{% if l.done %}<span class="lp-done">{{ icon("check", 13) }}Done</span>{% endif %}</td>
+      <td>{% if l.follow[0] %}<span class="lp-fu">{{ icon("calendar", 19) }}<span class="lp-two"><span>{{ l.follow[0] }}</span><span>{{ l.follow[1] }}</span></span></span>{% else %}<span class="lp-dash">—</span>{% endif %}</td>
+      <td class="lp-c-more">
+        <details class="lp-row-menu">
+          <summary aria-label="More for {{ name }}">{{ icon("dots", 20) }}</summary>
+          <div class="lp-pop lp-menu-pop">
+            <a href="{{ sel_href(l.id) }}">{{ icon("info", 16) }}View details</a>
+            {% if l.call_id %}<a href="/conversations/{{ l.call_id }}{{ list_query }}">{{ icon("conversations", 16) }}Open conversation</a>
+            {% elif l.wa_chat_id %}<a href="/whatsapp/chats/{{ l.wa_chat_id }}">{{ icon("whatsapp", 16) }}Open chat</a>{% endif %}
+            {% if can_edit %}
+            <form method="post" action="/leads/{{ l.id }}/done">
+              <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="{{ here }}">
+              <input type="hidden" name="done" value="{{ '0' if l.done else '1' }}">
+              <button type="submit">{{ icon("check", 16) }}{{ "Mark not done" if l.done else "Mark done" }}</button>
+            </form>
+            {% endif %}
+          </div>
+        </details>
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <div class="lp-foot">
+    <span>Showing {{ pager.first }}–{{ pager.last }} of {{ pager.total }}{% if limited %} newest{% endif %} lead{{ "" if pager.total == 1 else "s" }}</span>
+    {% if pager.pages > 1 %}
+    <nav class="lp-pager" aria-label="Pages of leads">
+      {% if pager.page > 1 %}<a href="{{ pager.url(pager.page - 1) }}" rel="prev" aria-label="Previous page">{{ icon("chev-left", 17) }}</a>{% else %}<span class="is-off" aria-hidden="true">{{ icon("chev-left", 17) }}</span>{% endif %}
+      {% for n in pager.near %}
+        {% if not loop.first and n - loop.previtem > 1 %}<span class="lp-gap" aria-hidden="true">…</span>{% endif %}
+        {% if n == pager.page %}<span class="is-on" aria-current="page">{{ n }}</span>{% else %}<a href="{{ pager.url(n) }}" aria-label="Page {{ n }}">{{ n }}</a>{% endif %}
+      {% endfor %}
+      {% if pager.page < pager.pages %}<a href="{{ pager.url(pager.page + 1) }}" rel="next" aria-label="Next page">{{ icon("chev-right", 17) }}</a>{% else %}<span class="is-off" aria-hidden="true">{{ icon("chev-right", 17) }}</span>{% endif %}
+    </nav>
+    {% endif %}
+  </div>
+</section>
 {% elif totals.total %}
-<section class="empty empty-center">
+<section class="lp-card empty empty-center">
   <span class="empty-icon">{{ icon("search", 22) }}</span>
   <h2>No leads match</h2>
-  <p>Nothing matches these filters. Try a wider time range, or another outcome.</p>
-  <p><a class="btn btn-quiet btn-small" href="/leads{% if view %}?view={{ view }}{% endif %}">Show all leads</a></p>
+  <p>Nothing matches these filters. Try a wider time range, or another stage.</p>
+  <p><a class="btn btn-quiet btn-small" href="/leads">Show all leads</a></p>
 </section>
 {% else %}
-<section class="empty empty-center">
-  <span class="empty-icon">{{ icon("leads", 22) }}</span>
+<section class="lp-card empty empty-center">
+  <span class="empty-icon">{{ icon("users", 22) }}</span>
   <h2>No leads yet</h2>
   <p>When your AI employee answers a call, the caller and what they asked for show up here: the outcome, the details they gave, and the whole conversation.</p>
   <p><a class="btn btn-teal btn-small" href="/employees">Go to my employees</a></p>
 </section>
+{% endif %}
+</div>
+
+{% if selected %}{% set s = selected %}{% set name = s.fields.get("name") or "Caller" %}
+<aside class="lp-panel" aria-label="{{ name }}">
+  <div class="lp-p-head">
+    <span class="lp-av lp-av-big" aria-hidden="true">{{ name | initials }}</span>
+    <div class="lp-p-who">
+      <h2>{{ name }}{% set note = check_note(s, "name") %}{% if note %} <span class="check-flag" title="{{ note }}">Check this<span class="sr-only">: {{ note }}</span></span>{% endif %}</h2>
+      <span class="lp-p-phone">{{ icon("phone", 17) }}{{ s.caller_number | mask_short }}</span>
+    </div>
+    <span class="lp-p-status">{{ status_chip(s.outcome) }}</span>
+    <a class="lp-p-close" href="/leads{{ base_q }}{{ '&' if base_q else '?' }}sel=none{{ page_part }}" title="Close">{{ icon("close", 21) }}<span class="sr-only">Close</span></a>
+  </div>
+  {% if s.place or s.money %}
+  <div class="lp-p-meta">
+    {% if s.place %}<span>{{ icon("pin", 18) }}{{ s.place }}{% set note = check_note(s, s.place_key) %}{% if note %} <span class="check-flag" title="{{ note }}">Check this<span class="sr-only">: {{ note }}</span></span>{% endif %}</span>{% endif %}
+    {% if s.money %}<span>{{ icon("bolt", 18) }}{{ s.money }}</span>{% endif %}
+  </div>
+  {% endif %}
+  <nav class="lp-p-tabs" role="tablist" data-tabs>
+    <a href="#lp-tab-overview" role="tab" aria-selected="true" aria-controls="lp-tab-overview">Overview</a>
+    <a href="#lp-tab-conversation" role="tab" aria-selected="false" aria-controls="lp-tab-conversation">Conversation</a>
+    <a href="#lp-tab-timeline" role="tab" aria-selected="false" aria-controls="lp-tab-timeline">Timeline</a>
+  </nav>
+
+  <section class="lp-p-tab" id="lp-tab-overview" role="tabpanel">
+    <div class="lp-p-card lp-summary">
+      <div class="lp-p-card-head">{{ icon("star4", 19) }}<h3>{{ "AI chat summary" if s.wa_chat_id else ("AI call summary" if s.call_id else "Notes") }}</h3>
+        {% if s.intent %}<span class="lp-intent is-{{ s.intent[1] }}">{{ icon("bolt", 13) }}{{ s.intent[0] }}</span>{% endif %}</div>
+      <p>{{ s.summary or s.fields.get("note") or "Added by hand: there was no call to summarise." }}</p>
+    </div>
+    <div class="lp-p-card">
+      <dl class="lp-facts">
+        <div><dt>{{ icon(s.enquiry.icon, 19) }}Enquiry type</dt><dd>{{ s.enquiry.title }}</dd></div>
+        <div><dt>{{ icon("clock", 19) }}Preferred time</dt><dd>{{ s.fields.get("callback_time") or ((s.follow[0] ~ ", " ~ s.follow[1]) if s.follow[0] else "Not given") }}</dd></div>
+        <div><dt>{{ icon("language", 19) }}Language</dt><dd>{{ s.language | language if s.language else "—" }}</dd></div>
+        <div><dt>{{ icon("user", 19) }}AI employee</dt><dd>{% if s.employee_name %}<span class="lp-emp">{{ avatar(s.employee_id, avatar_gender(s.employee_name, s.employee_voice), 32, "lp-face") }}<strong>{{ s.employee_name }}</strong></span>{% else %}Added by you{% endif %}</dd></div>
+        {% for m in s.more %}<div><dt>{{ icon("info", 19) }}{{ m.label }}</dt><dd>{{ m.value }}</dd></div>{% endfor %}
+      </dl>
+    </div>
+    <div class="lp-p-card">
+      <div class="lp-p-card-head">{{ icon("leads", 19) }}<h3>Next action</h3></div>
+      <div class="lp-p-actions">
+        <a class="lp-btn lp-btn-green" href="tel:{{ s.caller_number }}">{{ icon("phone", 18) }}Call now</a>
+        {% if can_edit %}
+        <details class="lp-resched"{% if s.outcome == "call_back" and not s.callback_at %} open{% endif %}>
+          <summary class="lp-btn lp-btn-quiet">{{ icon("calendar", 18) }}Reschedule</summary>
+          <form class="lp-pop lp-resched-pop" method="post" action="/leads/{{ s.id }}/callback">
+            <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="{{ here }}">
+            <label class="lp-pop-field">Follow up on<input class="field" type="datetime-local" name="at" value="{{ s.callback_input }}" required></label>
+            <button class="lp-btn lp-btn-green lp-btn-small" type="submit">Save</button>
+          </form>
+        </details>
+        <details class="lp-row-menu lp-p-more">
+          <summary class="lp-btn lp-btn-quiet lp-btn-square" aria-label="More for {{ name }}">{{ icon("dots", 20) }}</summary>
+          <div class="lp-pop lp-menu-pop">
+            {% if s.call_id %}<a href="/conversations/{{ s.call_id }}{{ list_query }}">{{ icon("conversations", 16) }}Open conversation</a>
+            <a href="/conversations/{{ s.call_id }}{{ list_query }}#lead">{{ icon("settings", 16) }}Edit details</a>
+            {% elif s.wa_chat_id %}<a href="/whatsapp/chats/{{ s.wa_chat_id }}">{{ icon("whatsapp", 16) }}Open chat</a>{% endif %}
+            <form method="post" action="/leads/{{ s.id }}/done">
+              <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="{{ here }}">
+              <input type="hidden" name="done" value="{{ '0' if s.done else '1' }}">
+              <button type="submit">{{ icon("check", 16) }}{{ "Mark not done" if s.done else "Mark done" }}</button>
+            </form>
+          </div>
+        </details>
+        {% endif %}
+      </div>
+    </div>
+    {% if s.has_recording %}
+    <div class="lp-p-card lp-rec" data-rec>
+      <div class="lp-p-card-head">{{ icon("recording", 19) }}<h3>Call recording</h3></div>
+      <div class="lp-rec-row">
+        <button class="lp-play" type="button" data-rec-play aria-label="Play the recording"><span class="lp-play-i">{{ icon("play", 18) }}</span><span class="lp-pause-i">{{ icon("pause", 18) }}</span></button>
+        <svg class="lp-wave" viewBox="0 0 {{ s.wave | count * 3 }} 28" preserveAspectRatio="none" aria-hidden="true" focusable="false" data-rec-wave>
+          {% for b in s.wave %}<rect x="{{ b.x }}" y="{{ b.y }}" width="1.8" height="{{ b.h }}" rx="0.9"/>{% endfor %}
+        </svg>
+        <span class="lp-rec-time" data-rec-time data-total="{{ s.duration_s or 0 }}">{{ s.duration_s | stopwatch }}</span>
+        <a class="lp-rec-dl" href="/conversations/{{ s.call_id }}/recording.wav" download title="Download the recording">{{ icon("download", 18) }}<span class="sr-only">Download</span></a>
+        <audio preload="none" src="/conversations/{{ s.call_id }}/recording.wav" data-rec-audio></audio>
+      </div>
+    </div>
+    {% endif %}
+  </section>
+
+  <section class="lp-p-tab" id="lp-tab-conversation" role="tabpanel">
+    {% if s.turns %}
+    <ol class="lp-turns">
+      {% for t in s.turns %}
+      <li class="lp-turn is-{{ t.speaker }}"><span class="lp-turn-who">{{ (s.employee_name or "AI employee") if t.speaker == "agent" else name }} <time>{{ t.clock }}</time></span><span class="lp-turn-text">{{ t.text }}</span></li>
+      {% endfor %}
+    </ol>
+    {% if s.call_id %}<a class="lp-btn lp-btn-quiet lp-btn-block" href="/conversations/{{ s.call_id }}{{ list_query }}">{{ icon("conversations", 17) }}Open the whole conversation</a>{% endif %}
+    {% elif s.wa_chat_id %}
+    <p class="lp-p-empty">This lead came from a WhatsApp chat.</p>
+    <a class="lp-btn lp-btn-quiet lp-btn-block" href="/whatsapp/chats/{{ s.wa_chat_id }}">{{ icon("whatsapp", 17) }}Open the chat</a>
+    {% else %}
+    <p class="lp-p-empty">{{ "Nothing was said on this call." if s.call_id else "Added by hand: there is no conversation." }}</p>
+    {% endif %}
+  </section>
+
+  <section class="lp-p-tab" id="lp-tab-timeline" role="tabpanel">
+    <ol class="lp-timeline">
+      {% for e in s.timeline %}<li><span class="lp-tl-icon">{{ icon(e.icon, 16) }}</span><span class="lp-tl-text">{{ e.text }}</span><time>{{ e.at }}</time></li>{% endfor %}
+    </ol>
+  </section>
+</aside>
+{% endif %}
+</div>
+
+{% if can_edit %}
+<div class="lp-modal" id="add-lead" role="dialog" aria-modal="true" aria-labelledby="add-lead-title">
+  <a class="lp-modal-back" href="#" aria-label="Close" data-close-add></a>
+  <form class="lp-modal-card" method="post" action="/leads/new">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="lp-modal-head">
+      <h2 id="add-lead-title">Add lead</h2>
+      <a class="lp-p-close" href="#" data-close-add title="Close">{{ icon("close", 21) }}<span class="sr-only">Close</span></a>
+    </div>
+    <p class="lp-modal-sub">Someone you heard from another way: a walk-in, a referral, a missed call. Your AI employee never calls a lead added here.</p>
+    {% if add_error %}<p class="alert alert-error" role="alert">{{ add_error }}</p>{% endif %}
+    <div class="lp-modal-grid">
+      <label class="field-label">Name<input class="field" name="name" maxlength="80" required autocomplete="off"></label>
+      <label class="field-label">Phone<input class="field" name="phone" type="tel" inputmode="tel" maxlength="20" placeholder="98765 43210" required autocomplete="off"></label>
+      <label class="field-label lp-span-2">Enquiry<input class="field" name="need" maxlength="200" placeholder="e.g. 5 kW rooftop for a house"></label>
+      <label class="field-label">Location<input class="field" name="area" maxlength="200" placeholder="Area, city"></label>
+      <label class="field-label">Status<select class="field" name="outcome"><option value="">Not noted</option>
+        {% for code in EDITABLE_OUTCOMES %}<option value="{{ code }}">{{ code | outcome }}</option>{% endfor %}</select></label>
+      <label class="field-label lp-span-2">Follow-up<input class="field" type="datetime-local" name="callback_at"></label>
+      <label class="field-label lp-span-2">Note<textarea class="field" name="note" maxlength="200" rows="2"></textarea></label>
+    </div>
+    <div class="lp-modal-foot">
+      <a class="lp-btn lp-btn-quiet" href="#" data-close-add>Cancel</a>
+      <button class="lp-btn lp-btn-green" type="submit">{{ icon("plus", 18) }}Add lead</button>
+    </div>
+  </form>
+</div>
 {% endif %}
 {% endblock %}

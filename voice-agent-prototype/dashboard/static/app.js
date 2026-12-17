@@ -635,3 +635,101 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
     }
   });
 })();
+
+// Leads (17 Dec 2026): a click anywhere on a row opens that lead in the panel (its links and
+// boxes keep their own clicks); ticked rows show "N selected · Mark done"; the panel's tabs
+// switch without a reload; its recording plays with the waveform filling; Escape closes Add lead.
+(function () {
+  for (const row of document.querySelectorAll("tr[data-row-href]")) {
+    row.addEventListener("click", (e) => {
+      if (e.target.closest("a, button, input, label, details, summary, form")) return;
+      window.location.href = row.dataset.rowHref;
+    });
+  }
+
+  const bulk = document.querySelector("form[data-bulk]");
+  const checks = Array.from(document.querySelectorAll("input[data-check]"));
+  const all = document.querySelector("input[data-check-all]");
+  if (bulk && checks.length) {
+    const ids = bulk.querySelector("[data-bulk-ids]");
+    const count = bulk.querySelector("[data-bulk-n]");
+    const sync = () => {
+      const on = checks.filter((c) => c.checked);
+      ids.value = on.map((c) => c.value).join(",");
+      count.textContent = `${on.length} selected`;
+      bulk.hidden = on.length < 2;  // one tick is the lead open beside the list: its own actions are there
+      if (all) { all.checked = on.length === checks.length; all.indeterminate = on.length > 1 && on.length < checks.length; }
+    };
+    for (const c of checks) c.addEventListener("change", sync);
+    if (all) all.addEventListener("change", () => { for (const c of checks) c.checked = all.checked; sync(); });
+    bulk.querySelector("[data-bulk-clear]").addEventListener("click", () => { for (const c of checks) c.checked = false; sync(); });
+    sync();
+  }
+
+  const tabs = document.querySelector("[data-tabs]");
+  if (tabs) {
+    const links = Array.from(tabs.querySelectorAll("a[role=tab]"));
+    const show = (link) => {
+      for (const other of links) {
+        const on = other === link;
+        other.setAttribute("aria-selected", on ? "true" : "false");
+        const panel = document.getElementById(other.getAttribute("aria-controls"));
+        if (panel) panel.hidden = !on;
+      }
+    };
+    for (const link of links) link.addEventListener("click", (e) => { e.preventDefault(); show(link); });
+    show(links[0]);
+  }
+
+  const rec = document.querySelector("[data-rec]");
+  if (rec) {
+    const audio = rec.querySelector("[data-rec-audio]");
+    const bars = Array.from(rec.querySelectorAll("[data-rec-wave] rect"));
+    const time = rec.querySelector("[data-rec-time]");
+    const total = Number(time.dataset.total) || 0;
+    const mmss = (s) => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+    const fill = (part) => bars.forEach((b, i) => b.classList.toggle("is-heard", i < Math.round(part * bars.length)));
+    fill(0.62);  // at rest, as designed: the waveform part green
+    rec.querySelector("[data-rec-play]").addEventListener("click", () => { if (audio.paused) audio.play(); else audio.pause(); });
+    audio.addEventListener("play", () => rec.classList.add("is-playing"));
+    audio.addEventListener("pause", () => rec.classList.remove("is-playing"));
+    audio.addEventListener("timeupdate", () => {
+      const length = audio.duration && isFinite(audio.duration) ? audio.duration : total;
+      if (length) fill(audio.currentTime / length);
+      time.textContent = mmss(audio.currentTime);
+    });
+    audio.addEventListener("ended", () => { time.textContent = mmss(total); fill(0.62); });
+    rec.querySelector("[data-rec-wave]").addEventListener("click", (e) => {
+      const box = e.currentTarget.getBoundingClientRect();
+      const length = audio.duration && isFinite(audio.duration) ? audio.duration : total;
+      if (!length) return;
+      const seek = () => { audio.currentTime = ((e.clientX - box.left) / box.width) * length; };
+      if (audio.readyState > 0) seek(); else { audio.addEventListener("loadedmetadata", seek, { once: true }); audio.play(); }
+    });
+  }
+
+  const modal = document.getElementById("add-lead");
+  if (modal) {
+    const close = () => { if (window.location.hash === "#add-lead") history.replaceState(null, "", window.location.pathname + window.location.search); modal.classList.remove("is-open"); };
+    for (const link of modal.querySelectorAll("[data-close-add]")) link.addEventListener("click", (e) => { e.preventDefault(); close(); });
+    for (const open of document.querySelectorAll("[data-open-add]")) {
+      open.addEventListener("click", (e) => { e.preventDefault(); modal.classList.add("is-open"); modal.querySelector("input[name=name]").focus(); });
+    }
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && (modal.classList.contains("is-open") || window.location.hash === "#add-lead")) close(); });
+  }
+})();
+
+// The Leads page's pop-overs and the menu's workspace and ⋮ menus: one open at a time; a click
+// outside or Escape closes them.
+(function () {
+  const pops = Array.from(document.querySelectorAll(".lp-more, .lp-row-menu, .lp-resched, .ws-switch, .user-menu"));
+  if (!pops.length) return;
+  for (const pop of pops) {
+    pop.addEventListener("toggle", () => { if (pop.open) for (const other of pops) if (other !== pop) other.removeAttribute("open"); });
+  }
+  document.addEventListener("click", (e) => { for (const pop of pops) if (pop.open && !pop.contains(e.target)) pop.removeAttribute("open"); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    for (const pop of pops) if (pop.open) { pop.removeAttribute("open"); pop.querySelector("summary").focus(); }
+  });
+})();

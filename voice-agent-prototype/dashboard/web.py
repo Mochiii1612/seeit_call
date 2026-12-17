@@ -785,7 +785,12 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                     "   AND (rent_stopped_at IS NOT NULL OR rent_paid_until <= %(soon)s)",
                     soon=now.date() + timedelta(days=max(rent_notices.STAGES)))
             rent_warning = rent_notices.warning(rented, int(balance["paise"]), prices(), now.date())
+        # The menu's credit card: about how many minutes the balance buys, at the Starter voice's price.
+        rates = prices()
+        minute = (rates.per_minute if rates and rates.billing == "per_minute" else
+                  rates.usual_per_minute if rates else {}).get("standard") or 500
         return {"session": session, "workspace": workspace, "initials": initials(workspace["name"]),
+                "minutes_left": max(0, int(balance["paise"])) // minute, "minute_price": rupees(minute),
                 "first_name": (session.name.split() or [""])[0], "tz": ZoneInfo(workspace["timezone"]),
                 "balance_paise": balance["paise"], "nav": nav, "path": hrefs.get(path, path), "money": money,
                 "credits_on": settings.credits_on,
@@ -1235,6 +1240,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     # ------------------------------------------------------------------ leads and conversations
 
     templates.env.filters["mask"] = leads.mask
+    templates.env.filters["mask_short"] = leads.mask_short
+    templates.env.filters["stopwatch"] = leads.stopwatch
     templates.env.filters["pretty"] = leads.pretty
     templates.env.filters["length"] = leads.length
     templates.env.filters["money"] = call_cost.rupees_text
@@ -1304,10 +1311,119 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         view = "cards" if request.query_params.get("view") == "cards" else ""
         listing = await leads.lead_list(db, session, filters, tz=context["tz"])
         page = paged(request, listing["leads"], filters, "/leads", view)
-        return render(request, "leads.html", {**context, **listing, **list_context(filters, view),
-                                               "leads": page["rows"], "pager": page["pager"],
+        tz, fields = context["tz"], listing["all_fields"]
+        board = await leads.board(db, session, tz, fields)
+        rows = page["rows"]
+        for row in rows:
+            row["enquiry"] = leads.enquiry(row, fields)
+            row["place"] = leads.place_of(row, fields)
+            row["place_key"] = leads.place_key_of(row, fields)
+            row["follow"] = leads.follow_up(row["callback_at"], tz) if not row["done"] else ("", "")
+        # The panel beside the list: ?sel= a lead (the first on the page unless closed with sel=none).
+        sel = request.query_params.get("sel", "")
+        selected = None
+        if view != "cards" and sel != "none" and (sel or rows):
+            selected = await leads.lead_detail(db, session, sel or str(rows[0]["id"]), tz)
+        if selected:
+            selected["enquiry"] = leads.enquiry(selected, fields)
+            selected["place"] = leads.place_of(selected, fields)
+            selected["place_key"] = leads.place_key_of(selected, fields)
+            selected["money"] = leads.money_of(selected, fields)
+            selected["follow"] = leads.follow_up(selected["callback_at"], tz)
+            selected["wave"] = leads.wave(str(selected["id"]))
+            selected["intent"] = leads.INTENT.get(selected["outcome"] or "")
+            selected["callback_input"] = (selected["callback_at"].astimezone(tz).strftime("%Y-%m-%dT%H:%M")
+                                          if selected["callback_at"] else "")
+            shown = {"name", "callback_time"} | set(leads.place_keys(fields)) | set(leads.MANUAL_KEYS)
+            selected["more"] = [{"label": f["label"], "value": selected["fields"][f["key"]]}
+                                for f in fields if selected["fields"].get(f["key"]) and f["key"] not in shown
+                                and leads.kind_of(f["key"]) not in ("money", "need")]
+            if selected["fields"].get("note"):
+                selected["more"].append({"label": "Note", "value": selected["fields"]["note"]})
+        here = str(request.url.path) + (f"?{request.url.query}" if request.url.query else "")
+        return render(request, "leads.html", {**context, **listing, **list_context(filters, view), **board,
+                                               "leads": rows, "pager": page["pager"],
                                                "limited": len(listing["leads"]) >= leads.LIST_LIMIT,
-                                               "list_query": leads.list_query("leads", filters)})
+                                               "list_query": leads.list_query("leads", filters),
+                                               "selected": selected, "sel": sel, "here": here,
+                                               "STAGES": leads.STAGES, "INTENT": leads.INTENT,
+                                               "OUTCOME_ICONS": leads.OUTCOME_ICONS,
+                                               "EDITABLE_OUTCOMES": leads.EDITABLE_OUTCOMES,
+                                               "add_error": request.query_params.get("add_error", "")[:200],
+                                               "notice": {"added": "Lead added.", "done": "Marked done.",
+                                                          "reopened": "Marked not done.",
+                                                          "moved": "Follow-up moved."}.get(
+                                                   request.query_params.get("saved", ""), "")})
+
+    def leads_back(fields: dict, saved: str = "") -> str:
+        """Back to the Leads page the form was sent from (never off it), with ?saved= for its notice."""
+        back = fields.get("back", "")
+        parts = urlsplit(back)
+        if parts.path != "/leads" or parts.netloc or parts.scheme or "\\" in back:
+            parts = urlsplit("/leads")
+        query = [(k, v) for k, v in parse_qsl(parts.query) if k not in ("saved", "add_error")]
+        if saved:
+            query.append(("saved", saved))
+        return parts.path + ("?" + urlencode(query) if query else "")
+
+    @app.post("/leads/new")
+    async def lead_add(request: Request) -> Response:
+        """Add lead: someone the team heard from another way. No call, so no AI ever dials it."""
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        context = await shell(request, session, "/leads")
+        error, lead_id = await leads.add_lead(db, session, fields, context["tz"], client_ip(request))
+        if error:
+            return RedirectResponse(f"/leads?{urlencode({'add_error': error})}#add-lead", status_code=303)
+        return RedirectResponse(f"/leads?{urlencode({'sel': lead_id, 'saved': 'added'})}", status_code=303)
+
+    @app.post("/leads/done")
+    async def leads_done(request: Request) -> Response:
+        """The list's ticked rows, marked done at once."""
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        n = await leads.done_many(db, session, fields.get("ids", "").split(","), client_ip(request))
+        if n is None:
+            return Response("You can't change these leads.\n", status_code=403, media_type="text/plain")
+        return RedirectResponse(leads_back(fields, "done"), status_code=303)
+
+    @app.post("/leads/{lead_id}/done")
+    async def lead_done(request: Request, lead_id: str) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        done = fields.get("done") == "1"
+        if not await leads.set_done_by_id(db, session, lead_id, done, client_ip(request)):
+            return Response("You can't change this lead.\n", status_code=403, media_type="text/plain")
+        return RedirectResponse(leads_back(fields, "done" if done else "reopened"), status_code=303)
+
+    @app.post("/leads/{lead_id}/callback")
+    async def lead_callback(request: Request, lead_id: str) -> Response:
+        """The panel's Reschedule: the lead's follow-up moves to the date and time picked."""
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        tz = (await shell(request, session, "/leads"))["tz"]
+        at, _ = leads.callback_from(fields.get("at", ""), tz)
+        if at is None:
+            return Response("Pick a date and a time.\n", status_code=400, media_type="text/plain")
+        if not await leads.move_callback_by_id(db, session, lead_id, at, client_ip(request)):
+            return Response("You can't change this lead.\n", status_code=403, media_type="text/plain")
+        return RedirectResponse(leads_back(fields, "moved"), status_code=303)
 
     @app.get("/leads.csv")
     async def leads_csv(request: Request) -> Response:

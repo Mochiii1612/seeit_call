@@ -149,7 +149,11 @@ RANGES = {"": "Any time", "today": "Today", "7d": "Last 7 days", "30d": "Last 30
 RANGE_DAYS = {"7d": 7, "30d": 30, "90d": 90}
 SORTS = {"": "Newest first", "oldest": "Oldest first", "name": "Name, A to Z"}
 DIRECTIONS = {"": "Incoming and outgoing", "in": "Incoming", "out": "Outgoing"}
-FILTERS = ("q", "outcome", "employee", "range", "sort", "open", "dir", "lead")
+# Leads only (17 Dec 2026, the Leads page as designed): the stage tabs (All, New, Follow-up, Booked,
+# Closed) and a place a lead gave (area), matched on any of the workspace's place fields.
+STAGES = {"": "All leads", "new": "New", "follow": "Follow-up", "booked": "Booked", "closed": "Closed"}
+NEW_DAYS = 7  # a lead is New for this long, and the stat cards compare this many days with the ones before
+FILTERS = ("q", "outcome", "employee", "range", "sort", "open", "dir", "lead", "stage", "area")
 NO_FILTERS = dict.fromkeys(FILTERS, "")
 
 
@@ -168,7 +172,9 @@ def filters_of(params) -> dict:
             "sort": get("sort") if get("sort") in SORTS else "",
             "open": "1" if get("open") == "1" else "",
             "dir": get("dir") if get("dir") in DIRECTIONS else "",
-            "lead": "1" if get("lead") == "1" else ""}
+            "lead": "1" if get("lead") == "1" else "",
+            "stage": get("stage") if get("stage") in STAGES else "",
+            "area": " ".join((get("area") or "").split())[:SEARCH_CHARS]}
 
 
 def since(range_key: str, tz: ZoneInfo, now: datetime | None = None) -> datetime | None:
@@ -196,10 +202,12 @@ async def lead_list(db: Database, session: Session, filters: dict | None = None,
              }.get(f["sort"], "coalesce(c.started_at, l.created_at) DESC")
     async with db.workspace(session.workspace_id, session.user_id) as q:
         fields = await fields_of(q)
+        places = place_keys(fields)
         rows = await q.all(
             "SELECT l.id, l.call_id, l.wa_chat_id, l.caller_number, l.fields, l.field_checks, l.outcome, l.done,"
-            " l.created_at, l.callback_at, l.employee_id, e.name AS employee_name,"
-            " coalesce(c.summary, w.summary) AS summary, c.started_at, c.duration_s"
+            " l.created_at, l.callback_at, l.employee_id, e.name AS employee_name, e.voice AS employee_voice,"
+            " coalesce(c.summary, w.summary) AS summary, c.started_at, c.duration_s, c.language,"
+            " c.recording_path IS NOT NULL AND c.recording_path <> '' AS has_recording"
             " FROM leads l LEFT JOIN calls c ON c.id = l.call_id"
             " LEFT JOIN whatsapp_chats w ON w.workspace_id = l.workspace_id AND w.id = l.wa_chat_id"
             " LEFT JOIN employees e ON e.workspace_id = l.workspace_id AND e.id = l.employee_id"
@@ -209,9 +217,15 @@ async def lead_list(db: Database, session: Session, filters: dict | None = None,
             " AND (%(emp)s::uuid IS NULL OR l.employee_id = %(emp)s::uuid)"
             " AND (%(start)s::timestamptz IS NULL OR coalesce(c.started_at, l.created_at) >= %(start)s::timestamptz)"
             " AND (NOT %(open)s OR NOT l.done)"
+            " AND (%(stage)s = '' OR (%(stage)s = 'new' AND l.created_at >= %(new_since)s)"
+            "      OR (%(stage)s = 'follow' AND l.outcome = 'call_back' AND NOT l.done)"
+            "      OR (%(stage)s = 'booked' AND l.outcome = 'booked') OR (%(stage)s = 'closed' AND l.done))"
+            " AND (%(area)s = '' OR EXISTS (SELECT 1 FROM jsonb_each_text(l.fields) kv"
+            "      WHERE kv.key = ANY(%(places)s) AND lower(kv.value) = lower(%(area)s)))"
             f" ORDER BY {order} LIMIT %(limit)s",
             outcome=f["outcome"], search=f["q"], like=_like(f["q"]), emp=f["employee"] or None, start=start,
-            open=bool(f["open"]), limit=limit)
+            open=bool(f["open"]), limit=limit, stage=f["stage"], area=f["area"], places=places,
+            new_since=datetime.now(tz or ZoneInfo("Asia/Kolkata")) - timedelta(days=NEW_DAYS))
         week = await q.all("SELECT outcome, count(*) AS n FROM leads WHERE workspace_id = %(ws)s"
                            " AND created_at > now() - interval '7 days' GROUP BY outcome")
         totals = await q.one(
@@ -533,7 +547,7 @@ def list_query(source: str, filters: dict | None = None, day: str = "") -> str:
               {"from": "calendar", "d": day} if source == "calendar" and day else {})
     f = filters_of(filters or {})
     if source != "leads":
-        f["open"] = ""
+        f["open"] = f["stage"] = f["area"] = ""
     params.update({k: v for k, v in f.items() if v})
     return "?" + urlencode(params) if params else ""
 
@@ -718,3 +732,308 @@ def highlight(turns: list[dict], lead: dict | None, fields: list[dict]) -> list[
             chip["turn"] = next((t["n"] for t in turns for rx, _, _, c in patterns
                                  if c is chip and rx.search(t.get("text") or "")), None)
     return chips
+
+
+# ------------------------------------------------------------------ the Leads page as designed (17 Dec 2026)
+# Four stat cards with a fortnight's sparkline, the stage tabs' counts, the places leads gave (the
+# Location menu), each row's enquiry, and the panel beside the list: one lead's summary, details,
+# next action, recording, conversation and timeline. A lead's own actions there go by its id, so a
+# lead added by hand (no call) has them too.
+
+SPARK_DAYS = 14  # days the stat cards read: this week and the one before
+# Intent shown on a lead's summary, by its outcome.
+INTENT = {"booked": ("High intent", "high"), "call_back": ("High intent", "high"),
+          "just_asking": ("Medium intent", "medium"), "not_interested": ("Low intent", "low")}
+# A status chip's icon, by outcome.
+OUTCOME_ICONS = {"booked": "check", "call_back": "callback", "just_asking": "question", "not_interested": "x-circle",
+                 "wrong_number": "alert", "no_credit": "coins"}
+# What a lead asked about, as a kind and its icon: the first kind with one of its words in what
+# they said wins (a repair before a product: "inverter not charging" is a repair).
+ENQUIRY_KINDS = (("Service request", "wrench", ("repair", "clean", "servic", "fix", "not working", "charging", "stopped",
+                                                 "complaint", "problem", "broken", "warranty", "maintenance")),
+                 ("Quotation", "tag", ("quote", "quotation", "price", "pricing", "cost", "rate", "estimate", "compar")),
+                 ("Subsidy & finance", "tag", ("subsidy", "loan", "emi", "finance", "scheme")),
+                 ("Site visit request", "home", ("visit", "survey", "inspection")),
+                 ("Appointment", "calendar", ("appointment", "booking", "slot", "demo", "consult")),
+                 ("Solar installation", "solar", ("solar", "kw", "rooftop", "panel", "inverter", "battery")),
+                 ("Installation", "wrench", ("install", "setup", "set up", "new connection")))
+_ABOUT = re.compile(r"^(?:the caller\s+)?(?:asked|enquired|called|wanted|wants|was asking|asking|enquiring)"
+                    r"\s+(?:about|for|to know about)\s+", re.I)
+MANUAL_KEYS = {"need": "Enquiry", "area": "Area", "note": "Note"}  # a lead added by hand: its own field keys
+NAME_CHARS = 80
+
+
+def place_keys(fields: list[dict]) -> list[str]:
+    """The keys a lead's place is under: the workspace's place fields, and a hand-added lead's area."""
+    return list(dict.fromkeys([f["key"] for f in fields if kind_of(f["key"]) == "place"] + ["area"]))
+
+
+def _keys_of_kind(lead: dict, fields: list[dict], kind: str) -> list[str]:
+    values = lead.get("fields") or {}
+    keys = [f["key"] for f in fields] + list(values)
+    return [k for k in dict.fromkeys(keys) if values.get(k) and kind_of(k) == kind and k != "note"]
+
+
+def place_of(lead: dict, fields: list[dict]) -> str:
+    keys = _keys_of_kind(lead, fields, "place")
+    return (lead.get("fields") or {})[keys[0]] if keys else ""
+
+
+def place_key_of(lead: dict, fields: list[dict]) -> str:
+    """The key place_of read (for its "Check this"), or ""."""
+    keys = _keys_of_kind(lead, fields, "place")
+    return keys[0] if keys else ""
+
+
+def money_of(lead: dict, fields: list[dict]) -> str:
+    """The first sum the lead gave, as ₹: "1,700 to 2,000 rupees" -> "₹1,700 – ₹2,000", with
+    "/ month" for a monthly one (a bill)."""
+    keys = _keys_of_kind(lead, fields, "money")
+    if not keys:
+        return ""
+    raw = str((lead.get("fields") or {})[keys[0]])
+    sums = re.findall(r"\d[\d,]*(?:\.\d+)?", raw)
+    text = " – ".join(f"₹{n}" for n in sums[:2]) if sums else raw
+    label = next((f["label"] for f in fields if f["key"] == keys[0]), keys[0]).lower()
+    return text + (" / month" if sums and ("month" in label or "bill" in label or "month" in raw.lower()) else "")
+
+
+def _clause(text: str) -> str:
+    text = _ABOUT.sub("", text.strip())
+    text = re.sub(r"^(?:a|an|the)\s+", "", text, flags=re.I).strip()
+    return text[:1].upper() + text[1:]
+
+
+def enquiry(lead: dict, fields: list[dict]) -> dict:
+    """What a lead asked about, for the list's Enquiry column and the panel's Enquiry type: its kind
+    as the title ("Solar installation", "Quotation", "General enquiry"), what exactly under it (what
+    they need, or the summary's first part), and the kind's icon."""
+    values = lead.get("fields") or {}
+    clauses = [_clause(c) for c in re.split(r"[;.]\s+|[;.]$", lead.get("summary") or "") if c.strip()]
+    need = _keys_of_kind(lead, fields, "need")
+    details = [str(values[k]) for k in _keys_of_kind(lead, fields, "detail")]
+    what = str(values[need[0]]) if need else (clauses[0] if clauses else (details[0] if details else ""))
+    words = f"{what} {' '.join(clauses[:1])}".lower()
+    title, icon = next(((kind, icon) for kind, icon, keys in ENQUIRY_KINDS if any(k in words for k in keys)),
+                       ("General enquiry", "question"))
+    return {"title": title, "sub": what[:1].upper() + what[1:], "icon": icon}
+
+
+def follow_up(at: datetime | None, tz: ZoneInfo, now: datetime | None = None) -> tuple[str, str]:
+    """A call-back as two lines: ("Tomorrow", "5:30 PM"), ("Tue, 15 Dec", "5:00 PM")."""
+    if at is None:
+        return "", ""
+    now = (now or datetime.now(tz)).astimezone(tz)
+    at = at.astimezone(tz)
+    days = (at.date() - now.date()).days
+    day = {0: "Today", 1: "Tomorrow", -1: "Yesterday"}.get(days, f"{at:%a}, {at.day} {at:%b}")
+    if days not in (0, 1, -1) and at.year != now.year:
+        day += f" {at.year}"
+    return day, f"{at:%I:%M}".lstrip("0") + f" {at:%p}"
+
+
+async def board(db: Database, session: Session, tz: ZoneInfo, fields: list[dict]) -> dict:
+    """The stat cards, the stage tabs' counts and the Location menu's places."""
+    today = datetime.now(tz).date()
+    first = today - timedelta(days=SPARK_DAYS - 1)
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        days = await q.all(
+            "SELECT d::date AS day, count(l.id) AS total, count(l.id) FILTER (WHERE l.outcome = 'booked') AS booked,"
+            " count(l.id) FILTER (WHERE l.outcome = 'call_back') AS backs"
+            " FROM generate_series(%(first)s::date, %(last)s::date, interval '1 day') d"
+            " LEFT JOIN leads l ON l.workspace_id = %(ws)s AND (l.created_at AT TIME ZONE %(tz)s)::date = d::date"
+            " GROUP BY d ORDER BY d", first=first, last=today, tz=str(tz))
+        stages = await q.one(
+            "SELECT count(*) AS total, count(*) FILTER (WHERE created_at >= %(new_since)s) AS new,"
+            " count(*) FILTER (WHERE outcome = 'call_back' AND NOT done) AS follow,"
+            " count(*) FILTER (WHERE outcome = 'booked') AS booked, count(*) FILTER (WHERE done) AS closed"
+            " FROM leads WHERE workspace_id = %(ws)s", new_since=datetime.now(tz) - timedelta(days=NEW_DAYS))
+        places = await q.all("SELECT min(kv.value) AS place FROM leads l, jsonb_each_text(l.fields) kv"
+                             " WHERE l.workspace_id = %(ws)s AND kv.key = ANY(%(keys)s) AND kv.value <> ''"
+                             " GROUP BY lower(kv.value) ORDER BY 1 LIMIT 60", keys=place_keys(fields))
+    # The cards as on Home (performance.home): this week's days as a wave, against the week before.
+    from dashboard.performance import percent_change, wave
+    col = {k: [int(d[k]) for d in days] for k in ("total", "booked", "backs")}
+    week = lambda k, back=0: sum(col[k][len(col[k]) - NEW_DAYS * (back + 1):len(col[k]) - NEW_DAYS * back or None])
+    last7 = lambda k: col[k][-NEW_DAYS:]
+    cards = [
+        {"label": "Total leads", "n": stages["total"], "href": "/leads", "icon": "users", "tone": "green",
+         "change": percent_change(week("total"), week("total", 1)), "wave": wave(last7("total"))},
+        {"label": "Needs follow-up", "n": stages["follow"], "href": "/leads?stage=follow", "icon": "phone",
+         "tone": "orange", "note": "Requires your attention" if stages["follow"] else "All caught up",
+         "wave": wave(last7("backs"))},
+        {"label": "Appointments booked", "n": stages["booked"], "href": "/leads?stage=booked", "icon": "calendar",
+         "tone": "violet", "change": percent_change(week("booked"), week("booked", 1)), "wave": wave(last7("booked"))},
+        {"label": "New enquiries", "n": stages["new"], "href": "/leads?stage=new", "icon": "star4",
+         "tone": "green", "note": "This week", "wave": wave(last7("total"))},
+    ]
+    return {"cards": cards, "stage_counts": stages, "places": [p["place"] for p in places]}
+
+
+async def lead_detail(db: Database, session: Session, lead_id: str, tz: ZoneInfo) -> dict | None:
+    """One lead for the panel beside the list: the lead and its call (summary, language, recording,
+    who answered), the call's first turns and what happened to it, in order."""
+    try:
+        lead_uuid = uuid.UUID(lead_id)
+    except ValueError:
+        return None
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        lead = await q.one(
+            "SELECT l.*, e.name AS employee_name, e.voice AS employee_voice, coalesce(c.summary, w.summary) AS summary,"
+            " c.started_at, c.duration_s, c.language, c.direction,"
+            " c.recording_path IS NOT NULL AND c.recording_path <> '' AS has_recording, u.name AS done_by_name"
+            " FROM leads l LEFT JOIN calls c ON c.id = l.call_id"
+            " LEFT JOIN whatsapp_chats w ON w.workspace_id = l.workspace_id AND w.id = l.wa_chat_id"
+            " LEFT JOIN employees e ON e.workspace_id = l.workspace_id AND e.id = l.employee_id"
+            " LEFT JOIN users u ON u.id = l.done_by"
+            " WHERE l.workspace_id = %(ws)s AND l.id = %(id)s", id=lead_uuid)
+        if lead is None:
+            return None
+        turns = await q.all("SELECT speaker, text, at_ms FROM transcript_turns WHERE workspace_id = %(ws)s"
+                            " AND call_id = %(id)s AND text <> '' ORDER BY n LIMIT 40",
+                            id=lead["call_id"]) if lead["call_id"] else []
+    events = []
+    if lead["call_id"] and lead["started_at"]:
+        how = "The AI called them back" if lead["direction"] == "outbound" else "Called in"
+        events.append((lead["started_at"], "phone", f"{how}{' · ' + length(lead['duration_s']) if lead['duration_s'] else ''}"))
+    elif lead["wa_chat_id"]:
+        events.append((lead["created_at"], "whatsapp", "Messaged on WhatsApp"))
+    if lead["call_id"] or lead["wa_chat_id"]:
+        events.append((lead["created_at"], "leads", f"Lead noted by {lead['employee_name'] or 'the AI employee'}"))
+    else:
+        events.append((lead["created_at"], "plus", "Added by hand"))
+    if lead["callback_at"]:
+        events.append((lead["callback_at"], "calendar", "Call back due"))
+    if lead["done"] and lead["done_at"]:
+        events.append((lead["done_at"], "check", f"Marked done{' by ' + lead['done_by_name'] if lead['done_by_name'] else ''}"))
+    events.sort(key=lambda e: e[0])
+    lead["timeline"] = [{"at": f"{follow_up(at, tz)[0]}, {follow_up(at, tz)[1]}", "icon": icon, "text": text}
+                        for at, icon, text in events]
+    for turn in turns:
+        turn["clock"] = clock(turn["at_ms"] or 0)
+    lead["turns"] = turns
+    return lead
+
+
+async def _lead_row(q, lead_id: str) -> dict | None:
+    try:
+        lead_uuid = uuid.UUID(lead_id)
+    except ValueError:
+        return None
+    return await q.one("SELECT id, done, caller_number, fields FROM leads WHERE workspace_id = %(ws)s"
+                       " AND id = %(id)s FOR UPDATE", id=lead_uuid)
+
+
+async def set_done_by_id(db: Database, session: Session, lead_id: str, done: bool, ip: str | None) -> bool:
+    """set_done for any lead, by its own id (a lead added by hand has no call); logged."""
+    if not session.can("owner", "manager"):
+        return False
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        lead = await _lead_row(q, lead_id)
+        if lead is None:
+            return False
+        if lead["done"] != done:
+            await q.execute("UPDATE leads SET done = %(done)s, done_at = CASE WHEN %(done)s THEN now() END,"
+                            " done_by = CASE WHEN %(done)s THEN %(user)s::uuid END"
+                            " WHERE workspace_id = %(ws)s AND id = %(id)s", done=done, user=session.user_id,
+                            id=lead["id"])
+            name = (lead["fields"] or {}).get("name") or mask(lead["caller_number"])
+            await activity.add(q, session, "lead.done" if done else "lead.reopened", target=name, ip=ip)
+    return True
+
+
+async def done_many(db: Database, session: Session, lead_ids: list[str], ip: str | None) -> int | None:
+    """Marks the chosen leads done (the list's ticked rows); logged once. How many; None if the user may not."""
+    if not session.can("owner", "manager"):
+        return None
+    ids = []
+    for raw in lead_ids[:LIST_LIMIT]:
+        try:
+            ids.append(uuid.UUID(raw))
+        except ValueError:
+            continue
+    if not ids:
+        return 0
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        done = await q.all("UPDATE leads SET done = true, done_at = now(), done_by = %(user)s::uuid"
+                           " WHERE workspace_id = %(ws)s AND id = ANY(%(ids)s) AND NOT done RETURNING id",
+                           ids=ids, user=session.user_id)
+        if done:
+            await activity.add(q, session, "lead.done", target=f"{len(done)} leads", ip=ip)
+    return len(done)
+
+
+async def move_callback_by_id(db: Database, session: Session, lead_id: str, at: datetime, ip: str | None) -> bool:
+    """move_callback for any lead, by its own id; logged."""
+    if not session.can("owner", "manager"):
+        return False
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        lead = await _lead_row(q, lead_id)
+        if lead is None:
+            return False
+        await q.execute("UPDATE leads SET callback_at = %(at)s WHERE workspace_id = %(ws)s AND id = %(id)s",
+                        at=at, id=lead["id"])
+        name = (lead["fields"] or {}).get("name") or mask(lead["caller_number"])
+        await activity.add(q, session, "lead.edited", target=name, after="call-back time", ip=ip)
+    return True
+
+
+async def add_lead(db: Database, session: Session, form: dict, tz: ZoneInfo, ip: str | None) -> tuple[str, str]:
+    """A lead the team adds by hand (Add lead): (error, "") or ("", its id). It has no call, so the
+    callback queue never dials it (queue_callback skips a lead without call_id): only people call it."""
+    from dashboard.phones import normalize_phone
+    if not session.can("owner", "manager"):
+        return "Only the owner or a manager can add a lead.", ""
+    name = " ".join((form.get("name") or "").split())[:NAME_CHARS]
+    phone = normalize_phone(form.get("phone") or "")
+    if not name:
+        return "Write their name.", ""
+    if phone is None:
+        return "That phone number doesn't look right: ten digits, starting 6 to 9.", ""
+    outcome = form.get("outcome", "")
+    if outcome and outcome not in EDITABLE_OUTCOMES:
+        return "Choose a status.", ""
+    callback, readable = callback_from(form.get("callback_at", ""), tz)
+    if not readable:
+        return "That follow-up time couldn't be read. Pick a date and a time.", ""
+    fields = {"name": name}
+    for key in MANUAL_KEYS:
+        value = " ".join((form.get(key) or "").split())[:FIELD_CHARS]
+        if value:
+            fields[key] = value
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        row = await q.one("INSERT INTO leads (workspace_id, caller_number, fields, outcome, callback_at)"
+                          " VALUES (%(ws)s, %(phone)s, %(fields)s::jsonb, %(outcome)s, %(cb)s) RETURNING id",
+                          phone=phone, fields=json.dumps(fields, ensure_ascii=False), outcome=outcome, cb=callback)
+        await activity.add(q, session, "lead.added", target=name, ip=ip)
+    return "", str(row["id"])
+
+
+def mask_short(phone: str) -> str:
+    """+919800000567 -> +91 98•••567: the Leads page's compact mask."""
+    if phone.startswith("+91") and len(phone) == 13:
+        return f"+91 {phone[3:5]}•••{phone[-3:]}"
+    return mask(phone)
+
+
+WAVE_BARS = 46
+
+
+def wave(seed: str, n: int = WAVE_BARS) -> list[dict]:
+    """A recording's waveform as drawn on the Leads panel: bar heights made up from the lead's id
+    (the same every time), louder in the middle, for an SVG 3 units a bar and 28 high."""
+    import random
+    rnd = random.Random(seed)
+    bars, last = [], 0.5
+    for i in range(n):
+        middle = 1 - abs(i - n / 2) / (n / 2) * 0.55
+        last = max(0.15, min(1.0, last * 0.45 + rnd.random() * 0.75 * middle))
+        h = round(4 + last * 24, 1)
+        bars.append({"x": i * 3, "y": round((28 - h) / 2, 1), "h": h})
+    return bars
+
+
+def stopwatch(seconds: int | None) -> str:
+    """277 -> "04:37"."""
+    m, s = divmod(int(seconds or 0), 60)
+    return f"{m:02d}:{s:02d}"

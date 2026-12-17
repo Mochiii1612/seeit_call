@@ -6,15 +6,20 @@
 <nav class="sidebar" aria-label="Main">
   <div class="sidebar-top">
     <a class="brand-link" href="/" aria-label="Callvilo home">{% include "_brand.html" %}<span class="brand-tag">AI employees for business</span></a>
-    <form class="theme-switch" method="post" action="/theme" data-theme-switch>
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <button type="submit" name="theme" value="{{ 'light' if theme == 'dark' else 'dark' }}" title="{{ 'Light theme' if theme == 'dark' else 'Dark theme' }}">
-        <span class="theme-to-dark">{{ icon("moon", 17) }}</span><span class="theme-to-light">{{ icon("sun", 17) }}</span>
-        <span class="sr-only">{{ "Switch to the light theme" if theme == "dark" else "Switch to the dark theme" }}</span></button>
-    </form>
     <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="sidebar-menu">Menu</button>
   </div>
   <div class="sidebar-menu" id="sidebar-menu">
+    <details class="ws-switch">
+      <summary title="{{ workspace.name }}">
+        <span class="ws-icon" aria-hidden="true">{{ icon("building", 20) }}</span>
+        <span class="ws-text"><span class="ws-name">{{ workspace.name }}</span>{% if workspace.city %}<span class="ws-city">{{ workspace.city }}</span>{% endif %}</span>
+        {{ icon("chevron", 16, "ws-chev") }}
+      </summary>
+      <div class="ws-menu">
+        <a href="/settings">{{ icon("settings", 16) }}Workspace settings</a>
+        {% if money %}<a href="/billing">{{ icon("billing", 16) }}Numbers &amp; credits</a>{% endif %}
+      </div>
+    </details>
     <div class="nav">
       {% for group, links in nav %}
         {% if group %}<span class="nav-group"><span class="nav-group-text">{{ group }}</span></span>{% endif %}
@@ -29,39 +34,43 @@
     </div>
     <div class="sidebar-foot">
     {% if money %}
-    {% if credits_on %}
-    <div class="credits{% if balance_paise <= 0 %} is-empty{% elif credit_warning %} is-low{% endif %}">
-      <span class="credits-coin" aria-hidden="true">{{ icon("coins", 22) }}</span>
-      <span class="credits-text">
-        <span class="credits-label">Credits{% if balance_paise <= 0 %} · used up{% elif credit_warning %} · running low{% endif %}</span>
-        <span class="credits-amount">{{ balance_paise | rupees }}</span>
-      </span>
-      <a class="btn btn-small" href="/billing#add-credits">Top up</a>
-      {% if credit_warning %}<span class="credits-note">{{ "Callers hear a busy message" if balance_paise <= 0 else "Calls stop when it runs out" }}</span>{% endif %}
+    <div class="credits{% if credits_on and balance_paise <= 0 %} is-empty{% elif credit_warning %} is-low{% elif not credits_on %} is-free{% endif %}">
+      <div class="credits-top">
+        <span class="credits-coin" aria-hidden="true">{{ icon("coins", 20) }}</span>
+        <span class="credits-text">
+          <span class="credits-label">Credits{% if credits_on and balance_paise <= 0 %} · used up{% elif credit_warning %} · running low{% endif %}</span>
+          <span class="credits-amount">{{ balance_paise | rupees }}</span>
+        </span>
+        <a class="btn btn-small credits-add" href="/billing#add-credits">Add credits</a>
+      </div>
+      <span class="credits-note">~ {{ minutes_left }} minute{{ "" if minutes_left == 1 else "s" }} remaining ({{ minute_price }}/min)</span>
+      {% if not credits_on %}<span class="credits-note">Calls aren’t charged yet</span>
+      {% elif credit_warning %}<span class="credits-note is-warn">{{ "Callers hear a busy message" if balance_paise <= 0 else "Calls stop when it runs out" }}</span>{% endif %}
     </div>
-    {% else %}
-    <div class="credits is-free">
-      <span class="credits-coin" aria-hidden="true">{{ icon("coins", 22) }}</span>
-      <span class="credits-text">
-        <span class="credits-label">Credits</span>
-        <span class="credits-amount">{{ balance_paise | rupees }}</span>
-      </span>
-      <a class="btn btn-small" href="/billing">Details</a>
-      <span class="credits-note">Calls aren’t charged yet</span>
-    </div>
-    {% endif %}
     <a class="credits-mini{% if credit_warning %} is-{{ credit_warning.tone }}{% endif %}" href="/billing" title="Credits: {{ balance_paise | rupees }}">{{ icon("coins", 18) }}<span class="sr-only">Credits: {{ balance_paise | rupees }}</span></a>
     {% endif %}
-    <div class="workspace-card" title="{{ workspace.name }}">
-      <span class="workspace-chip" aria-hidden="true">{{ initials }}</span>
+    <div class="workspace-card user-card" title="{{ session.name or session.who }}">
+      <span class="workspace-chip" aria-hidden="true">{{ (session.name or session.who or "You") | initials }}</span>
       <span class="workspace-text">
-        <span class="workspace-name">{{ workspace.name }}</span>
-        <span class="workspace-sub">{{ session.who }}</span>
+        <span class="workspace-name">{{ session.name or "You" }}</span>
+        <span class="workspace-sub">{{ session.email or session.who }}</span>
       </span>
-      <form class="signout" method="post" action="/logout">
-        <input type="hidden" name="csrf" value="{{ csrf }}">
-        <button class="signout-btn" type="submit" title="Sign out">{{ icon("signout", 17) }}<span class="sr-only">Sign out</span></button>
-      </form>
+      <details class="user-menu">
+        <summary title="More">{{ icon("more", 18) }}<span class="sr-only">Your menu</span></summary>
+        <div class="user-menu-pop">
+          <form class="theme-switch" method="post" action="/theme" data-theme-switch>
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <button type="submit" name="theme" value="{{ 'light' if theme == 'dark' else 'dark' }}" title="{{ 'Light theme' if theme == 'dark' else 'Dark theme' }}">
+              <span class="theme-to-dark">{{ icon("moon", 16) }}</span><span class="theme-to-light">{{ icon("sun", 16) }}</span>
+              <span class="theme-word theme-to-dark">Dark theme</span><span class="theme-word theme-to-light">Light theme</span>
+              <span class="sr-only">{{ "Switch to the light theme" if theme == "dark" else "Switch to the dark theme" }}</span></button>
+          </form>
+          <form class="signout" method="post" action="/logout">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <button class="signout-btn" type="submit" title="Sign out">{{ icon("signout", 16) }}<span>Sign out</span></button>
+          </form>
+        </div>
+      </details>
     </div>
     </div>
   </div>
