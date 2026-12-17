@@ -37,6 +37,7 @@ from dashboard.auth import Session
 from dashboard.compose import clean_line
 from dashboard.db import Database, Scoped
 from dashboard.usage import LimitReached, Meter
+from voice_agent import language as speech_language
 from voice_agent.booking import Hours
 
 EDITORS = ("owner", "manager")
@@ -777,8 +778,19 @@ SECTIONS = {"review": "review", "draft": "review", "script": "call script", "rul
             "knowledge": "areas you serve"}
 
 
-async def save(db: Database, session: Session, employee_id: str, section: str, form: dict[str, str]) -> None:
-    """Saves one form: the review step, or a tab of the employee's page."""
+def line_language(text: str) -> str:
+    """The language an opening line is in: its script's ("te", "hi", "ta", ...), Telugu in Latin
+    letters (voice_agent/language.py ROMANISED), else "en"."""
+    script = speech_language.script_of(text)
+    if script != "en":
+        return script
+    return "te" if speech_language.romanised_share(text, "te") >= 0.2 else "en"
+
+
+async def save(db: Database, session: Session, employee_id: str, section: str, form: dict[str, str]) -> str | None:
+    """Saves one form: the review step, or a tab of the employee's page. Returns the language code its
+    opening line was switched to (a voice save that made it open in a language its line isn't in:
+    the template's greeting in that language), else None."""
     eid = _editable(session, employee_id)
     if section not in SECTIONS:
         raise Refused("Nothing to save there.")
@@ -787,6 +799,7 @@ async def save(db: Database, session: Session, employee_id: str, section: str, f
         if employee is None:
             raise Refused("No such employee in this workspace.")
         updates: dict[str, object] = {}
+        switched = None
         if form.get("pick_name"):  # one of Review's suggested names
             form = {**form, "name": form["pick_name"]}
         if "name" in form:
@@ -837,6 +850,18 @@ async def save(db: Database, session: Session, employee_id: str, section: str, f
             if not chosen:
                 raise Refused("Choose at least one language.")
             updates["languages"] = [primary] + [code for code in chosen if code != primary]
+            # It opens in `primary`, so its opening line must be in it (18 Dec 2026: Telugu chosen, and
+            # callers still heard "Hi, this is the Power Astra company assistant"): an opening line in
+            # another language becomes the template's greeting in this one, and the page says so.
+            # Not where the owner types the line in the same form (the review): that is theirs.
+            line = employee["opening_line"] or ""
+            job = catalogue.job(employee["job_type"])
+            if "opening_line" not in form and job is not None and job.template and line_language(line) != primary:
+                workspace = await q.one("SELECT name, city FROM workspaces WHERE id = %(ws)s")
+                business = compose.business_name(employee, workspace) or compose.BUSINESS_PLACEHOLDER
+                updates["opening_line"] = catalogue.opening_line(job, primary, business,
+                                                                 clean_line(workspace.get("city", ""), 80))
+                switched = primary
         fields_changed = await _fields(q, eid, form) if section in ("review", "draft", "details") else False
         before = {key: employee[key] for key in updates}
         normal = {k: (json.loads(v) if isinstance(v, str) and k in ("voice", "steps") else v) for k, v in updates.items()}
@@ -847,11 +872,12 @@ async def save(db: Database, session: Session, employee_id: str, section: str, f
         elif fields_changed:
             await _touch(q, eid)
         else:
-            return
+            return None
         if employee["hire_step"] == "done":
             what = ("business name" if normal.get("business_name", employee["business_name"]) != employee["business_name"]
                     else SECTIONS[section])
             await activity.add(q, session, "employee.edited", target=f"{normal.get('name', employee['name'])}: {what}")
+    return switched
 
 
 def parse_booking(form: dict[str, str]) -> Hours:

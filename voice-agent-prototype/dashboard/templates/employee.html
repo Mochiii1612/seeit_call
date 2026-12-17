@@ -318,7 +318,7 @@
   <button class="move-toast-close" type="button" data-move-toast-close aria-label="Close">×</button>
 </div>
 {% endif %}
-{% if saved %}<div class="alert alert-notice" role="status">Saved.{% if unpublished %} Publish to put the change live.{% endif %}</div>{% endif %}
+{% if saved %}<div class="alert alert-notice" role="status">Saved.{% set opening = request.query_params.get("opening", "") %}{% if opening and opening in employee.languages %} It opens in {{ opening | language_name }} now, so its opening line is in {{ opening | language_name }} too: “{{ employee.opening_line }}”. Change it under Behaviour.{% endif %}{% if unpublished %} Publish to put the change live.{% endif %}</div>{% endif %}
 {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
 {% if unpublished and editable %}
 <form method="post" action="/employees/{{ employee.id }}/publish" class="publish-bar">

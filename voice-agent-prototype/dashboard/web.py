@@ -2682,7 +2682,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                "settings": "settings", "knowledge": "knowledge"}.get(section, "script")
         where = "review" if section == "review" else "business" if fields.get("from") == "business" else ""
         try:
-            await employees.save(db, session, employee_id, section, fields)
+            switched = await employees.save(db, session, employee_id, section, fields)
             if section == "review" and fields.get("action") == "back":
                 await employees.set_step(db, session, employee_id, "business")
                 return RedirectResponse(back_to(employee_id, "business"), status_code=303)
@@ -2694,7 +2694,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         except employees.Refused as exc:
             return with_error(back_to(employee_id, where, tab), str(exc))
         anchor = fields.get("action") in ("add_step",) or "remove_step" in fields or "remove_rule" in fields
-        return RedirectResponse(back_to(employee_id, where, tab, saved="" if anchor else "1"), status_code=303)
+        return RedirectResponse(back_to(employee_id, where, tab, saved="" if anchor else "1", opening=switched or ""),
+                                status_code=303)
 
     @app.post("/employees/{employee_id}/booking")
     async def employee_booking(request: Request, employee_id: str) -> Response:

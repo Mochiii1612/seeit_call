@@ -759,10 +759,25 @@ def flow(urls, clips_dir: Path) -> None:
                                               "new_mode": "optional", "label_name": "Full name", "mode_name": "required"})
         text = client.get(page + "?tab=details").text
         check("a detail added, one renamed", "Roof size" in text and 'value="Full name"' in text)
-        post(client, f"{page}/save/voice", {"voice": "rahul", "lang_en": "1", "lang_te": "1", "primary": "en"})
+        r = post(client, f"{page}/save/voice", {"voice": "rahul", "lang_en": "1", "lang_te": "1", "primary": "en"})
         with psycopg.connect(urls.admin, autocommit=True) as admin:
-            langs, voice = admin.execute("SELECT languages, voice FROM employees WHERE id = %s", (eid,)).fetchone()
+            langs, voice, opening = admin.execute("SELECT languages, voice, opening_line FROM employees WHERE id = %s",
+                                                  (eid,)).fetchone()
         check("voice and languages: English first, then Telugu", langs == ["en", "te"] and voice["speaker"] == "rahul", (langs, voice))
+        check("  opening in English now, its Telugu opening line became the template's English one (18 Dec 2026)",
+              opening == catalogue.opening_line(catalogue.job("solar_enquiry"), "en", "Example Solar", "Sampletown")
+              and "opening=en" in r.headers["location"], (opening, r.headers["location"]))
+        text = client.get(r.headers["location"]).text
+        check("  and the page says so", "It opens in English now, so its opening line is in English too" in text)
+        r = post(client, f"{page}/save/voice", {"voice": "rahul", "lang_en": "1", "lang_te": "1", "primary": "en"})
+        check("  saved again in English: its English line is left alone", "opening=" not in r.headers["location"])
+        post(client, f"{page}/save/script", {"opening_line": "Namaskaram andi, Example Solar nundi Arjun. Meeku ela help cheyagalanu?"})
+        r = post(client, f"{page}/save/voice", {"voice": "rahul", "lang_en": "1", "lang_te": "1", "primary": "te"})
+        with psycopg.connect(urls.admin, autocommit=True) as admin:
+            opening = admin.execute("SELECT opening_line FROM employees WHERE id = %s", (eid,)).fetchone()[0]
+        check("  a Telugu line in Latin letters counts as Telugu: kept when it opens in Telugu",
+              opening.startswith("Namaskaram andi") and "opening=" not in r.headers["location"], opening)
+        post(client, f"{page}/save/voice", {"voice": "rahul", "lang_en": "1", "lang_te": "1", "primary": "en"})
         r = post(client, f"{page}/save/voice", {"voice": "rahul", "primary": "en"})
         check("no language: refused", "error=" in r.headers["location"])
 
