@@ -890,3 +890,25 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
     document.addEventListener("keydown", (e) => { if (e.key === "Escape" && modal.classList.contains("is-open")) close(); });
   }
 })();
+
+// After a number moves to an employee (templates/employee.html): the notice bottom-left closes by
+// itself after 10 s (not while the pointer or focus is on it), or with its ×; a reload doesn't bring it back.
+(() => {
+  for (const toast of document.querySelectorAll("[data-move-toast]")) {
+    let timer = 0;
+    const hide = () => { toast.hidden = true; };
+    const wait = () => { clearTimeout(timer); timer = setTimeout(hide, 10000); };
+    wait();
+    toast.addEventListener("mouseenter", () => clearTimeout(timer));
+    toast.addEventListener("mouseleave", wait);
+    toast.addEventListener("focusin", () => clearTimeout(timer));
+    toast.addEventListener("focusout", wait);
+    const close = toast.querySelector("[data-move-toast-close]");
+    if (close) close.addEventListener("click", hide);
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("moved_from")) {
+      url.searchParams.delete("moved_from");
+      history.replaceState(null, "", url.pathname + url.search + url.hash);
+    }
+  }
+})();

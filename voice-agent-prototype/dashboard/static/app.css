@@ -4091,3 +4091,25 @@ html[data-theme="dark"] .stat-cards .stat .stat-sub { color: #FFFFFF; }
 .number-move { border-top: 1px solid var(--line); padding-top: 12px; display: flex; flex-direction: column; gap: 8px; }
 .number-move-title { margin: 0; font-size: 14px; font-weight: 600; color: var(--ink); }
 .number-move-form { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+
+/* After a number moves to this employee: a notice bottom-left, with Undo (17 Dec 2026; app.js data-move-toast). */
+.move-toast { position: fixed; left: 24px; bottom: 24px; z-index: 60; display: flex; align-items: flex-start; gap: 14px;
+  max-width: 420px; padding: 14px 16px; border-radius: 14px; background: var(--night); color: #FFFFFF;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, .28); animation: move-toast-in .25s ease-out; }
+.move-toast[hidden] { display: none; }
+.move-toast-text { display: flex; flex-direction: column; gap: 3px; font-size: 14px; line-height: 1.4; }
+.move-toast-text strong { font-weight: 600; }
+.move-toast-text span { color: rgba(255, 255, 255, .78); }
+.move-toast-undo { margin: 0; }
+.move-toast-undo .btn-link { color: #A9B8FF; font-weight: 600; padding: 0; }
+.move-toast-close { border: 0; background: transparent; color: rgba(255, 255, 255, .7); font-size: 20px; line-height: 1;
+  cursor: pointer; padding: 0 2px; }
+.move-toast-close:hover, .move-toast-close:focus-visible { color: #FFFFFF; }
+@keyframes move-toast-in { from { transform: translateY(12px); opacity: 0; } to { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .move-toast { animation: none; } }
+@media (max-width: 520px) { .move-toast { left: 12px; right: 12px; bottom: 12px; max-width: none; } }
+html[data-theme="dark"] .move-toast { background: #26345F; border: 1px solid #3A4A80; }
+@media (min-width: 761px) {
+  .shell .move-toast { left: 242px; }   /* just right of the menu (218px), never over it */
+  .shell.is-rail .move-toast { left: 104px; }
+}

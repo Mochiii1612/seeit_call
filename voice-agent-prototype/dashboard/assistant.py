@@ -237,7 +237,7 @@ Rules:
 - industry: one of INDUSTRIES.
 - business_name: the business's name exactly as a source writes it, or "".
 - languages: the languages the owner asks it to speak, from LANGUAGES, the one it starts in first; [] if the owner does not say.
-- greeting: what it says when it answers the phone: one or two short sentences, in the first of those languages (English if none), with {name} for its own name and {business} for the business's. No facts and no numbers in it.
+- greeting: what it says when it answers the phone: one or two short sentences, in the first of those languages (English if none), with {name} for its own name and {business} for the business's. The caller rang the business, so it answers for it ("Hello, {business}, this is {name}. How can I help you?"), never "calling for" or "calling from". No facts and no numbers in it.
 - job: what the owner wants the assistant to do, in one plain English sentence.
 - fields: 0 to 5 details to collect from callers beyond their name, what they need and a callback time, that the owner asks for or that this kind of business clearly needs: a short label, how to ask for it, and whether every call must get it.
 - never_say: 0 to 4 things the owner says it must never say or promise.

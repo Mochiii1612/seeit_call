@@ -1665,3 +1665,8 @@ html[data-theme="dark"] .golive-item.is-done .golive-mark { background: var(--te
 html[data-theme="dark"] .golive-item.is-todo { color: var(--muted); }
 html[data-theme="dark"] .number-move { border-top: 1px solid var(--line); }
 html[data-theme="dark"] .number-move-title { color: var(--ink); }
+html[data-theme="dark"] .move-toast { background: var(--night); color: #FFFFFF; box-shadow: 0 12px 32px rgba(15, 23, 42, .28); }
+html[data-theme="dark"] .move-toast-text span { color: rgba(255, 255, 255, .78); }
+html[data-theme="dark"] .move-toast-undo .btn-link { color: #A9B8FF; }
+html[data-theme="dark"] .move-toast-close { border: 0; background: transparent; color: rgba(255, 255, 255, .7); }
+html[data-theme="dark"] .move-toast-close:hover, html[data-theme="dark"] .move-toast-close:focus-visible { color: #FFFFFF; }

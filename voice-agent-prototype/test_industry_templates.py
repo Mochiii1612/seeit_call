@@ -175,6 +175,11 @@ def the_go_live_checklist() -> None:
           ("One test call", False)], items)
     check("  without test calls, no test-call line", all(i["label"] != "One test call"
                                                           for i in compose.checklist(employee, draft.fields, workspace, 3, ready, None)))
+    check("a drafted greeting that sounds like an outgoing call is dropped for the template's",
+          not drafting.answers_the_phone("Hello, this is {name} calling for {business}. How can I help you today?")
+          and not drafting.answers_the_phone("Hi, {name} calling from {business}.")
+          and drafting.answers_the_phone("Hello, {business}, this is {name}. How can I help you?")
+          and drafting.answers_the_phone("Namaskaram, {business} nundi {name}. Meeku ela help cheyagalanu?"))
     gone_live = asyncio.run(employees._readiness(None, "e1", {"live_version_id": "v1"}, [], True))
     check("an employee that has been live: never held back again (republishing, a paused one resumed)",
           gone_live == (None, None), gone_live)

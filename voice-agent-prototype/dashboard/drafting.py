@@ -62,6 +62,15 @@ TOPIC_QUESTIONS = {
 ANSWER_LEADS = {"services": "Services", "prices": "Prices", "hours": "Opening hours", "location": "Address",
                 "contact": "Contact"}
 
+# A greeting that sounds like the employee rang the caller ("this is Nandini calling for ...") is
+# dropped for the template's own: callers rang the business (17 Dec 2026).
+_OUTGOING = re.compile(r"\b(?:calling|ringing|phoning)\s+(?:for|from|on behalf of)\b|\bcalled you\b", re.IGNORECASE)
+
+
+def answers_the_phone(greeting: str) -> bool:
+    """True if `greeting` reads as answering an incoming call (not as one the employee made)."""
+    return _OUTGOING.search(greeting) is None
+
 # The owner's sentences that tell the assistant what to do are not facts to tell callers.
 _INSTRUCTION = re.compile(r"^(?:please\s+)?(?:answer|take|ask|tell|collect|book|call|say|help|handle|greet|speak|talk|"
                           r"note|get|find|explain|reply|respond|pick|attend|make sure|don'?t|do not|never|always|"
@@ -290,7 +299,7 @@ def ground(raw: dict, sources: list[Source], words: str, *, by: str = "rules") -
     draft.languages = first + [code for code in spoken if code not in first]
 
     greeting = clean_line(str(raw.get("greeting") or ""), catalogue.LIMITS["opening"])
-    draft.greeting = clean_of_numbers(greeting, "greeting") if greeting else ""
+    draft.greeting = clean_of_numbers(greeting, "greeting") if greeting and answers_the_phone(greeting) else ""
     job_line = clean_line(str(raw.get("job") or ""), catalogue.LIMITS["body"])
     draft.job_line = clean_of_numbers(job_line, "job") if job_line else ""
 

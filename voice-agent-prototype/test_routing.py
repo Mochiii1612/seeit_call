@@ -167,6 +167,48 @@ async def main_async(urls, ids, settings, trana) -> None:
     task.cancel()
     hang.close()
 
+    print("\ntold at once: the next call hears a move, a pause or a resume (17 Dec 2026)")
+    told = router()  # its cache would keep an answer CACHE_S (a minute): only the notice can change it sooner
+    listening = asyncio.create_task(told.listen())
+    first = await told.pick(NUMBER)
+    await asyncio.sleep(0.3)  # LISTEN in place
+
+    async def next_call(want, within_s: float = 3.0):
+        """What the next call gets, once `want(picked)` holds or `within_s` has passed; and how long that took."""
+        started = time.perf_counter()
+        while True:
+            got = await told.pick(NUMBER)
+            if want(got) or time.perf_counter() - started > within_s:
+                return got, time.perf_counter() - started
+            await asyncio.sleep(0.02)
+
+    with psycopg.connect(urls.admin) as conn:
+        conn.execute("UPDATE employees SET status = 'paused' WHERE id = %s", (ids["employee_id"],))
+    got, took = await next_call(lambda p: p.closed)
+    check(f"paused on the dashboard: the next call gets the closed line ({took:.2f} s, not a minute)",
+          first.from_database and got.closed and got.how == "closed: employee paused" and took < 2, (got.how, took))
+    with psycopg.connect(urls.admin) as conn:
+        conn.execute("UPDATE employees SET status = 'live' WHERE id = %s", (ids["employee_id"],))
+    got, took = await next_call(lambda p: p.from_database)
+    check(f"  resumed: answered again ({took:.2f} s)", got.from_database and took < 2, (got.how, took))
+    with psycopg.connect(urls.admin) as conn:
+        conn.execute("UPDATE phone_numbers SET employee_id = NULL WHERE id = %s", (ids["phone_number_id"],))
+    got, took = await next_call(lambda p: p.closed)
+    check(f"the number moved off its employee: the next call no longer reaches it ({took:.2f} s)",
+          got.closed and got.how == "closed: no live employee on the number" and took < 2, (got.how, took))
+    with psycopg.connect(urls.admin) as conn:
+        conn.execute("UPDATE phone_numbers SET employee_id = %s WHERE id = %s",
+                     (ids["employee_id"], ids["phone_number_id"]))
+    got, took = await next_call(lambda p: p.from_database)
+    check(f"  moved back: its employee answers the next call ({took:.2f} s)", got.from_database and took < 2,
+          (got.how, took))
+    listening.cancel()
+    deaf = router(url=f"postgresql://callvilo_agent@127.0.0.1:{closed_port()}/none")
+    deaf_task = asyncio.create_task(deaf.listen(retry_s=0.02))
+    await asyncio.sleep(0.15)
+    check("listening with Postgres down: carries on, tries again, raises nothing", not deaf_task.done())
+    deaf_task.cancel()
+
     print("\nat the start of a call")
     call, wire = phone_call(FakeLLM(), employee=trana)
     call.router = router()

@@ -3141,6 +3141,8 @@ def build_app(mode: str = "loopback") -> FastAPI:
                                      booking=booking_on())
             # Every number looked up in the background, so no call waits on a cold look-up.
             background.append(asyncio.create_task(state["router"].keep_warm(), name="routing warm"))
+            # And told at once when who answers a number changes (moved, paused, published: migrations/0040).
+            background.append(asyncio.create_task(state["router"].listen(), name="routing changes"))
             if pg.credits:
                 background.append(asyncio.create_task(rent_forever(pg.url), name="rent"))
         log.info("postgres: calls written %s; routing %s", "on (CALLS_TO_PG=1)" if state["records"] else "off",

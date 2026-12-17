@@ -217,6 +217,14 @@ def main() -> None:
             moved = db(urls, "SELECT employee_id::text FROM phone_numbers WHERE e164 = '+918000000073'")
             check("  Finish hiring with it ticked: Kiran answers it, Meera no longer", "error" not in r.headers["location"]
                   and moved == [(third,)], (r.headers["location"], moved))
+            text = client.get(r.headers["location"]).text
+            check("  the notice bottom-left: Kiran answers it now, Meera is off, with Undo",
+                  f"moved_from={second}" in r.headers["location"] and "data-move-toast" in text
+                  and "Kiran is now answering +91 80000 00073" in text and "Meera is off: no number now." in text
+                  and f'action="/employees/{second}/number/attach" class="move-toast-undo"' in text
+                  and "now answers calls to" not in text, r.headers["location"])
+            check("  a moved_from that isn't one of the workspace's employees: no notice", "data-move-toast" not in client.get(
+                  f"/employees/{third}?tab=overview&moved_from=00000000-0000-0000-0000-000000000000").text)
             check("  logged in Activity: from Meera to Kiran", db(
                   urls, "SELECT target, before, after FROM activity_log WHERE action = 'number.moved'")
                   == [("Kiran", "+91 80000 00073 answered by Meera", "answers +91 80000 00073")])
@@ -232,9 +240,12 @@ def main() -> None:
                   and "already" in r.headers["location"], r.headers["location"])
             r = post(client, f"/employees/{second}/number/attach", {"back": "phone", "number": "+918000000073",
                                                                     "move": "1", "confirm": "1"})
-            check("  ticked: back on Meera", "error" not in r.headers["location"] and db(
+            check("  ticked (as Undo does): back on Meera", "error" not in r.headers["location"] and db(
                   urls, "SELECT employee_id::text FROM phone_numbers WHERE e164 = '+918000000073'") == [(second,)],
                   r.headers["location"])
+            text = client.get(r.headers["location"]).text
+            check("  and the notice says so: Meera answers it, Kiran is off", "Meera is now answering +91 80000 00073" in text
+                  and "Kiran is off: no number now." in text and f"moved_from={third}" in r.headers["location"])
 
             print("\n(b) buying (NUMBERS on)")
             db(urls, "UPDATE phone_numbers SET employee_id = NULL, status = 'released' WHERE e164 = '+918000000073'")

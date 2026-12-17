@@ -297,7 +297,27 @@
 {% if went_live %}<div class="alert alert-notice" role="status">{% if state == "live" %}{{ employee.name }} is live as version {{ live.n }}. It answers {{ number | pretty }}.{% elif state == "ready" %}{{ employee.name }} is ready, as version {{ live.n }}. It starts answering calls once it has a phone number.{% else %}Version {{ live.n }} is saved. {{ employee.name }} is paused: resume it to answer calls.{% endif %}</div>{% endif %}
 {% if published %}<div class="alert alert-notice" role="status">{% if state == "live" %}Published: version {{ published }} is now live.{% else %}Published: version {{ published }} is saved. {{ employee.name }} uses it {{ "once it has a phone number" if state == "ready" else "when you resume it" }}.{% endif %}</div>{% endif %}
 {% if request.query_params.get("requested") == "1" %}<div class="alert alert-notice" role="status">Asked. We'll connect a number to {{ employee.name }} and it will show here.</div>{% endif %}
-{% if request.query_params.get("attached") == "1" and number %}<div class="alert alert-notice" role="status">{{ employee.name }} now answers calls to {{ number | pretty }}.</div>{% endif %}
+{% if request.query_params.get("attached") == "1" and number and not moved_from %}<div class="alert alert-notice" role="status">{{ employee.name }} now answers calls to {{ number | pretty }}.</div>{% endif %}
+{% if moved_from and number %}
+{# A number just moved here from another employee: said bottom-left, with Undo (app.js data-move-toast). #}
+<div class="move-toast" role="status" data-move-toast>
+  <div class="move-toast-text">
+    <strong>{{ employee.name }} is now answering {{ number | pretty }}</strong>
+    <span>{% if moved_from.has_number %}{{ moved_from.name }} no longer answers it.{% else %}{{ moved_from.name }} is off: no number now.{% endif %}</span>
+  </div>
+  {% if editable and not moved_from.has_number %}
+  <form method="post" action="/employees/{{ moved_from.id }}/number/attach" class="move-toast-undo">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="back" value="phone">
+    <input type="hidden" name="number" value="{{ number }}">
+    <input type="hidden" name="move" value="1">
+    <input type="hidden" name="confirm" value="1">
+    <button class="btn-link" type="submit">Undo</button>
+  </form>
+  {% endif %}
+  <button class="move-toast-close" type="button" data-move-toast-close aria-label="Close">×</button>
+</div>
+{% endif %}
 {% if saved %}<div class="alert alert-notice" role="status">Saved.{% if unpublished %} Publish to put the change live.{% endif %}</div>{% endif %}
 {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
 {% if unpublished and editable %}

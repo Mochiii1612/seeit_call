@@ -2419,13 +2419,15 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                 # The review's "Answer calls on +91 ..." (a free number) or "Move +91 ... here" (another
                 # employee's, ticked by the owner: that one stops answering it).
                 attach_to, moving = fields.get("attach_number") or fields.get("move_number"), not fields.get("attach_number")
+                moved_from = None
                 if attach_to:
                     try:
-                        await number_requests.attach(db, session, employee_id, attach_to, client_ip(request),
-                                                     move=moving)
+                        _, moved_from = await number_requests.attach(db, session, employee_id, attach_to,
+                                                                     client_ip(request), move=moving)
                     except employees.Refused as exc:  # hired all the same; the number is still free
                         return with_error(went_live(employee_id), str(exc))
-                return RedirectResponse(went_live(employee_id), status_code=303)
+                return RedirectResponse(went_live(employee_id) + (f"&moved_from={moved_from}" if moved_from else ""),
+                                        status_code=303)
         except employees.Refused as exc:
             return with_error(back, str(exc))
         anchor = ("#needs" if "skip" in fields or "unskip" in fields or any(k.startswith("answer_") and v.strip()
@@ -2743,6 +2745,9 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if settings.hire_v2 and tab == "overview":
             extra["week"] = next((e for e in await employees.employee_list(db, session) if str(e["id"]) == employee_id),
                                  None)
+        if request.query_params.get("moved_from"):  # a number just moved here: the notice, with Undo
+            extra["moved_from"] = await number_requests.moved_from(db, session, employee_id,
+                                                                   request.query_params["moved_from"])
         if context["test_calls_on"] and tab in ("overview", "calls"):
             extra["test_calls"] = await test_calls.recent(db, session, employee_id)
         if settings.hire_v2 and tab == "calls":
@@ -2850,11 +2855,12 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if moving and fields.get("confirm") != "1":
             return with_error(back, "Tick that the other employee stops answering it, then move it.")
         try:
-            await number_requests.attach(db, session, employee_id, fields.get("number", ""), client_ip(request),
-                                         move=moving)
+            _, moved_from = await number_requests.attach(db, session, employee_id, fields.get("number", ""),
+                                                         client_ip(request), move=moving)
         except employees.Refused as exc:
             return with_error(back, str(exc))
-        return RedirectResponse(number_back(employee_id, fields, attached="1"), status_code=303)
+        return RedirectResponse(number_back(employee_id, fields, attached="1", moved_from=moved_from or ""),
+                                status_code=303)
 
     # ------------------------------------------------------------------ test calls (TEST_CALLS)
 

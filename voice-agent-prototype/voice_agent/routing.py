@@ -42,6 +42,12 @@ answer cached and never waits on a cold look-up. If a call's own look-up still f
 Postgres gave for that number (up to LAST_GOOD_S old) is used before the call is closed. On 14 Dec 2026
 the first call after a restart took longer than TIMEOUT_S to build its employee, and EMPLOYEE answered in
 its own voice instead of the business's.
+
+Told at once (listen, started with keep_warm): Postgres sends NOTIFY callvilo_routing with a number
+whenever who answers it changes (migrations/0040: the number moved, added or removed, its employee
+paused, resumed or published), and that number is looked up again there and then, so the very next
+call hears the change. On 17 Dec 2026 a call 20 s after a number was moved still reached the old
+employee. keep_warm's refresh stays, for a notice missed while the listening connection was down.
 """
 
 from __future__ import annotations
@@ -72,6 +78,9 @@ WARM_EVERY_S = 45.0  # under CACHE_S: a warmed answer is refreshed before it run
 WARM_TIMEOUT_S = 20.0  # a background look-up may take its time; no caller is waiting on it
 LAST_GOOD_S = 24 * 3600.0  # how old a last answer from Postgres may be, to stand in when it is slow
 CLIP_RATE = 24000  # recorded clips (exotel_app.PROMPT_RATE)
+CHANNEL = "callvilo_routing"  # migrations/0040: a number whose answer changed
+LISTEN_CHECK_S = 60.0  # how often a quiet listening connection is checked, so a dead one is noticed
+LISTEN_RETRY_S = 5.0  # after the listening connection fails, before connecting again
 
 
 @dataclass(frozen=True)
@@ -194,6 +203,45 @@ class Router:
                                 type(exc).__name__)
                 failing = True
             await asyncio.sleep(every_s)
+
+    async def changed(self, number: str) -> None:
+        """Postgres said who answers `number` changed: look it up again now (logged as any change)."""
+        number = agent_db.e164(number)
+        if not number:
+            return
+        try:
+            await self.pick(number, refresh=True, timeout_s=WARM_TIMEOUT_S, quiet=True)
+        except Exception as exc:  # noqa: BLE001 - pick handles Postgres; anything else: keep_warm catches up
+            log.warning("routing: %s changed, but looking it up again failed (%s)", number, type(exc).__name__)
+
+    async def listen(self, *, check_s: float = LISTEN_CHECK_S, retry_s: float = LISTEN_RETRY_S) -> None:
+        """Forever: LISTENs on CHANNEL and looks each number it names up again at once (the module's
+        note). A lost connection is logged once until it is back; keep_warm covers the gap."""
+        failing, tasks = False, set()
+        while True:
+            try:
+                conn = await psycopg.AsyncConnection.connect(self.url, connect_timeout=5, autocommit=True)
+                try:
+                    await conn.execute(f"LISTEN {CHANNEL}")
+                    log.info("routing: %s: a change to who answers a number is heard by the next call",
+                             "listening again" if failing else "listening for changes")
+                    failing = False
+                    while True:
+                        async for note in conn.notifies(timeout=check_s):
+                            task = asyncio.create_task(self.changed(note.payload), name="routing change")
+                            tasks.add(task)
+                            task.add_done_callback(tasks.discard)
+                        await conn.execute("SELECT 1")  # quiet a while: is the connection still there?
+                finally:
+                    await conn.close()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - Postgres down or restarted: connect again
+                if not failing:
+                    log.warning("routing: stopped hearing changes (%s); numbers are still refreshed every %.0f s",
+                                type(exc).__name__, WARM_EVERY_S)
+                failing = True
+            await asyncio.sleep(retry_s)
 
     async def _look_up(self, number: str) -> Picked:
         if not number:

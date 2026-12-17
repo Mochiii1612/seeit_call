@@ -88,8 +88,9 @@ async def cancel(db: Database, session: Session, employee_id: str, ip: str | Non
 
 
 async def attach(db: Database, session: Session, employee_id: str, raw_number: str, ip: str | None, *,
-                 move: bool = False) -> str:
-    """Puts one of the workspace's free numbers on the employee; returns the number. With `move`, a
+                 move: bool = False) -> tuple[str, str | None]:
+    """Puts one of the workspace's free numbers on the employee; returns (the number, the id of the
+    employee it was moved from, or None). With `move`, a
     number another of its employees answers too: that one stops answering it (it keeps its versions,
     and shows as needing a number). Refused if the employee hasn't gone live (a number on a draft is
     answered by no one: the closed line) or is paused, or the number is not this workspace's, or is
@@ -110,7 +111,7 @@ async def attach(db: Database, session: Session, employee_id: str, raw_number: s
             raise employees.Refused(f"{pretty(number)} isn't one of this workspace's numbers.")
         before = None
         if held["employee_id"] is not None:
-            before = await q.one("SELECT name FROM employees WHERE workspace_id = %(ws)s AND id = %(e)s",
+            before = await q.one("SELECT id, name FROM employees WHERE workspace_id = %(ws)s AND id = %(e)s",
                                  e=held["employee_id"])
             if not move:
                 raise employees.Refused(f"{pretty(number)} already answers for {before['name'] if before else 'another employee'}.")
@@ -123,7 +124,19 @@ async def attach(db: Database, session: Session, employee_id: str, raw_number: s
         else:
             await activity.add(q, session, "number.assigned", target=employee["name"],
                                after=f"answers {pretty(number)}", ip=ip)
-    return number
+    return number, (str(before["id"]) if before is not None else None)
+
+
+async def moved_from(db: Database, session: Session, employee_id: str, from_id: str) -> dict | None:
+    """For the notice after a move (templates/employee.html): the employee `from_id` the number came
+    from, {"id", "name", "has_number"}; None if it isn't another employee of this workspace."""
+    eid, other = employees._uuid(employee_id), employees._uuid(from_id)
+    if eid is None or other is None or eid == other:
+        return None
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        return await q.one("SELECT e.id, e.name, EXISTS (SELECT 1 FROM phone_numbers p WHERE p.workspace_id = e.workspace_id"
+                           " AND p.employee_id = e.id AND p.status = 'active') AS has_number"
+                           " FROM employees e WHERE e.workspace_id = %(ws)s AND e.id = %(id)s", id=other)
 
 
 async def open_requests(db: Database) -> list[dict]:
