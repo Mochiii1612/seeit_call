@@ -1968,3 +1968,5 @@ html[data-theme="dark"] .ep-freeze-icon { background: #141414; color: var(--v3-b
 html[data-theme="dark"] .ep-freeze p { color: #B0B6D2; }
 html[data-theme="dark"] .ep-state.chip-live { background: var(--v3-green-tint); color: var(--v3-green); }
 html[data-theme="dark"] .try-card h3, html[data-theme="dark"] .try-card #try-heading { color: #FFFFFF; }
+html[data-theme="dark"] .hc3 .hc-plus { background: #131623; color: var(--v3-ink); }
+html[data-theme="dark"] .hc3 .hc-plus:hover { background: var(--v3-blue-tint); color: var(--v3-blue); }

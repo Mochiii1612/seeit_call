@@ -4758,3 +4758,16 @@ html[data-theme="dark"] .ep-bar.is-today { fill: #5B7BFF; }
 html[data-theme="dark"] .ep-donut-hole { stroke: #262B3D; }
 .desk-employee .section-title { font-size: 18px; }
 .nb-cancel { align-self: flex-start; font-size: 13.5px; }
+
+/* The hiring chat's box at the card's foot, as in ChatGPT (18 Dec): the conversation fills the card and
+   scrolls inside it; "+" at the box's left adds a file. */
+.hc3 .hc-body > .hc-form { min-height: 640px; }
+.hc3 .hc-thread { flex: 1 1 auto; min-height: 120px; max-height: min(56vh, 560px); overflow-y: auto; overscroll-behavior: contain;
+  padding-right: 4px; scrollbar-width: thin; }
+.hc3 .hc-composer { margin-top: auto; }
+.hc3 .hc-thread[hidden] + .hc-composer { margin-top: 0; }
+.hc3 .hc-bar { padding: 6px 6px 6px 6px; gap: 4px; border-radius: 28px; }
+.hc3 .hc-plus { width: 42px; height: 42px; background: #F1F3FB; color: var(--v3-ink); }
+.hc3 .hc-plus:hover { background: var(--v3-blue-tint); color: var(--v3-blue); }
+.hc3 .hc-plus svg { width: 20px; height: 20px; }
+.hc3 .hc-input { padding-left: 8px !important; }

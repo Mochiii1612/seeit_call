@@ -409,7 +409,7 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
     }
     return s;
   };
-  const CLIP = ["m20 11.5-7.8 7.8a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"];
+  const PLUS = ["M12 5v14M5 12h14"];
   const SEND = ["M21 3 10.5 13.5M21 3l-6.5 18-4-7.5L3 9.5Z"];
   const UPLOAD = ["M12 15V4M7.5 8.5 12 4l4.5 4.5", "M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"];
   const isPick = (q) => q.tagName === "FIELDSET";
@@ -616,16 +616,16 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
       input.disabled = true;
       input.setAttribute("aria-label", "Your answer");
     }
-    row.append(input);
-    if (docInput) {
-      const clip = el("button", "hc-iconbtn hc-clip");
-      clip.type = "button";
-      clip.title = "Attach a brochure, price list or notes";
-      clip.setAttribute("aria-label", clip.title);
-      clip.append(svg(CLIP));
-      clip.addEventListener("click", () => docInput.click());
-      row.append(clip);
+    if (docInput) {  // "+" on the left, as in ChatGPT: opens the file picker
+      const plus = el("button", "hc-iconbtn hc-plus");
+      plus.type = "button";
+      plus.title = "Add a file: a brochure, price list or notes";
+      plus.setAttribute("aria-label", plus.title);
+      plus.append(svg(PLUS));
+      plus.addEventListener("click", () => docInput.click());
+      row.append(plus);
     }
+    row.append(input);
     const send = el("button", label ? "hc-send hc-send-text" : "hc-send");
     send.type = "button";
     if (label) send.textContent = label;
@@ -744,6 +744,7 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
     if (typing) {
       thread.append(typingDots());
       composer.replaceChildren();
+      thread.scrollTop = thread.scrollHeight;
       return;
     }
     if (at >= order.length) {
@@ -751,6 +752,7 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
                          + "Tap any of your answers to change it.", true));
     }
     compose(focus);
+    thread.scrollTop = thread.scrollHeight;  // the newest message in view; the box stays at the card's foot
     if (scroll) foot.hidden ? composer.scrollIntoView({ block: "nearest", behavior: "smooth" })
                             : foot.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }
