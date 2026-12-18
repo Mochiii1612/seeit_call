@@ -114,6 +114,12 @@ def task(steps: list[dict], fields: list[dict], strictness: str, unknown: str = 
     return "\n".join(lines)
 
 
+def style(text: str, chosen: str) -> str:
+    """The template's Style section, with the owner's chosen script style (friendly, brief) added as one more line."""
+    line = catalogue.STYLES.get(chosen, catalogue.STYLES["professional"])[2]
+    return f"{text}\n- {line}" if line else text
+
+
 def business_name(employee: dict, workspace: dict) -> str:
     """What callers hear the business called: the employee's own business name, else the
     workspace's name (an employee from before 0009 that was never given one)."""
@@ -222,7 +228,7 @@ def compose(employee: dict, fields: list[dict], workspace: dict, facts: int = 1,
     identity = job.identity.format(name=name, business=business, city=city)
     prompt = "\n\n".join([
         f"# Identity\n{identity}",
-        f"# Style\n{parts['Style']}",
+        f"# Style\n{style(parts['Style'], employee.get('script_style') or 'professional')}",
         f"# Task\n{task(employee.get('steps') or [], fields, employee.get('script_strictness', 'balanced'), employee.get('unknown_action') or 'confirm')}",
         # What to do when the caller puts a question off, corrects a check, ... (10 Dec 2026)
         *([f"# Situations\n{parts['Situations']}"] if parts.get("Situations") else []),
@@ -250,6 +256,8 @@ def compose(employee: dict, fields: list[dict], workspace: dict, facts: int = 1,
                    "body": clean_line(s.get("body", ""), catalogue.LIMITS["body"])} for s in employee.get("steps") or []],
         "never_say": rules,
     }
+    if (employee.get("script_style") or "professional") != "professional":  # older versions: settings as they were
+        settings["style"] = employee["script_style"]
     if (employee.get("unknown_action") or "confirm") != "confirm":  # employees before v2: settings as they were
         settings["unknown_action"] = employee["unknown_action"]
     return settings, prompt

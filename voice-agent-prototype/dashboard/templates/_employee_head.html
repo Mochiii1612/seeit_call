@@ -1,44 +1,71 @@
-{# The live employee page's header (18 Dec 2026 designs): its picture, name and state, then its
-   version, number, publish date and voice, and the greeting callers hear first with a play button
-   (app.js data-greeting: the clip recorded when it was published, /employees/<id>/greeting.wav). #}
+{# The live employee page's header (19 Dec 2026 designs): a back arrow and where we are, then the
+   card: its picture, name and state, its version, number, publish date and voice, the buttons, and
+   the greeting callers hear first with a play button (app.js data-greeting: the clip recorded when
+   it was published, /employees/<id>/greeting.wav). Nothing in it is about one kind of business. #}
 {% from "_avatar.html" import avatar %}
+{% set business = employee.business_name %}
+{% set trait = (voice.description.split(" ")[0] | trim(",")) if voice and voice.description else "" %}
+<div class="ep-crumbs">
+  <a class="ep-back" href="/employees" aria-label="Back to all AI employees">{{ icon("back", 18) }}</a>
+  <nav aria-label="Where you are"><a href="/employees">AI employees</a>{{ icon("chev-right", 13) }}<strong>{{ employee.name }}{% if business %} – {{ business }} Assistant{% endif %}</strong></nav>
+</div>
 <header class="ep-head v3-card">
-  <span class="ep-face ep-face-{{ state }}" aria-hidden="true">{{ avatar(employee.id, avatar_gender(employee.name, voice.key if voice else None), 92) }}</span>
-  <div class="ep-who">
-    <div class="ep-name-row">
-      <h1 class="ep-name">{{ employee.name }}</h1>
-      <span class="chip chip-{{ state }} ep-state">{% if state == "live" %}<i class="ep-dot" aria-hidden="true"></i>{% endif %}{{ state_names[state] }}</span>
+  <div class="ep-top">
+    <span class="ep-face ep-face-{{ state }}" aria-hidden="true">
+      {{ avatar(employee.id, avatar_gender(employee.name, voice.key if voice else None), 112) }}
+      <i class="ep-spark ep-spark-a">{{ icon("star4", 18) }}</i><i class="ep-spark ep-spark-b">{{ icon("star4", 12) }}</i>
+      <i class="ep-voice-badge">{{ icon("wave", 17) }}</i>
+    </span>
+    <div class="ep-who">
+      <div class="ep-name-row">
+        <h1 class="ep-name">{{ employee.name }}</h1>
+        <span class="chip chip-{{ state }} ep-state">{% if state == "live" %}<i class="ep-dot" aria-hidden="true"></i>{% endif %}{{ state_names[state] }}</span>
+      </div>
+      <p class="ep-role">AI Receptionist{% if business %} · {{ business }}{% endif %}</p>
+      <dl class="ep-meta">
+        <div><dt>{{ icon("layers", 17) }}Published version</dt><dd>{% if live %}v{{ live.n }}{% else %}Not yet{% endif %}</dd></div>
+        <div><dt>{{ icon("phone", 17) }}Phone number</dt><dd>{{ number | pretty if number else ("Requested " ~ number_card.requested_on(number_request) if number_request else "None yet") }}</dd></div>
+        <div><dt>{{ icon("calendar", 17) }}Published on</dt><dd>{% if live %}{{ live.published_at.astimezone(tz).strftime("%-d %b %Y") }}{% else %}Not yet{% endif %}</dd></div>
+        <div><dt>{{ icon("mic", 17) }}Voice</dt><dd>{{ voice.name }}{% if voice.gender %} ({{ voice.gender | capitalize }}{% if trait %}, {{ trait }}{% endif %}){% endif %}</dd></div>
+      </dl>
     </div>
-    <p class="ep-role">{{ job.title if job else employee.job_type }}{% if employee.business_name %} · {{ employee.business_name }}{% endif %}</p>
-    <ul class="ep-meta">
-      {% if live %}<li>{{ icon("layers", 15) }}Version {{ live.n }}</li>{% endif %}
-      <li>{{ icon("phone", 15) }}{{ number | pretty if number else ("Number requested " ~ number_card.requested_on(number_request) if number_request else "No phone number yet") }}</li>
-      {% if live %}<li>{{ icon("calendar", 15) }}Published {{ when(live.published_at, tz) }}</li>{% endif %}
-      <li>{{ icon("volume", 15) }}{{ voice.name }} voice</li>
-    </ul>
+    <div class="ep-actions">
+      <a class="btn btn-quiet" href="/conversations?employee={{ employee.id }}">{{ icon("chat", 15) }}Conversations</a>
+      {% if editable and state in ("live", "paused") %}
+      <form method="post" action="/employees/{{ employee.id }}/status">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="tab" value="{{ tab }}">
+        {% if state == "paused" %}
+        <button class="btn btn-primary" type="submit" name="status" value="live">{{ icon("play", 15) }}Resume employee</button>
+        {% else %}
+        <button class="btn btn-quiet" type="submit" name="status" value="paused">{{ icon("pause", 15) }}Pause employee</button>
+        {% endif %}
+      </form>
+      {% endif %}
+      <details class="ep-more">
+        <summary aria-label="More about {{ employee.name }}">{{ icon("dots", 18) }}</summary>
+        <div class="ep-more-menu">
+          <a href="/hire">{{ icon("plus", 15) }}Hire another AI employee</a>
+          {% if editable %}<a class="is-danger" href="/employees/{{ employee.id }}/delete">{{ icon("trash", 15) }}Delete {{ employee.name }}…</a>{% endif %}
+        </div>
+      </details>
+    </div>
   </div>
-  <div class="ep-greeting">
-    <span class="ep-greeting-label">{{ icon("chat", 14) }}Greeting</span>
-    <p class="ep-greeting-text">“{{ employee.opening_line }}”</p>
+  <div class="ep-greeting" data-greeting-row>
+    <span class="ep-greeting-icon" aria-hidden="true">{{ icon("chat", 18) }}</span>
+    <div class="ep-greeting-main">
+      <span class="ep-greeting-label">Greeting (what callers hear first)</span>
+      <p class="ep-greeting-text">“{{ employee.opening_line }}”</p>
+    </div>
     {% if greeting_url %}
+    <span class="ep-player" aria-hidden="true">
+      <svg class="ep-wave" viewBox="0 0 120 24" aria-hidden="true">{% for h in (6, 12, 8, 18, 10, 20, 14, 8, 16, 22, 12, 6, 14, 20, 10, 16, 8, 12, 18, 6, 10, 14, 8, 12) %}<rect x="{{ loop.index0 * 5 }}" y="{{ 12 - h / 2 }}" width="2.4" height="{{ h }}" rx="1.2"/>{% endfor %}</svg>
+      <time data-greeting-time>0:00</time>{{ icon("volume", 16) }}
+    </span>
     <button class="ep-play" type="button" data-greeting="{{ greeting_url }}" aria-pressed="false">
       <span class="ep-play-icon" aria-hidden="true">{{ icon("play", 15, "ep-i-play") }}{{ icon("pause", 15, "ep-i-pause") }}</span>
       <span data-greeting-label>Play greeting</span>
     </button>
     {% endif %}
-  </div>
-  <div class="ep-actions">
-    {% if editable and state in ("live", "paused") %}
-    <form method="post" action="/employees/{{ employee.id }}/status">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <input type="hidden" name="tab" value="{{ tab }}">
-      {% if state == "paused" %}
-      <button class="btn btn-primary" type="submit" name="status" value="live">{{ icon("play", 15) }}Resume</button>
-      {% else %}
-      <button class="btn btn-quiet" type="submit" name="status" value="paused">{{ icon("pause", 15) }}Pause</button>
-      {% endif %}
-    </form>
-    {% endif %}
-    <a class="btn btn-quiet" href="/conversations?employee={{ employee.id }}">{{ icon("chat", 15) }}Conversations</a>
   </div>
 </header>

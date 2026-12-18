@@ -1144,15 +1144,22 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
 })();
 
 // The live employee page's greeting player (templates/_employee_head.html): plays the clip callers
-// hear first; pressed again, stops it.
+// hear first, with a moving time; pressed again, stops it.
 (() => {
   const button = document.querySelector("[data-greeting]");
   if (!button) return;
   const label = button.querySelector("[data-greeting-label]");
+  const row = button.closest("[data-greeting-row]");
+  const clock = row?.querySelector("[data-greeting-time]");
+  const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
   let audio = null;
   const show = (playing) => {
     button.setAttribute("aria-pressed", playing ? "true" : "false");
+    row?.classList.toggle("is-playing", playing);
     if (label) label.textContent = playing ? "Stop" : "Play greeting";
+  };
+  const tick = () => {
+    if (clock && audio) clock.textContent = Number.isFinite(audio.duration) ? `${mmss(audio.currentTime)} / ${mmss(audio.duration)}` : mmss(audio.currentTime);
   };
   button.addEventListener("click", () => {
     if (audio && !audio.paused) {
@@ -1162,10 +1169,58 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
       return;
     }
     audio = audio || new Audio(button.dataset.greeting);
+    audio.ontimeupdate = tick;
     audio.onended = () => show(false);
     audio.onerror = () => { show(false); if (label) label.textContent = "Couldn't play it"; };
-    audio.play().then(() => show(true)).catch(() => show(false));
+    audio.play().then(() => { show(true); tick(); }).catch(() => show(false));
   });
+})();
+
+// The employee page (19 Dec 2026 designs). Buttons that open a folded part ("Edit script", "Add
+// field", "Edit" booking hours), choices that save as they are made, the voice's preview, and a link
+// to a part inside a folded one opens it.
+(() => {
+  const open = (id) => {
+    const part = document.getElementById(id);
+    if (!(part instanceof HTMLDetailsElement)) return;
+    part.open = true;
+    part.scrollIntoView({ behavior: "smooth", block: "center" });
+    part.querySelector("input:not([type=hidden]), textarea, select")?.focus({ preventScroll: true });
+  };
+  for (const button of document.querySelectorAll("[data-open-details]")) {
+    button.addEventListener("click", () => open(button.dataset.openDetails));
+  }
+  for (const input of document.querySelectorAll("[data-autosubmit]")) {
+    input.addEventListener("change", () => input.form?.requestSubmit());
+  }
+  const select = document.querySelector("[data-voice-select]");
+  const play = document.querySelector("[data-voice-play]");
+  if (select && play) {
+    const note = document.querySelector("[data-voice-note]");
+    let audio = null;
+    const sync = () => {
+      const chosen = select.selectedOptions[0];
+      play.disabled = !chosen?.dataset.src;
+      play.title = play.disabled ? "Its preview isn't recorded yet" : "";
+      if (note && chosen) note.textContent = [chosen.dataset.desc, chosen.dataset.price].filter(Boolean).join(" · ");
+      if (audio) { audio.pause(); audio = null; play.classList.remove("playing"); }
+    };
+    select.addEventListener("change", sync);
+    play.addEventListener("click", () => {
+      if (audio) { audio.pause(); audio = null; play.classList.remove("playing"); return; }
+      const src = select.selectedOptions[0]?.dataset.src;
+      if (!src) return;
+      audio = new Audio(src);
+      play.classList.add("playing");
+      audio.addEventListener("ended", () => { audio = null; play.classList.remove("playing"); });
+      audio.play().catch(() => { audio = null; play.classList.remove("playing"); });
+    });
+    sync();
+  }
+  const inside = location.hash && document.getElementById(location.hash.slice(1));
+  for (let part = inside?.parentElement; part; part = part.parentElement) {
+    if (part instanceof HTMLDetailsElement) part.open = true;
+  }
 })();
 
 // A campaign (19 Dec 2026 designs). The Upload step sends the list as soon as a file is chosen or

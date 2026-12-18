@@ -1,0 +1,174 @@
+{# The live employee page's Knowledge tab (19 Dec 2026 designs): on the left what it still needs
+   from you (Needs your answer), its website, its brochure and the areas it serves; on the right the
+   facts it can say, each with a switch. The hiring pages keep _knowledge.html and _gaps.html.
+   Forms: /gaps (answers and skips), /website, /upload, /save/knowledge (areas), /facts and /facts/add. #}
+{% set website = sources | selectattr("kind", "equalto", "website") | first %}
+{% set file = sources | selectattr("kind", "equalto", "file") | first %}
+<div class="kn-grid">
+<div class="kn-col">
+
+  {% if gaps %}
+  <form method="post" action="/employees/{{ employee.id }}/gaps" class="kn-card v3-card" id="needs" aria-labelledby="needs-heading">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button class="sr-only" type="submit" name="action" value="save" tabindex="-1">Save</button>
+    <div class="kn-head">
+      <span class="kn-icon" aria-hidden="true">{{ icon("question", 20) }}</span>
+      <div><h2 id="needs-heading" class="kn-title">Needs your answer</h2>
+        <p class="kn-sub">Questions callers asked that {{ employee.name }} couldn't answer.</p></div>
+      {% if open_gaps %}<span class="kn-count">{{ open_gaps }} open</span>{% endif %}
+    </div>
+    <ul class="kn-gaps">
+      {% for g in gaps %}
+      <li class="kn-gap kn-gap-{{ g.status }}">
+        <span class="kn-gap-icon" aria-hidden="true">{{ icon("chat", 16) }}</span>
+        <div class="kn-gap-main">
+          <span class="kn-gap-q">{{ g.question }}</span>
+          {% if g.status == "answered" %}
+          <span class="kn-gap-done">Answered: it's now a fact under {{ drafting.TOPICS.get(g.topic, "Other") }}.</span>
+          {% elif g.status == "skipped" %}
+          <span class="kn-gap-done">{{ employee.name }} will take a message for this.{% if editable %} <button class="btn-link" type="submit" name="unskip" value="{{ g.id }}">Answer it after all</button>{% endif %}</span>
+          {% elif editable %}
+          <details class="kn-answer">
+            <summary class="btn btn-quiet btn-small">{{ icon("pencil", 14) }}Type an answer</summary>
+            <div class="kn-answer-box">
+              <label class="sr-only" for="answer-{{ g.id }}">Your answer to: {{ g.question }}</label>
+              <input id="answer-{{ g.id }}" name="answer_{{ g.id }}" class="field field-small" maxlength="460" placeholder="Your answer, as callers should hear it">
+              <button class="btn btn-primary btn-small" type="submit" name="action" value="save">Save answer</button>
+            </div>
+          </details>
+          {% endif %}
+        </div>
+        {% if g.status == "open" and editable %}
+        <button class="btn btn-quiet btn-small kn-skip" type="submit" name="skip" value="{{ g.id }}">{{ icon("mail", 14) }}Skip: take a message</button>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  </form>
+  {% endif %}
+
+  <section class="kn-card v3-card" aria-labelledby="website-heading">
+    <div class="kn-head">
+      <span class="kn-icon" aria-hidden="true">{{ icon("globe", 20) }}</span>
+      <div><h2 id="website-heading" class="kn-title">Website</h2>
+        <p class="kn-sub">Give {{ employee.name }} access to your website to learn about your services, pricing and more.</p></div>
+    </div>
+    <form method="post" action="/employees/{{ employee.id }}/website" class="kn-site">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="from" value="">
+      <label class="sr-only" for="website-url">Website address</label>
+      <span class="kn-url">
+        <input id="website-url" name="url" class="field" maxlength="200" placeholder="yourbusiness.in" inputmode="url" autocomplete="url"
+               value="{{ website.url | replace('https://', '') | replace('http://', '') | trim('/') if website else '' }}"
+               {% if not editable or reading %}disabled{% endif %}>
+        {% if website and website.url %}<a class="kn-url-open" href="{{ website.url }}" target="_blank" rel="noopener noreferrer" aria-label="Open the website in a new tab">{{ icon("external", 15) }}</a>{% endif %}
+      </span>
+      <button class="btn btn-quiet" type="submit" {% if not editable or reading %}disabled{% endif %}>{{ icon("refresh", 15) }}Read site</button>
+    </form>
+    {% if website %}
+      {% if website.status == "pending" %}<p class="kn-status is-busy" role="status">Reading the website… this page updates by itself.</p>
+      {% elif website.status == "ready" %}<p class="kn-status is-ok">{{ icon("check", 14) }}{% if website.fetched_at %}Last read: {{ website.fetched_at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }} · {% endif %}{{ website.pages_read }} page{{ "" if website.pages_read == 1 else "s" }} read · {{ website.facts_found }} fact{{ "" if website.facts_found == 1 else "s" }} found</p>
+      {% else %}<p class="kn-status is-bad">{{ website.error }}</p>{% endif %}
+    {% endif %}
+  </section>
+
+  <section class="kn-card v3-card" aria-labelledby="file-heading">
+    <div class="kn-head">
+      <span class="kn-icon" aria-hidden="true">{{ icon("file", 20) }}</span>
+      <div><h2 id="file-heading" class="kn-title">Brochure or price list</h2>
+        <p class="kn-sub">Upload a brochure, price list or service document (PDF, Word or text, up to 20 MB) so {{ employee.name }} can answer product and pricing questions.</p></div>
+    </div>
+    {% if file %}
+    <div class="kn-file">
+      <span class="kn-file-icon{% if file.filename.lower().endswith('.pdf') %} is-pdf{% endif %}" aria-hidden="true">{{ file.filename.rsplit(".", 1)[-1] | upper if "." in file.filename else "FILE" }}</span>
+      <span class="kn-file-main"><strong>{{ file.filename }}</strong>
+        <small>Uploaded {{ file.created_at.astimezone(tz).strftime("%-d %b") }} · {{ file.facts_found }} fact{{ "" if file.facts_found == 1 else "s" }} found</small></span>
+    </div>
+    {% endif %}
+    <form method="post" action="/employees/{{ employee.id }}/upload" enctype="multipart/form-data" class="kn-upload">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="from" value="">
+      <label class="file-pick"><span class="sr-only">Choose a file</span>
+        <input type="file" name="file" accept=".pdf,.docx,.txt,.md" required {% if not editable %}disabled{% endif %}>
+      </label>
+      <button class="btn btn-quiet" type="submit" {% if not editable %}disabled{% endif %}>{{ icon("upload", 15) }}{{ "Upload another file" if file else "Upload a file" }}</button>
+    </form>
+  </section>
+
+  <section class="kn-card v3-card" aria-labelledby="areas-heading">
+    <div class="kn-head">
+      <span class="kn-icon" aria-hidden="true">{{ icon("pin", 20) }}</span>
+      <div><h2 id="areas-heading" class="kn-title">Areas you serve</h2>
+        <p class="kn-sub">Tell {{ employee.name }} which locations you serve (cities, towns or regions). They help the phone line hear a caller's area as you say it.</p></div>
+    </div>
+    <ul class="kn-areas">
+      {% for area in employee.service_areas %}
+      <li class="kn-area">{{ area }}{% if editable %}
+        <form method="post" action="/employees/{{ employee.id }}/save/knowledge" class="kn-area-x">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="from" value="">
+          <button type="submit" name="remove_area" value="{{ loop.index0 }}" aria-label="Remove {{ area }}">{{ icon("close", 12) }}</button>
+        </form>{% endif %}</li>
+      {% endfor %}
+      {% if editable and employee.service_areas | count < 40 %}
+      <li class="kn-area-add">
+        <details>
+          <summary class="btn btn-quiet btn-small">{{ icon("plus", 14) }}Add area</summary>
+          <form method="post" action="/employees/{{ employee.id }}/save/knowledge" class="kn-area-form">
+            <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="from" value="">
+            <label class="sr-only" for="add-area">An area you serve</label>
+            <input id="add-area" name="add_area" class="field field-small" maxlength="60" placeholder="e.g. Old Town" required>
+            <button class="btn btn-primary btn-small" type="submit">Add</button>
+          </form>
+        </details>
+      </li>
+      {% endif %}
+    </ul>
+    {% if not employee.service_areas %}<p class="kn-sub">None yet: up to 40, one at a time.</p>{% endif %}
+  </section>
+</div>
+
+<section class="kn-card v3-card kn-facts" aria-labelledby="facts-heading">
+  <div class="kn-head">
+    <span class="kn-icon" aria-hidden="true">{{ icon("clipboard", 20) }}</span>
+    <div><h2 id="facts-heading" class="kn-title">Facts <small>(what {{ employee.name }} can say)</small></h2>
+      <p class="kn-sub">Key information that {{ employee.name }} uses to answer callers. Switch one off to keep it but not say it.</p></div>
+    {% if editable %}<details class="kn-add-fact">
+      <summary class="btn btn-quiet btn-small">{{ icon("plus", 14) }}Add fact</summary>
+      <form method="post" action="/employees/{{ employee.id }}/facts/add" class="kn-fact-form">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="from" value="">
+        <label class="sr-only" for="new-fact">A fact in your words</label>
+        <input id="new-fact" name="text" class="field field-small" maxlength="500" placeholder="e.g. Open 9 to 6, Monday to Saturday" required>
+        <button class="btn btn-primary btn-small" type="submit">Add</button>
+      </form>
+    </details>{% endif %}
+  </div>
+  {% if facts %}
+  <form method="post" action="/employees/{{ employee.id }}/facts" id="facts-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="from" value="">
+    {# Enter submits a form with its first button: that must be Save, never a fact's Delete. #}
+    <button type="submit" class="sr-only" tabindex="-1" aria-hidden="true">Save facts</button>
+    <ul class="kn-fact-list">
+      {% for f in facts %}
+      <li class="kn-fact{% if not f.enabled %} is-off{% endif %}">
+        <span class="kn-switch"><input type="checkbox" name="on_{{ f.id }}" value="1" id="on-{{ f.id }}" {% if f.enabled %}checked{% endif %}
+               {% if not editable %}disabled{% else %} data-autosubmit{% endif %}><label for="on-{{ f.id }}"><span class="sr-only">{{ f.text }}: said on calls</span></label></span>
+        <span class="kn-fact-body">
+          <label class="sr-only" for="text-{{ f.id }}">Fact {{ loop.index }}</label>
+          <textarea class="kn-fact-text" name="text_{{ f.id }}" id="text-{{ f.id }}" rows="2" maxlength="500"
+                    {% if not editable %}readonly{% endif %}>{{ f.text }}</textarea>
+          <span class="kn-fact-source">{{ f.source_note or "Added by you" }}{% if f.edited %} · changed by you{% endif %}{% if f.flagged %} · <span class="fact-why">{{ f.flag_reason }}</span>{% endif %}{% if f.flagged %} <span class="flag">Check this</span>{% endif %}</span>
+          {% if f.source_quote and f.source_kind not in ("answer", "manual") %}<q class="fact-quote fact-quote-small">{{ f.source_quote | mark_numbers }}</q>{% endif %}
+        </span>
+        {% if editable %}<button class="kn-trash" type="submit" name="delete" value="{{ f.id }}" formnovalidate
+                title="Delete this fact" aria-label="Delete fact {{ loop.index }}">{{ icon("trash", 17) }}</button>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% if editable %}<div class="form-foot"><button class="btn btn-quiet btn-small" type="submit">Save changed facts</button></div>{% endif %}
+  </form>
+  {% else %}
+  <p class="kn-sub">No facts yet. Read the website, upload a brochure, or add a fact in your own words.</p>
+  {% endif %}
+</section>
+</div>

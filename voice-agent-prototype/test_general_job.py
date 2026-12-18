@@ -124,6 +124,18 @@ def a_shop() -> None:
           "their name; what they are looking for, in a few words; when the team should call them back. "
           "Then, only if it fits naturally: which area or locality they are in." in prompt)
     check("no solar anywhere in it", "solar" not in prompt.lower() and "survey" not in prompt.lower())
+    friendly_settings, friendly = compose.compose({**employee, "script_style": "friendly"}, draft.fields,
+                                                  {"name": "Asha's workspace", "city": "Nellore"})
+    brief_settings, brief = compose.compose({**employee, "script_style": "brief"}, draft.fields,
+                                            {"name": "Asha's workspace", "city": "Nellore"})
+    plain_settings, plain = compose.compose({**employee, "script_style": "professional"}, draft.fields,
+                                            {"name": "Asha's workspace", "city": "Nellore"})
+    check("script style: professional is the template's own prompt, friendly and brief add one line to Style",
+          plain == prompt and "style" not in plain_settings and "style" not in settings_
+          and friendly != prompt and "- Sound warm and conversational" in friendly.split("# Task")[0]
+          and "- Keep every reply as short as you can" in brief.split("# Task")[0]
+          and friendly_settings["style"] == "friendly" and brief_settings["style"] == "brief"
+          and friendly.replace("\n- " + catalogue.STYLES["friendly"][2], "") == prompt)
     check("settings: the general template, its details, it keeps the caller's area",
           settings_["template"] == "business_inbound" and settings_["keeps_locality"]
           and [d["key"] for d in settings_["details"]] == ["name", "need", "callback_time", "locality"]

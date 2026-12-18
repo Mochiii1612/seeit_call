@@ -113,7 +113,7 @@ def flow(urls, clips_dir: Path) -> None:
         check("Overview: ready, never live", "Asha is ready, as version 1" in text and "Ready: needs a phone number" in text
               and "chip-ready" in text and "chip-live" not in text and "is live" not in text, text[:0])
         check("  Get a number (coming soon), off, and no Pause with no number",
-              "Get a number (coming soon)</button>" in text and ">Pause<" not in text and ">Resume<" not in text)
+              "Get a number (coming soon)</button>" in text and "Pause employee" not in text and "Resume employee" not in text)
         check("  no phone test call (test calls are in the browser)", "Test call my phone" not in text)
         versions = client.get(f"{page}?tab=versions").text
         check("  the version is 'Current', not 'Live'", ">Current</span>" in versions and ">Live</span>" not in versions)
@@ -122,8 +122,9 @@ def flow(urls, clips_dir: Path) -> None:
               w in settings_tab for w in ('name="name"', 'name="business_name"', f'href="{page}/delete"'))
               and "Version 1" in versions)
         check("  the last 7 days: calls, leads, bookings and call-backs, against the week before",
-              all(f"ep-kpi-{k}" in text for k in ("calls", "leads", "booked", "callbacks")) and "Calls, last 14 days" in text
-              and "How calls ended" in text and "Recent conversations" in text and "Insights" in text)
+              all(f"ep-kpi-{k}" in text for k in ("calls", "leads", "booked", "callbacks")) and "Calls over the last 14 days" in text
+              and "Call outcomes" in text and "Recent conversations" in text and "Insights" in text
+              and "Knowledge status" in text and "Performance" in text)
 
         listing = client.get("/employees").text
         check("All employees: Ready, with its count", "Ready: needs a phone number" in listing
@@ -133,7 +134,7 @@ def flow(urls, clips_dir: Path) -> None:
         check("Home: ready, not live", "chip-ready" in client.get("/").text)
 
         print("\nthe tabs")
-        tabs = {"overview": "Status", "knowledge": "Facts Asha will use", "behaviour": "How the call goes",
+        tabs = {"overview": "Status", "knowledge": "what Asha can say", "behaviour": "How the call goes",
                 "versions": "Each version is frozen", "calls": "No calls yet"}
         text = client.get(f"{page}?tab=overview").text
         check("five tabs, in order", re.findall(r'\?tab=(\w+)"(?: aria-current="page")?>', text)[:5] == list(tabs),
@@ -147,8 +148,12 @@ def flow(urls, clips_dir: Path) -> None:
         text = client.get(f"{page}?tab=behaviour").text
         check("Behaviour: script, details, never-say, always on, booking hours, when it doesn't know", all(
               w in text for w in ('id="steps"', 'id="details"', 'id="never"', 'id="always"', 'id="booking"',
-                                  "When it doesn't know", 'value="message" checked')))
-        check("  always on: a solar job keeps its subsidy line", "subsidy depends on eligibility" in text)
+                                  "When Asha doesn't know", 'value="message" checked')))
+        check("  always on: a solar job keeps its subsidy line", "Never promise the subsidy" in text)
+        check("  script style: Professional chosen, and saved when another is picked", 'value="professional" checked' in text
+              and all(w in text for w in ("Friendly", "Brief", "Transfer to a person")))
+        check("  details: Required, If they share, Don't collect for each detail", 'type="radio" name="mode_name"' in text
+              and text.count('name="mode_name"') == 3 and "Don't collect" in text)
         check("Voice & languages points to Greeting & script for the opening line",
               "under Greeting &amp; script" in client.get(f"{page}?tab=voice").text)
         text = client.get(f"{page}?tab=knowledge").text
@@ -186,6 +191,22 @@ def flow(urls, clips_dir: Path) -> None:
         post(client, f"{page}/save/script", {"unknown_action": "confirm"})
         check("when it doesn't know: saved", db(urls, "SELECT unknown_action FROM employees WHERE id = %s", eid)[0][0]
               == "confirm")
+        post(client, f"{page}/save/script", {"script_style": "friendly"})
+        check("script style: friendly saved, and shown chosen", db(urls, "SELECT script_style FROM employees WHERE id = %s", eid)[0][0]
+              == "friendly" and 'value="friendly" checked' in client.get(f"{page}?tab=behaviour").text)
+        post(client, f"{page}/save/script", {"script_style": "nonsense"})
+        check("  an unknown style changes nothing", db(urls, "SELECT script_style FROM employees WHERE id = %s", eid)[0][0] == "friendly")
+        post(client, f"{page}/save/script", {"script_style": "professional"})
+        for add in ("Nellore", "Kavali", "nellore"):
+            r = post(client, f"{page}/save/knowledge", {"add_area": add, "from": ""})
+        check("areas: one added at a time (the same name again once)", db(
+              urls, "SELECT service_areas FROM employees WHERE id = %s", eid)[0][0] == ["Nellore", "Kavali"]
+              and r.headers["location"].startswith(f"{page}?tab=knowledge"), r.headers.get("location"))
+        text = client.get(f"{page}?tab=knowledge").text
+        check("  shown as chips, each with its own remove button", text.count('class="kn-area"') == 2
+              and 'name="remove_area" value="0"' in text and 'name="remove_area" value="1"' in text)
+        post(client, f"{page}/save/knowledge", {"remove_area": "0", "from": ""})
+        check("  one removed by its place", db(urls, "SELECT service_areas FROM employees WHERE id = %s", eid)[0][0] == ["Kavali"])
         gap_id, _ = open_gaps[0]
         r = post(client, f"{page}/gaps", {f"answer_{gap_id}": "Main Road, Sampletown, opposite the bus stand"})
         check("a question answered from Knowledge: a fact, back at the questions", r.headers["location"]
@@ -203,7 +224,7 @@ def flow(urls, clips_dir: Path) -> None:
         text = client.get(f"{page}?tab=overview").text
         check("Live, answering its number", "chip-live" in text and "+91 80000 00077" in text
               and "Ready: needs a phone number" not in text and 'id="status-heading"' not in text, text[:0])
-        check("  Pause is there; the version is 'Live'", ">Pause<" in text and ">Live</span>" in text)
+        check("  Pause is there; the version is 'Live'", "Pause employee</button>" in text and ">Live</span>" in text)
         check("  Phone number: the number, no Get a number", "+91 80000 00077" in client.get(f"{page}?tab=phone").text
               and "Get a number" not in client.get(f"{page}?tab=phone").text)
         check("  All employees: Live", "Asha" in client.get("/employees?show=live").text)
@@ -213,7 +234,7 @@ def flow(urls, clips_dir: Path) -> None:
               and db(urls, "SELECT count(*) FROM employees WHERE id = %s", eid)[0][0] == 1)
         post(client, f"{page}/status", {"status": "paused", "tab": "overview"})
         text = client.get(f"{page}?tab=overview").text
-        check("paused: Paused, with Resume", "chip-paused" in text and ">Resume<" in text and "chip-live" not in text)
+        check("paused: Paused, with Resume", "chip-paused" in text and "Resume employee</button>" in text and "chip-live" not in text)
         post(client, f"{page}/status", {"status": "live", "tab": "overview"})
 
         print("\ncalls & leads")
@@ -273,7 +294,7 @@ def flow(urls, clips_dir: Path) -> None:
         print("\na viewer")
         text = client.get(f"{page}?tab=overview").text
         check("sees Overview, with nothing to change or delete", "Status" in text and f"{page}/delete" not in text
-              and "Rename" not in text and ">Pause<" not in text)
+              and "Rename" not in text and "Pause employee" not in text)
         check("  sees Calls & leads", "Ravi" in client.get(f"{page}?tab=calls").text)
         gap = db(urls, "SELECT id FROM fact_gaps WHERE employee_id = %s AND status = 'open' LIMIT 1", eid)
         if gap:

@@ -240,7 +240,7 @@ def pages(urls, root: Path, ids: dict, emp_b) -> None:
         check("too short an answer: refused, back on Performance (not another site) with why",
               r.status_code == 303 and r.headers["location"].startswith("/performance?error="), r.headers.get("location"))
         check("the employee page shows the change waiting to be published",
-              "You have changes that aren't live yet" in owner.get(f"/employees/{employee_a}?tab=knowledge").text)
+              "Changes aren't live yet" in owner.get(f"/employees/{employee_a}?tab=knowledge").text)
 
     with TestClient(app(), follow_redirects=False) as viewing:
         sign_in(viewing, sender, "9800000002")

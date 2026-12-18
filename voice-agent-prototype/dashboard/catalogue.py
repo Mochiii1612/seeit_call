@@ -311,6 +311,16 @@ STRICTNESS = {
     "strict": ("Word for word", "Goes through the steps in order and says the opening line exactly."),
 }
 
+# How it talks (Call settings, "Script style"): its label, what it means, and the line friendly and
+# brief add to the prompt's Style section (professional adds none: the template's style as written).
+STYLES = {
+    "professional": ("Professional", "Clear, polite and business focused.", ""),
+    "friendly": ("Friendly", "Warm and conversational.",
+                 "Sound warm and conversational, like a helpful person who is glad to help, and still polite."),
+    "brief": ("Brief", "Short and to the point.",
+              "Keep every reply as short as you can: one or two short sentences, with no filler."),
+}
+
 LIMITS = {"name": 40, "opening": 300, "title": 60, "body": 400, "steps": 12, "rule": 120, "rules": 12,
           "label": 60, "ask": 200, "fields": 15, "fact": 500, "facts": 200, "description": 1000,
           "business": 80, "area": 60, "areas": 40}

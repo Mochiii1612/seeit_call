@@ -267,6 +267,235 @@
 </section>
 {% endmacro %}
 
+
+{# ---------------------------------------------------------------- Call settings' cards (19 Dec 2026 designs, HIRE_V2 on) #}
+{% macro greeting_card() %}
+<section class="cs-card v3-card" id="opening-part" aria-labelledby="greeting-heading">
+  <div class="cs-head"><span class="cs-icon" aria-hidden="true">{{ icon("file", 19) }}</span>
+    <div><h2 class="cs-title" id="greeting-heading">Greeting &amp; script</h2><p class="cs-sub">Set the opening and the flow of the conversation.</p></div>
+    {% if editable %}<button class="btn btn-quiet btn-small" type="button" data-open-details="steps-editor">{{ icon("pencil", 14) }}Edit script</button>{% endif %}</div>
+  <form method="post" action="/employees/{{ employee.id }}/save/script">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label class="cs-label" for="opening">Greeting (opening line)</label>
+    <textarea id="opening" name="opening_line" class="field opening" rows="2" maxlength="300" required data-count
+              {% if not editable %}readonly{% endif %}>{{ employee.opening_line }}</textarea>
+    <div class="cs-foot"><span class="cs-hint"><span data-count-for="opening"></span> · said word for word when {{ employee.name }} answers</span>
+      {% if editable %}<button class="btn btn-quiet btn-small" type="submit">Save greeting</button>{% endif %}</div>
+  </form>
+  <p class="cs-label">Call script flow</p>
+  <ul class="cs-flow">
+    {% for st in employee.steps %}<li>{{ icon("check", 13) }}{{ st.title }}</li>{% endfor %}
+  </ul>
+  <details class="cs-edit" id="steps-editor"{% if employee.proposed_steps is not none %} open{% endif %}>
+    <summary class="sr-only">Edit the script</summary>
+    <div class="cs-edit-body">
+      {{ proposal_panel() }}
+      {{ steps_form() }}
+      <div class="cs-edit-side">{{ strictness_card() }}{{ rewrite_card() }}</div>
+    </div>
+  </details>
+</section>
+{% endmacro %}
+
+{% macro details_card() %}
+{# Required / If they share / Don't collect for each detail it asks for; the words it asks with are one click away. #}
+<form method="post" action="/employees/{{ employee.id }}/save/details" class="cs-card v3-card" id="details" aria-labelledby="details-heading">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <button class="sr-only" type="submit" tabindex="-1">Save</button>
+  <div class="cs-head"><span class="cs-icon" aria-hidden="true">{{ icon("form", 19) }}</span>
+    <div><h2 class="cs-title" id="details-heading">Details to collect</h2><p class="cs-sub">Choose what information {{ employee.name }} should collect during the call. They appear as columns in Leads.</p></div>
+    {% if editable %}<button class="btn btn-quiet btn-small" type="button" data-open-details="new-detail">{{ icon("plus", 14) }}Add field</button>{% endif %}</div>
+  <table class="cs-matrix">
+    <thead><tr><th scope="col">Information</th>
+      <th scope="col" title="Asked on every call">Required {{ icon("info", 13) }}</th>
+      <th scope="col" title="Asked only when it fits naturally">If they share {{ icon("info", 13) }}</th>
+      <th scope="col" title="Never asked">Don't collect {{ icon("info", 13) }}</th></tr></thead>
+    <tbody>
+    {% for f in fields %}
+    {% set k = f.key | lower %}
+    {% set glyph = "phone" if "phone" in k or "mobile" in k else "calendar" if ("date" in k or "time" in k or "day" in k or "visit" in k or "when" in k) else "pin" if ("area" in k or "city" in k or "locat" in k or "address" in k or "place" in k) else "rupee" if ("bill" in k or "budget" in k or "price" in k or "amount" in k or "fee" in k) else "user" if "name" in k else "tag" %}
+    <tr>
+      <th scope="row"><span class="cs-detail"><span class="cs-detail-icon" aria-hidden="true">{{ icon(glyph, 16) }}</span>
+        <label class="sr-only" for="label-{{ f.key }}">Detail</label>
+        <input id="label-{{ f.key }}" name="label_{{ f.key }}" class="cs-plain" maxlength="60" value="{{ f.label }}" {% if not editable %}readonly{% endif %}></span></th>
+      {% for mode, on in (("required", f.required), ("optional", not f.required), ("off", false)) %}
+      <td><label class="cs-radio"><input type="radio" name="mode_{{ f.key }}" value="{{ mode }}"{% if on %} checked{% endif %}{% if not editable %} disabled{% endif %}>
+        <span class="sr-only">{{ f.label }}: {{ {"required": "required", "optional": "if they share", "off": "don't collect"}[mode] }}</span></label></td>
+      {% endfor %}
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <details class="cs-more" id="ask-words">
+    <summary>How {{ employee.name }} asks for each one</summary>
+    <ul class="cs-asks">
+      {% for f in fields %}
+      <li><label for="ask-{{ f.key }}">{{ f.label }}</label>
+        <input id="ask-{{ f.key }}" name="ask_{{ f.key }}" class="field field-small" maxlength="200" value="{{ f.ask }}" {% if not editable %}readonly{% endif %}></li>
+      {% endfor %}
+    </ul>
+  </details>
+  {% if editable %}
+  <details class="cs-more" id="new-detail">
+    <summary>Add a field</summary>
+    <div class="cs-new">
+      <label class="sr-only" for="new-label">A new detail</label>
+      <input id="new-label" name="new_label" class="field field-small" maxlength="60" placeholder="New detail, e.g. Preferred time">
+      <label class="sr-only" for="new-ask">How to ask for it</label>
+      <input id="new-ask" name="new_ask" class="field field-small" maxlength="200" placeholder="How to ask for it, e.g. what time suits them">
+      <label class="sr-only" for="new-mode">When</label>
+      <select id="new-mode" name="new_mode" class="mode"><option value="optional">If they share</option><option value="required">Required</option></select>
+    </div>
+  </details>
+  <div class="cs-foot"><span></span><button class="btn btn-quiet btn-small" type="submit">Save details</button></div>
+  {% endif %}
+</form>
+{% endmacro %}
+
+{% macro rules_card() %}
+<form method="post" action="/employees/{{ employee.id }}/save/rules" class="cs-card v3-card" id="never" aria-labelledby="rules-heading">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <div class="cs-head"><span class="cs-icon" aria-hidden="true">{{ icon("shield", 19) }}</span>
+    <div><h2 class="cs-title" id="rules-heading">Rules</h2><p class="cs-sub">Set guardrails for safe and reliable conversations.</p></div></div>
+  <ul class="cs-rules" id="always">
+    {% for title, text in (("Answer from your Knowledge only", "Uses only the business facts you have added, and never makes up a price, saving or figure."),
+                           ("Do not ask for sensitive details", "Never asks for Aadhaar, bank, card numbers or OTP."),
+                           ("Say it is an AI assistant when asked", "And that calls may be recorded."),
+                           ("Stay within the business", "Off-topic questions get one short sentence, then back to how it can help.")) %}
+    <li><span class="cs-switch is-locked" title="Always on" aria-hidden="true"></span><span><strong>{{ title }}</strong><small>{{ text }}</small></span></li>
+    {% endfor %}
+    {% if employee.industry == "solar" %}<li><span class="cs-switch is-locked" title="Always on" aria-hidden="true"></span><span><strong>Never promise the subsidy</strong><small>Says it depends on eligibility and approval, and never promises it, an amount or a date.</small></span></li>{% endif %}
+  </ul>
+  <p class="cs-label">Your own rules: never say or promise</p>
+  {% include "_rules.html" %}
+</form>
+{% endmacro %}
+
+{% macro booking_card() %}
+{% set days = hours.days | sort %}
+{% set span = (days | count) > 2 and days == (range(days[0], days[-1] + 1) | list) %}
+<form method="post" action="/employees/{{ employee.id }}/booking" class="cs-card v3-card" id="booking" aria-labelledby="booking-heading">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <div class="cs-head"><span class="cs-icon" aria-hidden="true">{{ icon("calendar", 19) }}</span>
+    <div><h2 class="cs-title" id="booking-heading">Booking hours</h2><p class="cs-sub">When can {{ employee.name }} schedule or confirm bookings?</p></div>
+    <span class="cs-switch"><input type="checkbox" name="on" value="1" id="booking-on" {% if hours.on %}checked{% endif %}{% if not editable %} disabled{% else %} data-autosubmit{% endif %}><label for="booking-on"><span class="sr-only">Offer free times from the calendar</span></label></span></div>
+  <ul class="cs-options">
+    <li><span class="cs-opt-icon" aria-hidden="true">{{ icon("clock", 17) }}</span>
+      <span><strong>Use business hours</strong><small>{% if span %}{{ booking_form.days[days[0]][:3] }} – {{ booking_form.days[days[-1]][:3] }}{% else %}{% for d in days %}{{ booking_form.days[d][:3] }}{{ ", " if not loop.last }}{% else %}No days{% endfor %}{% endif %}, {{ hours.start.strftime("%-I:%M %p") }} – {{ hours.end.strftime("%-I:%M %p") }}</small></span>
+      {% if editable %}<button class="btn btn-quiet btn-small" type="button" data-open-details="booking-edit">{{ icon("pencil", 13) }}Edit</button>{% endif %}</li>
+    <li><span class="cs-opt-icon" aria-hidden="true">{{ icon("calendar", 17) }}</span>
+      <span><strong>Use my calendar</strong><small>{% if not google %}Connect Google Calendar to offer only the times that are free.{% elif google.status != "connected" %}Google Calendar needs connecting again.{% else %}Offers the times free on {{ google.google_email }}'s main calendar.{% endif %}</small></span>
+      {% if not google or google.status != "connected" %}<a class="btn btn-quiet btn-small" href="/settings#calendar">Connect</a>{% else %}<span class="chip chip-live">{{ icon("check", 12) }}Connected</span>{% endif %}</li>
+  </ul>
+  <details class="cs-more" id="booking-edit">
+    <summary>Days, times and limits</summary>
+    <fieldset class="cs-days" {% if not editable %}disabled{% endif %}>
+      <legend class="cs-label">Days</legend>
+      {% for name in booking_form.days %}<label class="cs-pill"><input type="checkbox" name="day_{{ loop.index0 }}" value="1" {% if loop.index0 in hours.days %}checked{% endif %}><span>{{ name[:3] }}</span></label>{% endfor %}
+    </fieldset>
+    <div class="cs-fields">
+      <label class="field-label">From <input type="time" name="start" class="field field-small" step="900" value="{{ '%02d:%02d' % (hours.start.hour, hours.start.minute) }}" {% if not editable %}readonly{% endif %}></label>
+      <label class="field-label">To <input type="time" name="end" class="field field-small" step="900" value="{{ '%02d:%02d' % (hours.end.hour, hours.end.minute) }}" {% if not editable %}readonly{% endif %}></label>
+      <label class="field-label">Each visit or call
+        <select name="slot" class="mode" {% if not editable %}disabled{% endif %}>{% for m in booking_form.slots %}<option value="{{ m }}"{% if m == hours.slot %} selected{% endif %}>{{ m }} minutes</option>{% endfor %}</select></label>
+      <label class="field-label">Callers per slot
+        <select name="per_slot" class="mode" {% if not editable %}disabled{% endif %}>{% for n in booking_form.per_slot %}<option value="{{ n }}"{% if n == hours.per_slot %} selected{% endif %}>{{ n }}{{ " (one team)" if n == 1 else " at the same time" }}</option>{% endfor %}</select></label>
+      <label class="field-label">Book up to
+        <select name="ahead" class="mode" {% if not editable %}disabled{% endif %}>{% for d in booking_form.ahead %}<option value="{{ d }}"{% if d == hours.ahead %} selected{% endif %}>{{ d }} day{{ "" if d == 1 else "s" }} ahead</option>{% endfor %}</select></label>
+      <label class="field-label">Not sooner than
+        <select name="notice" class="mode" {% if not editable %}disabled{% endif %}>{% for m in booking_form.notices %}<option value="{{ m }}"{% if m == hours.notice %} selected{% endif %}>{{ "now" if m == 0 else ("1 day" if m == 1440 else (m // 60 ~ " hour" ~ ("" if m == 60 else "s") if m >= 60 else m ~ " minutes")) }}{{ " from the call" if m else "" }}</option>{% endfor %}</select></label>
+    </div>
+    <p class="cs-hint">With Google Calendar connected, each agreed time goes into your calendar and a slot is full once it has as many callers as set. Changes apply from the next call; no need to publish.</p>
+    {% if editable %}<div class="cs-foot"><span></span><button class="btn btn-quiet btn-small" type="submit">Save booking hours</button></div>{% endif %}
+  </details>
+</form>
+{% endmacro %}
+
+{% macro style_card() %}
+<form method="post" action="/employees/{{ employee.id }}/save/script" class="cs-card v3-card" aria-labelledby="style-heading">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <div class="cs-head"><span class="cs-icon" aria-hidden="true">{{ icon("sparkles", 19) }}</span>
+    <div><h2 class="cs-title" id="style-heading">Script style</h2><p class="cs-sub">How should {{ employee.name }} talk on calls?</p></div></div>
+  <fieldset class="cs-choices" {% if not editable %}disabled{% endif %}>
+    <legend class="sr-only">Script style</legend>
+    {% for key, (label, desc, line) in catalogue.STYLES.items() %}
+    <label class="cs-choice{% if employee.script_style == key %} is-on{% endif %}"><input type="radio" name="script_style" value="{{ key }}"{% if employee.script_style == key %} checked{% endif %} data-autosubmit>
+      <span><strong>{{ label }}{% if key == "professional" %} <em>(Recommended)</em>{% endif %}</strong><small>{{ desc }}</small></span></label>
+    {% endfor %}
+  </fieldset>
+</form>
+{% endmacro %}
+
+{% macro unknown_card() %}
+<form method="post" action="/employees/{{ employee.id }}/save/script" class="cs-card v3-card" id="unknown" aria-labelledby="unknown-heading">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <div class="cs-head"><span class="cs-icon" aria-hidden="true">{{ icon("question", 19) }}</span>
+    <div><h2 class="cs-title" id="unknown-heading">When {{ employee.name }} doesn't know</h2><p class="cs-sub">What should it do if a caller asks something that isn't in your Knowledge? Either way, the question is noted for you.</p></div></div>
+  <fieldset class="cs-choices" {% if not editable %}disabled{% endif %}>
+    <legend class="sr-only">When a caller asks something it doesn't know</legend>
+    <label class="cs-choice{% if employee.unknown_action == 'message' %} is-on{% endif %}"><input type="radio" name="unknown_action" value="message"{% if employee.unknown_action == "message" %} checked{% endif %} data-autosubmit>
+      <span><strong>Take a message</strong><small>It says your team will call back with the answer, and makes sure it has their name and a time to call.</small></span></label>
+    <label class="cs-choice{% if employee.unknown_action == 'confirm' %} is-on{% endif %}"><input type="radio" name="unknown_action" value="confirm"{% if employee.unknown_action == "confirm" %} checked{% endif %} data-autosubmit>
+      <span><strong>Say the team will confirm</strong><small>It says your team will confirm on the callback, and takes details only if the caller wants a call back.</small></span></label>
+    <label class="cs-choice is-off"><input type="radio" name="unknown_action" value="transfer" disabled>
+      <span><strong>Transfer to a person</strong><small>Not available yet: calls can't be transferred.</small></span></label>
+  </fieldset>
+</form>
+{% endmacro %}
+
+{% macro voice_card() %}
+{% set plang = employee.languages[0] if employee.languages else "en" %}
+<form method="post" action="/employees/{{ employee.id }}/save/voice" class="cs-card v3-card" id="voice" aria-labelledby="voice-heading">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <div class="cs-head"><span class="cs-icon" aria-hidden="true">{{ icon("mic", 19) }}</span>
+    <div><h2 class="cs-title" id="voice-heading">Voice &amp; languages</h2></div></div>
+  <label class="cs-label" for="voice-pick">Voice</label>
+  <div class="cs-voice-row">
+    <select id="voice-pick" name="voice" class="mode" data-voice-select {% if not editable %}disabled{% endif %}>
+      {% for v in catalogue.VOICES %}{% set src = preview(v.key, plang) %}
+      <option value="{{ v.key }}"{% if v.key == voice.key %} selected{% endif %} data-src="{{ src or '' }}" data-desc="{{ v.description }}{% if v.accent %} · {{ v.accent | language_name }} accent{% endif %}"{% set price = voice_price(v.backend) %}{% if price %} data-price="{% if price.tier %}{{ price.tier }} · {% endif %}{{ price.per_minute | rupees }}/min"{% endif %}>{{ v.name }} ({{ v.gender | capitalize }}, {{ v.description.split(" ")[0] | trim(",") }})</option>
+      {% endfor %}
+    </select>
+    <button class="cs-play" type="button" data-voice-play aria-label="Hear this voice">{{ icon("play", 15) }}</button>
+  </div>
+  <p class="cs-hint" data-voice-note>{{ voice.description }}{% if voice.accent %} · {{ voice.accent | language_name }} accent{% endif %}</p>
+  <p class="cs-hint">Every voice speaks Telugu, Tamil, Hindi, Kannada, Malayalam and English.{% if previews %} Press ▶ to hear it in {{ plang | language_name }}.{% else %} Listening to each voice comes soon: the previews aren't recorded yet.{% endif %}</p>
+  <p class="cs-label">Languages</p>
+  <fieldset class="cs-langs" {% if not editable %}disabled{% endif %}>
+    <legend class="sr-only">Languages it speaks</legend>
+    {% for code in catalogue.languages(job) %}<label class="cs-pill"><input type="checkbox" name="lang_{{ code }}" value="1" {% if code in employee.languages %}checked{% endif %}><span>{{ code | language_name }}</span></label>{% endfor %}
+  </fieldset>
+  <label class="cs-label" for="primary-lang">Opens in</label>
+  <select id="primary-lang" name="primary" class="mode" {% if not editable %}disabled{% endif %}>
+    {% for code in catalogue.languages(job) %}<option value="{{ code }}"{% if code == employee.languages[0] %} selected{% endif %}>{{ code | language_name }}</option>{% endfor %}
+  </select>
+  <p class="cs-hint">Changing the language it opens in doesn't change the opening line: write that in the same language, under Greeting &amp; script.</p>
+  {% if editable %}<div class="cs-foot"><span></span><button class="btn btn-quiet btn-small" type="submit">Save voice and languages</button></div>{% endif %}
+</form>
+{% endmacro %}
+
+{% macro names_card() %}
+<form method="post" action="/employees/{{ employee.id }}/save/settings" class="cs-card v3-card cs-names" id="business-name" aria-label="Names and phone number">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label class="cs-name-field"><span class="cs-detail-icon" aria-hidden="true">{{ icon("user", 17) }}</span>
+    <span><span class="cs-label">Employee name <small>(shown to callers)</small></span>
+    <input name="name" class="field" maxlength="40" required value="{{ employee.name }}" {% if not editable %}readonly{% endif %}></span></label>
+  <label class="cs-name-field"><span class="cs-detail-icon" aria-hidden="true">{{ icon("building", 17) }}</span>
+    <span><span class="cs-label">Business name <small>(used in greeting and calls)</small></span>
+    <input name="business_name" class="field" maxlength="80" required value="{{ employee.business_name }}" {% if not editable %}readonly{% endif %}></span></label>
+  <div class="cs-name-field" id="phone-number-cell"><span class="cs-detail-icon" aria-hidden="true">{{ icon("phone", 17) }}</span>
+    <span><span class="cs-label">Phone number <small>(the number it answers)</small></span>
+    {% if number %}<span class="cs-number"><input class="field" value="{{ number | pretty }}" readonly aria-readonly="true" aria-label="The number it answers">
+      <span class="chip {{ 'chip-live' if state == 'live' else 'chip-paused' }}">{{ icon("check", 12) }}{{ "Active" if state == "live" else "Paused" }}</span></span>
+    {% else %}<span class="cs-number"><input class="field" value="None yet" readonly aria-readonly="true" aria-label="The number it answers"></span>{% endif %}</span></div>
+  {% if editable %}<div class="cs-names-save"><button class="btn btn-quiet btn-small" type="submit">Save names</button></div>{% endif %}
+  <p class="cs-hint cs-names-hint">The business name is used in its prompt, and in its opening line where that names the business. Publish changes for calls to use it.{% if number %} To give this number to another of your employees, open that employee's Call settings and move it there.{% endif %}</p>
+</form>
+{% if not number %}
+<div id="phone-number">{{ phone_panel() }}</div>
+{% endif %}
+{% endmacro %}
+
 {% block main %}
 {% from "_avatar.html" import avatar %}
 {% if hire_v2 %}
@@ -325,11 +554,18 @@
 {% if saved %}<div class="alert alert-notice" role="status">Saved.{% set opening = request.query_params.get("opening", "") %}{% if opening and opening in employee.languages %} It opens in {{ opening | language_name }} now, so its opening line is in {{ opening | language_name }} too: “{{ employee.opening_line }}”. Change it under {{ 'Call settings' if hire_v2 else 'Call script' }}.{% endif %}{% if unpublished %} Publish to put the change live.{% endif %}</div>{% endif %}
 {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
 {% if unpublished and editable %}
-<form method="post" action="/employees/{{ employee.id }}/publish" class="publish-bar">
+<form method="post" action="/employees/{{ employee.id }}/publish" class="publish-bar{% if hire_v2 %} ep-draft{% endif %}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="tab" value="{{ tab }}">
+  {% if hire_v2 %}
+  <span class="ep-draft-icon" aria-hidden="true">{{ icon("pencil", 20) }}</span>
+  <span class="ep-draft-text"><strong>Changes aren't live yet</strong>
+    <span>{% if tab == "knowledge" %}You're editing the knowledge for the next version (v{{ live.n + 1 }}). {% elif tab == "behaviour" %}You have unpublished changes in Call settings. {% else %}You have changes that aren't live yet. {% endif %}{% if state == "live" %}Calls are still using the published version (v{{ live.n }}).{% else %}Version {{ live.n }} is the one saved until you publish.{% endif %}</span></span>
+  <button class="btn btn-primary" type="submit">{{ icon("upload", 15) }}Publish changes</button>
+  {% else %}
   <span>You have changes that aren't live yet. {% if state == "live" %}Calls use version {{ live.n }} until you publish.{% else %}Version {{ live.n }} is the one saved until you publish.{% endif %}</span>
   <button class="btn btn-teal btn-small" type="submit">Publish changes</button>
+  {% endif %}
 </form>
 {% endif %}
 
@@ -367,14 +603,11 @@
 </div>
 
 {% elif tab == "knowledge" %}
-{% if hire_v2 and gaps %}
-<form method="post" action="/employees/{{ employee.id }}/gaps" class="gaps-form">
-  <input type="hidden" name="csrf" value="{{ csrf }}">
-  <button class="sr-only" type="submit" name="action" value="save" tabindex="-1">Save</button>
-  {% include "_gaps.html" %}
-</form>
-{% endif %}
+{% if hire_v2 %}
+{% include "_employee_knowledge.html" %}
+{% else %}
 {% with origin = "" %}{% include "_knowledge.html" %}{% endwith %}
+{% endif %}
 
 {% elif tab == "details" %}
 {{ details_form() }}
@@ -426,61 +659,12 @@
 </div>
 
 {% elif tab == "behaviour" %}
-<nav class="ep-subnav" aria-label="Call settings">
-  <a href="#opening-part">Greeting &amp; script</a><a href="#details">Details to collect</a><a href="#never">Rules</a>
-  <a href="#booking">Booking hours</a><a href="#voice">Voice &amp; languages</a><a href="#phone-number">Phone number</a><a href="#business-name">Names</a>
-</nav>
-<div class="tab-grid">
-  <div class="tab-main">
-    <div id="opening-part">{{ opening_form() }}</div>
-    {{ proposal_panel() }}
-    {{ steps_form() }}
-    {{ details_form() }}
-    <div class="tab-stack" id="never">
-      <form method="post" action="/employees/{{ employee.id }}/save/rules" class="panel">
-        <input type="hidden" name="csrf" value="{{ csrf }}">
-        <h2 class="panel-title">Never says or promises</h2>
-        <p class="card-sub">Your own rules, on top of the ones below.</p>
-        {% include "_rules.html" %}
-      </form>
-      <section class="panel" id="always">
-        <h2 class="panel-title">Always on</h2>
-        <ul class="always">
-          <li>Answers only from the facts you keep under Knowledge, and never makes up a price, saving or figure.</li>
-          {% if employee.industry == "solar" %}<li>Says the subsidy depends on eligibility and approval, and never promises it, an amount or a date.</li>{% endif %}
-          <li>Never asks for Aadhaar, bank, card or OTP details.</li>
-          <li>Says it is an AI when asked, and that calls may be recorded.</li>
-        </ul>
-      </section>
-    </div>
-    {{ booking_panel() }}
-    <div id="voice">{{ voice_form() }}</div>
-    {{ phone_panel() }}
-    {{ name_forms() }}
-    {% if editable %}<p class="danger-line"><a class="btn-link card-menu-danger" href="/employees/{{ employee.id }}/delete">Delete {{ employee.name }}…</a></p>{% endif %}
-  </div>
-
-  <aside class="tab-side">
-    {{ rewrite_card() }}
-    {{ strictness_card() }}
-    <form method="post" action="/employees/{{ employee.id }}/save/script" class="side-card" id="unknown">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <h3 class="side-title">When it doesn't know</h3>
-      <fieldset class="strictness" {% if not editable %}disabled{% endif %}>
-        <legend class="sr-only">When a caller asks something it doesn't know</legend>
-        <label class="strict{% if employee.unknown_action == 'message' %} strict-on{% endif %}">
-          <input type="radio" name="unknown_action" value="message" {% if employee.unknown_action == "message" %}checked{% endif %}>
-          <span><span class="strict-name">Take a message</span><span class="strict-desc">It says your team will call back with the answer, and makes sure it has their name and a time to call.</span></span>
-        </label>
-        <label class="strict{% if employee.unknown_action == 'confirm' %} strict-on{% endif %}">
-          <input type="radio" name="unknown_action" value="confirm" {% if employee.unknown_action == "confirm" %}checked{% endif %}>
-          <span><span class="strict-name">Say the team will confirm</span><span class="strict-desc">It says your team will confirm on the callback, and takes details only if the caller wants a call back.</span></span>
-        </label>
-      </fieldset>
-      {% if editable %}<button class="btn btn-quiet btn-small" type="submit">Save</button>{% endif %}
-    </form>
-  </aside>
+<div class="cs-grid">
+  <div class="cs-col cs-col-a">{{ greeting_card() }}{{ details_card() }}</div>
+  <div class="cs-col cs-col-b">{{ rules_card() }}{{ booking_card() }}</div>
+  <div class="cs-col cs-col-c">{{ style_card() }}{{ unknown_card() }}{{ voice_card() }}</div>
 </div>
+{{ names_card() }}
 
 {% elif tab == "calls" %}
 {% include "_employee_calls.html" %}

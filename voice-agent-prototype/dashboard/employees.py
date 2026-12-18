@@ -185,14 +185,14 @@ async def overview(db: Database, session: Session, employee_id: str, timezone: s
             " AND c.started_at > (date_trunc('day', now() AT TIME ZONE %(tz)s) AT TIME ZONE %(tz)s)"
             "   - make_interval(days => %(back)s) GROUP BY 1", id=eid, tz=timezone, back=TREND_DAYS - 1)
         ended = await q.all("SELECT c.outcome, count(*) AS n FROM calls c WHERE c.workspace_id = %(ws)s"
-                            " AND c.employee_id = %(id)s AND c.started_at > now() - interval '30 days' GROUP BY 1", id=eid)
+                            " AND c.employee_id = %(id)s AND c.started_at > now() - interval '7 days' GROUP BY 1", id=eid)
         hours = await q.all("SELECT extract(hour FROM c.started_at AT TIME ZONE %(tz)s)::int AS h, count(*) AS n"
                             " FROM calls c WHERE c.workspace_id = %(ws)s AND c.employee_id = %(id)s"
-                            " AND c.started_at > now() - interval '30 days' GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 1",
+                            " AND c.started_at > now() - interval '7 days' GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 1",
                             id=eid, tz=timezone)
         spoken = await q.all("SELECT c.language, count(*) AS n FROM calls c WHERE c.workspace_id = %(ws)s"
                              " AND c.employee_id = %(id)s AND c.language <> ''"
-                             " AND c.started_at > now() - interval '30 days' GROUP BY 1 ORDER BY 2 DESC", id=eid)
+                             " AND c.started_at > now() - interval '7 days' GROUP BY 1 ORDER BY 2 DESC", id=eid)
         open_gaps = (await q.one("SELECT count(*) AS n FROM fact_gaps WHERE workspace_id = %(ws)s"
                                  " AND employee_id = %(id)s AND status = 'open'", id=eid))["n"]
     from datetime import datetime, timedelta
@@ -201,7 +201,7 @@ async def overview(db: Database, session: Session, employee_id: str, timezone: s
     per_day = {r["day"]: r["n"] for r in days}
     trend = [{"day": today - timedelta(days=i), "n": per_day.get(today - timedelta(days=i), 0)}
              for i in range(TREND_DAYS - 1, -1, -1)]
-    top = max([d["n"] for d in trend] + [1])
+    top = _axis_top(max([d["n"] for d in trend] + [1]))
     for d in trend:
         d["pct"] = round(d["n"] * 100 / top)
     counts = {r["outcome"]: r["n"] for r in ended}
@@ -219,36 +219,51 @@ async def overview(db: Database, session: Session, employee_id: str, timezone: s
          **change(leads_["leads"], leads_["leads_before"])},
         {"key": "booked", "label": "Bookings", "icon": "calendar", "n": leads_["booked"],
          **change(leads_["booked"], leads_["booked_before"])},
-        {"key": "callbacks", "label": "Call-backs asked for", "icon": "callback", "n": leads_["callbacks"],
+        {"key": "callbacks", "label": "Call-backs", "icon": "callback", "n": leads_["callbacks"],
          **change(leads_["callbacks"], leads_["callbacks_before"])},
     ]
-    insights = []
-    if hours and total >= 3:
-        h = hours[0]["h"]
-        insights.append({"icon": "clock", "text": f"Most calls come between {_hour(h)} and {_hour(h + 1)}."})
-    if week["avg_s"]:
-        secs = int(week["avg_s"])
-        insights.append({"icon": "clock", "text": f"Calls last {secs // 60} min {secs % 60:02d} s on average this week."})
-    if spoken and total >= 3:
-        lead_lang = spoken[0]
-        share = round(lead_lang["n"] * 100 / sum(r["n"] for r in spoken))
-        insights.append({"icon": "globe", "text": f"{share}% of callers spoke {_language(lead_lang['language'])}."})
-    if leads_["open"]:
-        insights.append({"icon": "users", "text": f"{leads_['open']} lead{'' if leads_['open'] == 1 else 's'} from this"
-                         " week still need a follow-up.", "href": f"/leads?employee={eid}"})
-    if week["missed"]:
-        insights.append({"icon": "alert", "text": f"{week['missed']} call{'' if week['missed'] == 1 else 's'} this week"
-                         " couldn't be answered (paused, or out of credit)."})
-    if open_gaps:
-        insights.append({"icon": "question", "text": f"{open_gaps} question{'' if open_gaps == 1 else 's'} callers may ask"
-                         " still have no answer.", "href": f"/employees/{eid}?tab=knowledge#needs"})
+    # Insights (last 7 days): a label and its value, always the same five rows, "Not enough calls
+    # yet" where a figure would mean nothing. Rules over the numbers above; nothing is paid for.
+    quiet = "Not enough calls yet"
+    busiest = (f"{_clock(hours[0]['h'])} – {_clock(hours[0]['h'] + 1)} ({hours[0]['n']} call"
+               f"{'' if hours[0]['n'] == 1 else 's'})") if hours and total >= 3 else quiet
+    spoken_total = sum(r["n"] for r in spoken)
+    main_language = ", ".join(f"{_language(r['language'])} ({round(r['n'] * 100 / spoken_total)}%)"
+                              for r in spoken[:3]) if spoken and total >= 3 else quiet
+    secs = int(week["avg_s"]) if week["avg_s"] else 0
+    insights = [
+        {"icon": "clock", "label": "Busiest hour", "value": busiest},
+        {"icon": "globe", "label": "Main language", "value": main_language},
+        {"icon": "clock", "label": "Average call length", "value": f"{secs // 60}m {secs % 60:02d}s" if secs else quiet},
+        {"icon": "callback", "label": "Follow-ups needed",
+         "value": (f"{leads_['open']} contact{'' if leads_['open'] == 1 else 's'} (call-back or re-engage)"
+                   if leads_["open"] else "None waiting"), "href": f"/leads?employee={eid}" if leads_["open"] else ""},
+        {"icon": "question", "label": "Open knowledge questions",
+         "value": (f"{open_gaps} question{'' if open_gaps == 1 else 's'} that need your answer"
+                   if open_gaps else "None: every question has an answer"),
+         "href": f"/employees/{eid}?tab=knowledge#needs" if open_gaps else ""},
+    ]
     return {"kpis": kpis, "trend": trend, "trend_total": sum(d["n"] for d in trend), "outcomes": groups,
-            "outcomes_total": total, "insights": insights[:4]}
+            "outcomes_total": total, "insights": insights, "missed": week["missed"],
+            "axis": [{"v": v, "pct": round(v * 100 / top)} for v in _ticks(top)]}
 
 
-def _hour(h: int) -> str:
+def _axis_top(biggest: int) -> int:
+    """The top of the calls-a-day chart: the next of 5, 10, 20, 40, 50, 100, 200, 400, 500... above the busiest day."""
+    for step in (5, 10, 20, 40, 50):
+        if biggest <= step:
+            return step
+    magnitude = 10 ** (len(str(biggest)) - 1)
+    return next(m * magnitude for m in (1, 2, 4, 5, 10) if m * magnitude >= biggest)
+
+
+def _ticks(top: int) -> list[int]:
+    return [round(top * i / 4) for i in range(5)] if top % 4 == 0 else [0, top // 2, top] if top % 2 == 0 else [0, top]
+
+
+def _clock(h: int) -> str:
     h %= 24
-    return f"{12 if h % 12 == 0 else h % 12} {'am' if h < 12 else 'pm'}"
+    return f"{12 if h % 12 == 0 else h % 12}:00 {'AM' if h < 12 else 'PM'}"
 
 
 def _language(code: str) -> str:
@@ -987,6 +1002,12 @@ async def save(db: Database, session: Session, employee_id: str, section: str, f
                     updates["opening_line"] = renamed
         if "areas" in form:
             updates["service_areas"] = parse_areas(form["areas"])
+        elif form.get("add_area", "").strip() or "remove_area" in form:  # the chips: one added, or one removed by its place
+            kept = list(employee["service_areas"] or [])
+            if "remove_area" in form:
+                updates["service_areas"] = [a for i, a in enumerate(kept) if str(i) != form["remove_area"]]
+            else:
+                updates["service_areas"] = parse_areas(",".join([*kept, form["add_area"]]))
         if "voice" in form:
             chosen = catalogue.voice(form["voice"])
             updates["voice"] = json.dumps({"backend": chosen.backend, "speaker": chosen.key})
@@ -1008,6 +1029,8 @@ async def save(db: Database, session: Session, employee_id: str, section: str, f
             updates["steps"] = json.dumps(_steps(form, list(employee["steps"])))
         if form.get("strictness") in catalogue.STRICTNESS:
             updates["script_strictness"] = form["strictness"]
+        if form.get("script_style") in catalogue.STYLES:
+            updates["script_style"] = form["script_style"]
         if section == "voice" or (section == "draft" and "primary" in form):
             spoken = catalogue.languages(catalogue.job(employee["job_type"])) or tuple(employee["languages"])
             chosen = [code for code in spoken if form.get(f"lang_{code}") == "1"]
