@@ -11,6 +11,7 @@ taken out.
 """
 
 import os
+import re
 
 LANGUAGE_NAMES = {"en": "English", "hi": "Hindi", "te": "Telugu", "ta": "Tamil",
                   "kn": "Kannada", "ml": "Malayalam"}
@@ -225,3 +226,22 @@ def english_fallbacks(language: str) -> dict[str, str]:
     cannot, unknown = CANNOT_DO[language], NO_INFO[language]
     return {CANNOT_DO["en"]: cannot, "I am not able to do that yet.": cannot,
             NO_INFO["en"]: unknown, "I do not have that information.": unknown}
+
+
+# Telugu the model gets wrong, put right in every reply before it is spoken. "ఇంకా ఏదైనా అడగదా?"
+# ("does it ask anything else?") came on the 18 Dec 2026 09:44 and 14:26 calls, and the caller corrected
+# it: "అడగదా కాదు అడగాలా?". Meant: "would you like to ask anything else?". Whole words only: Telugu
+# letters on either side make it part of another word. NATIVE REVIEW of any new line here.
+_TELUGU = "\u0C00-\u0C7F"
+TELUGU_FIXES = (
+    (re.compile(f"(?<![{_TELUGU}])అడగదా(?![{_TELUGU}])"), "అడగాలనుకుంటున్నారా"),
+)
+
+
+def fix_telugu(text: str) -> str:
+    """`text` with the Telugu mistakes of TELUGU_FIXES put right; unchanged when it has none."""
+    if not text or not any("\u0C00" <= ch <= "\u0C7F" for ch in text):
+        return text
+    for pattern, right in TELUGU_FIXES:
+        text = pattern.sub(right, text)
+    return text

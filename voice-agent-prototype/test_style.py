@@ -19,7 +19,8 @@ from voice_agent.language import SUPPORTED, LanguageTracker, script_of, voice_la
 from voice_agent.sanitize import ReplyFilter
 from voice_agent.location import asks_for_city
 from voice_agent.style import (CALL_BACK, CANNOT_DO, EXAMPLES, LANGUAGE_NAMES, NO_INFO, NUDGE_TEXTS, SAY_AGAIN,
-                               SEARCH_FAILED, SEARCH_FILLER, STYLE_NOTES, english_fallbacks, language_note)
+                               SEARCH_FAILED, SEARCH_FILLER, STYLE_NOTES, english_fallbacks, fix_telugu,
+                               language_note)
 from voice_agent.tts_sarvam import LANGUAGE_CODES
 
 SIX = ("en", "hi", "te", "ta", "kn", "ml")
@@ -147,6 +148,13 @@ def main() -> None:
         match = detect_exit_intent(hang_up)
         check(f"{code}: its hang-up is heard", match is not None, match)
         check(f"{code}: and gets its goodbye", pick_language(code, match.language if match else "") == code)
+    # 18 Dec 2026, 09:44 and 14:26: "ఇంకా ఏదైనా అడగదా?" ("does it ask anything else?"); the caller corrected it.
+    check("Telugu fix: 'ఇంకా ఏదైనా అడగదా?' becomes 'would you like to ask anything else?'",
+          fix_telugu("సరే అండి. ఇంకా ఏదైనా అడగదా?") == "సరే అండి. ఇంకా ఏదైనా అడగాలనుకుంటున్నారా?",
+          fix_telugu("సరే అండి. ఇంకా ఏదైనా అడగదా?"))
+    check("Telugu fix: whole words only, and other text unchanged",
+          fix_telugu("అడగదామా అండి?") == "అడగదామా అండి?" and fix_telugu("Anything else?") == "Anything else?"
+          and fix_telugu("మా team call చేస్తారు.") == "మా team call చేస్తారు.")
     check("a Telugu 'this phone is mine' does not hang up", detect_exit_intent("ఈ phone ఇది నాది కాదు") is None)
 
     print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")

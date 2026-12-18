@@ -73,7 +73,7 @@ from voice_agent.ops import bus, mount_ops
 from voice_agent.language import SCRIPTS, LanguageTracker, base_language, script_of, voice_language
 from voice_agent.search import TOOL_NAME, CallSearch, SearchOutcome, search_provider, tool_messages
 from voice_agent.style import (BUSY, CALL_BACK, LANGUAGE_NAMES, MOVE_ON, NUDGE_TEXTS, SAY_AGAIN, SEARCH_FAILED, SEARCH_FILLER,
-                               english_fallbacks, language_note)
+                               english_fallbacks, fix_telugu, language_note)
 from voice_agent.llm import DEFAULT_MODELS, DEFAULT_TEMPERATURES, MIN_REASONING_EFFORT, GroqLLM, ToolCall, describe_finish, make_llm
 from voice_agent.resample import at_rate, resample_pcm, warm_at_rate
 from voice_agent import outbound, questions
@@ -2405,6 +2405,7 @@ class LoopbackCall:
                         got.append(delta)
                         if ready := reply_filter.feed(delta):
                             ready = english_times(ready) if times_in_english else ready
+                            ready = fix_telugu(ready)
                             spoken.append(ready)
                             yield ready
                         if reply_filter.capped:
@@ -2414,6 +2415,7 @@ class LoopbackCall:
             truncated = self.llm.last_finish_reason == "length"
             if tail := reply_filter.finish(truncated=truncated):
                 tail = english_times(tail) if times_in_english else tail
+                tail = fix_telugu(tail)
                 spoken.append(tail)
                 yield tail
             raw.extend(got)
