@@ -1,38 +1,46 @@
-"""The AI employees' faces: flat illustrated characters wearing a headset (templates/_avatar.html draws
-them), as in the approved design system (16 Dec 2026). Illustrated, never photos: a photo of a real
-person would suggest a real person answers, and the headset says "your front desk". Drawn here, so
-nothing is licensed or loaded from another site.
+"""The AI employees' pictures: smiling cartoon front-desk employees wearing a headset and a blazer
+(templates/_avatar.html draws them), one look for each voice (18 Dec 2026 designs), so an employee
+looks the same everywhere and changes look only when its voice changes. Illustrated, never photos:
+a photo of a real person would suggest a real person answers, and the headset says "your front
+desk". Drawn here, so nothing is licensed or loaded from another site.
 
-An employee's look is picked from its id (or any seed), so it stays the same everywhere and from day to
-day; whether it is a woman or a man follows its voice (catalogue.Voice.gender), else its name.
+    key = gender_of(name, voice_key)     # "divya", ... or "female"/"male" when the voice is unknown
+    look(seed, key)                      # the colours and hair the template draws
 """
 
 from __future__ import annotations
 
-import hashlib
-
 from dashboard import catalogue
 
-# (face, the shade for the neck and ears): four Indian skin tones, light to deep.
-SKINS = (("#F1CBA6", "#E2B089"), ("#E2B18A", "#CE9870"), ("#C98F63", "#B47A51"), ("#A6704A", "#8F5E3C"))
-HAIRS = ("#1E1915", "#2A1D16", "#3B271B")
-TOPS = ("#23664B", "#2F4B6E", "#7A3B4B", "#C27A2C", "#3D7D8C", "#5B4B9A")
-BACKS = ("#E5F0E8", "#E8EFF8", "#F6EADF", "#EEEBF8", "#E1F0F0")
-STYLES = {"female": ("long", "bun", "bob"), "male": ("short", "side", "beard")}
+# One look per voice (catalogue.VOICES): skin and its shade, hair, the blazer and its dark side, and the
+# circle behind. Four Indian skin tones; blazer colours that tell the six apart.
+VOICE_LOOKS = {
+    "divya": {"gender": "female", "hair": "long", "skin": "#F0C4A0", "shade": "#E2A982", "hair_color": "#2B1D17",
+              "top": "#4466EC", "top_dark": "#2F4FD6", "back": "#DCE3FC"},
+    "akshara": {"gender": "female", "hair": "bun", "skin": "#D9A27C", "shade": "#C68C66", "hair_color": "#1E1512",
+                "top": "#14937F", "top_dark": "#0F7464", "back": "#D7F0EB", "bindi": True},
+    "kavita": {"gender": "female", "hair": "bob", "skin": "#E8B793", "shade": "#D49F79", "hair_color": "#3A2A22",
+               "top": "#7556E0", "top_dark": "#5B3EC6", "back": "#E8E2FB"},
+    "pavan": {"gender": "male", "hair": "short", "skin": "#E8B48C", "shade": "#D39C74", "hair_color": "#1F1612",
+              "top": "#3557D8", "top_dark": "#2643B5", "back": "#DCE3FC"},
+    "karthik": {"gender": "male", "hair": "side", "skin": "#C68D62", "shade": "#AF774F", "hair_color": "#16110E",
+                "top": "#0E7490", "top_dark": "#0A5A70", "back": "#D5EEF4", "mustache": True},
+    "amrit": {"gender": "male", "hair": "short", "skin": "#DCA47D", "shade": "#C78D66", "hair_color": "#2A1E18",
+              "top": "#C2581C", "top_dark": "#9C4413", "back": "#FBE5D6", "beard": True},
+}
+DEFAULT_LOOK = {"female": "divya", "male": "pavan"}
 
 
 def gender_of(name: str | None = None, voice_key: str | None = None) -> str:
-    """"female" or "male": the voice's, else the name's if it is one of the suggested names, else female."""
-    if voice_key and any(v.key == voice_key for v in catalogue.VOICES):
-        return catalogue.voice(voice_key).gender
+    """The look to draw: the voice's key when it is one of ours (a retired voice's replacement), else
+    "female" or "male" from the name if it is one of the suggested names, else "female"."""
+    key = catalogue.RETIRED_VOICES.get(voice_key or "", voice_key or "")
+    if key in VOICE_LOOKS:
+        return key
     return catalogue.suggested_name(name or "") or "female"
 
 
-def look(seed: object, gender: str = "female") -> dict:
-    """The colours and hair style for `seed` (an employee's id, or its name before it has one)."""
-    digest = hashlib.sha256(str(seed).encode()).digest()
-    gender = gender if gender in STYLES else "female"
-    skin, shade = SKINS[digest[0] % len(SKINS)]
-    return {"gender": gender, "skin": skin, "shade": shade, "hair_color": HAIRS[digest[1] % len(HAIRS)],
-            "top": TOPS[digest[2] % len(TOPS)], "back": BACKS[digest[3] % len(BACKS)],
-            "hair": STYLES[gender][digest[4] % len(STYLES[gender])]}
+def look(seed: object, key: str = "female") -> dict:
+    """The colours and hair for `key` (gender_of's answer). `seed` (an employee's id) is no longer
+    used: the look follows the voice."""
+    return VOICE_LOOKS.get(key) or VOICE_LOOKS[DEFAULT_LOOK.get(key, "divya")]

@@ -1,0 +1,111 @@
+{% extends "hire_base.html" %}
+{% from "_avatar.html" import avatar %}
+{% from "_hire_art.html" import hire_girl %}
+{# Hiring's step 4 of 6 (18 Dec 2026 designs): a test call with the draft from the browser (TEST_CALLS;
+   static/test_call.js with data-live-ui: the timer counts up, mute and speaker, the transcript as it
+   goes and the checklist ticked as the call goes). "Test call complete" waits for one test call of
+   compose.TEST_CALL_SECONDS in which the owner spoke, as publishing does. #}
+{% set business = employee.business_name or workspace_name %}
+{% set look = avatar_gender(employee.name, voice.key if voice else None) %}
+{% set passed = test_calls | selectattr("ended") | selectattr("turns") | list %}
+{% set tested = tested_call is not none %}
+{% block title %}Callvilo · Test {{ employee.name }}{% endblock %}
+{% block hire %}
+<div class="tc-grid">
+  <section class="tc-main v3-card test-call" aria-labelledby="tc-heading" data-test-call data-live-ui
+           data-start="/employees/{{ employee.id }}/test-call" data-result="/employees/{{ employee.id }}/test-calls/"
+           data-socket="{{ test_call_socket }}" data-csrf="{{ csrf }}" data-name="{{ employee.name }}"
+           data-worklet="{{ asset['test_call_worklet.js'] }}" data-save-form="">
+    <template data-tc-face>{{ avatar(employee.id, look, 36, "tc-turn-face") }}</template>
+    <div class="tc-head">
+      <span class="tc-head-icon" aria-hidden="true">{{ icon("file", 22) }}</span>
+      <div>
+        <h2 id="tc-heading" class="tc-title">Testing your AI employee</h2>
+        <p class="tc-sub">Have a real conversation with the draft. Speak for at least 15 seconds.</p>
+      </div>
+      <span class="tc-badge">{{ icon("flask", 15) }}Draft preview (not live)</span>
+    </div>
+    <div class="tc-stage">
+      <div class="tc-phone" data-tc-phone>
+        <div class="tc-pic">
+          <span class="tc-waves" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+          <span class="tc-ring">{{ avatar(employee.id, look, 190, "tc-face") }}</span>
+          <span class="tc-waves" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+        </div>
+        <p class="tc-name">{{ employee.name }}</p>
+        <p class="tc-what">Draft v{{ versions | count + 1 }} · {{ business or "your business" }}</p>
+        <span class="tc-timer" data-test-call-timer hidden>00:00</span>
+        {% if editable %}
+        <div class="tc-controls">
+          <button class="tc-btn" type="button" data-test-call-mute disabled aria-pressed="false">
+            <span class="tc-btn-icon">{{ icon("mic", 22) }}</span><span data-label>Mute</span></button>
+          <button class="tc-call is-start" type="button" data-test-call-start disabled>
+            <span class="tc-call-icon">{{ icon("phone", 26) }}</span><span>Start call</span></button>
+          <button class="tc-call is-end" type="button" data-test-call-end hidden>
+            <span class="tc-call-icon">{{ icon("hangup", 28) }}</span><span>End call</span></button>
+          <button class="tc-btn" type="button" data-test-call-speaker disabled aria-pressed="false">
+            <span class="tc-btn-icon">{{ icon("volume", 22) }}</span><span data-label>Speaker</span></button>
+        </div>
+        {% endif %}
+        <p class="test-call-status tc-status" data-test-call-status role="status" aria-live="polite">
+          {% if editable %}<span class="js-only-hide">Test calls need JavaScript turned on.</span>
+          {% else %}Only the owner or a manager can start a test call.{% endif %}
+        </p>
+      </div>
+      <div class="tc-transcript">
+        <div class="tc-tr-head">
+          <h3 class="tc-tr-title">{{ icon("list", 18) }}Live transcript</h3>
+          <span class="tc-live" data-live hidden><i></i>Live</span>
+        </div>
+        <ol class="tc-turns" data-test-call-turns>
+          <li class="tc-empty" data-tc-empty>Press Start call and talk as a caller would: ask about your services, prices or timings.</li>
+        </ol>
+        <p class="tc-going" data-in-progress hidden><span class="tc-dots"><i></i><i></i><i></i></span>Call in progress…</p>
+      </div>
+    </div>
+    <p class="tc-small">Uses your microphone; wear headphones for the best result. Up to 3 minutes a call and 10 minutes a day, free.</p>
+    {% if editable %}<script src="{{ asset['test_call.js'] }}" defer></script>{% endif %}
+  </section>
+
+  <aside class="tc-side">
+    <section class="v3-card tc-check" aria-labelledby="check-heading">
+      <h2 class="tc-box-title" id="check-heading">{{ icon("clipboard", 20) }}Test call checklist</h2>
+      <ul class="tc-check-list" data-tc-checks>
+        <li class="{{ 'is-done' if passed }}" data-check="started"><span class="tc-tick" aria-hidden="true"></span>Test call started</li>
+        <li class="{{ 'is-done' if tested }}" data-check="spoke"><span class="tc-tick" aria-hidden="true"></span><span>Spoke for at least 15 seconds
+          <small data-spoke-time>{% if tested %}{{ tested_call.seconds }}s ✓{% endif %}</small></span></li>
+        <li class="{{ 'is-done' if passed }}" data-check="answered"><span class="tc-tick" aria-hidden="true"></span>AI responded using your draft information</li>
+        <li class="{{ 'is-done' if passed }}" data-check="ended"><span class="tc-tick" aria-hidden="true"></span>Call completed</li>
+      </ul>
+    </section>
+    <section class="v3-card tc-know" aria-labelledby="know-heading">
+      <h2 class="tc-box-title tc-know-title" id="know-heading">{{ icon("info", 20) }}Good to know</h2>
+      <ul>
+        <li>This uses your draft (not live) version of the AI employee.</li>
+        <li>Test calls <strong>never appear in Leads or Conversations</strong>.</li>
+        <li>You can repeat the test call as many times as you like.</li>
+      </ul>
+    </section>
+    {% if editable %}
+    <form method="post" action="/hire/{{ employee.id }}/advance" class="tc-next">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="to" value="number">
+      <button class="btn btn-primary tc-done" type="submit" data-test-call-done {% if not tested %}disabled{% endif %}>
+        {{ icon("check", 18) }}Test call complete {{ icon("arrow", 16) }}</button>
+      <button class="btn btn-quiet tc-again" type="button" data-test-call-again>{{ icon("refresh", 17) }}Try again</button>
+      <button class="btn-link tc-skip" type="submit">Skip for now: you’ll need one before publishing</button>
+    </form>
+    {% endif %}
+    {% if test_calls %}
+    <details class="v3-card tc-recent">
+      <summary>Earlier test calls ({{ test_calls | count }})</summary>
+      <ul>
+        {% for call in test_calls %}
+        <li><a class="btn-link" href="/employees/{{ employee.id }}/test-calls/{{ call.id }}">{{ when(call.at, tz) }}{% if call.length %} · {{ call.length }}{% endif %} · {{ call.turns | count }} turn{{ "" if call.turns | count == 1 else "s" }}</a></li>
+        {% endfor %}
+      </ul>
+    </details>
+    {% endif %}
+  </aside>
+</div>
+{% endblock %}

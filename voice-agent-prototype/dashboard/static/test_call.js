@@ -12,6 +12,20 @@
   if (!startButton) return;
   const name = card.dataset.name || "The employee";
   const RATE = 16000;
+  // The hiring page's test call (18 Dec 2026 designs, data-live-ui): the timer counts up, mute and
+  // speaker buttons, the transcript with each line's time, and its checklist ticked as the call goes.
+  const live = "liveUi" in card.dataset;
+  const muteButton = card.querySelector("[data-test-call-mute]");
+  const speakerButton = card.querySelector("[data-test-call-speaker]");
+  const liveBadge = card.querySelector("[data-live]");
+  const going = card.querySelector("[data-in-progress]");
+  const faceTemplate = card.querySelector("template[data-tc-face]");
+  const checks = document.querySelector("[data-tc-checks]");
+  const doneButton = document.querySelector("[data-test-call-done]");
+  const againButton = document.querySelector("[data-test-call-again]");
+  const spokeTime = document.querySelector("[data-spoke-time]");
+  const SPOKE_S = 15;
+  const tick = (key, on = true) => checks?.querySelector(`[data-check="${key}"]`)?.classList.toggle("is-done", on);
 
   function say(text) {
     status.textContent = text;
@@ -44,7 +58,54 @@
     return samples;
   }
 
+  const seen = new Map(); // "n:who" -> when it first showed, in seconds from the call's start
+  let began = 0;
+  let callerSpoke = false;
+  let agentSpoke = false;
+  const elapsed = () => (began ? (performance.now() - began) / 1000 : 0);
+  const mmss = (seconds) => {
+    const s = Math.max(0, Math.round(seconds));
+    return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+  };
+
+  function showLiveTurns(turns) {
+    turnsList.replaceChildren();
+    turns.forEach((turn, n) => {
+      for (const [who, text, mine] of [["You", turn.caller, true], [name, turn.agent, false]]) {
+        if (!text) continue;
+        const key = `${n}:${mine ? "you" : "it"}`;
+        if (!seen.has(key)) seen.set(key, elapsed());
+        const item = document.createElement("li");
+        item.className = mine ? "tc-turn is-you" : "tc-turn is-it";
+        const face = document.createElement("span");
+        face.className = "tc-turn-av";
+        if (mine) face.textContent = "You".slice(0, 1);
+        else if (faceTemplate) face.append(faceTemplate.content.cloneNode(true));
+        const body = document.createElement("div");
+        body.className = "tc-turn-body";
+        const head = document.createElement("span");
+        head.className = "tc-turn-head";
+        const who_ = document.createElement("strong");
+        who_.textContent = mine ? "You" : name;
+        const at = document.createElement("time");
+        at.textContent = mmss(seen.get(key));
+        head.append(who_, at);
+        const bubble = document.createElement("p");
+        bubble.className = "tc-turn-text";
+        bubble.textContent = text;
+        body.append(head, bubble);
+        item.append(face, body);
+        turnsList.append(item);
+        if (mine) callerSpoke = true;
+        else agentSpoke = true;
+      }
+    });
+    if (agentSpoke) tick("answered");
+    turnsList.scrollTop = turnsList.scrollHeight;
+  }
+
   function showTurns(turns) {
+    if (live) return showLiveTurns(turns);
     turnsList.replaceChildren();
     for (const turn of turns) {
       for (const [who, text, kind] of [["You", turn.caller, "turn-you"], [name, turn.agent, "turn-agent"]]) {
@@ -76,6 +137,8 @@
       this.marks = new Map(); // timeout -> marker name
       this.ending = false;
       this.closed = false;
+      this.out = context.createGain(); // the speaker button turns this down to nothing
+      this.out.connect(context.destination);
     }
 
     send(message) {
@@ -99,6 +162,12 @@
         this.send({ event: "start" });
         say(`Connected. ${name} is answering…`);
         this.tick();
+        if (live) {
+          tick("started");
+          if (liveBadge) liveBadge.hidden = false;
+          if (going) going.hidden = false;
+          for (const b of [muteButton, speakerButton]) if (b) b.disabled = false;
+        }
       };
       this.ws.onmessage = (event) => this.receive(event.data);
       this.ws.onclose = () => this.finish();
@@ -106,10 +175,17 @@
     }
 
     tick() {
-      const began = performance.now();
+      began = performance.now();
       timer.hidden = false;
       const update = () => {
-        const left = this.started.seconds - (performance.now() - began) / 1000;
+        const gone = (performance.now() - began) / 1000;
+        if (live) {
+          timer.textContent = mmss(gone);
+          if (callerSpoke && gone >= SPOKE_S) tick("spoke");
+          if (spokeTime) spokeTime.textContent = `${Math.round(gone)}s${callerSpoke && gone >= SPOKE_S ? " ✓" : ""}`;
+          return;
+        }
+        const left = this.started.seconds - gone;
         timer.textContent = `${clock(left)} left`;
       };
       update();
@@ -136,7 +212,7 @@
       buffer.copyToChannel(samples, 0);
       const source = this.context.createBufferSource();
       source.buffer = buffer;
-      source.connect(this.context.destination);
+      source.connect(this.out);
       const at = Math.max(this.context.currentTime + 0.03, this.next);
       source.start(at);
       this.next = at + buffer.duration;
@@ -198,6 +274,19 @@
       endButton.hidden = true;
       startButton.hidden = false;
       startButton.disabled = false;
+      if (live) {
+        startButton.querySelector("span:last-child").textContent = "Call again";
+        const gone = elapsed();
+        tick("ended");
+        if (liveBadge) liveBadge.hidden = true;
+        if (going) going.hidden = true;
+        for (const b of [muteButton, speakerButton]) if (b) { b.disabled = true; b.setAttribute("aria-pressed", "false"); }
+        const passed = callerSpoke && agentSpoke && gone >= SPOKE_S;
+        if (passed && doneButton) doneButton.disabled = false;
+        say(passed ? "Call ended. That counts as your test call." : `Call ended. Talk for at least ${SPOKE_S} seconds for it to count.`);
+        call = null;
+        return;
+      }
       startButton.textContent = "Start another test call";
       say("Call ended.");
       call = null;
@@ -257,6 +346,12 @@
     say("Starting…");
     const old = card.querySelector("[data-test-call-result]");
     if (old) old.remove();
+    seen.clear();
+    callerSpoke = false;
+    agentSpoke = false;
+    began = 0;
+    if (live) for (const key of ["started", "spoke", "answered", "ended"]) tick(key, false);
+    if (spokeTime) spokeTime.textContent = "";
     showTurns([]);
     // Made inside the click, so the browser lets it play.
     const context = new AudioContext();
@@ -303,5 +398,27 @@
 
   endButton.addEventListener("click", () => {
     if (call) call.end(true);
+  });
+
+  muteButton?.addEventListener("click", () => {
+    if (!call) return;
+    const muted = muteButton.getAttribute("aria-pressed") !== "true";
+    for (const track of call.mic.getAudioTracks()) track.enabled = !muted;
+    muteButton.setAttribute("aria-pressed", String(muted));
+    muteButton.querySelector("[data-label]").textContent = muted ? "Unmute" : "Mute";
+  });
+
+  speakerButton?.addEventListener("click", () => {
+    if (!call) return;
+    const off = speakerButton.getAttribute("aria-pressed") !== "true";
+    call.out.gain.value = off ? 0 : 1;
+    speakerButton.setAttribute("aria-pressed", String(off));
+    speakerButton.querySelector("[data-label]").textContent = off ? "Speaker off" : "Speaker";
+  });
+
+  againButton?.addEventListener("click", () => {
+    if (call) return;
+    startButton.scrollIntoView({ block: "center", behavior: "smooth" });
+    startButton.click();
   });
 })();

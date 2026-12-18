@@ -88,7 +88,7 @@ def flow(urls, clips_dir: Path) -> None:
         print("Home: describe your business")
         text = client.get("/").text
         check("the hiring steps and a website box, sent to /hire/new", 'action="/hire/new"' in text
-              and 'name="words"' in text and 'name="website"' in text and "hire your new front-desk employee" in text)
+              and 'name="words"' in text and 'name="website"' in text and "hire your AI employee" in text)
         check("examples that fill the box, never send it", all(f'href="/hire?example={k}#describe"' in text for k in EXAMPLES))
         check("the templates a link away", 'href="/hire?templates=1"' in text and "Pick your kind of business" not in text)
         check("  and there", "Pick your kind of business" in client.get("/hire?templates=1").text)
@@ -125,7 +125,8 @@ def flow(urls, clips_dir: Path) -> None:
               and re.fullmatch(r"/hire/[0-9a-f-]{36}/drafting", r.headers["location"]), r.headers.get("location"))
         eid = r.headers["location"].split("/")[2]
         text = wait_for_review(client, eid)
-        check("then its review", "Check Asha before it starts" in text and "Step 2 of 4" in text, text[:200])
+        check("then its review", "Review your AI employee" in text and 'aria-current="step"' in text
+              and ">Review</span>" in text, text[:200])
         check("the drafting page sends a finished draft on", client.get(f"/hire/{eid}/drafting").status_code == 303)
         check("and the template flow's steps aren't open to it", client.get(f"/hire/{eid}/business").headers.get(
               "location") == f"/hire/{eid}/review")
@@ -152,11 +153,10 @@ def flow(urls, clips_dir: Path) -> None:
         check("location asked, hours not (they gave them)", "location" in {g[1] for g in gaps}
               and "hours" not in {g[1] for g in gaps}, gaps)
         check("the review shows the questions, the facts by topic, their sources with numbers marked",
-              "Needs your answer" in text and "Where are you?" in text and '<h3 class="topic-title">Prices</h3>' in text
-              and "<mark>55,000</mark>" in text and "From: Services page" in text, text[:0])
-        check("summary: facts, and how many need an answer", re.search(r"<strong>\d+</strong> facts", text)
-              and f"<strong>{len(gaps)}</strong> need" in text)
-        check("it can't go live without a city yet", "the city the business is in" in text)
+              "Unanswered questions" in text and "Where are you?" in text and ">Prices</label>" in text
+              and "<mark>55,000</mark>" in text and 'href="https://examplesolar.in' in text, text[:0])
+        check("summary: how many need an answer", f"Unanswered questions ({len(gaps)})" in text)
+        check("it can't go live without a city yet", 'City <span class="needs-chip">Needs your answer</span>' in text)
         check("the stand-in counted one AI action", db(urls, "SELECT count(*) FROM usage_log WHERE kind = 'draft'")[0][0] == 1)
 
         print("\nreview: answering, skipping, changing")
@@ -192,13 +192,17 @@ def flow(urls, clips_dir: Path) -> None:
         check("the city saved", db(urls, "SELECT city FROM workspaces w JOIN employees e ON e.workspace_id = w.id"
                                          " WHERE e.id = %s", eid)[0][0] == "Sampletown")
         text = client.get(f"/hire/{eid}/review").text
-        missing = re.search(r"Before (?:it can go live|you can finish hiring), it needs ([^<]*)", text)
-        check("the review: answered, skipped; only the go-live checklist's offer and test call left",
-              "it's now a fact under Location" in text
-              and (not others or "will take a message for this" in text) and missing is not None
-              and missing.group(1) == "a fact on what the business offers, one test call: talk to it from this page first.",
-              (text[missing.start():missing.start() + 300] if missing else "", "now a fact" in text,
-               "take a message for this" in text))
+        check("the review: answered, skipped", "Answered: it’s a fact now." in text
+              and (not others or "Asha takes a message for this." in text), ("fact now" in text, "a message for" in text))
+        check("Next: to the test call", post(client, f"/hire/{eid}/review", {**form, f"answer_{location[0]}": "",
+              "skip": "", "action": "next"}).headers.get("location") == f"/hire/{eid}/test")
+        check("  a later step isn't open yet", client.get(f"/hire/{eid}/publish").headers.get("location")
+              == f"/hire/{eid}/test")
+        post(client, f"/hire/{eid}/advance", {"to": "publish"})
+        text = client.get(f"/hire/{eid}/publish").text
+        todo = re.findall(r'<li class="pb-row is-missing">.*?<span class="pb-label">([^<]*)</span>', text, re.S)
+        check("Publish: only the offer and the test call left, and Publish held back",
+              todo == ["Services", "Test call completed"] and 'class="btn btn-primary pb-go" type="submit" disabled' in text, todo)
         if others:
             post(client, f"/hire/{eid}/review", {**form, f"answer_{location[0]}": "", "unskip": str(others[0][0]),
                                                  "skip": ""})
@@ -217,7 +221,7 @@ def flow(urls, clips_dir: Path) -> None:
                                                  "words": WORDS + " Fees for a site survey are ₹500."})
         check("Redo the draft: to drafting", r.status_code == 303 and r.headers["location"] == f"/hire/{eid}/drafting")
         text = wait_for_review(client, eid)
-        check("then its review again", "Check Asha before it starts" in text)
+        check("then its review again", "Review your AI employee" in text)
         texts = [t for (t,) in db(urls, "SELECT text FROM facts WHERE employee_id = %s", eid)]
         check("their new words are in", "Fees for a site survey are ₹500." in texts, texts)
         check("what they changed, answered and added stayed", "Open 9 am to 6 pm, Monday to Saturday. Closed on Sundays." in texts
@@ -234,8 +238,8 @@ def flow(urls, clips_dir: Path) -> None:
 
         print("\ngo live")
         ready_to_go_live(urls.admin, eid)  # what it offers, and its test call
-        r = post(client, f"/hire/{eid}/review", {**form, f"answer_{location[0]}": "", "skip": "", "action": "live"})
-        check("Go live: version 1, to its page", r.status_code == 303
+        r = post(client, f"/hire/{eid}/publish", {})
+        check("Publish and go live: version 1, to its page", r.status_code == 303
               and r.headers["location"] == f"/employees/{eid}?tab=overview&live=1", r.headers.get("location"))
         settings_, prompt, fact_ids_ = db(urls, "SELECT settings, system_prompt, fact_ids FROM employee_versions"
                                                 " WHERE employee_id = %s", eid)[0]

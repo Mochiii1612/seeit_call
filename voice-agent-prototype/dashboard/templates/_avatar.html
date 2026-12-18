@@ -1,28 +1,71 @@
-{#- An AI employee's face (dashboard/avatars.py): a flat illustrated character with a headset, on a 120-unit
-    square the page rounds. Inline SVG is markup, not script, so the Content-Security-Policy allows it. -#}
-{% macro avatar(seed, gender="female", size=48, cls="") -%}
-{%- set a = avatar_look(seed, gender) -%}
-<svg class="face{% if cls %} {{ cls }}{% endif %}" width="{{ size }}" height="{{ size }}" viewBox="0 0 120 120" aria-hidden="true" focusable="false">
-<rect width="120" height="120" fill="{{ a.back }}"/>
-{%- if a.hair == "long" %}<path d="M36,54 C33,29 46,19 60,19 C75,19 87,29 84,54 L89,102 C78,109 42,109 31,102 Z" fill="{{ a.hair_color }}"/>
-{%- elif a.hair == "bob" %}<path d="M37,56 C33,29 46,20 60,20 C75,20 87,29 83,56 L85,78 C76,83 44,83 35,78 Z" fill="{{ a.hair_color }}"/>
-{%- elif a.hair == "bun" %}<circle cx="60" cy="19" r="11" fill="{{ a.hair_color }}"/>{% endif %}
-<path d="M14,120 C17,97 35,86 60,86 C85,86 103,97 106,120 Z" fill="{{ a.top }}"/>
-<rect x="52" y="66" width="16" height="24" rx="7" fill="{{ a.shade }}"/>
-<path d="M50,86 L60,98 L70,86 Z" fill="{{ a.shade }}"/>
-<ellipse cx="41" cy="57" rx="4" ry="6" fill="{{ a.shade }}"/><ellipse cx="79" cy="57" rx="4" ry="6" fill="{{ a.shade }}"/>
-<ellipse cx="60" cy="54" rx="19" ry="22" fill="{{ a.skin }}"/>
-{%- if a.gender == "female" %}<path d="M40,55 C37,32 48,23 60,23 C73,23 84,32 80,55 C78,44 72,37 63,35 C56,41 47,44 40,55 Z" fill="{{ a.hair_color }}"/>
-{%- elif a.hair == "side" %}<path d="M41,52 C38,30 50,22 62,23 C75,24 83,32 79,52 C78,43 74,38 70,36 C62,35 52,36 45,42 Z" fill="{{ a.hair_color }}"/>
-{%- else %}<path d="M41,50 C39,31 49,25 60,25 C72,25 81,31 79,50 C77,42 72,38 66,37 C58,39 48,40 43,44 C42,46 41,48 41,50 Z" fill="{{ a.hair_color }}"/>{% endif %}
-{%- if a.hair == "beard" %}<path d="M42,59 C43,74 51,80 60,80 C69,80 77,74 78,59 C75,68 68,72 60,72 C52,72 45,68 42,59 Z" fill="{{ a.hair_color }}" opacity="0.9"/>{% endif %}
-<path d="M49,48 Q53,46 57,48 M63,48 Q67,46 71,48" fill="none" stroke="{{ a.hair_color }}" stroke-width="2" stroke-linecap="round"/>
-<circle cx="53" cy="55" r="2.4" fill="#2A1C14"/><circle cx="67" cy="55" r="2.4" fill="#2A1C14"/>
-<path d="M54,65 Q60,70 66,65" fill="none" stroke="#8C3B2E" stroke-width="2.2" stroke-linecap="round"/>
-<ellipse cx="47.5" cy="62" rx="3.6" ry="2" fill="#E9877A" opacity="0.28"/><ellipse cx="72.5" cy="62" rx="3.6" ry="2" fill="#E9877A" opacity="0.28"/>
-<path d="M38,54 C37,30 48,20 60,20 C72,20 83,30 82,54" fill="none" stroke="#253446" stroke-width="3.6" stroke-linecap="round"/>
-<rect x="33" y="48" width="9" height="16" rx="4.5" fill="#253446"/><rect x="78" y="48" width="9" height="16" rx="4.5" fill="#253446"/>
-<path d="M37,62 C38,72 44,77 52,76" fill="none" stroke="#253446" stroke-width="2.4" stroke-linecap="round"/>
-<circle cx="53.5" cy="75.8" r="2.9" fill="#3FAE7A"/>
+{#- An AI employee's picture (dashboard/avatars.py): a smiling cartoon front-desk employee with a headset,
+    in a blazer, one look for each voice (18 Dec 2026 designs). `persona` draws the whole bust (the Hire
+    pages' big picture); `avatar` crops it to the face in a circle, for lists, chats and cards.
+    Inline SVG is markup, not script, so the Content-Security-Policy allows it. -#}
+{% macro persona(a, size=240, head=False, cls="", waves=True) -%}
+{%- set female = a.gender == "female" -%}
+<svg class="persona{% if head %} face{% endif %}{% if cls %} {{ cls }}{% endif %}" width="{{ size }}" height="{{ size if head else (size * 7 / 6) | round | int }}"
+     viewBox="{{ '66 38 108 108' if head else '0 0 240 280' }}" aria-hidden="true" focusable="false">
+{%- if head %}<rect x="66" y="38" width="108" height="108" fill="{{ a.back }}"/>
+{%- else %}
+  <circle cx="120" cy="150" r="104" fill="{{ a.back }}"/>
+  <circle cx="120" cy="150" r="80" fill="#FFFFFF" opacity="0.5"/>
+  {%- if waves %}
+  <g stroke="{{ a.top }}" stroke-width="4.5" stroke-linecap="round" opacity="0.85">
+    <path d="M190 90v14"/><path d="M200 80v34"/><path d="M210 87v20"/><path d="M220 93v8"/>
+  </g>
+  <g fill="#F5B83D"><path d="M44 70l3 7 7 3-7 3-3 7-3-7-7-3 7-3z"/><circle cx="62" cy="52" r="2.5"/></g>
+  {%- endif %}
+{%- endif %}
+{%- if a.hair == "long" %}
+  <path d="M80 112C74 62 96 40 120 40s46 22 40 72c3 24 10 44 18 60-14 14-38 16-58 16s-44-2-58-16c8-16 15-36 18-60z" fill="{{ a.hair_color }}"/>
+{%- elif a.hair == "bob" %}
+  <path d="M82 112C76 62 96 42 120 42s44 20 38 70c2 12 5 22 9 30-14 7-31 9-47 9s-33-2-47-9c4-8 7-18 9-30z" fill="{{ a.hair_color }}"/>
+{%- elif a.hair == "bun" %}
+  <circle cx="120" cy="46" r="17" fill="{{ a.hair_color }}"/>
+  <path d="M86 108C82 70 100 52 120 52s38 18 34 56c-6 4-62 4-68 0z" fill="{{ a.hair_color }}"/>
+{%- endif %}
+  <rect x="108" y="128" width="24" height="34" rx="10" fill="{{ a.shade }}"/>
+  <path d="M40 280c2-64 36-94 80-98 44 4 78 34 80 98z" fill="{{ a.top }}"/>
+  <path d="M102 182q18 8 36 0l-18 40z" fill="#FFFFFF"/>
+  <path d="M100 184l20 44-12 14-26-44z" fill="{{ a.top_dark }}"/>
+  <path d="M140 184l-20 44 12 14 26-44z" fill="{{ a.top_dark }}"/>
+  <circle cx="148" cy="228" r="3" fill="#FFFFFF" opacity="0.7"/>
+  <ellipse cx="90" cy="104" rx="6" ry="9" fill="{{ a.shade }}"/>
+  <ellipse cx="150" cy="104" rx="6" ry="9" fill="{{ a.shade }}"/>
+  <ellipse cx="120" cy="100" rx="{{ 30 if female else 31 }}" ry="35" fill="{{ a.skin }}"/>
+{%- if female %}
+  <path d="M88 96c-3-34 15-50 36-50 23 0 36 17 31 46-8-18-22-26-39-24-12 3-22 13-28 28z" fill="{{ a.hair_color }}"/>
+{%- elif a.hair == "side" %}
+  <path d="M88 96c-4-33 13-48 33-48 22 0 36 15 31 44-4-10-9-17-17-20-12 6-32 8-47 24z" fill="{{ a.hair_color }}"/>
+{%- else %}
+  <path d="M89 94c-2-31 14-45 32-45 20 0 34 14 30 43-6-12-17-19-31-18-14 1-25 8-31 20z" fill="{{ a.hair_color }}"/>
+{%- endif %}
+{%- if a.beard %}
+  <path d="M90 104c1 24 14 36 30 36s29-12 30-36c-5 13-16 19-30 19s-25-6-30-19z" fill="{{ a.hair_color }}"/>
+{%- endif %}
+  <path d="M103 93q5-4 10 0M127 93q5-4 10 0" stroke="{{ a.hair_color }}" stroke-width="{{ 2.2 if female else 3 }}" fill="none" stroke-linecap="round"/>
+  <ellipse cx="108" cy="103" rx="3.2" ry="4.2" fill="#2B1D17"/>
+  <ellipse cx="132" cy="103" rx="3.2" ry="4.2" fill="#2B1D17"/>
+  <circle cx="109.2" cy="101.6" r="1.1" fill="#FFFFFF"/><circle cx="133.2" cy="101.6" r="1.1" fill="#FFFFFF"/>
+  <circle cx="100" cy="116" r="5.5" fill="#EE8E7C" opacity="{{ 0.45 if female else 0.25 }}"/>
+  <circle cx="140" cy="116" r="5.5" fill="#EE8E7C" opacity="{{ 0.45 if female else 0.25 }}"/>
+  <path d="M120 105q-2.5 7 1 8.5" stroke="{{ a.shade }}" stroke-width="2" fill="none" stroke-linecap="round"/>
+{%- if a.mustache %}
+  <path d="M109 115q11-6 22 0q-11 3-22 0z" fill="{{ a.hair_color }}"/>
+{%- endif %}
+  <path d="M110 118q10 11 20 0q-10 4-20 0z" fill="{{ '#B5483A' if female else '#9C3D30' }}"/>
+{%- if a.bindi %}<circle cx="120" cy="88" r="1.8" fill="#C0392B"/>{% endif %}
+  <path d="M86 102c-2-50 70-50 68 0" stroke="#2E3A3F" stroke-width="6" fill="none" stroke-linecap="round"/>
+  <rect x="80" y="92" width="13" height="24" rx="6.5" fill="#2E3A3F"/>
+  <rect x="147" y="92" width="13" height="24" rx="6.5" fill="#2E3A3F"/>
+  <path d="M86 114c1 16 10 22 22 21" stroke="#2E3A3F" stroke-width="3.5" fill="none" stroke-linecap="round"/>
+  <circle cx="110" cy="135" r="4.5" fill="#2E3A3F"/>
 </svg>
+{%- endmacro %}
+
+{#- An employee's face in a circle: `seed` is its id (kept for callers), `look_key` its voice's key
+    (avatar_gender gives it), or "female"/"male" when there is no voice. -#}
+{% macro avatar(seed, look_key="female", size=48, cls="") -%}
+{{ persona(avatar_look(seed, look_key), size, True, cls) }}
 {%- endmacro %}

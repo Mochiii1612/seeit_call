@@ -1,42 +1,6 @@
-{#- The new front-desk employee, as a cartoon (Hire, 17 Dec 2026): a smiling woman in a green blazer
-    with a headset, sound waves beside her as she answers. Whole on the Hire page's mint panel; with
-    `head`, cropped to her face in a circle, beside each of her chat messages. Inline SVG is markup,
-    not script, so the Content-Security-Policy allows it. -#}
-{% macro hire_girl(size=260, head=False, cls="") -%}
-<svg class="hire-girl{% if head %} face{% endif %}{% if cls %} {{ cls }}{% endif %}" width="{{ size }}" height="{{ size if head else (size * 7 / 6) | round | int }}"
-     viewBox="{{ '72 40 96 96' if head else '0 0 240 280' }}" aria-hidden="true" focusable="false">
-{%- if head %}<rect x="72" y="40" width="96" height="96" fill="#E1E7FC"/>{% endif %}
-{%- if not head %}
-  <circle cx="120" cy="150" r="104" fill="#D5DDFB"/>
-  <circle cx="120" cy="150" r="80" fill="#E9EDFD"/>
-  <g stroke="#5B7DF2" stroke-width="4.5" stroke-linecap="round">
-    <path d="M190 90v14"/><path d="M200 80v34"/><path d="M210 87v20"/><path d="M220 93v8"/>
-  </g>
-  <g fill="#F5B83D"><path d="M44 70l3 7 7 3-7 3-3 7-3-7-7-3 7-3z"/><circle cx="62" cy="52" r="2.5"/></g>
-{%- endif %}
-  <path d="M80 112C74 62 96 40 120 40s46 22 40 72c3 24 10 44 18 60-14 14-38 16-58 16s-44-2-58-16c8-16 15-36 18-60z" fill="#2B1D17"/>
-  <rect x="108" y="128" width="24" height="34" rx="10" fill="#E2A982"/>
-  <path d="M40 280c2-64 36-94 80-98 44 4 78 34 80 98z" fill="#4466EC"/>
-  <path d="M102 182q18 8 36 0l-18 40z" fill="#FFFFFF"/>
-  <path d="M100 184l20 44-12 14-26-44z" fill="#2F4FD6"/>
-  <path d="M140 184l-20 44 12 14 26-44z" fill="#2F4FD6"/>
-  <circle cx="148" cy="228" r="3" fill="#D5DDFB"/>
-  <ellipse cx="90" cy="104" rx="6" ry="9" fill="#E2A982"/>
-  <ellipse cx="150" cy="104" rx="6" ry="9" fill="#E2A982"/>
-  <ellipse cx="120" cy="100" rx="30" ry="35" fill="#F0C4A0"/>
-  <path d="M88 96c-3-34 15-50 36-50 23 0 36 17 31 46-8-18-22-26-39-24-12 3-22 13-28 28z" fill="#2B1D17"/>
-  <path d="M103 93q5-4 10 0M127 93q5-4 10 0" stroke="#2B1D17" stroke-width="2.2" fill="none" stroke-linecap="round"/>
-  <ellipse cx="108" cy="103" rx="3.2" ry="4.2" fill="#2B1D17"/>
-  <ellipse cx="132" cy="103" rx="3.2" ry="4.2" fill="#2B1D17"/>
-  <circle cx="109.2" cy="101.6" r="1.1" fill="#FFFFFF"/><circle cx="133.2" cy="101.6" r="1.1" fill="#FFFFFF"/>
-  <circle cx="100" cy="116" r="5.5" fill="#EE8E7C" opacity="0.45"/>
-  <circle cx="140" cy="116" r="5.5" fill="#EE8E7C" opacity="0.45"/>
-  <path d="M120 105q-2.5 7 1 8.5" stroke="#D08C69" stroke-width="2" fill="none" stroke-linecap="round"/>
-  <path d="M110 118q10 11 20 0q-10 4-20 0z" fill="#B5483A"/>
-  <path d="M86 102c-2-50 70-50 68 0" stroke="#2E3A3F" stroke-width="6" fill="none" stroke-linecap="round"/>
-  <rect x="80" y="92" width="13" height="24" rx="6.5" fill="#2E3A3F"/>
-  <rect x="147" y="92" width="13" height="24" rx="6.5" fill="#2E3A3F"/>
-  <path d="M86 114c1 16 10 22 22 21" stroke="#2E3A3F" stroke-width="3.5" fill="none" stroke-linecap="round"/>
-  <circle cx="110" cy="135" r="4.5" fill="#2E3A3F"/>
-</svg>
+{#- The new front-desk employee on the Hire pages: the picture of `key`'s voice (templates/_avatar.html),
+    Divya's before a voice is chosen. Whole, with sound waves beside it; with `head`, cropped to the face. -#}
+{% from "_avatar.html" import persona %}
+{% macro hire_girl(size=260, head=False, cls="", key="divya") -%}
+{{ persona(avatar_look(None, key), size, head, cls) }}
 {%- endmacro %}

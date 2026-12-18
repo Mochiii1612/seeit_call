@@ -372,28 +372,49 @@ if (cardMenus.length) {
   openTarget();
 })();
 
-// Hire: the new employee interviews the owner, one question at a time. Each answer is written into
-// the form's own field (hidden here; without this script the form shows as it is), shows as the
-// owner's message (click one to change it), and the next question follows. An example (or a form
-// sent back) arrives answered: the chat starts at the end, Draft ready.
-// A document instead (a brochure, price list or notes): /hire/read says what it answers, which
-// fills the boxes and shows as one message (tap a line to change it); only what it doesn't say is
-// asked. The file stays in the form's own file box and goes with the answers on Draft.
+// Hire: the new employee interviews the owner, one question at a time (18 Dec 2026 designs: "Question
+// 3 of 8" and a bar above the chat). Each answer is written into the form's own field (hidden here;
+// without this script the form shows as it is), shows as the owner's message (click one to change it),
+// and the next question follows. An example (or a form sent back) arrives answered: the chat starts at
+// the end, Draft ready.
+// The third question offers a document (a brochure, price list or notes), as does the clip in the
+// answer box at any time: /hire/read says what it answers, which fills the boxes and shows as one
+// message (tap a line to change it); only what it doesn't say is asked after it. The file stays in the
+// form's own file box and goes with the answers on Draft.
 for (const form of document.querySelectorAll("[data-hire-chat]")) {
   if (form.dataset.can !== "1") continue;
   const qs = [...form.querySelectorAll("[data-q]")];
   const thread = form.querySelector("[data-thread]");
   const composer = form.querySelector("[data-composer]");
-  const examples = form.querySelector("[data-examples]");
   const foot = form.querySelector("[data-foot]");
   const docInput = form.querySelector("[data-doc]");
+  const count = form.querySelector("[data-count]");
+  const bar = form.querySelector("[data-progress-bar]");
+  const langs = form.querySelector("[data-langs]");
   const el = (tag, cls, text) => {
     const e = document.createElement(tag);
     if (cls) e.className = cls;
     if (text != null) e.textContent = text;
     return e;
   };
+  const svg = (paths) => {
+    const ns = "http://www.w3.org/2000/svg";
+    const s = document.createElementNS(ns, "svg");
+    for (const [k, v] of Object.entries({ width: 18, height: 18, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor",
+      "stroke-width": 1.9, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" })) s.setAttribute(k, v);
+    for (const d of paths) {
+      const p = document.createElementNS(ns, "path");
+      p.setAttribute("d", d);
+      s.append(p);
+    }
+    return s;
+  };
+  const CLIP = ["m20 11.5-7.8 7.8a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"];
+  const SEND = ["M21 3 10.5 13.5M21 3l-6.5 18-4-7.5L3 9.5Z"];
+  const UPLOAD = ["M12 15V4M7.5 8.5 12 4l4.5 4.5", "M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"];
   const isPick = (q) => q.tagName === "FIELDSET";
+  const isDoc = (q) => q.dataset.q === "doc";
+  const docAt = qs.findIndex(isDoc);
   // The website answer, checked as the server does (dashboard/knowledge.py site_url, means_no_site).
   const SITE = /^(https?:\/\/)?[a-z0-9-]+(\.[a-z0-9-]+)+(:(80|443))?(\/\S*)?$/i;
   const NO_SITE = new Set(["no", "nope", "none", "nil", "na", "n/a", "nothing", "nahi", "nahin", "nai", "ledu", "illa",
@@ -406,13 +427,14 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
   };
   const keyOf = (q) => q.dataset.q;
   const answerOf = (q) => {
+    if (isDoc(q)) return doc ? doc.name : "";
     if (!isPick(q)) return q.querySelector("input, textarea").value.trim();
     const picked = [...q.querySelectorAll("input[type=checkbox]:checked")].map((b) => b.dataset.label);
     const more = q.querySelector("[data-more]");
     if (more && more.value.trim()) picked.push(more.value.trim());
     return picked.join(", ");
   };
-  // The questions asked, as indexes into qs: all of them, or with a document only what it lacks.
+  // The questions asked, as indexes into qs: all of them, or after a document only what it lacks.
   let order = qs.map((_, i) => i);
   // A form sent back with an error starts at the question it is about (the website, say), else the first.
   const invalid = qs.findIndex((q) => q.querySelector("[aria-invalid]"));
@@ -428,6 +450,7 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
   form.classList.add("is-chat");
   thread.hidden = false;
   composer.hidden = false;
+  if (langs) langs.hidden = false;
   // The new employee's face (templates/_avatar.html), beside each of its messages.
   const faceTemplate = form.closest(".hc")?.querySelector("template[data-hc-face]");
   const withFace = (li) => {
@@ -460,23 +483,13 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
     setTimeout(() => render({ focus: true, scroll: true }), 450);
   };
 
-  // The document offer, in the first question's message.
-  const offer = el("div", "hc-doc-offer");
-  if (docInput) {
-    const pick = el("button", "hc-chip hc-upload", "Upload a document");
-    pick.type = "button";
-    pick.addEventListener("click", () => docInput.click());
-    offer.append(pick, el("span", "hc-doc-note", "A brochure, price list or your notes (PDF, Word, .txt or .md). "
-                                                + "I'll read it and only ask what it doesn't say."));
-  }
-
   const applyDoc = (data, file) => {
     const found = data.found || {};
     for (const name of fromDoc) if (form.elements[name]) form.elements[name].value = "";
     fromDoc.clear();
     for (const name of ["biz", "offer", "hours", "website", "words", "ask_more"]) {
       const f = form.elements[name];
-      if (f && found[name] && !f.value.trim()) { f.value = found[name]; fromDoc.add(name); }
+      if (f && found[name] && !f.value.trim() && !touched.has(name)) { f.value = found[name]; fromDoc.add(name); }
     }
     for (const name of ["lang", "ask"]) {
       if (!(found[name] || []).length || touched.has(name)) continue;
@@ -486,11 +499,15 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
                        : key === "ask" ? (found.ask || []).length > 0 || !!found.ask_more
                        : !!found[key];
     const known = (q) => touched.has(keyOf(q)) || (isPick(q) ? has(keyOf(q)) : !!answerOf(q));
-    const shown = qs.filter((q) => has(keyOf(q))).map(keyOf);
+    const shown = qs.filter((q) => !isDoc(q) && !touched.has(keyOf(q)) && has(keyOf(q))).map(keyOf);
     const missing = qs.filter((q) => DOC_ASKS.includes(keyOf(q)) && !known(q)).map(keyOf);
     doc = { name: data.name || file.name, passages: data.passages || 0, file, shown, missing };
-    order = qs.map((_, i) => i).filter((i) => missing.includes(keyOf(qs[i])));
-    at = 0;
+    // What was answered before stays as it was; then the document; then only what it doesn't say.
+    const before = qs.map((_, i) => i).filter((i) => i !== docAt && touched.has(keyOf(qs[i])));
+    const after = qs.map((_, i) => i).filter((i) => missing.includes(keyOf(qs[i])) && !before.includes(i));
+    order = [...before, docAt, ...after];
+    at = before.length + 1;
+    touched.add("doc");
   };
 
   const reopen = (i) => {
@@ -506,7 +523,7 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
     const lines = qs.map((q, i) => [q, i]).filter(([q]) => doc.shown.includes(keyOf(q)) && answerOf(q));
     box.append(el("p", null, lines.length
       ? `I read ${doc.name}. Here's what I picked up (tap a line to change it):`
-      : `I read ${doc.name}, but it doesn't answer my questions. I'll still draft from it.`));
+      : `I read ${doc.name}. I'll use it to answer callers' questions.`));
     if (lines.length) {
       const list = el("dl", "hc-found-list");
       for (const [q, i] of lines) {
@@ -522,10 +539,8 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
       }
       box.append(list);
     }
-    if (doc.missing.length) {
-      box.append(el("p", null, doc.missing.length === 1 ? "Just one thing it doesn't say."
-                                                         : `${doc.missing.length} things it doesn't say, then we're done.`));
-    }
+    const left = doc.missing.filter((k) => !touched.has(k)).length;
+    if (left) box.append(el("p", null, left === 1 ? "Just one thing it doesn't say." : `${left} things it doesn't say, then we're done.`));
     li.append(box);
     return withFace(li);
   };
@@ -569,16 +584,90 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
     render({ focus: true, scroll: true });
   });
 
+  // "Question 3 of 8" and the bar under it.
+  const progress = () => {
+    if (!count || !bar) return;
+    const total = order.length;
+    const done = at >= total;
+    count.hidden = false;
+    bar.hidden = false;
+    count.textContent = done ? "All done" : `Question ${at + 1} of ${total}`;
+    bar.querySelector("[data-progress]").style.width = `${Math.round(100 * Math.min(at, total) / Math.max(total, 1))}%`;
+  };
+
+  // The box at the foot: what is typed, the clip for a document, and send (or Continue for a pick).
+  const inputBar = (q, onSend, label) => {
+    const row = el("div", "hc-bar");
+    let input = null;
+    const field = q && !isPick(q) && !isDoc(q) ? q.querySelector("input, textarea")
+                : q && isPick(q) ? q.querySelector("[data-more]") : null;
+    if (field) {
+      input = el("input", "hc-input");
+      input.placeholder = field.placeholder || "Type your answer…";
+      input.value = field.value;
+      input.maxLength = field.maxLength > 0 ? field.maxLength : 400;
+      if (field.inputMode) input.inputMode = field.inputMode;
+      input.setAttribute("aria-label", q.querySelector(".hc-label")?.textContent.trim() || "Your answer");
+      input.addEventListener("input", () => { field.value = input.value; });
+      input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); send.click(); } });
+    } else {
+      input = el("input", "hc-input");
+      input.placeholder = q && isDoc(q) ? "Upload a document, or skip for now" : q && isPick(q) ? "Pick above, then continue" : "Type your answer…";
+      input.disabled = true;
+      input.setAttribute("aria-label", "Your answer");
+    }
+    row.append(input);
+    if (docInput) {
+      const clip = el("button", "hc-iconbtn hc-clip");
+      clip.type = "button";
+      clip.title = "Attach a brochure, price list or notes";
+      clip.setAttribute("aria-label", clip.title);
+      clip.append(svg(CLIP));
+      clip.addEventListener("click", () => docInput.click());
+      row.append(clip);
+    }
+    const send = el("button", label ? "hc-send hc-send-text" : "hc-send");
+    send.type = "button";
+    if (label) send.textContent = label;
+    else { send.append(svg(SEND)); send.setAttribute("aria-label", "Send"); send.title = "Send"; }
+    send.disabled = !onSend;
+    if (onSend) send.addEventListener("click", () => onSend(input));
+    row.append(send);
+    return { row, input, send };
+  };
+
   const compose = (focus) => {
     composer.replaceChildren();
+    progress();
     foot.hidden = at < order.length || !!reading;
-    if (reading) return;
+    if (reading) { composer.append(inputBar(null, null).row); return; }
     if (at >= order.length) { if (docError) hint(docError); return; }
     const q = qs[order[at]];
-    const row = el("div", "hc-row");
-    const send = el("button", "btn btn-primary hc-send", isPick(q) ? "Continue" : "Send");
-    send.type = "button";
-    let input;
+    let made;
+    if (isDoc(q)) {
+      const card = el("div", "hc-doccard");
+      const icon = el("span", "hc-doccard-icon");
+      icon.append(svg(["M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z", "M14 3v5h5", "M12 17v-6M9.5 13.5 12 11l2.5 2.5"]));
+      const text = el("div", "hc-doccard-text");
+      text.append(el("strong", null, "Share business documents"), el("span", null, "Optional. Upload a brochure, price list or service document."));
+      const actions = el("div", "hc-doccard-actions");
+      const up = el("button", "btn btn-primary hc-doccard-up");
+      up.type = "button";
+      up.append(svg(UPLOAD), " Upload document");
+      up.addEventListener("click", () => docInput.click());
+      const skip = el("button", "btn btn-quiet hc-doccard-skip", doc ? "Keep this one" : "Skip for now");
+      skip.type = "button";
+      skip.addEventListener("click", () => next());
+      actions.append(up, skip);
+      text.append(actions);
+      card.append(icon, text);
+      composer.append(card);
+      made = inputBar(q, null);
+      composer.append(made.row);
+      if (docError) hint(docError);
+      if (focus) up.focus({ preventScroll: true });
+      return;
+    }
     if (isPick(q)) {
       const opts = el("div", "hc-opts");
       for (const box of q.querySelectorAll("input[type=checkbox]")) {
@@ -593,29 +682,13 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
         opts.append(b);
       }
       composer.append(opts);
-      const more = q.querySelector("[data-more]");
-      if (more) {
-        input = el("input", "field hc-input");
-        input.placeholder = more.placeholder;
-        input.value = more.value;
-        input.maxLength = 200;
-        input.setAttribute("aria-label", more.getAttribute("aria-label"));
-        input.addEventListener("input", () => { more.value = input.value; });
-      }
-      send.addEventListener("click", () => {
+      made = inputBar(q, () => {
         if (q.dataset.q === "lang" && !q.querySelector("input:checked")) return hint("Pick at least one language.");
         next();
-      });
+      }, "Continue");
     } else {
       const field = q.querySelector("input, textarea");
-      input = el("input", "field hc-input");
-      input.placeholder = field.placeholder;
-      input.value = field.value;
-      input.maxLength = field.maxLength;
-      if (field.inputMode) input.inputMode = field.inputMode;
-      input.setAttribute("aria-label", q.querySelector(".hc-label").textContent.trim());
-      input.addEventListener("input", () => { field.value = input.value; });
-      send.addEventListener("click", () => {
+      made = inputBar(q, (input) => {
         if (!("optional" in q.dataset) && !input.value.trim()) { input.focus(); return hint("I need this one to get started."); }
         if (q.dataset.q === "website" && input.value.trim()) {
           if (noSite(input.value)) { field.value = ""; input.value = ""; }  // "no", "లేదు": skipped
@@ -627,20 +700,15 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
         next();
       });
     }
-    if (input) {
-      input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); send.click(); } });
-      row.append(input);
-    }
-    row.append(send);
+    composer.append(made.row);
     if ("optional" in q.dataset) {
-      const skip = el("button", "hc-skip", "Skip");
+      const skip = el("button", "hc-skip", "Skip this question");
       skip.type = "button";
       skip.addEventListener("click", () => { q.querySelector("input, textarea").value = ""; next(); });
-      row.append(skip);
+      composer.append(skip);
     }
-    composer.append(row);
     if (docError) hint(docError);
-    if (focus) (input || send).focus({ preventScroll: true });
+    if (focus) ((made.input && !made.input.disabled) ? made.input : made.send).focus({ preventScroll: true });
   };
 
   const typingDots = () => {
@@ -653,26 +721,26 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
 
   function render({ focus = false, typing = false, scroll = false } = {}) {
     thread.replaceChildren();
-    const withDoc = !!(doc || reading);
-    if (withDoc) {  // the first question stays as it was asked; the document answers it
-      thread.append(them(qs[0].dataset.ask, false), fileBubble(reading || doc.name));
-      if (reading) {
-        thread.append(typingDots());
-        compose(false);
-        return;
-      }
-      thread.append(found());
-    }
+    // While a file is read: what was asked so far, the file, and dots.
+    const readingAt = reading ? (order.includes(docAt) && order.indexOf(docAt) <= at ? order.indexOf(docAt) : at) : -1;
     order.forEach((i, n) => {
-      if (n > at) return;
+      if (n > at || (reading && n > readingAt)) return;
       if (n === at && typing) return;
       const q = qs[i];
-      const text = withDoc && doc.missing.includes(keyOf(q)) ? (q.dataset.docAsk || q.dataset.ask) : q.dataset.ask;
-      const ask = them(text, n === at);
-      if (!withDoc && i === 0) ask.append(offer, examples);
-      thread.append(ask);
+      const text = doc && doc.missing.includes(keyOf(q)) && n > order.indexOf(docAt) ? (q.dataset.docAsk || q.dataset.ask) : q.dataset.ask;
+      thread.append(them(text, n === at && !reading));
+      if (isDoc(q)) {
+        if (reading && n === readingAt) { thread.append(fileBubble(reading), typingDots()); return; }
+        if (n < at) {
+          if (doc) thread.append(fileBubble(doc.name), found());
+          else thread.append(me("", n));
+        }
+        return;
+      }
       if (n < at) thread.append(me(answerOf(q), n));
     });
+    if (reading && !isDoc(qs[order[readingAt]] || {dataset: {}})) thread.append(fileBubble(reading), typingDots());
+    if (reading) { compose(false); return; }
     if (typing) {
       thread.append(typingDots());
       composer.replaceChildren();
@@ -1006,5 +1074,94 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
       number = null;
       update();
     }
+  });
+})();
+
+// Tabs inside one form (the hire review, 18 Dec 2026 designs): [data-tabs] buttons show one
+// [data-tab-panel] at a time ([data-tab-with] parts go with their tab), and the form's [data-tab-field]
+// says which, so saving comes back to it (web.py: #<tab>). A link to an id inside a panel opens that
+// panel. Without script every panel shows, one under another.
+(() => {
+  for (const form of document.querySelectorAll("[data-tab-form]")) {
+    const bar = form.querySelector("[data-tabs]");
+    if (!bar) continue;
+    const tabs = [...bar.querySelectorAll("[data-tab]")];
+    const panels = [...form.querySelectorAll("[data-tab-panel]")];
+    const withs = [...form.querySelectorAll("[data-tab-with]")];
+    const field = form.querySelector("[data-tab-field]");
+    const show = (key, focusTab) => {
+      if (!tabs.some((t) => t.dataset.tab === key)) key = tabs[0].dataset.tab;
+      for (const t of tabs) {
+        const on = t.dataset.tab === key;
+        t.setAttribute("aria-selected", String(on));
+        t.tabIndex = on ? 0 : -1;
+        if (on && focusTab) t.focus();
+      }
+      for (const p of panels) p.hidden = p.dataset.tabPanel !== key;
+      for (const w of withs) w.hidden = w.dataset.tabWith !== key;
+      if (field) field.value = key;
+    };
+    const panelOf = (id) => {
+      const target = id && document.getElementById(id);
+      const holder = target && (target.closest("[data-tab-panel]") || target.closest("[data-tab-with]"));
+      return holder ? (holder.dataset.tabPanel || holder.dataset.tabWith) : "";
+    };
+    bar.hidden = false;
+    show(panelOf(decodeURIComponent(location.hash.slice(1))) || tabs[0].dataset.tab);
+    tabs.forEach((t, i) => {
+      t.addEventListener("click", () => show(t.dataset.tab));
+      t.addEventListener("keydown", (e) => {
+        const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+        if (!step) return;
+        e.preventDefault();
+        show(tabs[(i + step + tabs.length) % tabs.length].dataset.tab, true);
+      });
+    });
+    for (const a of form.querySelectorAll("[data-open-tab]")) {
+      a.addEventListener("click", (e) => { e.preventDefault(); show(a.dataset.openTab); document.getElementById(a.dataset.openTab)?.scrollIntoView({ block: "start", behavior: "smooth" }); });
+    }
+    for (const a of form.querySelectorAll("[data-focus]")) {
+      a.addEventListener("click", (e) => {
+        const target = document.getElementById(a.dataset.focus);
+        if (!target) return;
+        e.preventDefault();
+        show(panelOf(a.dataset.focus));
+        target.scrollIntoView({ block: "center", behavior: "smooth" });
+        target.focus({ preventScroll: true });
+      });
+    }
+    window.addEventListener("hashchange", () => { const key = panelOf(decodeURIComponent(location.hash.slice(1))); if (key) show(key); });
+  }
+  // A textarea that grows with what is in it (the review's facts).
+  for (const box of document.querySelectorAll("textarea[data-grow]")) {
+    const fit = () => { box.style.height = "auto"; box.style.height = `${box.scrollHeight + 2}px`; };
+    box.addEventListener("input", fit);
+    fit();
+    new ResizeObserver(fit).observe(box);
+  }
+})();
+
+// The live employee page's greeting player (templates/_employee_head.html): plays the clip callers
+// hear first; pressed again, stops it.
+(() => {
+  const button = document.querySelector("[data-greeting]");
+  if (!button) return;
+  const label = button.querySelector("[data-greeting-label]");
+  let audio = null;
+  const show = (playing) => {
+    button.setAttribute("aria-pressed", playing ? "true" : "false");
+    if (label) label.textContent = playing ? "Stop" : "Play greeting";
+  };
+  button.addEventListener("click", () => {
+    if (audio && !audio.paused) {
+      audio.pause();
+      audio.currentTime = 0;
+      show(false);
+      return;
+    }
+    audio = audio || new Audio(button.dataset.greeting);
+    audio.onended = () => show(false);
+    audio.onerror = () => { show(false); if (label) label.textContent = "Couldn't play it"; };
+    audio.play().then(() => show(true)).catch(() => show(false));
   });
 })();

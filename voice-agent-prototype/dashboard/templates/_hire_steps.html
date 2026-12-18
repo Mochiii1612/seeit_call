@@ -1,0 +1,26 @@
+{#- Hiring's six steps (18 Dec 2026 designs), as a bar across the top of each hiring page. `step` is the
+    page's, `reached` the furthest the draft has been (employees.HIRE_STEPS): a step before it can be
+    opened again. The test call is left out while test calls are off. -#}
+{% macro hire_steps(step, reached="", employee_id="", tests=True) -%}
+{%- set all = [("chat", "Business chat"), ("drafting", "Draft"), ("review", "Review"), ("test", "Test call"),
+               ("number", "Phone number"), ("publish", "Publish")] -%}
+{%- set shown = all if tests else all | rejectattr(0, "equalto", "test") | list -%}
+{%- set keys = shown | map(attribute=0) | list -%}
+{%- set at = keys.index(step) if step in keys else 0 -%}
+{%- set far = keys.index(reached) if reached in keys else at -%}
+<nav class="hs" aria-label="Hiring steps">
+  <ol class="hs-list">
+  {%- for key, label in shown %}
+    {%- set i = loop.index0 %}
+    {%- set state = "now" if i == at else ("done" if i < at or i < far else "todo") %}
+    {%- set link = employee_id and key in ("review", "test", "number", "publish") and i <= far and i != at %}
+    <li class="hs-step is-{{ state }}"{% if i == at %} aria-current="step"{% endif %}>
+      {%- if link %}<a class="hs-link" href="/hire/{{ employee_id }}/{{ key }}">{% else %}<span class="hs-link">{% endif %}
+        <span class="hs-dot" aria-hidden="true">{% if state == "done" %}<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"/></svg>{% else %}{{ i + 1 }}{% endif %}</span>
+        <span class="hs-name">{{ label }}</span>
+      {%- if link %}</a>{% else %}</span>{% endif %}
+    </li>
+  {%- endfor %}
+  </ol>
+</nav>
+{%- endmacro %}

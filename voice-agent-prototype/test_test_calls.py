@@ -27,6 +27,7 @@ os.environ.update({  # before anything reads .env: fake keys only, and the app's
 import asyncio  # noqa: E402
 import base64  # noqa: E402
 import json  # noqa: E402
+import re  # noqa: E402
 import sqlite3  # noqa: E402
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -310,19 +311,20 @@ def whole(urls, clips_dir: Path) -> None:
         eid = r.headers["location"].split("/")[2]
         text = wait_for_review(client, eid)
 
-        print("\nthe review page (a draft)")
-        check("Try it: a test call button, the script, the microphone allowed",
-              "data-test-call-start" in text and "/static/test_call.js" in text
-              and "microphone=(self)" in client.get(f"/hire/{eid}/review").headers["permissions-policy"])
-        check("  no 'coming soon', here or in the hire's steps", "Try it · coming soon" not in text
-              and "in your browser · coming soon" not in text)
-        check("  the page's form is saved first (what is on the screen is what is tested)",
-              'data-save-form="review-form"' in text)
+        print("\nthe Test call step (a draft)")
+        check("the review's last button is Next: Test call", "Next: Test call" in text and "coming soon" not in text)
+        post(client, f"/hire/{eid}/advance", {"to": "test"})
+        step = client.get(f"/hire/{eid}/test")
+        text = step.text
+        check("its page: a call button, the script, the live transcript, the microphone allowed",
+              "data-test-call-start" in text and "/static/test_call.js" in text and "data-live-ui" in text
+              and "data-test-call-turns" in text and "microphone=(self)" in step.headers["permissions-policy"])
+        check("  Test call complete held back until a call counts", "data-test-call-done disabled" in text)
         status, early = start(client, eid)
         check("not ready yet (no business name): refused, saying what a test call needs", status == 409
               and early.get("error", "").startswith("Before a test call, it needs"), (status, early))
         check("  and the page may open the socket on its own address",
-              "connect-src 'self' wss://testserver" in client.get(f"/hire/{eid}/review").headers["content-security-policy"])
+              "connect-src 'self' wss://testserver" in client.get(f"/hire/{eid}/test").headers["content-security-policy"])
         post(client, f"/hire/{eid}/review", {"name": "Asha", "business_name": "Example Solar", "city": "Sampletown",
                                              "opening_line": "Namaskaram, Example Solar nundi Asha. Ela help cheyagalanu?",
                                              "voice": "priya", "lang_te": "1", "lang_en": "1", "primary": "te",
@@ -394,18 +396,18 @@ def whole(urls, clips_dir: Path) -> None:
               == 404)
         ready_to_go_live(urls.admin, eid, test_call=False)  # its facts: what it offers, hours, address
         secs = db(urls, "SELECT seconds FROM test_calls WHERE id = %s", started["id"])[0][0]
-        review = client.get(f"/hire/{eid}/review").text
+        post(client, f"/hire/{eid}/advance", {"to": "publish"})
+        final = client.get(f"/hire/{eid}/publish").text
+        todo = re.findall(r'<li class="pb-row is-missing">.*?<span class="pb-label">([^<]*)</span>', final, re.S)
         check("the go-live checklist: a test call under 15 s doesn't count", secs < 15
-              and "it needs one test call: talk to it from this page first" in review, secs)
+              and todo == ["Test call completed"] and "data-test-call-done disabled" in client.get(
+                  f"/hire/{eid}/test").text, (secs, todo))
         db(urls, "UPDATE test_calls SET seconds = 20 WHERE id = %s", started["id"])
-        review = client.get(f"/hire/{eid}/review").text
+        final = client.get(f"/hire/{eid}/publish").text
         check("  one of 20 s, the caller heard and answered, does: nothing left to do",
-              "Before it can go live" not in review and "Before you can finish hiring" not in review
-              and "<span>One test call</span>" in review and "is-todo" not in review)
-        post(client, f"/hire/{eid}/review", {"name": "Asha", "business_name": "Example Solar", "city": "Sampletown",
-                                             "opening_line": "Namaskaram, Example Solar nundi Asha. Ela help cheyagalanu?",
-                                             "voice": "priya", "lang_te": "1", "lang_en": "1", "primary": "te",
-                                             "unknown_action": "message", "action": "live"})
+              "is-missing" not in final and 'pb-go" type="submit" >' in final
+              and "data-test-call-done >" in client.get(f"/hire/{eid}/test").text)
+        post(client, f"/hire/{eid}/publish", {})
         overview = client.get(f"/employees/{eid}?tab=overview").text
         check("once hired, Overview has Try it and its recent test calls", "data-test-call-start" in overview
               and "Recent test calls (1)" in overview and f"/employees/{eid}/test-calls/{started['id']}" in overview)

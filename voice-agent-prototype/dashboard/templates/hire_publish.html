@@ -1,0 +1,71 @@
+{% extends "hire_base.html" %}
+{% from "_hire_art.html" import hire_girl %}
+{# Hiring's last step (18 Dec 2026 designs): the checklist with what each thing is now (web.py
+   final_checklist), then "Publish and go live": the draft frozen as version 1, on the number picked on
+   the Phone number step (POST /hire/<id>/publish). #}
+{% set business = employee.business_name or workspace_name %}
+{% set look = avatar_gender(employee.name, voice.key if voice else None) %}
+{% set ready = final | rejectattr("ok") | list | count == 0 %}
+{% set n = versions | count + 1 %}
+{% set planned = employee.hire_number %}
+{% set fix_tab = {"Business name & city": "facts", "Employee name": "voice", "Languages": "voice", "Opening line (greeting)": "greeting",
+                  "Call script & rules": "steps", "Details to collect": "details", "Services": "facts", "Opening hours": "facts", "Address": "facts"} %}
+{% block title %}Callvilo · Publish {{ employee.name }}{% endblock %}
+{% block back_href %}/hire/{{ employee.id }}/review{% endblock %}
+{% block back_label %}Back to hiring{% endblock %}
+{% block heading %}Publish AI Employee{% endblock %}
+{% block sub %}Final step! Review the checklist and publish to make your AI employee live on a phone number.{% endblock %}
+{% block hire %}
+<div class="pb-grid">
+  <aside class="v3-card pb-card" aria-label="{{ employee.name }}">
+    <span class="pb-ready{% if not ready %} is-not{% endif %}">{{ icon("file", 14) }}{{ "Draft ready" if ready else "Draft" }}</span>
+    <div class="pb-pic" aria-hidden="true">{{ hire_girl(190, key=look) }}</div>
+    <div class="pb-who">
+      <span class="pb-who-icon" aria-hidden="true">{{ icon("building", 22) }}</span>
+      <div><p class="pb-name">{{ employee.name }}</p>
+        <p class="pb-role">AI front-desk employee for {{ business or "your business" }}</p></div>
+    </div>
+    <dl class="pb-facts">
+      <div><dt>{{ icon("building", 17) }}Business</dt><dd>{{ business or "Not set yet" }}</dd></div>
+      <div><dt>{{ icon("pin", 17) }}City</dt><dd>{{ workspace_city or "Not set yet" }}</dd></div>
+      <div><dt>{{ icon("phone", 17) }}Voice</dt><dd>{{ voice.name if voice else "" }} <span class="pb-soft">({{ "Female" if voice and voice.gender == "female" else "Male" }})</span></dd></div>
+      <div><dt>{{ icon("chat", 17) }}Languages</dt><dd class="pb-chips">{% for code in employee.languages %}<span>{{ code | language_name }}</span>{% endfor %}</dd></div>
+      <div><dt>{{ icon("phone", 17) }}Phone number</dt><dd>{% if number %}{{ number | pretty }}{% elif planned %}{{ planned | pretty }}{% elif number_request %}Requested <span class="pb-soft">(we’ll connect it)</span>{% else %}<span class="pb-soft">None yet</span>{% endif %}</dd></div>
+      <div><dt>{{ icon("layers", 17) }}Version</dt><dd>v{{ n }} <span class="pb-soft">(will be frozen)</span></dd></div>
+    </dl>
+  </aside>
+
+  <section class="v3-card pb-main" aria-labelledby="final-heading">
+    <h2 class="pb-title" id="final-heading">{{ icon("clipboard", 22) }}Final checklist before publishing</h2>
+    <p class="pb-sub">{% if ready %}We’ve checked your details and everything is ready to go live.{% else %}A few things are missing. Fix them, then publish.{% endif %}</p>
+    <ul class="pb-list">
+      {% for row in final %}
+      <li class="pb-row{% if not row.ok %} is-missing{% endif %}">
+        <span class="pb-mark" aria-hidden="true">{{ icon("check" if row.ok else "alert", 18) }}</span>
+        <span class="pb-label">{{ row.label }}</span>
+        <span class="pb-value">{% if row.value %}{{ row.value | truncate(110, end="…") }}{% elif row.label == "Test call completed" %}Not yet{% else %}Missing{% endif %}
+          {% if not row.ok and editable %}
+            {% if row.label == "Test call completed" %}<a class="btn-link" href="/hire/{{ employee.id }}/test">Make a test call</a>
+            {% else %}<a class="btn-link" href="/hire/{{ employee.id }}/review#{{ fix_tab.get(row.label, 'facts') }}">Fix</a>{% endif %}
+          {% endif %}</span>
+      </li>
+      {% endfor %}
+    </ul>
+    <div class="pb-freeze">
+      <span class="pb-freeze-icon" aria-hidden="true">{{ icon("snowflake", 24) }}</span>
+      <div>
+        <strong>Publishing will freeze this version</strong>
+        <p>The current draft will be saved as v{{ n }}{% if number or planned %} and assigned to <b>{{ (number or planned) | pretty }}</b>{% endif %}.
+          {% if number or planned %}Callers to this number will use this frozen version until you publish a new one.{% else %}It answers calls once it has a number; callers always hear the published version, never your later edits, until you publish again.{% endif %}</p>
+      </div>
+    </div>
+    {% if editable %}
+    <form method="post" action="/hire/{{ employee.id }}/publish" class="pb-foot">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <a class="btn btn-quiet" href="/hire/{{ employee.id }}/review">{{ icon("pencil", 17) }}Edit details</a>
+      <button class="btn btn-primary pb-go" type="submit" {% if not ready %}disabled{% endif %}>{{ icon("rocket", 19) }}Publish and go live</button>
+    </form>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

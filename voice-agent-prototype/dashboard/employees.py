@@ -137,6 +137,124 @@ async def employee_list(db: Database, session: Session) -> list[dict]:
     return rows
 
 
+# The live employee page's Overview (18 Dec 2026 designs): this week against the one before, calls a
+# day, how calls ended, and a few plain observations drawn from them by rules (no model, nothing paid).
+TREND_DAYS = 14
+OUTCOME_GROUPS = (("lead", "Leads", ("booked", "call_back")), ("asking", "Questions answered", ("just_asking",)),
+                  ("other", "Not interested or wrong number", ("not_interested", "wrong_number")),
+                  ("missed", "Missed", ("no_credit", "closed")), ("none", "Not noted", ("",)))
+
+
+def change(now: int, before: int) -> dict:
+    """This week against last: {'pct': whole percent or None (nothing last week), 'up': bool}."""
+    if not before:
+        return {"pct": None, "up": now > 0, "same": now == 0}
+    pct = round((now - before) * 100 / before)
+    return {"pct": abs(pct), "up": pct > 0, "same": pct == 0}
+
+
+async def overview(db: Database, session: Session, employee_id: str, timezone: str) -> dict:
+    """The Overview's figures for one employee, the days in the workspace's own time zone."""
+    eid = _uuid(employee_id)
+    if eid is None:
+        return {}
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        week = await q.one(
+            "SELECT count(*) FILTER (WHERE c.started_at > now() - interval '7 days') AS calls,"
+            " count(*) FILTER (WHERE c.started_at <= now() - interval '7 days') AS calls_before,"
+            " avg(c.duration_s) FILTER (WHERE c.started_at > now() - interval '7 days'"
+            "   AND c.outcome NOT IN ('closed', 'no_credit')) AS avg_s,"
+            " count(*) FILTER (WHERE c.started_at > now() - interval '7 days'"
+            "   AND c.outcome IN ('closed', 'no_credit')) AS missed"
+            " FROM calls c WHERE c.workspace_id = %(ws)s AND c.employee_id = %(id)s"
+            " AND c.started_at > now() - interval '14 days'", id=eid)
+        leads_ = await q.one(
+            "SELECT count(*) FILTER (WHERE l.created_at > now() - interval '7 days') AS leads,"
+            " count(*) FILTER (WHERE l.created_at <= now() - interval '7 days') AS leads_before,"
+            " count(*) FILTER (WHERE l.outcome = 'booked' AND l.created_at > now() - interval '7 days') AS booked,"
+            " count(*) FILTER (WHERE l.outcome = 'booked' AND l.created_at <= now() - interval '7 days') AS booked_before,"
+            " count(*) FILTER (WHERE l.outcome = 'call_back' AND l.created_at > now() - interval '7 days') AS callbacks,"
+            " count(*) FILTER (WHERE l.outcome = 'call_back' AND l.created_at <= now() - interval '7 days')"
+            "   AS callbacks_before,"
+            " count(*) FILTER (WHERE NOT l.done AND l.created_at > now() - interval '7 days') AS open"
+            " FROM leads l WHERE l.workspace_id = %(ws)s AND l.employee_id = %(id)s"
+            " AND l.created_at > now() - interval '14 days'", id=eid)
+        days = await q.all(
+            "SELECT (c.started_at AT TIME ZONE %(tz)s)::date AS day, count(*) AS n FROM calls c"
+            " WHERE c.workspace_id = %(ws)s AND c.employee_id = %(id)s"
+            " AND c.started_at > (date_trunc('day', now() AT TIME ZONE %(tz)s) AT TIME ZONE %(tz)s)"
+            "   - make_interval(days => %(back)s) GROUP BY 1", id=eid, tz=timezone, back=TREND_DAYS - 1)
+        ended = await q.all("SELECT c.outcome, count(*) AS n FROM calls c WHERE c.workspace_id = %(ws)s"
+                            " AND c.employee_id = %(id)s AND c.started_at > now() - interval '30 days' GROUP BY 1", id=eid)
+        hours = await q.all("SELECT extract(hour FROM c.started_at AT TIME ZONE %(tz)s)::int AS h, count(*) AS n"
+                            " FROM calls c WHERE c.workspace_id = %(ws)s AND c.employee_id = %(id)s"
+                            " AND c.started_at > now() - interval '30 days' GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 1",
+                            id=eid, tz=timezone)
+        spoken = await q.all("SELECT c.language, count(*) AS n FROM calls c WHERE c.workspace_id = %(ws)s"
+                             " AND c.employee_id = %(id)s AND c.language <> ''"
+                             " AND c.started_at > now() - interval '30 days' GROUP BY 1 ORDER BY 2 DESC", id=eid)
+        open_gaps = (await q.one("SELECT count(*) AS n FROM fact_gaps WHERE workspace_id = %(ws)s"
+                                 " AND employee_id = %(id)s AND status = 'open'", id=eid))["n"]
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+    today = datetime.now(ZoneInfo(timezone)).date()
+    per_day = {r["day"]: r["n"] for r in days}
+    trend = [{"day": today - timedelta(days=i), "n": per_day.get(today - timedelta(days=i), 0)}
+             for i in range(TREND_DAYS - 1, -1, -1)]
+    top = max([d["n"] for d in trend] + [1])
+    for d in trend:
+        d["pct"] = round(d["n"] * 100 / top)
+    counts = {r["outcome"]: r["n"] for r in ended}
+    total = sum(counts.values())
+    groups, start = [], 0.0
+    for key, label, codes in OUTCOME_GROUPS:
+        n = sum(counts.get(c, 0) for c in codes)
+        if n:
+            share = n * 100 / total
+            groups.append({"key": key, "label": label, "n": n, "pct": round(share), "from": start, "to": start + share})
+            start += share
+    kpis = [
+        {"key": "calls", "label": "Calls", "icon": "phone", "n": week["calls"], **change(week["calls"], week["calls_before"])},
+        {"key": "leads", "label": "Leads", "icon": "users", "n": leads_["leads"],
+         **change(leads_["leads"], leads_["leads_before"])},
+        {"key": "booked", "label": "Bookings", "icon": "calendar", "n": leads_["booked"],
+         **change(leads_["booked"], leads_["booked_before"])},
+        {"key": "callbacks", "label": "Call-backs asked for", "icon": "callback", "n": leads_["callbacks"],
+         **change(leads_["callbacks"], leads_["callbacks_before"])},
+    ]
+    insights = []
+    if hours and total >= 3:
+        h = hours[0]["h"]
+        insights.append({"icon": "clock", "text": f"Most calls come between {_hour(h)} and {_hour(h + 1)}."})
+    if week["avg_s"]:
+        secs = int(week["avg_s"])
+        insights.append({"icon": "clock", "text": f"Calls last {secs // 60} min {secs % 60:02d} s on average this week."})
+    if spoken and total >= 3:
+        lead_lang = spoken[0]
+        share = round(lead_lang["n"] * 100 / sum(r["n"] for r in spoken))
+        insights.append({"icon": "globe", "text": f"{share}% of callers spoke {_language(lead_lang['language'])}."})
+    if leads_["open"]:
+        insights.append({"icon": "users", "text": f"{leads_['open']} lead{'' if leads_['open'] == 1 else 's'} from this"
+                         " week still need a follow-up.", "href": f"/leads?employee={eid}"})
+    if week["missed"]:
+        insights.append({"icon": "alert", "text": f"{week['missed']} call{'' if week['missed'] == 1 else 's'} this week"
+                         " couldn't be answered (paused, or out of credit)."})
+    if open_gaps:
+        insights.append({"icon": "question", "text": f"{open_gaps} question{'' if open_gaps == 1 else 's'} callers may ask"
+                         " still have no answer.", "href": f"/employees/{eid}?tab=knowledge#needs"})
+    return {"kpis": kpis, "trend": trend, "trend_total": sum(d["n"] for d in trend), "outcomes": groups,
+            "outcomes_total": total, "insights": insights[:4]}
+
+
+def _hour(h: int) -> str:
+    h %= 24
+    return f"{12 if h % 12 == 0 else h % 12} {'am' if h < 12 else 'pm'}"
+
+
+def _language(code: str) -> str:
+    return catalogue.language_name(code.split("-")[0]) if code else "Unknown"
+
+
 async def load(db: Database, session: Session, employee_id: str, *, require_test_call: bool = False) -> dict | None:
     """One employee with everything its pages show; None if it is not in this workspace.
     `require_test_call`: test calls are on, so its first go-live waits for one (compose.FACT_TOPICS)."""
@@ -519,6 +637,52 @@ async def set_step(db: Database, session: Session, employee_id: str, step: str) 
                         " AND hire_step <> 'done'", step=step, id=eid)
 
 
+# Hiring's steps after the draft (18 Dec 2026 designs), in order. hire_step is the furthest one reached:
+# the owner can go back to any step before it, and forward to the next.
+HIRE_STEPS = ("review", "test", "number", "publish")
+
+
+def furthest(current: str, step: str) -> str:
+    """The later of two of HIRE_STEPS (a step outside them, e.g. 'drafting', stays as it is)."""
+    if current not in HIRE_STEPS or step not in HIRE_STEPS:
+        return current
+    return max(current, step, key=HIRE_STEPS.index)
+
+
+async def advance(db: Database, session: Session, employee_id: str, step: str) -> None:
+    """Moves a draft on to `step` of HIRE_STEPS, unless it has been there already."""
+    eid = _editable(session, employee_id)
+    if step not in HIRE_STEPS:
+        raise Refused("No such step.")
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        employee = await _employee(q, eid, lock=True)
+        if employee is None or employee["hire_step"] not in HIRE_STEPS:
+            return
+        later = furthest(employee["hire_step"], step)
+        if later != employee["hire_step"]:
+            await q.execute("UPDATE employees SET hire_step = %(step)s WHERE workspace_id = %(ws)s AND id = %(id)s",
+                            step=later, id=eid)
+
+
+async def plan_number(db: Database, session: Session, employee_id: str, e164: str, *, move: bool = False) -> None:
+    """The Phone number step's pick, put on the employee when it is published (a number on a draft would be
+    answered by no one). `e164` "" forgets the pick. Refused if it isn't one of the workspace's numbers
+    that is free (or, with `move`, that another of its employees answers)."""
+    eid = _editable(session, employee_id)
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        if e164:
+            row = await q.one("SELECT employee_id FROM phone_numbers WHERE workspace_id = %(ws)s AND e164 = %(n)s"
+                              " AND status = 'active'", n=e164)
+            if row is None:
+                raise Refused("That number isn't one of this workspace's.")
+            if row["employee_id"] is not None and not move:
+                raise Refused("Another employee answers that number. Choose “Move a number” to move it here.")
+            if row["employee_id"] is None:
+                move = False
+        await q.execute("UPDATE employees SET hire_number = %(n)s, hire_number_move = %(move)s"
+                        " WHERE workspace_id = %(ws)s AND id = %(id)s", n=e164, move=bool(e164 and move), id=eid)
+
+
 async def save_city(db: Database, session: Session, city: str, ip: str | None) -> None:
     """The city the business is in (the workspace's). The business's name is the employee's
     own now (save, "business_name"); the workspace's name is changed in Settings."""
@@ -839,7 +1003,8 @@ async def save(db: Database, session: Session, employee_id: str, section: str, f
         if section in ("review", "draft", "script", "rules") and ("new_rule" in form or "remove_rule" in form
                                                         or any(k.startswith("rule_") for k in form)):
             updates["never_say"] = _rules(form, list(employee["never_say"]))
-        if section == "script" and (any(k.startswith("step_") for k in form) or form.get("action") == "add_step"):
+        if section in ("script", "draft") and (any(k.startswith("step_") for k in form) or form.get("action") == "add_step"
+                                              or "remove_step" in form):
             updates["steps"] = json.dumps(_steps(form, list(employee["steps"])))
         if form.get("strictness") in catalogue.STRICTNESS:
             updates["script_strictness"] = form["strictness"]

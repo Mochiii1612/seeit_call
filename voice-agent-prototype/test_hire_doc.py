@@ -148,7 +148,7 @@ def flow(urls, clips_dir: Path) -> None:
         if text:
             check("the drafting page names it", "Read your document" in text and "brief.md" in text, text[:300])
         text = wait_for_review(client, eid)
-        check("then its review", "before it starts" in text, text[:200])
+        check("then its review", "Review your AI employee" in text, text[:200])
         facts = db(urls, "SELECT text, source_kind, source_note FROM facts WHERE employee_id = %s", eid)
         check("facts from the document, labelled with its name", any(f[1] == "file" and f[2] == "From: brief.md"
               and "₹18,000" in f[0] for f in facts), facts)

@@ -1,69 +1,56 @@
-{% extends "base.html" %}
+{% extends "app.html" %}
+{% from "_hire_steps.html" import hire_steps %}
 {% block title %}Callvilo · Hire an employee{% endblock %}
-{% block body %}
-<header class="hire-top">
-  <a href="/" class="hire-brand" aria-label="Callvilo home">{% include "_brand.html" %}<span class="hire-crumb">/ Hire an employee</span></a>
-  <a class="hire-exit" href="/employees">Save and exit</a>
-</header>
-<div class="hire-layout">
-  <nav class="hire-steps" aria-label="Hiring steps">
-    {% if employee.hire_flow == 2 %}
-    <ol>
-      <li class="hire-step hire-step-done">
-        <span class="hire-dot" aria-hidden="true">✓</span>
-        <span><span class="hire-step-name">Describe</span>
-          <span class="hire-step-sub">{{ employee.description | truncate(60, end="…") }}</span></span>
-      </li>
-      <li class="hire-step hire-step-now" aria-current="step">
-        <span class="hire-dot" aria-hidden="true">2</span>
-        <span><span class="hire-step-name">Check the draft</span>
-          <span class="hire-step-sub">{% if step == "drafting" %}Drafting {{ employee.name }}…{% else %}{{ enabled_facts }} fact{{ "" if enabled_facts == 1 else "s" }}{% if open_gaps %} · {{ open_gaps }} need{{ "s" if open_gaps == 1 else "" }} your answer{% endif %}{% endif %}</span></span>
-      </li>
-      <li class="hire-step">
-        <span class="hire-dot" aria-hidden="true">3</span>
-        <span><span class="hire-step-name">Try it</span>
-          <span class="hire-step-sub">Talk to {{ employee.name }} in your browser{% if not test_calls_on %} · coming soon{% endif %}</span></span>
-      </li>
-      <li class="hire-step">
-        <span class="hire-dot" aria-hidden="true">4</span>
-        <span><span class="hire-step-name">Go live</span>
-          <span class="hire-step-sub">{% if number %}On {{ number | pretty }}{% elif number_request %}A number is requested{% else %}Once it has a phone number{% endif %}</span></span>
-      </li>
-    </ol>
-    {% else %}
-    <ol>
-      <li class="hire-step hire-step-done">
-        <span class="hire-dot" aria-hidden="true">✓</span>
-        <span><span class="hire-step-name">The job</span>
-          <span class="hire-step-sub">{{ (catalogue.industry(employee.industry).name if catalogue.industry(employee.industry) else "") }} · {{ job.title if job else employee.job_type }} · {{ employee.languages[0] | language_name }}</span></span>
-      </li>
-      <li class="hire-step {{ 'hire-step-now' if step == 'business' else 'hire-step-done' }}"{% if step == "business" %} aria-current="step"{% endif %}>
-        <span class="hire-dot" aria-hidden="true">{{ "2" if step == "business" else "✓" }}</span>
-        <span>{% if step == "review" %}<a class="hire-step-name" href="/hire/{{ employee.id }}/business">Your business</a>
-          {% else %}<span class="hire-step-name">Your business</span>{% endif %}
-          <span class="hire-step-sub">{% if step == "business" %}What {{ employee.name }} should know{% else %}{{ enabled_facts }} fact{{ "" if enabled_facts == 1 else "s" }} to use{% endif %}</span></span>
-      </li>
-      <li class="hire-step {{ 'hire-step-now' if step == 'review' else '' }}"{% if step == "review" %} aria-current="step"{% endif %}>
-        <span class="hire-dot" aria-hidden="true">3</span>
-        <span><span class="hire-step-name">Review and go live</span>
-          <span class="hire-step-sub">Name, voice, details, rules</span></span>
-      </li>
-    </ol>
-    {% endif %}
-    {% if ai_left is not none %}<p class="ai-left">{{ ai_left }} AI action{{ "" if ai_left == 1 else "s" }} left today</p>{% endif %}
+{# The hiring pages after the chat (hire flow v2: drafting, review, test call, phone number, publish;
+   18 Dec 2026 designs), in the app's shell with the six steps across the top. The first hire flow's
+   pages (business, review) keep a side column. #}
+{% block main %}
+<div class="hp">
+  <a class="hp-back" href="{% block back_href %}/employees{% endblock %}">{{ icon("arrow", 15, "hp-back-icon") }}{% block back_label %}Back to AI employees{% endblock %}</a>
+  <header class="hp-head">
+    <div>
+      <h1 class="hp-title">{% block heading %}Hire your AI employee{% endblock %}</h1>
+      <p class="hp-sub">{% block sub %}Create, review and publish your front-desk employee in a few easy steps.{% endblock %}</p>
+    </div>
+    {% block head_end %}{% endblock %}
+  </header>
+  {% if employee.hire_flow == 2 %}
+  {{ hire_steps(step, reached, employee.id, test_calls_on) }}
+  {% else %}
+  <ol class="hp-flow1" aria-label="Hiring steps">
+    <li class="is-done"><span class="hp-flow1-dot" aria-hidden="true">{{ icon("check", 13) }}</span>
+      <span><strong>The job</strong>
+        <small>{{ (catalogue.industry(employee.industry).name if catalogue.industry(employee.industry) else "") }} · {{ job.title if job else employee.job_type }} · {{ employee.languages[0] | language_name }}</small></span></li>
+    <li class="{{ 'is-now' if step == 'business' else 'is-done' }}"{% if step == "business" %} aria-current="step"{% endif %}>
+      <span class="hp-flow1-dot" aria-hidden="true">{% if step == "business" %}2{% else %}{{ icon("check", 13) }}{% endif %}</span>
+      <span>{% if step == "review" %}<a href="/hire/{{ employee.id }}/business"><strong>Your business</strong></a>{% else %}<strong>Your business</strong>{% endif %}
+        <small>{% if step == "business" %}What {{ employee.name }} should know{% else %}{{ enabled_facts }} fact{{ "" if enabled_facts == 1 else "s" }} to use{% endif %}</small></span></li>
+    <li class="{{ 'is-now' if step == 'review' else '' }}"{% if step == "review" %} aria-current="step"{% endif %}>
+      <span class="hp-flow1-dot" aria-hidden="true">3</span>
+      <span><strong>Review and go live</strong><small>Name, voice, details, rules</small></span></li>
+  </ol>
+  {% endif %}
+  {% if ai_left is not none or editable %}
+  <div class="hp-meta">
+    {% if ai_left is not none %}<p class="ai-left">{{ icon("sparkles", 14) }}{{ ai_left }} AI action{{ "" if ai_left == 1 else "s" }} left today</p>{% endif %}
     {% if editable %}
     <form method="post" action="/employees/{{ employee.id }}/delete" class="hire-discard">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <button class="btn-link btn-link-quiet" type="submit">Discard this draft</button>
     </form>
     {% endif %}
-  </nav>
-  <main class="hire-main" id="main">
-    {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
-    {% block hire %}{% endblock %}
-  </main>
-  <aside class="hire-side">
-    {% block side %}{% endblock %}
-  </aside>
+  </div>
+  {% endif %}
+  {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+  {% set side_html = self.side() | trim %}
+  {% if side_html %}
+  <div class="hp-split">
+    <div class="hp-main" id="hire-main">{% block hire %}{% endblock %}</div>
+    <aside class="hp-aside">{{ side_html | safe }}</aside>
+  </div>
+  {% else %}
+  <div class="hp-main" id="hire-main">{{ self.hire() }}</div>
+  {% endif %}
 </div>
 {% endblock %}
+{% block side %}{% endblock %}

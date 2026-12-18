@@ -52,9 +52,9 @@ from email.policy import HTTP
 from markupsafe import Markup, escape
 
 from dashboard import whatsapp, whatsapp_api, whatsapp_brain, whatsapp_web
-from dashboard import activity, auth, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, performance, recording, rent_notices, schedule, test_calls, wallets
+from dashboard import activity, auth, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, performance, recording, rent_notices, schedule, test_calls, wallets
 from dashboard.assistant import NotAvailable, make_assistant
-from dashboard.clips import Recorder, make_cartesia_speaker, make_speaker
+from dashboard.clips import Recorder, backend_of, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
 from dashboard.db import Database
 from dashboard.mailer import make_mailer
@@ -63,6 +63,7 @@ from dashboard.usage import LimitReached, Meter
 from dashboard.vobiz_api import Vobiz, VobizError, clean_search, make_vobiz
 from voice_agent import call_cost, finance, pricing
 from voice_agent.booking import DAY_NAMES, MAX_AHEAD_DAYS, NOTICE_MINUTES, PER_SLOT_MAX, SLOT_MINUTES, Hours
+from voice_agent.style import LANGUAGE_NAMES
 
 log = logging.getLogger(__name__)
 HERE = Path(__file__).resolve().parent
@@ -236,6 +237,41 @@ def fact_topics(facts: list[dict]) -> list[tuple[str, str, list[dict]]]:
     for fact in facts:
         groups[fact["topic"] if fact["topic"] in groups else "other"].append(fact)
     return [(key, drafting.TOPICS[key], found) for key, found in groups.items() if found]
+
+
+def final_checklist(context: dict, tests: list[dict]) -> list[dict]:
+    """The Publish step's checklist (18 Dec 2026 designs): each thing the employee needs, what it is
+    now, and whether it is there: [{"label", "value", "ok"}]. The ticks are the go-live checklist's
+    (compose.checklist), so Publish agrees with what publishing itself checks."""
+    employee, workspace_city = context["employee"], context.get("workspace_city") or ""
+    ticks = {item["label"]: item["ok"] for item in context.get("checklist") or []}
+    facts = [f for f in context["facts"] if f["enabled"]]
+
+    def first(topic: str) -> str:
+        return next((f["text"] for f in facts if f["topic"] == topic), "")
+
+    business = employee.get("business_name") or ""
+    steps = [s.get("title") or s.get("body") or "" for s in employee.get("steps") or []]
+    asked = [f["label"] for f in context["fields"] if f["required"]]
+    tested = next((t for t in tests if t["ended"] and (t["seconds"] or 0) >= compose.TEST_CALL_SECONDS and t["turns"]),
+                  None)
+    rows = [
+        ("Business name & city", ", ".join(x for x in (business, workspace_city) if x),
+         ticks.get("Business name and city", bool(business and workspace_city))),
+        ("Employee name", employee["name"], bool(employee["name"])),
+        ("Languages", ", ".join(LANGUAGE_NAMES.get(c, c) for c in employee["languages"]), bool(employee["languages"])),
+        ("Opening line (greeting)", f"“{employee['opening_line']}”" if employee["opening_line"] else "",
+         ticks.get("Employee's name, language and opening line", bool(employee["opening_line"]))),
+        ("Call script & rules", "; ".join(s for s in steps[:3] if s), ticks.get("Call script", bool(steps))),
+        ("Details to collect", ", ".join(asked), ticks.get("Details it collects", bool(asked))),
+        ("Services", first("services"), ticks.get("What you offer", bool(first("services")))),
+        ("Opening hours", first("hours"), ticks.get("Opening hours", bool(first("hours")))),
+        ("Address", first("location"), ticks.get("Address", bool(first("location")))),
+    ]
+    if "One test call" in ticks:
+        rows.append(("Test call completed", f"{tested['at']:%d %b %Y}, {tested['length']}" if tested else "",
+                     ticks["One test call"]))
+    return [{"label": label, "value": value, "ok": bool(ok)} for label, value, ok in rows]
 
 
 def create_app(settings: DashboardSettings, *, db: Database | None = None, sender: OtpSender | None = None,
@@ -2488,6 +2524,10 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                 await employees.redraft(db, session, employee_id, fields.get("words"))
                 start_draft(session, employee_id)
                 return RedirectResponse(f"/hire/{employee_id}/drafting", status_code=303)
+            if action == "next":  # "Next: Test call" (or the Phone number step, with test calls off)
+                step = "test" if test_call_gate() else "number"
+                await employees.advance(db, session, employee_id, step)
+                return RedirectResponse(f"/hire/{employee_id}/{step}", status_code=303)
             if action == "live":
                 await employees.publish(db, session, employee_id, client_ip(request), recorder=recorder,
                                         require_test_call=test_call_gate(),
@@ -2509,7 +2549,10 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         anchor = ("#needs" if "skip" in fields or "unskip" in fields or any(k.startswith("answer_") and v.strip()
                                                                               for k, v in fields.items())
                   else "#never" if "remove_rule" in fields or fields.get("new_rule", "").strip()
-                  else "#who" if fields.get("pick_name") else "#knowledge" if fields.get("new_fact", "").strip() else "")
+                  else "#who" if fields.get("pick_name") else "#knowledge" if fields.get("new_fact", "").strip()
+                  # the review's tab the owner was on (18 Dec 2026 designs)
+                  else f"#{fields['tab']}" if fields.get("tab") in ("facts", "voice", "greeting", "steps", "details", "rules")
+                  else "")
         return RedirectResponse(back + "?saved=1" + anchor, status_code=303)
 
     @app.post("/hire/{employee_id}/redraft")
@@ -2527,6 +2570,94 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return with_error(f"/hire/{employee_id}/drafting", str(exc))
         start_draft(session, employee_id)
         return RedirectResponse(f"/hire/{employee_id}/drafting", status_code=303)
+
+    @app.post("/hire/{employee_id}/advance")
+    async def hire_advance(request: Request, employee_id: str) -> Response:
+        """The Test call step's "Test call complete": on to the next step."""
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await editor(request)
+        if isinstance(session, Response):
+            return session
+        step = fields.get("to", "")
+        try:
+            await employees.advance(db, session, employee_id, step)
+        except employees.Refused as exc:
+            return with_error(f"/hire/{employee_id}/review", str(exc))
+        return RedirectResponse(f"/hire/{employee_id}/{step}", status_code=303)
+
+    @app.post("/hire/{employee_id}/number")
+    async def hire_number_save(request: Request, employee_id: str) -> Response:
+        """The Phone number step (18 Dec 2026): a free number, or one another employee answers moved here
+        (both put on it when it is published), or asking us for one; or none for now. Then Publish."""
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await editor(request)
+        if isinstance(session, Response):
+            return session
+        back = f"/hire/{employee_id}/number"
+        choice = fields.get("option", "")
+        try:
+            if choice == "attach":
+                await employees.plan_number(db, session, employee_id, fields.get("number", ""))
+            elif choice == "move":
+                if fields.get("confirm") != "1":
+                    return with_error(back, "Tick that the other employee stops answering it, then continue.")
+                await employees.plan_number(db, session, employee_id, fields.get("move_number", ""), move=True)
+            elif choice == "request":
+                await employees.plan_number(db, session, employee_id, "")
+                if not settings.number_requests_on:
+                    return with_error(back, "Asking for a number isn't open yet.")
+                async with db.workspace(session.workspace_id, session.user_id) as q:
+                    asked = (await number_requests.standing(q, employees._uuid(employee_id)))["number_request"]
+                if asked is None:
+                    name = await number_requests.ask(db, session, employee_id, fields.get("note", ""), client_ip(request))
+                    async with db.workspace(session.workspace_id, session.user_id) as q:
+                        workspace = await q.one("SELECT name FROM workspaces WHERE id = %(ws)s")
+                    note = " ".join(fields.get("note", "").split())[:number_requests.NOTE_CHARS]
+                    await admin_alert("numbers", f"{workspace['name']} asked for a phone number for {name}"
+                                                 f" ({employee_id[:8]})" + (f': "{note}"' if note else "")
+                                                 + ". Connect one with ./deploy.sh assign-number; open requests:"
+                                                 " ./deploy.sh numbers-admin requests")
+            elif choice == "later":
+                await employees.plan_number(db, session, employee_id, "")
+            else:
+                return with_error(back, "Choose how it gets a phone number.")
+            await employees.advance(db, session, employee_id, "publish")
+        except employees.Refused as exc:
+            return with_error(back, str(exc))
+        return RedirectResponse(f"/hire/{employee_id}/publish", status_code=303)
+
+    @app.post("/hire/{employee_id}/publish")
+    async def hire_publish(request: Request, employee_id: str) -> Response:
+        """The Publish step's "Publish and go live": the draft frozen as version 1 (employees.publish),
+        then the number picked on the Phone number step put on it."""
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await editor(request)
+        if isinstance(session, Response):
+            return session
+        context = await employee_context(request, session, employee_id, "/hire")
+        if context is None:
+            return refused("No such employee in this workspace.", 404)
+        planned, moving = context["employee"].get("hire_number") or "", context["employee"].get("hire_number_move")
+        try:
+            await employees.publish(db, session, employee_id, client_ip(request), recorder=recorder,
+                                    require_test_call=test_call_gate(), meter=meter(session))
+        except employees.Refused as exc:
+            return with_error(f"/hire/{employee_id}/publish", str(exc))
+        moved_from = None
+        if planned and not context["number"]:
+            try:
+                _, moved_from = await number_requests.attach(db, session, employee_id, planned, client_ip(request),
+                                                             move=bool(moving))
+            except employees.Refused as exc:  # live all the same; the number is chosen again on its page
+                return with_error(went_live(employee_id), str(exc))
+        return RedirectResponse(went_live(employee_id) + (f"&moved_from={moved_from}" if moved_from else ""),
+                                status_code=303)
 
     async def number_card(session: auth.Session, eid) -> dict:
         """The Phone number card's choices (dashboard/number_requests.py): (a) the workspace's free
@@ -2559,7 +2690,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         session = await app_session(request)
         if session is None:
             return RedirectResponse("/login", status_code=303)
-        if step not in ("business", "review", "drafting"):
+        if step not in ("business", "drafting", *employees.HIRE_STEPS):
             return refused("Not found", 404)
         context = await employee_context(request, session, employee_id, "/hire")
         if context is None:
@@ -2568,13 +2699,33 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if employee["hire_step"] == "done":
             return RedirectResponse(f"/employees/{employee_id}", status_code=303)
         if employee["hire_flow"] == 2:
-            if step != employee["hire_step"]:  # describe, drafting, review: no going back to a step
-                return RedirectResponse(f"/hire/{employee_id}/{employee['hire_step']}", status_code=303)
-            extra = {"spoken": catalogue.languages(catalogue.job(employee["job_type"]))} if step == "review" else {}
-            return render(request, "hire_drafting.html" if step == "drafting" else "hire_review2.html",
-                          {**context, **extra, "step": step, "topics": fact_topics(context["facts"]),
-                           "numbers_on": settings.numbers_on, "ai_left": await ai_left(session)})
-        if step == "drafting":
+            # Six steps (18 Dec 2026): while drafting, only the drafting page; after it, any step up to the
+            # furthest reached, and the test call only with test calls on.
+            reached = employee["hire_step"]
+            if step == "test" and not context["test_calls_on"]:
+                step = "number"
+            if step != reached and (reached not in employees.HIRE_STEPS or step not in employees.HIRE_STEPS
+                                    or employees.furthest(reached, step) != reached):
+                return RedirectResponse(f"/hire/{employee_id}/{reached}", status_code=303)
+            extra: dict = {"step": step, "reached": reached, "topics": fact_topics(context["facts"]),
+                           "numbers_on": settings.numbers_on, "ai_left": await ai_left(session)}
+            if step == "review":
+                extra["spoken"] = catalogue.languages(catalogue.job(employee["job_type"]))
+            if step in ("test", "publish") and context["test_calls_on"]:
+                extra["test_calls"] = await test_calls.recent(db, session, employee_id)
+                # The test call that counts for the checklist (compose.TEST_CALL_SECONDS, the owner spoke).
+                extra["tested_call"] = next((t for t in extra["test_calls"] if t["ended"] and t["turns"]
+                                             and (t["seconds"] or 0) >= compose.TEST_CALL_SECONDS), None)
+                extra["when"] = leads.when
+            if step == "publish":
+                extra["final"] = final_checklist(context, extra.get("test_calls") or [])
+            if step == "number":
+                current = prices()
+                extra["rent_paise"] = current.number_rent if current else 0
+            template = {"drafting": "hire_drafting.html", "review": "hire_review2.html", "test": "hire_test.html",
+                        "number": "hire_number.html", "publish": "hire_publish.html"}[step]
+            return render(request, template, {**context, **extra})
+        if step not in ("business", "review"):
             return refused("Not found", 404)
         return render(request, f"hire_{step}.html", {**context, "step": step, "numbers_on": settings.numbers_on,
                                                      "ai_left": await ai_left(session)})
@@ -2583,8 +2734,11 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     # Behaviour, Voice & language, Phone number, Calls & leads; off, the tabs as they were.
     EMPLOYEE_TABS = {"script": "Call script", "knowledge": "Knowledge", "details": "Details to collect",
                      "voice": "Voice & language", "rules": "Calling rules", "settings": "Settings"}
-    EMPLOYEE_TABS_V2 = {"overview": "Overview", "knowledge": "Knowledge", "behaviour": "Behaviour",
-                        "voice": "Voice & language", "phone": "Phone number", "calls": "Calls & leads"}
+    # 18 Dec 2026 designs: Overview, Knowledge, Call settings (how it talks, what it collects, its
+    # voice, languages and number), Versions, Activity. "voice" and "phone" open Call settings.
+    EMPLOYEE_TABS_V2 = {"overview": "Overview", "knowledge": "Knowledge", "behaviour": "Call settings",
+                        "versions": "Versions", "calls": "Activity"}
+    TAB_ALIASES_V2 = {"voice": "behaviour", "phone": "behaviour"}
     # Where each part of the page is, as (tab, anchor), with the old tabs and with the new: so a
     # form's "tab", an old link or a new one each land where that part now is.
     TAB_PLACES = {
@@ -2595,9 +2749,10 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         "booking": (("settings", "booking"), ("behaviour", "booking")),
         "settings": (("settings", ""), ("overview", "")),
         "overview": (("settings", ""), ("overview", "")),
-        "phone": (("settings", "phone-number"), ("phone", "")),
+        "phone": (("settings", "phone-number"), ("behaviour", "phone-number")),
         "knowledge": (("knowledge", ""), ("knowledge", "")),
-        "voice": (("voice", ""), ("voice", "")),
+        "voice": (("voice", ""), ("behaviour", "voice")),
+        "versions": (("settings", ""), ("versions", "")),
         "calls": (("script", ""), ("calls", "")),
         "gaps": (("knowledge", ""), ("knowledge", "needs")),
     }
@@ -2813,6 +2968,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return RedirectResponse(f"/hire/{employee_id}/{context['employee']['hire_step']}", status_code=303)
         tabs = employee_tabs()
         tab = request.query_params.get("tab", "") or tab_place("")[0]
+        if settings.hire_v2 and tab in TAB_ALIASES_V2:  # an old link to Voice or Phone number: Call settings
+            tab = TAB_ALIASES_V2[tab]
         if tab not in tabs:  # an old tab's link: the tab (and part) it is on now
             tab, anchor = tab_place(tab)
             rest = [(k, v) for k, v in request.query_params.multi_items() if k != "tab"]
@@ -2822,6 +2979,12 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if settings.hire_v2 and tab == "overview":
             extra["week"] = next((e for e in await employees.employee_list(db, session) if str(e["id"]) == employee_id),
                                  None)
+            extra["stats"] = await employees.overview(db, session, employee_id, str(context["tz"]))
+            extra["calls"] = await leads.calls_list(db, session, {"employee": str(context["employee"]["id"])},
+                                                    tz=context["tz"], limit=5)
+        if settings.hire_v2:
+            extra["greeting_url"] = (f"/employees/{employee_id}/greeting.wav"
+                                     if greeting_file(context) is not None else "")
         if request.query_params.get("moved_from"):  # a number just moved here: the notice, with Undo
             extra["moved_from"] = await number_requests.moved_from(db, session, employee_id,
                                                                    request.query_params["moved_from"])
@@ -2838,6 +3001,33 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                                                  "state_names": employees.STATE_NAMES,
                                                  "went_live": request.query_params.get("live") == "1", "when": leads.when,
                                                  "published": request.query_params.get("published", "")})
+
+    def greeting_file(context: dict) -> Path | None:
+        """The published version's recorded greeting on this machine, if there is one."""
+        live = context.get("live")
+        stored = (live or {}).get("greeting_clip") or ""
+        if not stored or recorder is None:
+            return None
+        root = Path(recorder.clips_dir).resolve()
+        first = backend_of({"voice": context["employee"].get("voice") or {}})
+        for backend in (first, "sarvam" if first == "cartesia" else "cartesia"):
+            path = Path(stored.replace("{backend}", backend)).resolve()
+            if path.is_relative_to(root) and path.suffix == ".wav" and path.is_file():
+                if "{backend}" not in stored or backend in path.name:
+                    return path
+        return None
+
+    @app.get("/employees/{employee_id}/greeting.wav")
+    async def employee_greeting(request: Request, employee_id: str) -> Response:
+        """The live page's greeting player: the clip callers hear first (recorded when it was published)."""
+        session = await app_session(request)
+        if session is None:
+            return Response("Sign in first.\n", status_code=401, media_type="text/plain")
+        found = await employees.load(db, session, employee_id)
+        path = greeting_file(found) if found else None
+        if path is None:
+            return Response("No greeting recorded.\n", status_code=404, media_type="text/plain")
+        return ranged(request, path.read_bytes(), "audio/wav")
 
     @app.post("/employees/{employee_id}/rewrite")
     async def employee_rewrite(request: Request, employee_id: str) -> Response:
@@ -2879,6 +3069,9 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         where = fields.get("back", "")
         if where == "review":
             return back_to(employee_id, "review", **query)
+        if where == "number":  # the hiring's Phone number step
+            params = "&".join(f"{k}={v}" for k, v in query.items() if v)
+            return f"/hire/{employee_id}/number" + (f"?{params}" if params else "")
         return back_to(employee_id, "", where if where in ("overview", "phone") else "phone", **query)
 
     @app.post("/employees/{employee_id}/number/request")

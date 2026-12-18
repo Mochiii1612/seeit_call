@@ -2,8 +2,8 @@
 {% import "_test_call.html" as test_call with context %}
 {% import "_number_card.html" as number_card with context %}
 {% block title %}Callvilo · {{ employee.name }}{% endblock %}
-{# An employee's page. Its tabs (web.py EMPLOYEE_TABS): with HIRE_V2 on, Overview, Knowledge,
-   Behaviour, Voice & language, Phone number, Calls & leads; off, the tabs as they were. Each part
+{# An employee's page. Its tabs (web.py EMPLOYEE_TABS): with HIRE_V2 on (18 Dec 2026 designs),
+   Overview, Knowledge, Call settings, Versions, Activity; off, the tabs as they were. Each part
    is a macro below, so both tab sets show the same forms. It is shown "Live" only with a phone
    number: published without one it is "Ready: needs a phone number" (employees.shown_state). #}
 
@@ -160,7 +160,7 @@
         {% endfor %}
       </select>
     </label>
-    <p class="card-sub">Changing the language it opens in doesn't change the opening line: write that in the same language, under {{ "Behaviour" if hire_v2 else "Call script" }}.</p>
+    <p class="card-sub">Changing the language it opens in doesn't change the opening line: write that in the same language, under {{ "Greeting & script" if hire_v2 else "Call script" }}.</p>
   </section>
   {% if editable %}<div class="form-foot"><button class="btn btn-quiet" type="submit">Save voice and languages</button></div>{% endif %}
 </form>
@@ -269,6 +269,9 @@
 
 {% block main %}
 {% from "_avatar.html" import avatar %}
+{% if hire_v2 %}
+{% include "_employee_head.html" %}
+{% else %}
 <div class="employee-head">
   <span class="avatar avatar-big avatar-face avatar-{{ state }}" aria-hidden="true">{{ avatar(employee.id, avatar_gender(employee.name, voice.key if voice else None), 64) }}</span>
   <div class="employee-title">
@@ -293,6 +296,7 @@
     {% endif %}
   </div>
 </div>
+{% endif %}
 
 {% if went_live %}<div class="alert alert-notice" role="status">{% if state == "live" %}{{ employee.name }} is live as version {{ live.n }}. It answers {{ number | pretty }}.{% elif state == "ready" %}{{ employee.name }} is ready, as version {{ live.n }}. It starts answering calls once it has a phone number.{% else %}Version {{ live.n }} is saved. {{ employee.name }} is paused: resume it to answer calls.{% endif %}</div>{% endif %}
 {% if published %}<div class="alert alert-notice" role="status">{% if state == "live" %}Published: version {{ published }} is now live.{% else %}Published: version {{ published }} is saved. {{ employee.name }} uses it {{ "once it has a phone number" if state == "ready" else "when you resume it" }}.{% endif %}</div>{% endif %}
@@ -318,7 +322,7 @@
   <button class="move-toast-close" type="button" data-move-toast-close aria-label="Close">×</button>
 </div>
 {% endif %}
-{% if saved %}<div class="alert alert-notice" role="status">Saved.{% set opening = request.query_params.get("opening", "") %}{% if opening and opening in employee.languages %} It opens in {{ opening | language_name }} now, so its opening line is in {{ opening | language_name }} too: “{{ employee.opening_line }}”. Change it under Behaviour.{% endif %}{% if unpublished %} Publish to put the change live.{% endif %}</div>{% endif %}
+{% if saved %}<div class="alert alert-notice" role="status">Saved.{% set opening = request.query_params.get("opening", "") %}{% if opening and opening in employee.languages %} It opens in {{ opening | language_name }} now, so its opening line is in {{ opening | language_name }} too: “{{ employee.opening_line }}”. Change it under {{ 'Call settings' if hire_v2 else 'Call script' }}.{% endif %}{% if unpublished %} Publish to put the change live.{% endif %}</div>{% endif %}
 {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
 {% if unpublished and editable %}
 <form method="post" action="/employees/{{ employee.id }}/publish" class="publish-bar">
@@ -329,9 +333,10 @@
 </form>
 {% endif %}
 
-<nav class="tabs" aria-label="{{ employee.name }}">
+{% set tab_icons = {"overview": "home", "knowledge": "book", "behaviour": "sliders", "versions": "history", "calls": "activity"} %}
+<nav class="tabs{% if hire_v2 %} ep-tabs{% endif %}" aria-label="{{ employee.name }}">
   {% for key, label in tabs.items() %}
-  <a href="/employees/{{ employee.id }}?tab={{ key }}"{% if key == tab %} aria-current="page"{% endif %}>{{ label }}</a>
+  <a href="/employees/{{ employee.id }}?tab={{ key }}"{% if key == tab %} aria-current="page"{% endif %}>{% if hire_v2 %}{{ icon(tab_icons.get(key, "info"), 16) }}{% endif %}{{ label }}</a>
   {% endfor %}
 </nav>
 
@@ -408,64 +413,26 @@
 
 {# ---------------------------------------------------------------- hire flow v2's tabs (HIRE_V2 on) #}
 {% elif tab == "overview" %}
-<div class="tab-grid">
-  <div class="tab-main">
-    <section class="panel status-panel status-{{ state }}" aria-labelledby="status-heading">
-      <div class="panel-head">
-        <h2 id="status-heading" class="panel-title">Status</h2>
-        <span class="chip chip-{{ state }}">{{ state_names[state] }}</span>
-      </div>
-      <p class="card-sub">{% if state == "live" %}Answering {{ number | pretty }}{% if live %}, using version {{ live.n }}{% endif %}.
-        {% elif state == "ready" %}Version {{ live.n }} is saved and ready. {{ employee.name }} starts answering calls once it has a phone number{% if number_request %}: one is requested{% endif %}.
-        {% else %}Paused: not answering calls{% if number %} to {{ number | pretty }}{% endif %}. Resume it to answer them again.{% endif %}</p>
-      {% if state == "ready" %}{{ get_number("overview") }}{% endif %}
-    </section>
+{% include "_employee_overview.html" %}
 
-    {% if week %}
-    <section class="panel" aria-labelledby="week-heading">
-      <h2 id="week-heading" class="panel-title">Lately</h2>
-      <dl class="week-stats">
-        <div><dt>Calls today</dt><dd>{{ week.calls_today }}</dd></div>
-        <div><dt>Leads, last 7 days</dt><dd>{{ week.leads_week }}</dd></div>
-        <div><dt>Booked, last 7 days</dt><dd>{{ week.booked_week }}</dd></div>
-        <div><dt>Last call</dt><dd class="week-when">{{ when(week.last_call, tz) if week.last_call else "None yet" }}</dd></div>
-      </dl>
-      <a class="btn-link" href="/employees/{{ employee.id }}?tab=calls">See its calls and leads</a>
-    </section>
-    {% endif %}
-
-    <div class="tab-stack">
-      {{ name_forms() }}
-    </div>
-    {{ versions_panel() }}
-    {% if editable %}<p class="danger-line"><a class="btn-link card-menu-danger" href="/employees/{{ employee.id }}/delete">Delete {{ employee.name }}…</a></p>{% endif %}
-  </div>
-
-  <aside class="tab-side">
-    {% if test_calls_on %}{{ test_call.try_card(employee, test_calls) }}{% endif %}
-    <section class="side-card">
-      <h3 class="side-title">What it does</h3>
-      <p class="side-text">{{ job.title if job else employee.job_type }}{% if employee.business_name %} for {{ employee.business_name }}{% endif %}</p>
-      <p class="side-text side-quote">“{{ employee.opening_line }}”</p>
-      <a class="btn-link" href="/employees/{{ employee.id }}?tab=behaviour">Change how it talks</a>
-    </section>
-    <section class="side-card">
-      <h3 class="side-title">Voice and languages</h3>
-      <p class="side-text">{{ voice.name }} · {% for code in employee.languages %}{{ code | language_name }}{% if not loop.last %}, {% endif %}{% endfor %}</p>
-      <a class="btn-link" href="/employees/{{ employee.id }}?tab=voice">Change them</a>
-    </section>
-    <section class="side-card">
-      <h3 class="side-title">Knowledge</h3>
-      <p class="side-text">{{ enabled_facts }} fact{{ "" if enabled_facts == 1 else "s" }}{% if open_gaps %} · {{ open_gaps }} question{{ "" if open_gaps == 1 else "s" }} need{{ "s" if open_gaps == 1 else "" }} your answer{% endif %}</p>
-      <a class="btn-link" href="/employees/{{ employee.id }}?tab=knowledge">See what it knows</a>
-    </section>
-  </aside>
+{% elif tab == "versions" %}
+<div class="tab-stack">
+  {{ versions_panel() }}
+  <section class="v3-card ep-freeze">
+    <span class="ep-freeze-icon" aria-hidden="true">{{ icon("snowflake", 20) }}</span>
+    <div><strong>Each version is frozen</strong>
+      <p>Calls use the live version only. Changes you make under Knowledge and Call settings wait as a draft until you publish them, which saves the next version.</p></div>
+  </section>
 </div>
 
 {% elif tab == "behaviour" %}
+<nav class="ep-subnav" aria-label="Call settings">
+  <a href="#opening-part">Greeting &amp; script</a><a href="#details">Details to collect</a><a href="#never">Rules</a>
+  <a href="#booking">Booking hours</a><a href="#voice">Voice &amp; languages</a><a href="#phone-number">Phone number</a><a href="#business-name">Names</a>
+</nav>
 <div class="tab-grid">
   <div class="tab-main">
-    {{ opening_form() }}
+    <div id="opening-part">{{ opening_form() }}</div>
     {{ proposal_panel() }}
     {{ steps_form() }}
     {{ details_form() }}
@@ -487,6 +454,10 @@
       </section>
     </div>
     {{ booking_panel() }}
+    <div id="voice">{{ voice_form() }}</div>
+    {{ phone_panel() }}
+    {{ name_forms() }}
+    {% if editable %}<p class="danger-line"><a class="btn-link card-menu-danger" href="/employees/{{ employee.id }}/delete">Delete {{ employee.name }}…</a></p>{% endif %}
   </div>
 
   <aside class="tab-side">
@@ -509,11 +480,6 @@
       {% if editable %}<button class="btn btn-quiet btn-small" type="submit">Save</button>{% endif %}
     </form>
   </aside>
-</div>
-
-{% elif tab == "phone" %}
-<div class="tab-stack">
-  {{ phone_panel() }}
 </div>
 
 {% elif tab == "calls" %}

@@ -1,0 +1,135 @@
+{% extends "hire_base.html" %}
+{% from "_hire_art.html" import hire_girl %}
+{# Hiring's step 5 of 6 (18 Dec 2026 designs): how the employee gets its phone number. A free number of
+   the workspace, or one another employee answers, is put on it when it is published (a number on a
+   draft would be answered by no one: employees.plan_number); asking us for one is sent now. The three
+   choices are radio cards; with :has() only the chosen one's list shows. #}
+{% set business = employee.business_name or workspace_name %}
+{% set look = avatar_gender(employee.name, voice.key if voice else None) %}
+{% set services = facts | selectattr("enabled") | selectattr("topic", "equalto", "services") | first %}
+{% set hours_fact = facts | selectattr("enabled") | selectattr("topic", "equalto", "hours") | first %}
+{% set planned = employee.hire_number %}
+{% set none_open = not free_numbers and not taken_numbers and not number_requests_on %}
+{% set choice = "attach" if none_open else "request" if number_request else ("move" if planned and employee.hire_number_move else ("attach" if free_numbers else ("move" if taken_numbers else "request"))) %}
+{% block title %}Callvilo · A number for {{ employee.name }}{% endblock %}
+{% block sub %}Set up your front-desk employee in a few simple steps.{% endblock %}
+{% block hire %}
+<div class="nb-grid">
+  <aside class="v3-card nb-card" aria-label="{{ employee.name }}">
+    <div class="nb-pic" aria-hidden="true">{{ hire_girl(170, key=look) }}</div>
+    <p class="nb-name">{{ employee.name }}</p>
+    <span class="nb-chip">{{ icon("file", 14) }}Draft (not live yet)</span>
+    <dl class="nb-facts">
+      <div><dt>{{ icon("building", 18) }}Business</dt><dd>{{ business or "Not set yet" }}</dd></div>
+      <div><dt>{{ icon("user", 18) }}Role</dt><dd>Front-desk ({{ job.title | lower if job else "answering calls" }})</dd></div>
+      <div><dt>{{ icon("cards", 18) }}Services</dt><dd>{{ services.text if services else "Not given yet" }}</dd></div>
+      <div><dt>{{ icon("globe", 18) }}Languages</dt><dd>{% for code in employee.languages %}{{ code | language_name }}{{ ", " if not loop.last }}{% endfor %}</dd></div>
+      <div><dt>{{ icon("clock", 18) }}Working hours</dt><dd>{{ hours_fact.text if hours_fact else "Not given yet" }}</dd></div>
+    </dl>
+    <a class="btn btn-quiet nb-details" href="/hire/{{ employee.id }}/review">View full details {{ icon("external", 15) }}</a>
+  </aside>
+
+  <form method="post" action="/hire/{{ employee.id }}/number" class="v3-card nb">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="nb-head">
+      <span class="nb-head-icon" aria-hidden="true">{{ icon("phone", 24) }}</span>
+      <div>
+        <h2 class="nb-title">Give your AI employee a phone number</h2>
+        <p class="nb-sub">This is the number customers will call to reach your AI employee.</p>
+      </div>
+    </div>
+
+    {% if number %}
+    <p class="alert alert-notice">{{ employee.name }} answers calls on {{ number | pretty }}.</p>
+    {% endif %}
+
+    <fieldset class="nb-options" {% if not editable %}disabled{% endif %}>
+      <legend class="sr-only">How it gets a number</legend>
+      <label class="nb-opt{% if not free_numbers %} is-off{% endif %}">
+        <input type="radio" name="option" value="attach" id="opt-attach" {% if choice == "attach" %}checked{% endif %} {% if not free_numbers %}disabled{% endif %}>
+        <span class="nb-opt-icon" aria-hidden="true">{{ icon("phone", 24) }}</span>
+        <strong>Attach a free workspace number</strong>
+        <span>{% if free_numbers %}Use an available number from your workspace.{% else %}No free numbers in this workspace yet.{% endif %}</span>
+      </label>
+      <label class="nb-opt{% if not taken_numbers %} is-off{% endif %}">
+        <input type="radio" name="option" value="move" id="opt-move" {% if choice == "move" %}checked{% endif %} {% if not taken_numbers %}disabled{% endif %}>
+        <span class="nb-opt-icon" aria-hidden="true">{{ icon("refresh", 24) }}</span>
+        <strong>Move a number from another employee</strong>
+        <span>{% if taken_numbers %}Reassign an existing number in this workspace.{% else %}No other employee has a number.{% endif %}</span>
+      </label>
+      <label class="nb-opt{% if not number_requests_on %} is-off{% endif %}">
+        <input type="radio" name="option" value="request" id="opt-request" {% if choice == "request" %}checked{% endif %} {% if not number_requests_on %}disabled{% endif %}>
+        <span class="nb-opt-icon" aria-hidden="true">{{ icon("plus", 24) }}</span>
+        <strong>Request a new number</strong>
+        <span>{% if number_requests_on %}Get a dedicated number from Callvilo.{% else %}Not open yet.{% endif %}</span>
+        {% if rent_paise %}<em class="nb-price">{{ rent_paise | rupees }} / month</em>{% endif %}
+      </label>
+    </fieldset>
+
+    <section class="nb-sec nb-sec-attach" aria-labelledby="free-heading">
+      <div class="nb-sec-head">
+        <h3 class="nb-sec-title" id="free-heading">{{ icon("building", 18) }}Available workspace numbers ({{ free_numbers | count }})</h3>
+        {% if numbers_on and can_buy %}<a class="btn-link" href="/numbers">Buy a number {{ icon("arrow", 14) }}</a>{% elif can_buy %}<a class="btn-link" href="/billing">Manage numbers {{ icon("arrow", 14) }}</a>{% endif %}
+      </div>
+      {% if free_numbers %}
+      <ul class="nb-list">
+        {% for n in free_numbers %}
+        <li><label class="nb-row">
+          <input type="radio" name="number" value="{{ n }}" {% if (planned == n) or (not planned and loop.first) %}checked{% endif %}>
+          <span class="nb-row-icon" aria-hidden="true">{{ icon("phone", 17) }}</span>
+          <span class="nb-row-num">{{ n | pretty }}</span>
+          <span class="nb-free">Not in use</span>
+          <span class="nb-row-end">Available now</span>
+        </label></li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="nb-empty">This workspace has no free number.{% if numbers_on and can_buy %} Buy one on Numbers & credits, then come back to this step.{% else %} Move one, or request a new one.{% endif %}</p>
+      {% endif %}
+    </section>
+
+    <section class="nb-sec nb-sec-move" aria-labelledby="move-heading">
+      <h3 class="nb-sec-title" id="move-heading">{{ icon("refresh", 18) }}Numbers your other employees answer</h3>
+      {% if taken_numbers %}
+      <ul class="nb-list">
+        {% for n in taken_numbers %}
+        <li><label class="nb-row">
+          <input type="radio" name="move_number" value="{{ n.e164 }}" {% if (planned == n.e164) or (not planned and loop.first) %}checked{% endif %}>
+          <span class="nb-row-icon" aria-hidden="true">{{ icon("phone", 17) }}</span>
+          <span class="nb-row-num">{{ n.e164 | pretty }}</span>
+          <span class="nb-taken">Answered by {{ n.name }}</span>
+        </label></li>
+        {% endfor %}
+      </ul>
+      <label class="check-inline nb-confirm"><input type="checkbox" name="confirm" value="1" {% if planned and employee.hire_number_move %}checked{% endif %}>
+        The employee answering it now stops answering it when {{ employee.name }} goes live</label>
+      {% endif %}
+    </section>
+
+    <section class="nb-sec nb-sec-request" aria-labelledby="request-heading">
+      <h3 class="nb-sec-title" id="request-heading">{{ icon("plus", 18) }}A new number from Callvilo</h3>
+      {% if number_request %}
+      <p class="nb-done">{{ icon("check", 17) }}Requested{% if number_request.note %}: “{{ number_request.note }}”{% endif %}. We’ll connect it and tell you; {{ employee.name }} answers it once it is connected.</p>
+      {% if editable %}<button class="btn-link nb-cancel" type="submit" formaction="/employees/{{ employee.id }}/number/cancel"
+              name="back" value="number" formnovalidate>Cancel the request</button>{% endif %}
+      {% else %}
+      <label class="field-label" for="nb-note">Anything we should know? <span class="optional">optional</span></label>
+      <input id="nb-note" name="note" class="field" maxlength="200" placeholder="e.g. A Hyderabad landline, if you have one">
+      <p class="nb-help">We connect a number for you, usually within a working day.{% if rent_paise %} It costs {{ rent_paise | rupees }} a month from your credits.{% endif %}</p>
+      {% endif %}
+    </section>
+
+    <p class="nb-note">{{ icon("info", 17) }}This number will be attached to your AI employee and will start working after you publish.</p>
+
+    {% if editable %}
+    <div class="nb-foot">
+      <a class="btn btn-quiet" href="/hire/{{ employee.id }}/{{ 'test' if test_calls_on else 'review' }}">{{ icon("arrow", 16, "hp-back-icon") }}Previous</a>
+      <span class="nb-foot-end">
+        <button class="btn-link nb-later" type="submit" name="option" value="later" formnovalidate>I’ll add a number later</button>
+        <button class="btn btn-primary" type="submit"{% if none_open %} name="option" value="later"{% endif %}>Continue {{ icon("arrow", 16) }}</button>
+      </span>
+    </div>
+    {% endif %}
+  </form>
+</div>
+{% endblock %}

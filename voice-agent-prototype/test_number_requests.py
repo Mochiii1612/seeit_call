@@ -86,14 +86,15 @@ def main() -> None:
             ws = db(urls, "SELECT workspace_id FROM employees WHERE id = %s", eid)[0][0]
             review = f"/hire/{eid}/review"
 
-            print("(c) asking us, from the review page (a draft)")
-            text = client.get(review).text
-            check("the side has Phone number, with Ask us to connect a number and an optional note",
-                  "Ask us to connect a number" in text and 'name="note"' in text
-                  and "No number yet: ask for one under Phone number" in text)
-            r = post(client, f"/employees/{eid}/number/request", {"back": "review", "note": "  a Hyderabad   number "})
-            check("asked: back to the review, saying so", r.status_code == 303
-                  and r.headers["location"] == f"{review}?requested=1", r.headers.get("location"))
+            print("(c) asking us, from the hiring's Phone number step (a draft)")
+            step = f"/hire/{eid}/number"
+            post(client, f"/hire/{eid}/advance", {"to": "number"})
+            text = client.get(step).text
+            check("the step offers Request a new number, with an optional note",
+                  'value="request" id="opt-request"' in text and 'name="note"' in text and "Request a new number" in text)
+            r = post(client, step, {"option": "request", "note": "  a Hyderabad   number "})
+            check("asked: on to Publish", r.status_code == 303
+                  and r.headers["location"] == f"/hire/{eid}/publish", r.headers.get("location"))
             check("  the request kept: open, its note tidied, who asked",
                   db(urls, "SELECT status, note, requested_by IS NOT NULL FROM number_requests WHERE employee_id = %s",
                      eid) == [("open", "a Hyderabad number", True)])
@@ -104,16 +105,19 @@ def main() -> None:
                   line.startswith("numbers alert:") and "asked for a phone number for Asha" in line
                   and '"a Hyderabad number"' in line and "./deploy.sh assign-number" in line for line in alerts.lines),
                   alerts.lines[-3:])
-            text = client.get(f"{review}?requested=1").text
-            check("the review shows it: requested today, the note, a way to cancel; no second form",
-                  "Number requested" in text and "a Hyderabad number" in text and "Cancel the request" in text
-                  and "Ask us to connect a number</button>" not in text and "A number is requested" in text)
-            r = post(client, f"/employees/{eid}/number/request", {"back": "review"})
+            text = client.get(step).text
+            check("the step shows it: requested, the note, a way to cancel; no second note box",
+                  "Requested: “a Hyderabad number”" in text and "Cancel the request" in text and 'name="note"' not in text
+                  and "Requested <span class=\"pb-soft\">" in client.get(f"/hire/{eid}/publish").text)
+            r = post(client, step, {"option": "request"})
+            check("asking again from the step: no second request", len(db(
+                  urls, "SELECT 1 FROM number_requests WHERE employee_id = %s", eid)) == 1)
+            r = post(client, f"/employees/{eid}/number/request", {"back": "number"})
             check("asking twice: refused", "error=" in r.headers["location"]
                   and "already+requested" in r.headers["location"].replace("%20", "+"), r.headers["location"])
 
             print("\nhired with the request open")
-            r = post(client, review, {**WHO, "action": "live"})
+            r = post(client, f"/hire/{eid}/publish", {})
             page = f"/employees/{eid}"
             text = client.get(r.headers["location"]).text
             check("Overview: ready, a number requested", "one is requested" in text and "Number requested" in text
@@ -126,7 +130,7 @@ def main() -> None:
                   == [("cancelled", True)])
             r = post(client, f"/employees/{eid}/number/request", {"back": "phone", "note": ""})
             check("asked again, from the Phone number tab: a new open request beside the cancelled one",
-                  r.headers["location"].startswith(f"{page}?tab=phone") and "requested=1" in r.headers["location"]
+                  r.headers["location"].startswith(f"{page}?tab=behaviour") and "requested=1" in r.headers["location"]
                   and sorted(db(urls, "SELECT status FROM number_requests WHERE employee_id = %s", eid))
                   == [("cancelled",), ("open",)], r.headers["location"])
 
@@ -171,7 +175,8 @@ def main() -> None:
             post_request = db(urls, "SELECT count(*) FROM number_requests WHERE employee_id = %s AND status = 'open'", eid)
             r = post(client, f"{page}/number/attach", {"back": "phone", "number": "080 0000 0071"})
             check("attached, however the number is written: back to the tab, saying so",
-                  r.headers["location"].startswith(f"{page}?tab=phone") and "attached=1" in r.headers["location"],
+                  r.headers["location"].startswith(f"{page}?tab=behaviour") and "attached=1" in r.headers["location"]
+                  and r.headers["location"].endswith("#phone-number"),
                   r.headers["location"])
             check("  the number is Asha's", db(urls, "SELECT employee_id::text FROM phone_numbers WHERE e164 ="
                                                      " '+918000000071'") == [(eid,)])
@@ -187,35 +192,41 @@ def main() -> None:
             check("asking for one when it has one: refused", "already+has+a+phone+number" in r.headers["location"]
                   .replace("%20", "+"), r.headers["location"])
 
-            print("\n(a) on the review page: answered once hired")
+            print("\n(a) on the Phone number step: answered once published")
             db(urls, "INSERT INTO phone_numbers (workspace_id, e164) VALUES (%s, '+918000000073')", ws)
             second = hire(client, urls, "Meera")
-            text = client.get(f"/hire/{second}/review").text
-            check("a tick box beside Finish hiring, ticked", re.search(
-                  r'<input type="checkbox" name="attach_number" value="\+918000000073" checked> Answer calls on '
-                  r'\+91 80000 00073', text) is not None)
+            post(client, f"/hire/{second}/advance", {"to": "number"})
+            text = client.get(f"/hire/{second}/number").text
+            check("the free number offered first, picked", 'value="attach" id="opt-attach" checked' in text
+                  and re.search(r'<input type="radio" name="number" value="\+918000000073" checked>', text) is not None)
             r = post(client, f"/employees/{second}/number/attach", {"number": "+918000000073"})
             check("  putting it on the draft first: refused, finish hiring first",
                   "Finish+hiring" in r.headers["location"].replace("%20", "+"), r.headers["location"])
-            r = post(client, f"/hire/{second}/review", {**WHO, "name": "Meera", "action": "live",
-                                                        "attach_number": "+918000000073"})
-            check("  Finish hiring with it ticked: live, answering it", "error" not in r.headers["location"] and db(
+            r = post(client, f"/hire/{second}/number", {"option": "attach", "number": "+918000000073"})
+            check("  kept for publishing, not on the draft yet", r.headers["location"] == f"/hire/{second}/publish"
+                  and db(urls, "SELECT employee_id FROM phone_numbers WHERE e164 = '+918000000073'") == [(None,)]
+                  and "+91 80000 00073" in client.get(f"/hire/{second}/publish").text)
+            r = post(client, f"/hire/{second}/publish", {})
+            check("  Publish and go live: live, answering it", "error" not in r.headers["location"] and db(
                   urls, "SELECT employee_id::text FROM phone_numbers WHERE e164 = '+918000000073'") == [(second,)]
                   and "chip-live" in client.get(r.headers["location"]).text, r.headers["location"])
 
             print("\n(a2) a number another employee answers: moved here, only when ticked")
             third = hire(client, urls, "Kiran")
-            text = client.get(f"/hire/{third}/review").text
-            check("the review offers the workspace's numbers to move, none picked, saying who stops answering",
-                  '<option value="" selected>Don\'t move a number</option>' in text
-                  and '<option value="+918000000073">Move +91 80000 00073 here (Meera stops answering it)</option>' in text
-                  and '<option value="+918000000071">Move +91 80000 00071 here (Asha stops answering it)</option>' in text
-                  and "Or use a number you have" in text and "+91 80000 00073 is answered by Meera. Pick" in text,
-                  text[text.find('id="move-number"'):text.find('id="move-number"') + 400])
-            r = post(client, f"/hire/{third}/review", {**WHO, "name": "Kiran", "action": "live",
-                                                       "move_number": "+918000000073"})
+            post(client, f"/hire/{third}/advance", {"to": "number"})
+            text = client.get(f"/hire/{third}/number").text
+            check("the step offers the workspace's numbers to move, saying who answers them, the box unticked",
+                  'value="move" id="opt-move" checked' in text and "Answered by Meera" in text and "Answered by Asha" in text
+                  and '<input type="checkbox" name="confirm" value="1" >' in text, text[text.find("nb-sec-move"):][:600])
+            r = post(client, f"/hire/{third}/number", {"option": "move", "move_number": "+918000000073"})
+            check("  not ticked: refused, nothing kept", "error=" in r.headers["location"]
+                  and db(urls, "SELECT hire_number FROM employees WHERE id = %s", third) == [("",)])
+            post(client, f"/hire/{third}/number", {"option": "move", "move_number": "+918000000073", "confirm": "1"})
+            check("  ticked: Meera still answers it until Kiran is published", db(
+                  urls, "SELECT employee_id::text FROM phone_numbers WHERE e164 = '+918000000073'") == [(second,)])
+            r = post(client, f"/hire/{third}/publish", {})
             moved = db(urls, "SELECT employee_id::text FROM phone_numbers WHERE e164 = '+918000000073'")
-            check("  Finish hiring with it ticked: Kiran answers it, Meera no longer", "error" not in r.headers["location"]
+            check("  Publish and go live: Kiran answers it, Meera no longer", "error" not in r.headers["location"]
                   and moved == [(third,)], (r.headers["location"], moved))
             text = client.get(r.headers["location"]).text
             check("  the notice bottom-left: Kiran answers it now, Meera is off, with Undo",

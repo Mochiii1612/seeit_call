@@ -1,0 +1,119 @@
+{# The live employee page's Overview (18 Dec 2026 designs; employees.overview): this week's calls,
+   leads, bookings and call-backs against the week before, calls a day for two weeks, how calls
+   ended in the last 30 days, the latest conversations, and a few observations drawn from them by
+   rules (nothing paid for). The charts are SVG: the page allows no inline styles. #}
+{% set s = stats or {} %}
+{% if state != "live" %}
+<section class="v3-card ep-status ep-status-{{ state }}" aria-labelledby="status-heading">
+  <h2 id="status-heading" class="ep-box-title">{{ icon("info", 18) }}Status <span class="chip chip-{{ state }}">{{ state_names[state] }}</span></h2>
+  <p class="ep-box-sub">{% if state == "ready" %}Version {{ live.n }} is saved and ready. {{ employee.name }} starts answering calls once it has a phone number{% if number_request %}: one is requested{% endif %}.
+    {% else %}Paused: not answering calls{% if number %} to {{ number | pretty }}{% endif %}. Resume it to answer them again.{% endif %}</p>
+  {% if state == "ready" %}{{ get_number("overview") }}{% endif %}
+</section>
+{% endif %}
+
+<section class="ep-kpis" aria-label="The last 7 days">
+  {% for k in s.kpis or [] %}
+  <div class="v3-card ep-kpi ep-kpi-{{ k.key }}">
+    <span class="ep-kpi-icon" aria-hidden="true">{{ icon(k.icon, 20) }}</span>
+    <span class="ep-kpi-label">{{ k.label }}</span>
+    <strong class="ep-kpi-n">{{ k.n }}</strong>
+    <span class="ep-kpi-change{% if k.same %} is-same{% elif k.up %} is-up{% else %} is-down{% endif %}">
+      {% if k.pct is none %}{% if k.n %}New this week{% else %}None yet{% endif %}
+      {% elif k.same %}Same as the 7 days before
+      {% else %}{{ icon("up" if k.up else "down", 13) }}{{ k.pct }}% <span>vs the 7 days before</span>{% endif %}
+    </span>
+  </div>
+  {% endfor %}
+</section>
+
+<div class="ep-charts">
+  <section class="v3-card ep-chart" aria-labelledby="trend-heading">
+    <div class="ep-box-head">
+      <h2 id="trend-heading" class="ep-box-title">{{ icon("chart", 18) }}Calls, last 14 days</h2>
+      <span class="ep-box-note">{{ s.trend_total or 0 }} call{{ "" if s.trend_total == 1 else "s" }}</span>
+    </div>
+    {% if s.trend %}
+    <svg class="ep-bars" viewBox="0 0 {{ s.trend | count * 24 }} 132" role="img"
+         aria-label="Calls each day: {% for d in s.trend %}{{ d.day.strftime('%-d %b') }} {{ d.n }}{{ ', ' if not loop.last }}{% endfor %}">
+      <line class="ep-bars-base" x1="0" y1="110.5" x2="{{ s.trend | count * 24 }}" y2="110.5"/>
+      {% for d in s.trend %}
+      {% set h = [d.pct, 2 if d.n else 0] | max %}
+      <rect class="ep-bar{% if loop.last %} is-today{% endif %}" x="{{ loop.index0 * 24 + 5 }}" y="{{ 110 - h }}" width="14" height="{{ h }}" rx="3"><title>{{ d.day.strftime('%a %-d %b') }}: {{ d.n }}</title></rect>
+      {% if d.n %}<text class="ep-bar-n" x="{{ loop.index0 * 24 + 12 }}" y="{{ 104 - h }}" text-anchor="middle">{{ d.n }}</text>{% endif %}
+      {% if loop.index0 % 2 == 1 or loop.last %}<text class="ep-bar-day" x="{{ loop.index0 * 24 + 12 }}" y="126" text-anchor="middle">{{ "Today" if loop.last else d.day.strftime('%-d %b') }}</text>{% endif %}
+      {% endfor %}
+    </svg>
+    {% endif %}
+  </section>
+
+  <section class="v3-card ep-chart" aria-labelledby="outcomes-heading">
+    <div class="ep-box-head">
+      <h2 id="outcomes-heading" class="ep-box-title">{{ icon("pie", 18) }}How calls ended</h2>
+      <span class="ep-box-note">Last 30 days</span>
+    </div>
+    {% if s.outcomes_total %}
+    <div class="ep-donut-row">
+      <svg class="ep-donut" viewBox="0 0 42 42" role="img" aria-label="{% for g in s.outcomes %}{{ g.label }} {{ g.pct }}%{{ ', ' if not loop.last }}{% endfor %}">
+        <circle class="ep-donut-hole" cx="21" cy="21" r="15.915"/>
+        {% for g in s.outcomes %}
+        <circle class="ep-seg ep-seg-{{ g.key }}" cx="21" cy="21" r="15.915" stroke-dasharray="{{ '%.2f' % (g.to - g.from) }} {{ '%.2f' % (100 - (g.to - g.from)) }}" stroke-dashoffset="{{ '%.2f' % (25 - g.from) }}"/>
+        {% endfor %}
+        <text class="ep-donut-n" x="21" y="21.5" text-anchor="middle">{{ s.outcomes_total }}</text>
+        <text class="ep-donut-label" x="21" y="27" text-anchor="middle">calls</text>
+      </svg>
+      <ul class="ep-legend">
+        {% for g in s.outcomes %}
+        <li><i class="ep-key ep-key-{{ g.key }}" aria-hidden="true"></i><span>{{ g.label }}</span><strong>{{ g.n }}</strong><small>{{ g.pct }}%</small></li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% else %}
+    <p class="ep-empty">No calls in the last 30 days yet.</p>
+    {% endif %}
+  </section>
+</div>
+
+<div class="ep-lower">
+  <section class="v3-card ep-recent" aria-labelledby="recent-heading">
+    <div class="ep-box-head">
+      <h2 id="recent-heading" class="ep-box-title">{{ icon("conversations", 18) }}Recent conversations</h2>
+      <a class="btn-link" href="/conversations?employee={{ employee.id }}">View all {{ icon("arrow", 14) }}</a>
+    </div>
+    {% if calls %}
+    <ul class="ep-calls">
+      {% for c in calls %}{% set name = c.name or (c.from_number | mask) or "Unknown number" %}
+      <li><a href="/conversations/{{ c.id }}">
+        <span class="ep-call-av" aria-hidden="true">{{ (c.name or "?")[:1] | upper }}</span>
+        <span class="ep-call-main"><strong>{{ name }}</strong><span>{{ c.summary or ((c.duration_s | length) ~ " call") }}</span></span>
+        <span class="ep-call-side">{% if c.outcome %}<span class="chip chip-{{ c.outcome }}">{{ c.outcome | outcome }}</span>{% endif %}<time>{{ when(c.started_at, tz) }}</time></span>
+      </a></li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="ep-empty">No calls yet. {% if state == "live" %}Calls to {{ number | pretty }} show here.{% else %}They show here once {{ employee.name }} answers a phone number.{% endif %}</p>
+    {% endif %}
+  </section>
+
+  <div class="ep-side">
+    <section class="v3-card ep-insights" aria-labelledby="insights-heading">
+      <h2 id="insights-heading" class="ep-box-title">{{ icon("bulb", 18) }}Insights</h2>
+      {% if s.insights %}
+      <ul class="ep-insight-list">
+        {% for i in s.insights %}
+        <li><span class="ep-insight-icon" aria-hidden="true">{{ icon(i.icon, 16) }}</span>
+          <span>{{ i.text }}{% if i.href %} <a class="btn-link" href="{{ i.href }}">See them</a>{% endif %}</span></li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="ep-empty">Insights show here after a few calls.</p>
+      {% endif %}
+    </section>
+    {% if test_calls_on %}{{ test_call.try_card(employee, test_calls) }}{% endif %}
+    <section class="v3-card ep-knows">
+      <h2 class="ep-box-title">{{ icon("book", 18) }}Knowledge</h2>
+      <p class="ep-box-sub">{{ enabled_facts }} fact{{ "" if enabled_facts == 1 else "s" }}{% if open_gaps %} · {{ open_gaps }} question{{ "" if open_gaps == 1 else "s" }} need{{ "s" if open_gaps == 1 else "" }} your answer{% endif %}</p>
+      <a class="btn-link" href="/employees/{{ employee.id }}?tab=knowledge">See what it knows {{ icon("arrow", 14) }}</a>
+    </section>
+  </div>
+</div>

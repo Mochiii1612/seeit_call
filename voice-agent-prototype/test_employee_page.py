@@ -84,14 +84,27 @@ def flow(urls, clips_dir: Path) -> None:
         text = wait_for_review(client, eid)
         ready_to_go_live(urls.admin, eid)  # what it offers, hours, address, its test call
         text = client.get(f"/hire/{eid}/review").text
-        check("Finish hiring, not Go live", ">Finish hiring</button>" in text and ">Go live</button>" not in text)
-        check("beside it, Get a number (coming soon), off", re.search(
-              r'<button class="btn btn-quiet" type="button" disabled>Get a number \(coming soon\)</button>', text) is not None)
+        check("the review's last button: Next: Test call", "Next: Test call" in text
+              and ">Go live</button>" not in text)
         form = {"name": "Asha", "business_name": "Example Solar", "city": "Sampletown", "opening_line":
                 "Namaskaram, Example Solar nundi Asha. Meeku ela help cheyagalanu?", "voice": "priya",
                 "lang_te": "1", "lang_en": "1", "primary": "te", "unknown_action": "message"}
-        r = post(client, f"/hire/{eid}/review", {**form, "action": "live"})
-        check("Finish hiring: to Overview", r.status_code == 303 and r.headers["location"] == f"{page}?tab=overview&live=1",
+        r = post(client, f"/hire/{eid}/review", {**form, "action": "next"})
+        check("  to the Test call step", r.headers.get("location") == f"/hire/{eid}/test", r.headers.get("location"))
+        check("  its call counted: Test call complete on", "data-test-call-done >" in client.get(f"/hire/{eid}/test").text)
+        r = post(client, f"/hire/{eid}/advance", {"to": "number"})
+        check("  Test call complete: to the Phone number step", r.headers.get("location") == f"/hire/{eid}/number")
+        text = client.get(f"/hire/{eid}/number").text
+        check("no number to give and asking off: every choice off, Continue means later",
+              text.count('type="radio" name="option"') == 3 and text.count("disabled>") >= 3
+              and 'type="submit" name="option" value="later">Continue' in text)
+        r = post(client, f"/hire/{eid}/number", {"option": "later"})
+        check("  on to Publish", r.headers.get("location") == f"/hire/{eid}/publish")
+        text = client.get(f"/hire/{eid}/publish").text
+        check("Publish: Publish and go live, the phone number 'None yet'", "Publish and go live</button>" in text
+              and "None yet" in text and "is-missing" not in text)
+        r = post(client, f"/hire/{eid}/publish", {})
+        check("Publish and go live: to Overview", r.status_code == 303 and r.headers["location"] == f"{page}?tab=overview&live=1",
               r.headers.get("location"))
         check("  published, its stored status 'live' (routing and assign-number need it)", db(
               urls, "SELECT status, hire_step, live_version_id IS NOT NULL FROM employees WHERE id = %s", eid)[0]
@@ -102,10 +115,15 @@ def flow(urls, clips_dir: Path) -> None:
         check("  Get a number (coming soon), off, and no Pause with no number",
               "Get a number (coming soon)</button>" in text and ">Pause<" not in text and ">Resume<" not in text)
         check("  no phone test call (test calls are in the browser)", "Test call my phone" not in text)
-        check("  the version is 'Current', not 'Live'", ">Current</span>" in text and ">Live</span>" not in text)
-        check("  name, business name, versions and delete are on Overview", all(w in text for w in (
-              'name="name"', 'name="business_name"', "Version 1", f'href="{page}/delete"')))
-        check("  lately: today's calls, this week's leads", "Calls today" in text and "Leads, last 7 days" in text)
+        versions = client.get(f"{page}?tab=versions").text
+        check("  the version is 'Current', not 'Live'", ">Current</span>" in versions and ">Live</span>" not in versions)
+        settings_tab = client.get(f"{page}?tab=behaviour").text
+        check("  name, business name and delete are under Call settings, versions on Versions", all(
+              w in settings_tab for w in ('name="name"', 'name="business_name"', f'href="{page}/delete"'))
+              and "Version 1" in versions)
+        check("  the last 7 days: calls, leads, bookings and call-backs, against the week before",
+              all(f"ep-kpi-{k}" in text for k in ("calls", "leads", "booked", "callbacks")) and "Calls, last 14 days" in text
+              and "How calls ended" in text and "Recent conversations" in text and "Insights" in text)
 
         listing = client.get("/employees").text
         check("All employees: Ready, with its count", "Ready: needs a phone number" in listing
@@ -116,10 +134,13 @@ def flow(urls, clips_dir: Path) -> None:
 
         print("\nthe tabs")
         tabs = {"overview": "Status", "knowledge": "Facts Asha will use", "behaviour": "How the call goes",
-                "voice": "Opens in", "phone": "Get a number (coming soon)", "calls": "No calls yet"}
+                "versions": "Each version is frozen", "calls": "No calls yet"}
         text = client.get(f"{page}?tab=overview").text
-        check("six tabs, in order", re.findall(r'\?tab=(\w+)"(?: aria-current="page")?>', text)[:6] == list(tabs),
+        check("five tabs, in order", re.findall(r'\?tab=(\w+)"(?: aria-current="page")?>', text)[:5] == list(tabs),
               re.findall(r'\?tab=(\w+)"(?: aria-current="page")?>', text))
+        check("  Call settings has the voice, languages and phone number; their old links open it",
+              all(w in client.get(f"{page}?tab={t}").text for t in ("behaviour", "voice", "phone")
+                  for w in ("Opens in", 'id="phone-number"', "Get a number (coming soon)")))
         for tab, words in tabs.items():
             r = client.get(f"{page}?tab={tab}")
             check(f"{tab}: shows {words!r}", r.status_code == 200 and words in r.text, r.status_code)
@@ -128,8 +149,8 @@ def flow(urls, clips_dir: Path) -> None:
               w in text for w in ('id="steps"', 'id="details"', 'id="never"', 'id="always"', 'id="booking"',
                                   "When it doesn't know", 'value="message" checked')))
         check("  always on: a solar job keeps its subsidy line", "subsidy depends on eligibility" in text)
-        check("Voice & language points to Behaviour for the opening line",
-              "under Behaviour" in client.get(f"{page}?tab=voice").text)
+        check("Voice & languages points to Greeting & script for the opening line",
+              "under Greeting &amp; script" in client.get(f"{page}?tab=voice").text)
         text = client.get(f"{page}?tab=knowledge").text
         check("Knowledge: each fact with the words it came from", 'class="fact-quote fact-quote-small"' in text
               and "Open 9 am to 6 pm" in text)
@@ -180,8 +201,8 @@ def flow(urls, clips_dir: Path) -> None:
         db(urls, "INSERT INTO phone_numbers (workspace_id, e164, employee_id) VALUES (%s, '+918000000077', %s)"
                  " RETURNING id", ws, eid)
         text = client.get(f"{page}?tab=overview").text
-        check("Live, answering its number", "chip-live" in text and "Answering +91 80000 00077" in text
-              and "Ready: needs a phone number" not in text, text[:0])
+        check("Live, answering its number", "chip-live" in text and "+91 80000 00077" in text
+              and "Ready: needs a phone number" not in text and 'id="status-heading"' not in text, text[:0])
         check("  Pause is there; the version is 'Live'", ">Pause<" in text and ">Live</span>" in text)
         check("  Phone number: the number, no Get a number", "+91 80000 00077" in client.get(f"{page}?tab=phone").text
               and "Get a number" not in client.get(f"{page}?tab=phone").text)
@@ -211,8 +232,8 @@ def flow(urls, clips_dir: Path) -> None:
         check("  not a call it didn't take", "Asked for the other branch." not in text)
         check("  and links to all of them, filtered to it", f'href="/conversations?employee={eid}"' in text
               and f'href="/leads?employee={eid}"' in text)
-        check("Overview counts its call", re.search(r"<dt>Calls today</dt><dd>1</dd>", client.get(
-              f"{page}?tab=overview").text) is not None)
+        check("Overview counts its call", re.search(r'ep-kpi-calls">.*?<strong class="ep-kpi-n">1</strong>', client.get(
+              f"{page}?tab=overview").text, re.S) is not None)
         owner = dict(client.cookies)
 
     print("\nwith NUMBERS on")
@@ -226,8 +247,10 @@ def flow(urls, clips_dir: Path) -> None:
         r = post(client, "/hire/new", {"words": WORDS, "website": ""})
         other = r.headers["location"].split("/")[2]
         text = wait_for_review(client, other)
-        check("a hire's last button: Finish hiring, the number next", ">Finish hiring</button>" in text
-              and "Next: a phone number for" in text and "Get a number (coming soon)" not in text)
+        post(client, f"/hire/{other}/advance", {"to": "number"})
+        text = client.get(f"/hire/{other}/number").text
+        check("a hire's Phone number step: Buy a number, to the Numbers page", 'href="/numbers">Buy a number' in text
+              and "coming soon" not in text)
 
     print("\nwith HIRE_V2 off: the tabs as they were, the status rule still")
     with TestClient(app(HIRE_V2="0"), follow_redirects=False, cookies=owner) as client:

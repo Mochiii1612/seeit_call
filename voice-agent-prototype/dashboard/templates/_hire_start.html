@@ -6,50 +6,64 @@
 {% set off = "disabled" if not can_hire else "" %}
 {% set example_icons = {"clinic": "health", "coaching": "book", "restaurant": "food", "solar": "sun"} %}
 {% from "_hire_art.html" import hire_girl %}
-<section class="hire start hc" id="hire" aria-labelledby="start-heading">
-  <template data-hc-face>{{ hire_girl(34, head=True, cls="hc-face") }}</template>
-  <header class="hc-head">
+{% from "_hire_steps.html" import hire_steps %}
+<section class="hire start hc hc3" id="hire" aria-labelledby="start-heading">
+  <template data-hc-face>{{ hire_girl(36, head=True, cls="hc-face") }}</template>
+  <header class="hp-head">
     <div>
-      <h2 id="start-heading" class="hc-title">Let's hire your new front-desk employee</h2>
-      <p class="hc-sub">It asks a few questions about your business, like any new hire would. About two minutes.</p>
+      <h1 id="start-heading" class="hp-title">Let’s hire your AI employee</h1>
+      <p class="hp-sub">Tell us about your business. We’ll build a first draft for you.</p>
     </div>
   </header>
+  {{ hire_steps("chat") }}
 
   <div class="hc-body">
-  <aside class="hc-art" aria-hidden="true">
-    {{ hire_girl(240) }}
-    <p class="hc-art-hi">Hi! I'll answer your calls, in your callers' language, day and night.</p>
+  <aside class="hc-art">
+    <div class="hc-art-pic" aria-hidden="true">{{ hire_girl(230) }}</div>
+    <h2 class="hc-art-title">Your new front-desk teammate starts here</h2>
+    <ul class="hc-perks">
+      <li><span class="hc-perk-icon">{{ icon("briefcase", 19) }}</span><span><strong>Built around your business</strong>
+        We learn about your services, hours, and how you want to handle calls.</span></li>
+      <li><span class="hc-perk-icon">{{ icon("check", 19) }}</span><span><strong>You approve every detail</strong>
+        Review and fine-tune the draft before it goes live.</span></li>
+      <li><span class="hc-perk-icon">{{ icon("lock", 19) }}</span><span><strong>Nothing goes live until you publish</strong>
+        You can test it, make changes, and publish when you’re ready.</span></li>
+    </ul>
   </aside>
   <form method="post" action="/hire/new" class="hc-form" id="describe" data-hire-chat enctype="multipart/form-data"
         data-ready="{{ '1' if (guided or example_form) else '' }}" data-can="{{ '1' if can_hire else '' }}">
     <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="hc-top">
+      <span class="hc-top-icon" aria-hidden="true">{{ icon("sparkles", 22) }}</span>
+      <div class="hc-top-text">
+        <h2 class="hc-top-title">Business setup conversation</h2>
+        <p class="hc-top-sub">I’ll ask a few questions to understand your business and create a draft AI employee.</p>
+      </div>
+      <span class="hc-count" data-count hidden></span>
+    </div>
+    <div class="hc-progress" data-progress-bar hidden><span data-progress></span></div>
     {% if describe_error %}<div class="alert alert-error" role="alert" id="describe-error">{{ describe_error }}</div>{% endif %}
 
-    <nav class="hc-examples" aria-label="Examples" data-examples>
-      <span class="hc-examples-label">Or start from an example:</span>
-      {% for key, pair in examples.items() %}
-      <a class="hc-chip start-example{% if example and example[0] == pair[0] %} start-example-on{% endif %}"
-         href="/hire?example={{ key }}#describe">{{ icon(example_icons.get(key, "building"), 15) }}{{ pair[0] }}</a>
-      {% endfor %}
-    </nav>
 
     <div class="hc-fields" data-fields>
-      <label class="hc-docbox">
-        <span class="hc-label">A document about your business <span class="optional">optional</span></span>
-        <input type="file" name="doc" class="field" data-doc {{ off }}
-               accept=".pdf,.docx,.txt,.md,application/pdf,text/plain,text/markdown,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
-        <small class="hc-docbox-note">A brochure, price list or your notes: PDF, Word, .txt or .md. It is read with your answers.</small></label>
-      <label class="hc-q" data-q="biz" data-ask="Hi! I'm your new front-desk employee. What's your business called, and what do you do?"
+      <label class="hc-q" data-q="biz" data-ask="First, what is your business called, and what do you do?"
              data-doc-ask="It doesn't say what your business is called. What's its name, and what do you do?">
         <span class="hc-label">Your business: its name and what it does</span>
         <input name="biz" class="field" maxlength="200" required value="{{ g.biz or '' }}" {{ off }}
                placeholder="e.g. Sunrise Solar, rooftop solar for homes in Hyderabad"
                {% if describe_error and error_field != "website" %}aria-invalid="true" aria-describedby="describe-error"{% endif %}></label>
-      <label class="hc-q" data-q="offer" data-optional data-ask="Nice! What do callers usually ask about? Tell me your services and prices."
+      <label class="hc-q" data-q="offer" data-optional data-ask="Great! What services do you offer, and what do callers usually ask about? Add prices if you like."
              data-doc-ask="It doesn't list your services or prices. What do callers usually ask about?">
         <span class="hc-label">What callers ask about: services and prices</span>
         <textarea name="offer" class="field" rows="2" maxlength="400" {{ off }}
                   placeholder="e.g. Free site survey. A 3 kW system starts at ₹1.8 lakh.">{{ g.offer or '' }}</textarea></label>
+      <div class="hc-q hc-docbox" data-q="doc" data-optional data-doc-step
+           data-ask="Perfect! Do you have a brochure, price list or service document? It can help me answer customer questions more accurately.">
+        <label class="hc-label" for="hire-doc">A document about your business <span class="optional">optional</span></label>
+        <input type="file" name="doc" id="hire-doc" class="field" data-doc {{ off }}
+               accept=".pdf,.docx,.txt,.md,application/pdf,text/plain,text/markdown,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
+        <small class="hc-docbox-note">A brochure, price list or your notes: PDF, Word, .txt or .md. It is read with your answers.</small>
+      </div>
       <label class="hc-q" data-q="hours" data-optional data-ask="When are you open?" data-doc-ask="It doesn't give your timings. When are you open?">
         <span class="hc-label">When you're open</span>
         <input name="hours" class="field" maxlength="120" value="{{ g.hours or '' }}" {{ off }}
@@ -84,6 +98,7 @@
 
     <ol class="hc-thread" data-thread hidden aria-live="polite"></ol>
     <div class="hc-composer" data-composer hidden></div>
+    <p class="hc-langs" data-langs hidden>{{ icon("globe", 15) }}You can answer in English, Telugu, Tamil or Hindi.</p>
 
     <div class="hc-foot" data-foot>
       <span class="hc-note">
@@ -97,5 +112,12 @@
     </div>
   </form>
   </div>
+    <nav class="hc-examples hc-examples-below" aria-label="Examples">
+      <span class="hc-examples-label">Or start from an example:</span>
+      {% for key, pair in examples.items() %}
+      <a class="hc-chip start-example{% if example and example[0] == pair[0] %} start-example-on{% endif %}"
+         href="/hire?example={{ key }}#describe">{{ icon(example_icons.get(key, "building"), 15) }}{{ pair[0] }}</a>
+      {% endfor %}
+    </nav>
   <p class="start-alt"><a class="btn-link" href="/hire?templates=1">Or pick a ready-made template instead</a></p>
 </section>
