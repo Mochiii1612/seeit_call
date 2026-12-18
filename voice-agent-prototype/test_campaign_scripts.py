@@ -239,14 +239,17 @@ def pages() -> None:
                      " Rs 1,90,000 before subsidy.')", ws, emp)
             r = post(client, "/calls-out/campaigns", {"name": "Old enquiries", "kind": "follow_up", "declare": "1",
                                                       "list_source": "enquiries"})
-            cid = r.headers["location"].rsplit("/", 1)[-1]
+            cid = r.headers["location"].rsplit("/", 1)[-1].split("?")[0]
 
-            print("\nthe Script card")
-            page = client.get(f"/calls-out/campaigns/{cid}").text
-            check("no employee yet: the starting script, a choice of employee, no practice call",
+            print("\nthe Script step")
+            page = client.get(f"/calls-out/campaigns/{cid}?step=script").text
+            setup = client.get(f"/calls-out/campaigns/{cid}?step=setup").text
+            practice = client.get(f"/calls-out/campaigns/{cid}?step=practice").text
+            check("no employee yet: the starting script, the employee chosen under Setup, no practice call",
                   "This is the starting script for follow up enquiries" in page
-                  and 'name="employee_id" required' in page and "Choose an AI employee" in page
-                  and "Practise a call" not in page and "You enquired with us recently about our services." in page)
+                  and 'name="employee_id" required' in setup and "Choose an AI employee" in setup
+                  and "Choose the AI employee who calls first" in practice and "data-test-call" not in practice
+                  and "You enquired with us recently about our services." in page)
             check("  what they hear first: the disclosure, then the line", "Hello? This is your AI employee" not in page
                   and "an AI assistant. You enquired with us recently" in page)
             check("  Draft it with AI offered (the assistant is on)", "Draft it with AI" in page)
@@ -261,14 +264,14 @@ def pages() -> None:
             r = post(client, f"/calls-out/campaigns/{cid}/script", form)
             stored = db(urls, "SELECT script, employee_id FROM campaigns WHERE id = %s", cid)[0]
             check("saved, with the employee who makes the calls", r.status_code == 303
-                  and r.headers["location"].endswith("?done=script#script") and stored[1] == emp
+                  and r.headers["location"].endswith("?step=script&done=script#script") and stored[1] == emp
                   and stored[0]["offer"] == "rooftop solar for homes" and stored[0]["close"] == "book", stored)
             check("  logged", ("campaign.script",) in db(urls, "SELECT action FROM activity_log WHERE workspace_id = %s", ws))
-            page = client.get(f"/calls-out/campaigns/{cid}?done=script").text
+            page = client.get(f"/calls-out/campaigns/{cid}?step=script&done=script").text
             check("the page: the saved script, the opening with Swathi and Sunrise Solar, the note behind a link",
                   "Script saved." in page and "This is Swathi from Sunrise Solar, an AI assistant. You asked about rooftop"
                   " solar for homes." in page and "What Swathi is told on each call" in page
-                  and "Back to the starting script" in page and "This is the starting script" not in page)
+                  and "Start from the follow up enquiries template" in page and "This is the starting script" not in page)
             check("  only the employee's languages offered", '<option value="te"' in page and '<option value="hi"' not in page)
             r = post(client, f"/calls-out/campaigns/{cid}/script", {**form, "employee_id": str(other), "language": "te"})
             check("another employee who doesn't speak its language: refused", r.status_code == 400
@@ -290,11 +293,16 @@ def pages() -> None:
             r = post(client, f"/calls-out/campaigns/{cid}/script", {"action": "reset"})
             check("back to the starting script", r.status_code == 303
                   and db(urls, "SELECT script FROM campaigns WHERE id = %s", cid) == [({},)]
-                  and "This is the starting script" in client.get(f"/calls-out/campaigns/{cid}").text)
+                  and "This is the starting script" in client.get(f"/calls-out/campaigns/{cid}?step=script").text)
+            r = post(client, f"/calls-out/campaigns/{cid}/script", {**form, "action": "continue"})
+            check("Continue: saved, then on to Practice", r.status_code == 303
+                  and r.headers["location"].endswith("?step=practice")
+                  and db(urls, "SELECT script->>'offer' FROM campaigns WHERE id = %s", cid) == [("rooftop solar for homes",)])
+            post(client, f"/calls-out/campaigns/{cid}/script", {"action": "reset"})
 
         with TestClient(app(ASSISTANT="off"), follow_redirects=False) as off:
             off.cookies.update(dict(client.cookies))
-            page = off.get(f"/calls-out/campaigns/{cid}").text
+            page = off.get(f"/calls-out/campaigns/{cid}?step=script").text
             r = post(off, f"/calls-out/campaigns/{cid}/script", {**form, "action": "draft"})
             check("with the assistant off: no draft offered, and a draft posted says why", "Draft it with AI" not in page
                   and r.status_code == 400 and "needs the assistant" in r.text)
@@ -302,7 +310,7 @@ def pages() -> None:
             print("\nwho may change it")
             post(off, f"/calls-out/campaigns/{cid}/script", form)
             db(urls, "UPDATE memberships SET role = 'viewer' WHERE workspace_id = %s", ws)
-            page = off.get(f"/calls-out/campaigns/{cid}").text
+            page = off.get(f"/calls-out/campaigns/{cid}?step=script").text
             check("a viewer: the script to read, no form", "rooftop solar for homes" in page
                   and 'id="campaign-script"' not in page and "Only the owner or a manager can change the script." in page)
             check("  and refused if they post", post(off, f"/calls-out/campaigns/{cid}/script", form).status_code == 403
@@ -310,7 +318,7 @@ def pages() -> None:
             db(urls, "UPDATE memberships SET role = 'owner' WHERE workspace_id = %s", ws)
             db(urls, "UPDATE campaigns SET status = 'running' WHERE id = %s", cid)
             check("a running campaign: no form, and a save refused", 'id="campaign-script"' not in
-                  off.get(f"/calls-out/campaigns/{cid}").text
+                  off.get(f"/calls-out/campaigns/{cid}?step=script").text
                   and "Pause the campaign" in post(off, f"/calls-out/campaigns/{cid}/script", form).text)
             db(urls, "UPDATE campaigns SET status = 'draft' WHERE id = %s", cid)
 

@@ -1167,3 +1167,43 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
     audio.play().then(() => show(true)).catch(() => show(false));
   });
 })();
+
+// A campaign (19 Dec 2026 designs). The Upload step sends the list as soon as a file is chosen or
+// dropped on it; the Script step shows one section at a time (all of them without script), and the
+// long fields count their characters.
+for (const form of document.querySelectorAll("form[data-upload-auto]")) {
+  const input = form.querySelector('input[type="file"]');
+  const zone = form.querySelector(".cw-drop-zone");
+  input?.addEventListener("change", () => { if (input.files.length) form.requestSubmit(); });
+  for (const type of ["dragenter", "dragover"]) zone?.addEventListener(type, () => zone.classList.add("is-over"));
+  for (const type of ["dragleave", "drop"]) zone?.addEventListener(type, () => zone.classList.remove("is-over"));
+}
+(function () {
+  const form = document.querySelector("[data-cw-sections]");
+  if (!form) return;
+  const links = Array.from(form.querySelectorAll("[data-cw-part]"));
+  const panels = Array.from(form.querySelectorAll("[data-cw-panel]"));
+  const show = (key) => {
+    for (const p of panels) p.hidden = p.dataset.cwPanel !== key;
+    for (const a of links) {
+      a.classList.toggle("is-on", a.dataset.cwPart === key);
+      if (a.dataset.cwPart === key) a.setAttribute("aria-current", "true"); else a.removeAttribute("aria-current");
+    }
+  };
+  for (const a of links) a.addEventListener("click", (e) => { e.preventDefault(); show(a.dataset.cwPart); });
+  // A refused save shows the first section with a field the browser won't accept.
+  form.addEventListener("invalid", (e) => {
+    const panel = e.target.closest("[data-cw-panel]");
+    if (panel && panel.hidden) show(panel.dataset.cwPanel);
+  }, true);
+  const wanted = location.hash.replace("#part-", "");
+  show(panels.some((p) => p.dataset.cwPanel === wanted) ? wanted : links[0]?.dataset.cwPart);
+  form.classList.add("is-tabbed");
+})();
+for (const field of document.querySelectorAll("textarea[data-count]")) {
+  const out = document.querySelector(`[data-count-for="${field.id}"]`);
+  const max = field.getAttribute("maxlength");
+  const update = () => { if (out) out.textContent = `${field.value.length} / ${max}`; };
+  field.addEventListener("input", update);
+  update();
+}

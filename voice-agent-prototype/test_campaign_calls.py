@@ -167,22 +167,23 @@ def pages(urls) -> None:
         print("\nbefore Start")
         r = post(client, "/calls-out/campaigns", {"name": "December follow-ups", "kind": "follow_up",
                                                   "list_source": "enquiries", "declare": "1", "employee_id": str(emp)})
-        cid = r.headers["location"].rsplit("/", 1)[-1]
+        cid = r.headers["location"].rsplit("/", 1)[-1].split("?")[0]
         d2, d5, d30 = ((TODAY - timedelta(days=n)).strftime("%d/%m/%Y") for n in (2, 5, 30))
         upload(client, cid, (f"Name,Mobile,Enquiry date,City\nRavi,9876543210,{d2},Nellore\nAsha,9123456789,{d5},Kavali\n"
                              f"Kiran,9000000093,{d30},\nBlocked,9000000095,{d2},\n").encode())
-        page = client.get(f"/calls-out/campaigns/{cid}").text
-        check("no 'nothing is called' banner with calling on; Start waits for the saved script",
-              "No calls are made yet." not in page and "Start calling" in page
+        page = client.get(f"/calls-out/campaigns/{cid}?step=review").text
+        check("no 'calls aren't on' note with calling on; Start waits for the saved script",
+              "Campaign calls aren't switched on" not in page and "Start campaign (queue calls)" in page
               and "Read the script through and save it first" in page and 'action="/calls-out/campaigns/' + cid + '/start"' not in page)
         r = post(client, f"/calls-out/campaigns/{cid}/start", {})
         check("  posted anyway: refused, with why", r.status_code == 400 and "save it before starting" in r.text)
         db(urls, "UPDATE campaigns SET script = %s WHERE id = %s",
            json.dumps(campaign_script.playbook("follow_up").as_json()), cid)
-        page = client.get(f"/calls-out/campaigns/{cid}").text
-        check("script saved: Start says who is called, from which number, when, and who isn't",
-              "calls the <strong>2</strong> people" in page and "+91 80••• ••091" in page
-              and "Mon to Sat, 10 am to 7 pm; up to 3 tries each, 2 hours apart" in page
+        page = client.get(f"/calls-out/campaigns/{cid}?step=review").text
+        check("script saved: the review says who is called, from which number, when, and who isn't",
+              "<dt>Contact list</dt><dd>2 contacts (of 4)</dd>" in page and "+91 80••• ••091" in page
+              and 'action="/calls-out/campaigns/' + cid + '/start"' in page
+              and "Mon to Sat, 10 am to 7 pm" in page and "Up to 3 tries each, 2 hours apart" in page
               and "1 needs a 140 number and won't be called" in page and "within 7 days of their enquiry" in page, page[page.find('id="calls"'):][:1500])
 
         for change, undo, why in (
@@ -193,21 +194,21 @@ def pages(urls) -> None:
             db(urls, change, emp)
             r = post(client, f"/calls-out/campaigns/{cid}/start", {})
             check(f"refused: {why.replace('&#39;', chr(39))}", r.status_code == 400 and why in r.text
-                  and why in client.get(f"/calls-out/campaigns/{cid}").text)
+                  and why in client.get(f"/calls-out/campaigns/{cid}?step=review").text)
             db(urls, undo, emp)
         with TestClient(app(CAMPAIGN_CALLS="0"), follow_redirects=False) as off:
             off.cookies = client.cookies
-            page = off.get(f"/calls-out/campaigns/{cid}").text
-            check("CAMPAIGN_CALLS off: the banner, no Start, and a post refused",
-                  "No calls are made yet." in page and "Start calling" not in page
+            page = off.get(f"/calls-out/campaigns/{cid}?step=review").text
+            check("CAMPAIGN_CALLS off: the note, no Start, and a post refused",
+                  "Campaign calls aren't switched on" in page and 'action="/calls-out/campaigns/' + cid + '/start"' not in page
                   and post(off, f"/calls-out/campaigns/{cid}/start", {}).status_code == 400)
             db(urls, "UPDATE workspaces SET campaign_tests = true WHERE id = %s", ws)
-            page = off.get(f"/calls-out/campaigns/{cid}").text
-            check("  with test calls on: the banner says only test calls are made yet",
+            page = off.get("/calls-out/campaigns").text
+            check("  with test calls on: the list's banner says only test calls are made yet",
                   "Only test calls are made yet." in page and "No calls are made yet." not in page)
             db(urls, "UPDATE workspaces SET campaign_tests = false WHERE id = %s", ws)
         db(urls, "UPDATE memberships SET role = 'viewer' WHERE workspace_id = %s", ws)
-        check("a viewer: no Start, and a post refused", "Start calling" not in client.get(f"/calls-out/campaigns/{cid}").text
+        check("a viewer: no Start, and a post refused", f"/calls-out/campaigns/{cid}/start" not in client.get(f"/calls-out/campaigns/{cid}?step=review").text
               and post(client, f"/calls-out/campaigns/{cid}/start", {}).status_code == 403)
         db(urls, "UPDATE memberships SET role = 'owner' WHERE workspace_id = %s", ws)
         check("no CSRF token: refused", post(client, f"/calls-out/campaigns/{cid}/start", {}, csrf=False).status_code == 403)
@@ -228,10 +229,12 @@ def pages(urls) -> None:
               == [("running", True, True)]
               and db(urls, "SELECT after FROM activity_log WHERE action = 'campaign.started'") == [("2 to call",)])
         page = client.get(r.headers["location"]).text
+        calls_tab = client.get(f"/calls-out/campaigns/{cid}?tab=calls").text
         check("  its page: started, the counts, Pause and Stop; each contact's call",
-              "Campaign started: 2 calls are waiting" in page and 'id="calls-heading">Calls<' in page
-              and "<dt>Waiting</dt><dd>2</dd>" in page and "/pause" in page and "/stop" in page and "/resume" not in page
-              and page.count('<td class="cell-call">Waiting') == 2, page[page.find('id="calls"'):][:1200])
+              "Campaign started: 2 calls are waiting" in page and "Campaign in progress" in page
+              and "<strong>0 / 2</strong>" in page and "/pause" in page and "/stop" in page and "/resume" not in page
+              and "Call records (2)" in page and calls_tab.count('<span class="chip cw-out">Waiting</span>') == 2,
+              page[page.find('id="calls"'):][:1200])
         check("  Calls out's own lists leave them out", "98••• ••210" not in client.get("/calls-out").text)
         r = post(client, f"/calls-out/campaigns/{cid}/start", {})
         check("started again: refused", r.status_code == 400 and "already started" in r.text
@@ -308,9 +311,9 @@ def pages(urls) -> None:
             return got
         got = asyncio.run(agent_claims())
         check("  the call is cut a minute after its 4 minutes", got[0] and got[1] == 300 and got[2] == 300.0, got)
-        page = client.get(f"/calls-out/campaigns/{cid}").text
-        check("  its page: calling now", "<dt>Calling now</dt><dd>1</dd>" in page
-              and '<td class="cell-call">Calling now' in page)
+        page = client.get(f"/calls-out/campaigns/{cid}?tab=calls").text
+        check("  its page: calling now", "<small>1 on a call now</small>" in page
+              and '<span class="chip cw-out">Calling now</span>' in page)
 
         print("\nending")
         lead_call = db(urls, "INSERT INTO calls (workspace_id, provider, provider_call_id, direction, from_number, started_at)"
@@ -319,10 +322,10 @@ def pages(urls) -> None:
                  " VALUES (%s, %s, %s, '+919876543210', '{}', 'not_interested')", ws, lead_call, other)
         db(urls, "UPDATE outbound_calls SET status = 'done', closed_at = now(), result_call_id = %s,"
                  " result = 'Talked: not interested' WHERE id = %s", lead_call, ravi_id)
-        page = client.get(f"/calls-out/campaigns/{cid}").text
+        page = client.get(f"/calls-out/campaigns/{cid}?tab=calls").text
         check("Ravi reached: linked to the conversation, with what he said; counted",
-              f'<a href="/conversations/{lead_call}">Reached</a>' in page and "<dt>Reached</dt><dd>1</dd>" in page
-              and "<strong>1</strong> not interested" in page)
+              f'<a href="/conversations/{lead_call}">Ravi</a>' in page and '<span class="cw-kpi-n">1</span><span class="cw-kpi-label">Reached' in page
+              and ">Not interested</span>" in page, page[page.find('cw-kpis'):][:1500])
         asha_by = db(urls, "SELECT call_by FROM outbound_calls o JOIN campaign_contacts k ON k.id = o.contact_id"
                            " WHERE k.name = 'Asha'")[0][0]
         late = working_day((asha_by.astimezone(IST).date() - TODAY).days)
@@ -342,7 +345,7 @@ def pages(urls) -> None:
         print("\nStop")
         r = post(client, "/calls-out/campaigns", {"name": "Customers", "kind": "feedback", "list_source": "customers",
                                                   "declare": "1", "employee_id": str(other)})
-        stop_id = r.headers["location"].rsplit("/", 1)[-1]
+        stop_id = r.headers["location"].rsplit("/", 1)[-1].split("?")[0]
         upload(client, stop_id, b"Name,Mobile\nGopal,9876500001\nLatha,9876500002\n")
         db(urls, "UPDATE campaigns SET script = %s WHERE id = %s",
            json.dumps(campaign_script.playbook("feedback").as_json()), stop_id)
@@ -371,7 +374,7 @@ def pages(urls) -> None:
         print("\nsales calls")
         r = post(client, "/calls-out/campaigns", {"name": "Offer", "kind": "sales", "list_source": "customers",
                                                   "declare": "1", "employee_id": str(other)})
-        sales = r.headers["location"].rsplit("/", 1)[-1]
+        sales = r.headers["location"].rsplit("/", 1)[-1].split("?")[0]
         upload(client, sales, b"Name,Mobile\nGopal,9876500001\n")
         db(urls, "UPDATE campaigns SET script = %s WHERE id = %s", json.dumps(campaign_script.playbook("sales").as_json()), sales)
         r = post(client, f"/calls-out/campaigns/{sales}/start", {})
@@ -410,7 +413,7 @@ def credit(urls) -> None:
         db(urls, "INSERT INTO phone_numbers (workspace_id, e164, employee_id) VALUES (%s, '+918047090094', %s)", ws, emp)
         r = post(client, "/calls-out/campaigns", {"name": "Feedback", "kind": "feedback", "list_source": "customers",
                                                   "declare": "1", "employee_id": str(emp)})
-        cid = r.headers["location"].rsplit("/", 1)[-1]
+        cid = r.headers["location"].rsplit("/", 1)[-1].split("?")[0]
         upload(client, cid, b"Name,Mobile\nGopal,9876500011\nLatha,9876500012\nRavi,9876500013\n")
         db(urls, "UPDATE campaigns SET script = %s WHERE id = %s",
            json.dumps({**campaign_script.playbook("feedback").as_json(), "max_minutes": 3}), cid)
@@ -426,8 +429,7 @@ def credit(urls) -> None:
         db(urls, "INSERT INTO credit_ledger (workspace_id, kind, amount_paise, note) VALUES (%s, 'topup', 3000, 'test')", ws)
         page = client.get(f"/calls-out/campaigns/{cid}").text
         check("₹30: covers at least 1 of the 3, and says it pauses when short",
-              "Your ₹30 of credit covers at least 1 of them (₹20 a call at most" in page
-              and "the campaign pauses" in page, page[page.find('id="calls"'):][:1500])
+              "Your ₹30 covers at least 1 (₹20 a call at most); it pauses when short" in page, page[page.find('id="calls"'):][:1500])
         r = post(client, f"/calls-out/campaigns/{cid}/start", {})
         check("started, its reserve stored", r.status_code == 303
               and db(urls, "SELECT status, reserve_paise, paused_reason FROM campaigns WHERE id = %s", cid)
@@ -501,7 +503,7 @@ def optouts(urls) -> None:
         def campaign(name: str, first: int) -> str:
             r = post(client, "/calls-out/campaigns", {"name": name, "kind": "feedback", "list_source": "customers",
                                                       "declare": "1", "employee_id": str(emp)})
-            cid = r.headers["location"].rsplit("/", 1)[-1]
+            cid = r.headers["location"].rsplit("/", 1)[-1].split("?")[0]
             upload(client, cid, ("Name,Mobile\n" + "".join(f"P{n},98765{n:05d}\n" for n in range(first, first + 8))).encode())
             db(urls, "UPDATE campaigns SET script = %s WHERE id = %s",
                json.dumps(campaign_script.playbook("feedback").as_json()), cid)
@@ -550,7 +552,7 @@ def optouts(urls) -> None:
         page = client.get(f"/calls-out/campaigns/{first}").text
         check("  its page: why, the warning, its own 3, and Resume asks for the review",
               "Paused: 5 people asked not to be called" in page and "Campaigns that were running are paused" in page
-              and "<dt>Asked not to be called</dt><dd>3</dd>" in page and 'name="reviewed"' in page,
+              and '<span class="cw-kpi-n">3</span><span class="cw-kpi-label">Do-not-call' in page and 'name="reviewed"' in page,
               page[page.find('id="calls"'):][:1500])
         r = post(client, f"/calls-out/campaigns/{third}/start", {})
         check("starting another without the tick: refused", r.status_code == 400 and "Read your scripts and lists through" in r.text
@@ -597,19 +599,19 @@ def tests_and_answers(urls) -> None:
         db(urls, "INSERT INTO do_not_call (workspace_id, number, source) VALUES (%s, '+919876500102', 'team')", ws)
         r = post(client, "/calls-out/campaigns", {"name": "Feedback test", "kind": "feedback", "list_source": "opted_in",
                                                   "declare": "1", "employee_id": str(emp)})
-        cid = r.headers["location"].rsplit("/", 1)[-1]
+        cid = r.headers["location"].rsplit("/", 1)[-1].split("?")[0]
         upload(client, cid, ("Name,Mobile\n" + "".join(f"T{n},98765{n:05d}\n" for n in range(100, 108))).encode())
         script = {**campaign_script.playbook("feedback").as_json(), "offer": "our installation",
                   "questions": ["How would you rate us from 0 to 10?", "What could we do better?"]}
         db(urls, "UPDATE campaigns SET script = %s WHERE id = %s", json.dumps(script), cid)
-        page = client.get(f"/calls-out/campaigns/{cid}").text
+        page = client.get(f"/calls-out/campaigns/{cid}?step=practice").text
         check("not switched on: no Test calls card, and a post refused",
               'id="tests"' not in page and post(client, f"/calls-out/campaigns/{cid}/test", {}).status_code == 400)
         name = campaign_tests.switch(urls.admin, "tester@example.com", "-", True)
         check("switched on (as ./deploy.sh campaign-tests does): logged",
               db(urls, "SELECT campaign_tests FROM workspaces WHERE id = %s", ws) == [(True,)] and name
               and db(urls, "SELECT actor, after FROM activity_log WHERE action = 'campaign.tests'") == [("Callvilo", "on")])
-        page = client.get(f"/calls-out/campaigns/{cid}").text
+        page = client.get(f"/calls-out/campaigns/{cid}?step=practice").text
         check("  the card and its button", 'id="tests"' in page and f"/calls-out/campaigns/{cid}/test" in page
               and "Make test calls" in page)
         check("  Campaigns says only test calls are made yet",
@@ -625,7 +627,7 @@ def tests_and_answers(urls) -> None:
         try:
             r = post(client, f"/calls-out/campaigns/{cid}/test", {})
             check("started: the first 5 (the do-not-call number left out at upload)", r.status_code == 303
-                  and r.headers["location"].endswith("?tested=5#tests"), (r.status_code, r.text[:300]))
+                  and r.headers["location"].endswith("?step=practice&tested=5#tests"), (r.status_code, r.text[:300]))
             for _ in range(100):
                 if not campaign_tests.running(ws):
                     break
@@ -639,7 +641,7 @@ def tests_and_answers(urls) -> None:
             check("  logged", db(urls, "SELECT after FROM activity_log WHERE action = 'campaign.tested'") == [("5 to call",)])
             check("  each said as it was: 'No answer', not 'after 3 tries' (a test call has one try)",
                   {r[0] for r in db(urls, "SELECT result FROM outbound_calls WHERE campaign_id = %s", cid)} == {"No answer"})
-            page = client.get(f"/calls-out/campaigns/{cid}?tested=5").text
+            page = client.get(f"/calls-out/campaigns/{cid}?step=practice&tested=5").text
             check("  the card: started, each call, a column per question",
                   "Test calls started: 5 people" in page and page.count(">Not answered<") == 5
                   and '<th scope="col" class="col-question">What could we do better?</th>' in page)
@@ -692,7 +694,7 @@ def tests_and_answers(urls) -> None:
                   and re.search(r'<dt>(?:<i class="kdot[^"]*"></i>|<svg[^>]*>.*?</svg>)?What could we do better\?</dt><dd>Faster replies</dd>',
                                 convo, re.S) and "test call" in convo,
                   convo[convo.find('id="lead"'):][:1200])
-            page = client.get(f"/calls-out/campaigns/{cid}").text
+            page = client.get(f"/calls-out/campaigns/{cid}?step=practice").text
             check("  the Test calls card: Reached, with the answers in their columns",
                   f'<a href="/conversations/{call}">Reached</a>' in page
                   and '<td class="cell-answer">8</td><td class="cell-answer">Faster replies</td>' in page)
@@ -730,10 +732,10 @@ def tests_and_answers(urls) -> None:
             post(client, f"/calls-out/campaigns/{cid}/start", {})
             page = client.get(f"/calls-out/campaigns/{cid}").text
             check("started: the test calls stay out of its counts",
-                  "<dt>Reached</dt><dd>0</dd>" in page and db(urls, "SELECT status FROM campaigns WHERE id = %s", cid)
+                  '<span class="cw-kpi-n">0</span><span class="cw-kpi-label">Reached' in page and db(urls, "SELECT status FROM campaigns WHERE id = %s", cid)
                   == [("running",)], page[page.find('id="calls"'):][:1000])
             check("switched off: no card", campaign_tests.switch(urls.admin, "tester@example.com", "-", False)
-                  and 'id="tests"' not in client.get(f"/calls-out/campaigns/{cid}").text)
+                  and 'id="tests"' not in client.get(f"/calls-out/campaigns/{cid}?step=practice").text)
         finally:
             calls_out.EARLIEST, calls_out.LATEST = hours
 

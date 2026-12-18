@@ -1,0 +1,28 @@
+{% extends "app.html" %}
+{% from "_campaign_steps.html" import campaign_steps, setup_form with context %}
+{% block title %}Callvilo · New campaign{% endblock %}
+{# Step 1 of a new outbound campaign (19 Dec 2026 designs). The campaign is made when this is sent;
+   the other steps are its page (campaign.html ?step=). #}
+{% block main %}
+<div class="cw">
+  <a class="hp-back" href="/calls-out/campaigns">{{ icon("arrow", 15, "hp-back-icon") }}All campaigns</a>
+  <div class="cw-frame v3-card">
+    <header class="cw-head">
+      <div>
+        <h1 class="cw-title">Create an outbound campaign</h1>
+        <p class="cw-sub">Set up your campaign and prepare to call your contacts.</p>
+      </div>
+    </header>
+    {{ campaign_steps(STEPS, "setup") }}
+    {% if can_edit %}
+    {{ setup_form(none, employees, KINDS, SOURCES, PROMOTIONAL, draft, create_error, campaign_calls_on) }}
+    <div class="cw-foot">
+      <a class="btn btn-quiet" href="/calls-out/campaigns">{{ icon("chev-left", 16) }}Back</a>
+      <button class="btn btn-primary" type="submit" form="cw-setup">Continue {{ icon("arrow", 16) }}</button>
+    </div>
+    {% else %}
+    <p class="cw-sub">Only the workspace's owner or a manager can make a campaign.</p>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

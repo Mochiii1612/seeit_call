@@ -472,7 +472,7 @@ def practice(urls, client: TestClient, port: int, eid: str, ws_id) -> None:
              " WHERE workspace_id = %s", ws_id)  # yesterday's: today's minutes free, nothing waiting
     r = post(client, "/calls-out/campaigns", {"name": "Follow-ups", "kind": "follow_up", "list_source": "enquiries",
                                               "declare": "1", "employee_id": eid})
-    cid = r.headers["location"].rsplit("/", 1)[-1]
+    cid = r.headers["location"].rsplit("/", 1)[-1].split("?")[0]
     body = b"Name,Mobile,City\nRavi Kumar,9876543210,Nellore\n"
     boundary = "----practice"
     data = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"csrf\"\r\n\r\n{client.cookies.get('cv_csrf')}\r\n"
@@ -480,10 +480,10 @@ def practice(urls, client: TestClient, port: int, eid: str, ws_id) -> None:
         + body + f"\r\n--{boundary}--\r\n".encode()
     client.post(f"/calls-out/campaigns/{cid}/upload", content=data, headers={
         "content-type": f"multipart/form-data; boundary={boundary}", "origin": "http://testserver"})
-    page = client.get(f"/calls-out/campaigns/{cid}").text
-    check("the campaign's page: Practise a call, its own start address, the script form saved first",
-          "Practise a call" in page and f'data-start="/calls-out/campaigns/{cid}/practice"' in page
-          and 'data-save-form="campaign-script"' in page and f'data-result="/employees/{eid}/test-calls/"' in page)
+    page = client.get(f"/calls-out/campaigns/{cid}?step=practice").text
+    check("the campaign's Practice step: its own start address, no form to save first (the script is saved on its step)",
+          "Practise the call (free)" in page and f'data-start="/calls-out/campaigns/{cid}/practice"' in page
+          and 'data-save-form=""' in page and f'data-result="/employees/{eid}/test-calls/"' in page)
     r = post(client, f"/calls-out/campaigns/{cid}/practice", {})
     check("before the script is saved: refused, saying so", r.status_code == 409
           and "Save the script first" in r.json().get("error", ""), r.text[:200])
@@ -516,8 +516,8 @@ def practice(urls, client: TestClient, port: int, eid: str, ws_id) -> None:
               and "agree a time for the team to call them" in m and "Is it for your home?" in m
               and '"Too costly"' in m and "<<END_CALL>>" in m for m in asked), [m[:120] for m in asked][-4:])
     time.sleep(1.5)
-    page = client.get(f"/calls-out/campaigns/{cid}").text
-    check("  listed on the campaign's page, linked to its transcript", "Practice calls (1)" in page
+    page = client.get(f"/calls-out/campaigns/{cid}?step=practice").text
+    check("  listed on the Practice step, linked to its transcript", "Earlier practice calls (1)" in page
           and f"/employees/{eid}/test-calls/{started['id']}" in page)
     check("  and not a call: nothing in calls or leads", db(urls, "SELECT (SELECT count(*) FROM calls)"
                                                                   " + (SELECT count(*) FROM leads)")[0][0] == 0)

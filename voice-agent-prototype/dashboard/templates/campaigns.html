@@ -14,7 +14,7 @@
       {% for path, label in callout_tabs %}<a href="{{ path }}"{% if path == "/calls-out/campaigns" %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
     </nav>
     {% endif %}
-    {% if can_edit %}<a class="btn btn-primary btn-new" href="#new">{{ icon("plus", 16) }}New campaign</a>{% endif %}
+    {% if can_edit %}<a class="btn btn-primary btn-new" href="/calls-out/campaigns/new">{{ icon("plus", 16) }}New campaign</a>{% endif %}
   </div>
 </div>
 {% if done %}<div class="alert alert-notice" role="status">{{ done }}</div>{% endif %}
@@ -39,9 +39,9 @@
           <summary title="More for {{ c.name }}">{{ icon("more", 18) }}<span class="sr-only">More for {{ c.name }}</span></summary>
           <div class="row-menu-list">
             <a href="{{ page }}">Open</a>
-            {% if tests_on %}<a href="{{ page }}#tests">Test calls</a>{% endif %}
-            {% if can_edit and c.status == "draft" %}<a href="{{ page }}?edit=1#edit">Change name or type</a>{% endif %}
-            {% if can_edit and c.status in ("draft", "finished", "stopped") %}<a class="is-danger" href="{{ page }}?delete=1#delete">Delete</a>{% endif %}
+            {% if tests_on and c.status == "draft" %}<a href="{{ page }}?step=practice#tests">Test calls</a>{% endif %}
+            {% if can_edit and c.status == "draft" %}<a href="{{ page }}?step=setup">Change name or type</a>{% endif %}
+            {% if can_edit and c.status in ("draft", "finished", "stopped") %}<a class="is-danger" href="{{ page }}?{{ 'step=setup&amp;' if c.status == 'draft' }}delete=1#delete">Delete</a>{% endif %}
           </div>
         </details>
       </td>
@@ -51,7 +51,7 @@
   </table>
   </div>
   {% else %}
-  <p class="empty-note">No campaigns yet.{% if can_edit %} Make one below.{% endif %}</p>
+  <p class="empty-note">No campaigns yet.{% if can_edit %} <a class="btn-link" href="/calls-out/campaigns/new">Create your first campaign</a>.{% endif %}</p>
   {% endif %}
   <p class="campaign-note">{{ icon("info", 15) }}<span>
   {% if tests_on %}<strong>Only test calls are made yet.</strong> You can make a campaign, upload its list and make test calls from its page. Starting a campaign comes in a later update, once our carrier confirms the phone rules in writing.
@@ -60,53 +60,9 @@
 
 {% with hours_back="campaigns" %}{% include "_calling_hours.html" %}{% endwith %}
 
-{% if can_edit %}
-<section class="card campaign-new" aria-labelledby="new-heading" id="new">
-  <div>
-    <h2 id="new-heading">New campaign</h2>
-    <p class="card-sub">Then upload its list of contacts: a .csv or .xlsx of up to {{ MAX_CONTACTS }}, from Excel or Google Sheets.</p>
-  </div>
-  <form method="post" action="/calls-out/campaigns" class="callout-form">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
-    <label class="field-label" for="campaign-name">Name
-      <input id="campaign-name" class="field" name="name" maxlength="80" required placeholder="December follow-ups"
-             value="{{ draft.name or '' }}">
-    </label>
-    <fieldset class="kind-pick">
-      <legend class="field-label">What are the calls for?</legend>
-      {% for key, (label, text) in KINDS.items() %}
-      <label class="kind-option">
-        <input type="radio" name="kind" value="{{ key }}" required{% if draft.kind == key %} checked{% endif %}>
-        <span><strong>{{ label }}</strong>{% if key in PROMOTIONAL %} <span class="chip chip-140">Needs a 140 number</span>{% endif %}<span class="kind-text">{{ text }}</span></span>
-      </label>
-      {% endfor %}
-    </fieldset>
-    <div class="callout-row">
-      <label class="field-label" for="campaign-employee">Who calls
-        <select id="campaign-employee" class="field" name="employee_id">
-          <option value="">Choose later</option>
-          {% for e in employees %}<option value="{{ e.id }}"{% if draft.employee_id == e.id | string %} selected{% endif %}>{{ e.name }}{% if e.status != "live" %} ({{ e.status }}){% endif %}</option>{% endfor %}
-        </select>
-      </label>
-      <label class="field-label" for="campaign-source">Who is on the list
-        <select id="campaign-source" class="field" name="list_source" required>
-          <option value="">Choose…</option>
-          {% for key, label in SOURCES.items() %}<option value="{{ key }}"{% if draft.list_source == key %} selected{% endif %}>{{ label }}</option>{% endfor %}
-        </select>
-      </label>
-    </div>
-    <label class="tool-check campaign-declare">
-      <input type="checkbox" name="declare" value="1" required{% if draft.declare == "1" %} checked{% endif %}>
-      <span>I confirm we may call these people about this, and that anyone who asks not to be called will not be called again.</span>
-    </label>
-    {% if create_error %}<span class="field-error" role="alert">{{ create_error }}</span>{% endif %}
-    <div><button class="btn btn-primary" type="submit">Make the campaign</button></div>
-  </form>
-  <details class="campaign-rules">
-    <summary>Which calls need a 140 number?</summary>
-    <p>India's rules for business calls (TRAI) say sales and promotional calls must come from a 140-series number registered for your business, not an ordinary number. Calls to your own customers about their service, and to people who enquired in the last 7 days, can come from your ordinary number.</p>
-    <p>So sales, win-back and offer campaigns, lists that aren't your own enquiries or customers, and enquiries older than 7 days need a 140 number. We're confirming the details with our carrier, and will help you get one.</p>
-  </details>
-</section>
-{% endif %}
+<details class="card campaign-rules">
+  <summary>Which calls need a 140 number?</summary>
+  <p>India's rules for business calls (TRAI) say sales and promotional calls must come from a 140-series number registered for your business, not an ordinary number. Calls to your own customers about their service, and to people who enquired in the last 7 days, can come from your ordinary number.</p>
+  <p>So sales, win-back and offer campaigns, lists that aren't your own enquiries or customers, and enquiries older than 7 days need a 140 number. We're confirming the details with our carrier, and will help you get one.</p>
+</details>
 {% endblock %}

@@ -1815,7 +1815,11 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                      "reset": "Script back to the starting one for this kind of campaign.",
                      "drafted": "Script drafted with AI and saved. Read it through, change what you like, and save.",
                      "drafted_checked": "Script drafted with AI and saved. Lines with a number that isn't in your "
-                                        "facts were left out. Read it through and save."}
+                                        "facts were left out. Read it through and save.",
+                     "cleared": "List removed. Upload another."}
+    # Which step a refused form is shown again on (19 Dec 2026 designs: one page per step).
+    CAMPAIGN_ERROR_STEP = {"upload_error": "upload", "columns_error": "columns", "script_error": "script",
+                           "edit_error": "setup", "start_error": "review", "test_error": "practice"}
 
     async def campaign_session(request: Request):
         """(session, None) for a Campaigns page, or (None, the Response to send instead)."""
@@ -1843,9 +1847,24 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     async def campaign_page_of(request: Request, session: auth.Session, campaign_id: str, extra: dict | None = None,
                                status: int = 200) -> Response:
         context = await shell(request, session, "/calls-out")
-        found = await campaigns.page(db, session, campaign_id, datetime.now(context["tz"]).date(), settings.credits_on)
+        found = await campaigns.page(db, session, campaign_id, datetime.now(context["tz"]).date(), settings.credits_on,
+                                     context["tz"], leads.OUTCOMES)
         if found is None:
             return Response("No such campaign.\n", status_code=404, media_type="text/plain")
+        extra = extra or {}
+        # A draft is shown one step at a time; a started campaign as its progress, then its results.
+        step = next((CAMPAIGN_ERROR_STEP[k] for k in CAMPAIGN_ERROR_STEP if k in extra), "") \
+            or request.query_params.get("step", "")
+        c = found["campaign"]
+        if c["status"] != "draft" and step != "script":
+            step = ""
+        elif c["status"] == "draft" and (step not in campaigns.STEPS
+                                         or (step in campaigns.NEEDS_LIST and not c["file_name"])):
+            step = campaigns.first_step(c, found["script"]["script"].saved)
+        tab = request.query_params.get("tab", "leads")
+        tab = tab if tab in campaigns.RESULT_TABS else "leads"
+        search = request.query_params.get("q", "")[:60]
+        shown = campaigns.results_shown(found["results"], tab, search) if found["results"] else []
         employee = found["script"]["employee"]
         tests = await campaign_tests.view(db, session, found["campaign"]["id"]) if campaigns.can_edit(session) else None
         practice = {"tests": tests, "editable": campaigns.can_edit(session),
@@ -1853,8 +1872,12 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                     "test_call_socket": settings.test_call_socket or test_calls.PATH,
                     "practised": await test_calls.of_campaign(db, session, found["campaign"]["id"])
                     if employee is not None else []}
+        steps = campaigns.step_states(c, found["script"]["script"].saved, bool(practice["practised"]))
         return render(request, "campaign.html", {
-            **context, **found, **practice, "ROLES": campaigns.ROLES, "ROLE_LABELS": campaigns.ROLE_LABELS,
+            **context, **found, **practice, "step": step, "STEPS": campaigns.STEPS, "steps_done": steps,
+            "NEEDS_LIST": campaigns.NEEDS_LIST, "tab": tab, "RESULT_TABS": campaigns.RESULT_TABS, "search": search,
+            "shown_rows": shown, "PROMOTIONAL": campaigns.PROMOTIONAL,
+            "ROLES": campaigns.ROLES, "ROLE_LABELS": campaigns.ROLE_LABELS,
             "KINDS": campaigns.KINDS, "SOURCES": campaigns.SOURCES,
             "MAX_CONTACTS": campaigns.MAX_CONTACTS, "CONSENT_DAYS": campaigns.CONSENT_DAYS,
             "outbound_mode": settings.outbound, "when": leads.when, "OUTCOMES": leads.OUTCOMES,
@@ -1862,7 +1885,17 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             "started": request.query_params.get("started", ""),
             "tested": request.query_params.get("tested", ""),
             "open_edit": request.query_params.get("edit") == "1",  # the head's "Change name or type" opens the form
-            "done": CAMPAIGN_DONE.get(request.query_params.get("done", ""), ""), **(extra or {})}, status)
+            "done": CAMPAIGN_DONE.get(request.query_params.get("done", ""), ""), **extra}, status)
+
+    async def campaign_new_of(request: Request, session: auth.Session, extra: dict | None = None,
+                              status: int = 200) -> Response:
+        """Step 1 of a new campaign (19 Dec 2026 designs): what it is for, who calls, whose list."""
+        context = await shell(request, session, "/calls-out")
+        found = await campaigns.listing(db, session)
+        return render(request, "campaign_new.html", {
+            **context, "employees": found["employees"], "can_edit": found["can_edit"], "KINDS": campaigns.KINDS,
+            "PROMOTIONAL": campaigns.PROMOTIONAL, "SOURCES": campaigns.SOURCES, "STEPS": campaigns.STEPS,
+            "campaign_calls_on": settings.campaign_calls_on, "draft": {}, **(extra or {})}, status)
 
     @app.get("/calls-out/campaigns")
     async def campaigns_page(request: Request) -> Response:
@@ -1881,10 +1914,49 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return forbidden()
         cid, error = await campaigns.create(db, session, fields, client_ip(request))
         if cid is None:
-            return await campaigns_page_of(request, session, {"create_error": error, "draft": {
+            return await campaign_new_of(request, session, {"create_error": error, "draft": {
                 k: fields.get(k, "")[:100] for k in ("name", "kind", "employee_id", "list_source", "declare")}},
                 403 if not campaigns.can_edit(session) else 400)
-        return RedirectResponse(f"/calls-out/campaigns/{cid}", status_code=303)
+        return RedirectResponse(f"/calls-out/campaigns/{cid}?step=upload", status_code=303)
+
+    @app.get("/calls-out/campaigns/new")
+    async def campaign_new(request: Request) -> Response:
+        session, other = await campaign_session(request)
+        if session is None:
+            return other
+        return await campaign_new_of(request, session)
+
+    @app.get("/calls-out/campaigns/{campaign_id}/export.csv")
+    async def campaign_export(campaign_id: str, request: Request) -> Response:
+        """The Results page's report (19 Dec 2026 designs): everyone on the list and how their call went."""
+        session, other = await campaign_session(request)
+        if session is None:
+            return other
+        context = await shell(request, session, "/calls-out")
+        found = await campaigns.page(db, session, campaign_id, datetime.now(context["tz"]).date(), False,
+                                     context["tz"], leads.OUTCOMES)
+        if found is None or found["results"] is None:
+            return Response("No such campaign, or it hasn't started.\n", status_code=404, media_type="text/plain")
+        c = found["campaign"]
+        body = campaigns.export_csv(c, found["results"], found["script"]["script"].questions, context["tz"],
+                                    campaigns.can_edit(session))
+        slug = "".join(ch if ch.isalnum() else "-" for ch in c["name"].lower()).strip("-")[:40] or "campaign"
+        return Response(body, media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{slug}-results.csv"'})
+
+    @app.post("/calls-out/campaigns/{campaign_id}/list/clear")
+    async def campaign_list_clear(campaign_id: str, request: Request) -> Response:
+        session, other = await campaign_session(request)
+        if session is None:
+            return other
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        error = await campaigns.clear_list(db, session, campaign_id, client_ip(request))
+        if error:
+            return await campaign_page_of(request, session, campaign_id, {"upload_error": error},
+                                          403 if not campaigns.can_edit(session) else 400)
+        return RedirectResponse(f"/calls-out/campaigns/{campaign_id}?step=upload&done=cleared", status_code=303)
 
     @app.get("/calls-out/campaigns/{campaign_id}")
     async def campaign_page(campaign_id: str, request: Request) -> Response:
@@ -1907,7 +1979,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if error:
             return await campaign_page_of(request, session, campaign_id, {"upload_error": error},
                                           403 if not campaigns.can_edit(session) else 400)
-        return RedirectResponse(f"/calls-out/campaigns/{campaign_id}?done=uploaded", status_code=303)
+        return RedirectResponse(f"/calls-out/campaigns/{campaign_id}?step=upload&done=uploaded", status_code=303)
 
     @app.post("/calls-out/campaigns/{campaign_id}/columns")
     async def campaign_columns(campaign_id: str, request: Request) -> Response:
@@ -1921,7 +1993,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if error:
             return await campaign_page_of(request, session, campaign_id, {"columns_error": error},
                                           403 if not campaigns.can_edit(session) else 400)
-        return RedirectResponse(f"/calls-out/campaigns/{campaign_id}?done=columns", status_code=303)
+        return RedirectResponse(f"/calls-out/campaigns/{campaign_id}?step=eligibility&done=columns", status_code=303)
 
     @app.post("/calls-out/campaigns/{campaign_id}/script")
     async def campaign_script(campaign_id: str, request: Request) -> Response:
@@ -1949,7 +2021,9 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return await campaign_page_of(request, session, campaign_id, {"script_error": error,
                                                                          "typed": {k: fields.get(k, "") for k in fields.keys()}},
                                           403 if not campaigns.can_edit(session) else 400)
-        return RedirectResponse(f"/calls-out/campaigns/{campaign_id}?done={done}#script", status_code=303)
+        if action == "continue":
+            return RedirectResponse(f"/calls-out/campaigns/{campaign_id}?step=practice", status_code=303)
+        return RedirectResponse(f"/calls-out/campaigns/{campaign_id}?step=script&done={done}#script", status_code=303)
 
     @app.post("/calls-out/campaigns/{campaign_id}/practice")
     async def campaign_practice(campaign_id: str, request: Request) -> Response:
@@ -1984,7 +2058,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if error:
             return await campaign_page_of(request, session, campaign_id, {"edit_error": error, "edit_typed": fields},
                                           403 if not campaigns.can_edit(session) else 400)
-        return RedirectResponse(f"/calls-out/campaigns/{campaign_id}?done=edited", status_code=303)
+        then = "upload" if fields.get("next") == "upload" else "setup"
+        return RedirectResponse(f"/calls-out/campaigns/{campaign_id}?step={then}&done=edited", status_code=303)
 
     @app.post("/calls-out/campaigns/{campaign_id}/start")
     async def campaign_start(campaign_id: str, request: Request) -> Response:
@@ -2043,7 +2118,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if error:
             return await campaign_page_of(request, session, campaign_id, {"test_error": error},
                                           403 if not campaigns.can_edit(session) else 400)
-        return RedirectResponse(f"/calls-out/campaigns/{campaign_id}?tested={n}#tests", status_code=303)
+        return RedirectResponse(f"/calls-out/campaigns/{campaign_id}?step=practice&tested={n}#tests", status_code=303)
 
     @app.post("/calls-out/campaigns/{campaign_id}/delete")
     async def campaign_delete(campaign_id: str, request: Request) -> Response:

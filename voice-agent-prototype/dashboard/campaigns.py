@@ -84,11 +84,17 @@ SOURCES = {
 }
 SKIPPED = {"bad_number": "Not a mobile number", "duplicate": "Same number again", "do_not_call": "On the do-not-call list"}
 # Column roles, and the header words that suggest each (lower case, matched as parts of the header).
-ROLES = ("number", "name", "date")
-ROLE_LABELS = {"number": "Phone number", "name": "Name", "date": "Last dealt with you (enquiry, purchase or visit)"}
+# Company and source (19 Dec 2026 designs) are kept with each contact under those names, for the
+# agent and the results; the other columns under their own headers.
+ROLES = ("number", "name", "company", "source", "date")
+ROLE_LABELS = {"number": "Phone number", "name": "Name", "company": "Company", "source": "Source",
+               "date": "Last dealt with you (enquiry, purchase or visit)"}
+ROLE_FIELDS = {"company": "Company", "source": "Source"}  # the key each is kept under in a contact's fields
 HEADER_WORDS = {
     "number": ("phone", "mobile", "mob", "number", "contact", "cell", "whatsapp", "ph no", "ph.", "no."),
     "name": ("name",),
+    "company": ("company", "business", "firm", "shop", "organisation", "organization"),
+    "source": ("source", "channel", "campaign", "came from", "lead from", "medium"),
     "date": ("date", "enquir", "inquir", "visit", "purchase", "bought", "joined", "created", "booked", "last"),
 }
 
@@ -308,7 +314,12 @@ def detect_columns(header: list[str], rows: list[list[str]]) -> dict[str, int | 
     # A person's name before a company's or a shop's ("Customer name" before "Company name"), then the first.
     name = min(names, key=lambda c: (any(w in header[c].lower() for w in ("company", "business", "firm", "shop")), c),
                default=None)
-    return {"number": number, "name": name, "date": when}
+    taken = {number, when, name}
+    company = next((c for c in cols if c not in taken and named(c, "company") and phones[c] < 0.2), None)
+    taken.add(company)
+    source = next((c for c in cols if c not in taken and named(c, "source") and phones[c] < 0.2
+                   and _share(rows, c, parse_date) < 0.2), None)
+    return {"number": number, "name": name, "company": company, "source": source, "date": when}
 
 
 def columns_from_form(fields, width: int) -> dict[str, int | None] | None:
@@ -334,7 +345,9 @@ def contacts_from(header: list[str], rows: list[list[str]], cols: dict[str, int 
     """One contact for each row, numbered from 1 in the list's order: its number (None if not a mobile
     number), name, date, the other columns, and why it is left out ("" if it isn't)."""
     out, seen = [], set()
+    cols = {role: cols.get(role) for role in ROLES}  # a campaign's columns from before company and source
     others = [c for c in range(len(header)) if c not in cols.values()][:MAX_FIELDS]
+    named = [(ROLE_FIELDS[role], cols[role]) for role in ROLE_FIELDS if cols[role] is not None]
     for n, row in enumerate(rows, start=1):
         raw = row[cols["number"]] if cols["number"] is not None else ""
         number = normalize_phone(raw)
@@ -348,7 +361,9 @@ def contacts_from(header: list[str], rows: list[list[str]], cols: dict[str, int 
             skipped = ""
         if number is not None:
             seen.add(number)
-        fields = {header[c][:MAX_FIELD_KEY]: row[c][:MAX_FIELD_VALUE] for c in others if row[c]}
+        fields = {key: row[c][:MAX_FIELD_VALUE] for key, c in named if c < len(row) and row[c]}
+        fields.update({header[c][:MAX_FIELD_KEY]: row[c][:MAX_FIELD_VALUE] for c in others
+                       if c < len(row) and row[c] and header[c][:MAX_FIELD_KEY] not in fields})
         out.append({"row_n": n, "number": number, "raw_number": raw[:40],
                     "name": (row[cols["name"]] if cols["name"] is not None else "")[:NAME_CHARS],
                     "related_on": parse_date(row[cols["date"]]) if cols["date"] is not None else None,
@@ -543,18 +558,48 @@ async def update(db: Database, session: Session, campaign_id: str, fields, ip: s
         new_source = source != campaign["list_source"]
         if (new_source or kind != campaign["kind"]) and fields.get("declare") != "1":
             return "Tick the box to confirm you may call these people about this."
+        employee = campaign["employee_id"]
+        if "employee_id" in fields:  # the Setup step chooses who calls (19 Dec 2026 designs)
+            wanted = _id(fields.get("employee_id") or "")
+            found = await q.one("SELECT id FROM employees WHERE workspace_id = %(ws)s AND id = %(id)s",
+                                id=wanted) if wanted else None
+            if fields.get("employee_id") and found is None:
+                return "Choose one of your AI employees."
+            employee = found["id"] if found else None
         changed = [w for w, did in (("name", name != campaign["name"]), ("what the calls are for", kind != campaign["kind"]),
-                                    ("who is on the list", new_source)) if did]
+                                    ("who is on the list", new_source), ("who calls", employee != campaign["employee_id"]))
+                   if did]
         if not changed:
             return ""
         await q.execute(
-            "UPDATE campaigns SET name = %(name)s, kind = %(kind)s, list_source = %(source)s,"
+            "UPDATE campaigns SET name = %(name)s, kind = %(kind)s, list_source = %(source)s, employee_id = %(emp)s,"
             " script = CASE WHEN kind = %(kind)s THEN script ELSE '{}' END,"
             " declared_by = CASE WHEN %(again)s THEN %(user)s ELSE declared_by END,"
             " declared_at = CASE WHEN %(again)s THEN now() ELSE declared_at END"
             " WHERE workspace_id = %(ws)s AND id = %(id)s",
-            id=cid, name=name, kind=kind, source=source, again=fields.get("declare") == "1", user=session.user_id)
+            id=cid, name=name, kind=kind, source=source, emp=employee, again=fields.get("declare") == "1",
+            user=session.user_id)
         await activity.add(q, session, "campaign.edited", target=name, after=", ".join(changed), ip=ip)
+    return ""
+
+
+async def clear_list(db: Database, session: Session, campaign_id: str, ip: str | None) -> str:
+    """Takes a draft campaign's list away (the Upload step's bin), to upload another; "" when done."""
+    if not can_edit(session):
+        return "Only the workspace's owner or a manager can change a campaign."
+    cid = _id(campaign_id)
+    if cid is None:
+        return "That campaign doesn't exist."
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        campaign = await _campaign(q, cid)
+        if campaign is None:
+            return "That campaign doesn't exist."
+        if campaign["status"] != "draft":
+            return "This campaign has started, so its list can't be changed."
+        await q.execute("DELETE FROM campaign_contacts WHERE workspace_id = %(ws)s AND campaign_id = %(id)s", id=cid)
+        await q.execute("UPDATE campaigns SET file_name = '', file_rows = NULL, columns = '{}'"
+                        " WHERE workspace_id = %(ws)s AND id = %(id)s", id=cid)
+        await activity.add(q, session, "campaign.uploaded", target=campaign["name"], after="List removed", ip=ip)
     return ""
 
 
@@ -572,8 +617,29 @@ async def delete(db: Database, session: Session, campaign_id: str, ip: str | Non
     return True
 
 
+# The steps a draft campaign goes through (19 Dec 2026 designs), each its own page (?step=).
+STEPS = {"setup": "Setup", "upload": "Upload list", "columns": "Columns", "eligibility": "Eligibility",
+         "script": "Script", "practice": "Practice", "review": "Review"}
+NEEDS_LIST = ("columns", "eligibility")
+
+
+def step_states(campaign: dict, script_saved: bool, practised: bool) -> dict[str, bool]:
+    """Which steps are done: setup once it exists, the list's three once a list is in, the script
+    once saved, practice once a practice call was made. Review is never "done"."""
+    listed = bool(campaign["file_name"])
+    return {"setup": True, "upload": listed, "columns": listed, "eligibility": listed,
+            "script": script_saved, "practice": practised, "review": False}
+
+
+def first_step(campaign: dict, script_saved: bool) -> str:
+    """Where a draft opens: its list first, then its script, then the review."""
+    if not campaign["file_name"]:
+        return "upload"
+    return "review" if script_saved else "script"
+
+
 async def page(db: Database, session: Session, campaign_id: str, today: date,
-               credits_on: bool = False) -> dict | None:
+               credits_on: bool = False, tz: ZoneInfo | None = None, outcomes: dict | None = None) -> dict | None:
     """A campaign, its contacts (numbers masked) with what each may be called from, the counts, and
     the file's columns; None if there is no such campaign here."""
     cid = _id(campaign_id)
@@ -591,6 +657,8 @@ async def page(db: Database, session: Session, campaign_id: str, today: date,
             " WHERE workspace_id = %(ws)s AND campaign_id = %(id)s ORDER BY row_n", id=cid)
         script = await campaign_scripts.view(q, campaign)
         calls = await calls_of(q, campaign) if campaign["status"] != "draft" else None
+        results = (await results_of(q, campaign, tz or ZoneInfo("Asia/Kolkata"), outcomes or {})
+                   if campaign["status"] != "draft" else None)
         line = await _line_of(q, campaign["employee_id"]) if campaign["employee_id"] else None
         hours = await hours_of(q)
         optouts = await optouts_of(q)
@@ -600,13 +668,14 @@ async def page(db: Database, session: Session, campaign_id: str, today: date,
             reserve = campaign["reserve_paise"] if campaign["status"] != "draft" \
                 else await campaign_scripts.reserve(q, campaign)
             money = {"balance": await balance_of(q), "reserve": reserve or 0}
-    counts = {"total": len(contacts), "ready": 0, "needs_140": 0, "skipped": 0}
+    counts = {"total": len(contacts), "ready": 0, "needs_140": 0, "skipped": 0, "dnc": 0, "left_out": 0}
     reasons: dict[str, int] = {}
     for c in contacts:
         c["shown"] = mask(c["number"]) if c["number"] else (c["raw_number"] or "(empty)")
         if c["skipped"]:
             c["state"], c["why"] = "skipped", SKIPPED[c["skipped"]]
             counts["skipped"] += 1
+            counts["dnc" if c["skipped"] == "do_not_call" else "left_out"] += 1
             reasons[c["why"]] = reasons.get(c["why"], 0) + 1
             continue
         why = needs_140(campaign["kind"], campaign["list_source"], c["related_on"], today)
@@ -622,7 +691,9 @@ async def page(db: Database, session: Session, campaign_id: str, today: date,
     campaign["source_text"] = SOURCES[campaign["list_source"]]
     return {"campaign": campaign, "contacts": contacts, "counts": counts, "reasons": reasons,
             "header": table.get("header") or [], "columns": campaign["columns"] or {},
-            "can_edit": can_edit(session), "script": script, "calls": calls,
+            "can_edit": can_edit(session), "script": script, "calls": calls, "results": results,
+            "skipped_reasons": {SKIPPED[k]: sum(1 for c in contacts if c["skipped"] == k) for k in SKIPPED},
+            "needs_140_reasons": {why: n for why, n in reasons.items() if why not in SKIPPED.values()},
             "line": mask(line["e164"]) if line else "", "hours": hours,
             "money": coverage(money["balance"], money["reserve"],
                               calls["counts"]["queued"] + calls["counts"]["calling"] if calls else counts["ready"])
@@ -831,3 +902,132 @@ async def hours_of(q) -> str:
     gap = calls_out.GAPS.get(s["retry_gap_min"]) or f"{s['retry_gap_min']} minutes"
     tries = "1 try each" if s["max_attempts"] == 1 else f"up to {s['max_attempts']} tries each, {gap} apart"
     return f"{calls_out.days_text(s['days'])}, {calls_out.clock(s['from_time'])} to {calls_out.clock(s['to_time'])}; {tries}"
+
+
+# ------------------------------------------------------------------ progress and results (19 Dec 2026 designs)
+
+# How interested a person sounded, worked out from how the call ended (the owner's choice, 19 Dec:
+# by rules, nothing paid; works for calls made before it too).
+INTEREST = {"booked": "High", "call_back": "Medium", "just_asking": "Low"}
+RESULT_TABS = {"leads": "Leads", "calls": "Call records", "dnc": "Do-not-call"}
+ACTIVITY_SHOWN = 8
+
+
+def interest_of(outcome: str | None, opted_out: bool = False) -> str:
+    return "" if opted_out else INTEREST.get(outcome or "", "")
+
+
+def next_step_of(row: dict, tz: ZoneInfo) -> str:
+    """What happens next for one person on the list, as the results table says it."""
+    if row["opted_out"]:
+        return "Added to do-not-call"
+    if row["status"] == "queued":
+        return "Will try again" if row["attempts"] else "Waiting to be called"
+    if row["status"] == "calling":
+        return "On the call now"
+    if row["status"] == "cancelled":
+        return "Not called"
+    if row["status"] == "gave_up":
+        return "No answer after every try"
+    if row["lead_done"]:
+        return "Done"
+    when = ""
+    if row["callback_at"]:
+        at = row["callback_at"].astimezone(tz)
+        when = f" {at.day} {at:%b}, {at.hour % 12 or 12}{f':{at.minute:02d}' if at.minute else ''} {'am' if at.hour < 12 else 'pm'}"
+    return {"booked": "Booked" + (" for" + when if when else ""),
+            "call_back": "Call back" + when,
+            "just_asking": "Follow up",
+            "not_interested": "None", "wrong_number": "None"}.get(row["outcome"] or "", "Follow up" if row["lead_id"] else "")
+
+
+def outcome_text(row: dict, outcomes: dict) -> str:
+    if row["opted_out"]:
+        return "Not interested"
+    if row["status"] == "done":
+        return outcomes.get(row["outcome"] or "", "") or ("Lead" if row["lead_id"] else "Answered")
+    if row["status"] == "gave_up" or (row["status"] == "queued" and row["attempts"]):
+        return "Not answered"
+    return CALL_STATES[row["status"]]
+
+
+async def results_of(q, campaign: dict, tz: ZoneInfo, outcomes: dict) -> dict:
+    """A started campaign's people: each one's call, outcome, interest and next step, newest call
+    first; the counts for the cards and the tabs; and the latest calls for Live activity."""
+    rows = await q.all(
+        "SELECT o.id, o.to_number, o.status, o.attempts, o.last_try_at, o.closed_at, o.result, o.result_call_id,"
+        " k.name, k.fields AS contact_fields, l.id AS lead_id, l.outcome, l.callback_at, l.done AS lead_done,"
+        " l.fields AS lead_fields, c.started_at AS call_at, c.duration_s,"
+        " EXISTS (SELECT 1 FROM do_not_call d WHERE d.workspace_id = o.workspace_id AND d.call_id = o.result_call_id"
+        "   AND d.source = 'caller') AS opted_out"
+        " FROM outbound_calls o"
+        " LEFT JOIN campaign_contacts k ON k.workspace_id = o.workspace_id AND k.id = o.contact_id"
+        " LEFT JOIN leads l ON l.workspace_id = o.workspace_id AND l.call_id = o.result_call_id"
+        " LEFT JOIN calls c ON c.workspace_id = o.workspace_id AND c.id = o.result_call_id"
+        " WHERE o.workspace_id = %(ws)s AND o.campaign_id = %(id)s AND o.consent_said NOT LIKE 'Test call%%'",
+        id=campaign["id"])
+    settings = await q.one("SELECT max_attempts FROM callout_settings WHERE workspace_id = %(ws)s")
+    tries = (settings or calls_out.DEFAULTS)["max_attempts"]
+    for r in rows:
+        r["shown"] = mask(r["to_number"])
+        r["at"] = r["call_at"] or r["last_try_at"]
+        r["outcome_text"] = outcome_text(r, outcomes)
+        r["interest"] = interest_of(r["outcome"], r["opted_out"]) if r["status"] == "done" else ""
+        r["next_step"] = next_step_of(r, tz)
+        r["tried"] = r["attempts"] > 0 or r["status"] in ("calling", "done", "gave_up")
+    rows.sort(key=lambda r: (r["at"] is None, -(r["at"].timestamp() if r["at"] else 0), r["name"] or ""))
+    made = [r for r in rows if r["tried"]]
+    reached = sum(1 for r in rows if r["status"] == "done")
+    leads = sum(1 for r in rows if r["lead_id"])
+    not_reached = sum(1 for r in made if r["status"] in ("gave_up", "queued"))
+    opted = sum(1 for r in rows if r["opted_out"])
+    pct = lambda n, of: round(100 * n / of) if of else 0  # noqa: E731
+    activity = []
+    for r in [r for r in rows if r["last_try_at"] or r["call_at"]][:ACTIVITY_SHOWN]:
+        if r["opted_out"]:
+            text, tone = "Not interested · Added to do-not-call", "bad"
+        elif r["status"] == "done":
+            text, tone = ("Answered · Lead added" if r["lead_id"] else "Answered"), "good"
+        elif r["status"] == "calling":
+            text, tone = "Calling now", "now"
+        elif r["status"] == "queued":
+            text, tone = f"Not answered · Try {r['attempts']}/{tries}", "warn"
+        else:
+            text, tone = "Not answered · no more tries", "warn"
+        activity.append({"at": r["at"], "who": r["name"], "shown": r["shown"], "text": text, "tone": tone,
+                         "call_id": r["result_call_id"]})
+    return {"rows": rows, "activity": activity, "tries": tries,
+            "cards": {"total": len(rows), "made": len(made), "reached": reached, "reached_pct": pct(reached, len(made)),
+                      "reached_of_all": pct(reached, len(rows)), "leads": leads, "leads_pct": pct(leads, reached),
+                      "not_reached": not_reached, "not_reached_pct": pct(not_reached, len(made)),
+                      "not_reached_of_all": pct(not_reached, len(rows)), "dnc": opted, "dnc_pct": pct(opted, len(rows))},
+            "tabs": {"leads": leads, "calls": len(rows), "dnc": opted}}
+
+
+def results_shown(results: dict, tab: str, search: str) -> list[dict]:
+    """The results table's rows for one tab, and a search by name or number."""
+    rows = results["rows"]
+    if tab == "leads":
+        rows = [r for r in rows if r["lead_id"]]
+    elif tab == "dnc":
+        rows = [r for r in rows if r["opted_out"]]
+    words = " ".join(search.split()).lower()
+    if words:
+        digits = re.sub(r"\D", "", words)
+        rows = [r for r in rows if words in (r["name"] or "").lower() or (len(digits) >= 3 and digits in r["to_number"])]
+    return rows
+
+
+def export_csv(campaign: dict, results: dict, questions: tuple[str, ...], tz: ZoneInfo, full_numbers: bool) -> str:
+    """The Results page's report: one line per person on the list, with what they answered."""
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(["Name", "Phone", "Status", "Outcome", "Interest", "Next step", "Call time", "Call length (s)",
+                     *questions])
+    for r in results["rows"]:
+        answers = [((r["lead_fields"] or {}).get(f"campaign_q{i}") or "") for i in range(1, len(questions) + 1)]
+        writer.writerow([r["name"] or "", r["to_number"] if full_numbers else r["shown"], CALL_STATES[r["status"]],
+                         r["outcome_text"], r["interest"], r["next_step"],
+                         r["at"].astimezone(tz).strftime("%Y-%m-%d %H:%M") if r["at"] else "",
+                         r["duration_s"] if r["duration_s"] is not None else "", *answers])
+    return out.getvalue()

@@ -151,9 +151,9 @@ def columns() -> None:
             ["3", "", "Kiran", "not given", "", "Ongole"]]
     cols = campaigns.detect_columns(header, rows)
     check("the phone from what is in it (header 'Contact'), the person's name before the company's, the date",
-          cols == {"number": 3, "name": 2, "date": 4}, cols)
+          cols == {"number": 3, "name": 2, "company": 1, "source": None, "date": 4}, cols)
     cols = campaigns.detect_columns(["A", "B"], [["Ravi", "9876543210"], ["Asha", "9123456789"]])
-    check("no headers to go by: the phone still found, no name guessed", cols == {"number": 1, "name": None, "date": None}, cols)
+    check("no headers to go by: the phone still found, no name guessed", cols == {"number": 1, "name": None, "company": None, "source": None, "date": None}, cols)
     check("no column of mobile numbers: none", campaigns.detect_columns(["Name", "Phone"], [["Ravi", "040 2345 6789"],
                                                                                            ["Asha", "12345"]])["number"] is None)
     check("dates as people write them", [campaigns.parse_date(x) for x in (
@@ -162,7 +162,8 @@ def columns() -> None:
     check("day first, as in India: 03/04/2026 is 3 April", campaigns.parse_date("03/04/2026") == date(2026, 4, 3))
     check("not dates: none", [campaigns.parse_date(x) for x in ("hello", "", "12345", "99/99/2026")] == [None] * 4)
     check("the owner's choice of columns, checked",
-          campaigns.columns_from_form({"col_number": "1", "col_name": "0", "col_date": ""}, 3) == {"number": 1, "name": 0, "date": None}
+          campaigns.columns_from_form({"col_number": "1", "col_name": "0", "col_date": ""}, 3)
+          == {"number": 1, "name": 0, "company": None, "source": None, "date": None}
           and campaigns.columns_from_form({"col_number": "", "col_name": "0"}, 3) is None
           and campaigns.columns_from_form({"col_number": "1", "col_name": "1"}, 3) is None
           and campaigns.columns_from_form({"col_number": "7"}, 3) is None
@@ -272,10 +273,14 @@ def pages() -> None:
 
             print("\nthe Campaigns tab")
             text = client.get("/calls-out/campaigns").text
-            check("both tabs, Campaigns lit; says nothing is called yet; the form with all 8 kinds",
+            check("both tabs, Campaigns lit; says nothing is called yet; New campaign opens its first step",
                   'href="/calls-out/campaigns" aria-current="page"' in text and 'href="/calls-out">' in text
-                  and "No calls are made yet." in text and text.count('name="kind"') == 8 and "Swathi" in text)
-            check("  sales, win-back and offers marked as needing a 140 number", text.count("Needs a 140 number") == 3)
+                  and "No calls are made yet." in text and 'href="/calls-out/campaigns/new"' in text)
+            text = client.get("/calls-out/campaigns/new").text
+            check("  step 1 of 7: all 8 kinds and the employees to choose from", text.count('<option value="') >= 8 + 1
+                  and all(label in text for label, _ in campaigns.KINDS.values()) and "Swathi" in text
+                  and 'aria-current="step"' in text and "Review" in text)
+            check("  sales, win-back and offers marked as needing a 140 number", text.count("(needs a 140 number)") == 3)
             check("  Callbacks and reminders shows the tabs too",
                   'href="/calls-out" aria-current="page"' in client.get("/calls-out").text)
 
@@ -295,8 +300,9 @@ def pages() -> None:
             r = post(client, "/calls-out/campaigns", {**good, "employee_id": str(stranger)})
             check("another workspace's employee: refused", r.status_code == 400 and "one of your AI" in r.text)
             r = post(client, "/calls-out/campaigns", good)
-            cid = r.headers.get("location", "").rsplit("/", 1)[-1]
-            check("made: to its page", r.status_code == 303 and r.headers["location"].startswith("/calls-out/campaigns/"))
+            cid = r.headers.get("location", "").rsplit("/", 1)[-1].split("?")[0]
+            check("made: on to its Upload step", r.status_code == 303 and r.headers["location"].startswith("/calls-out/campaigns/")
+                  and r.headers["location"].endswith("?step=upload"))
             check("  stored with the owner's word, who and when, and logged",
                   db(urls, "SELECT name, kind, list_source, employee_id, declared_by IS NOT NULL, declared_at IS NOT NULL,"
                            " status FROM campaigns WHERE id = %s", cid)
@@ -304,8 +310,10 @@ def pages() -> None:
                   and db(urls, "SELECT action FROM activity_log WHERE workspace_id = %s AND action LIKE 'campaign.%%'", ws)
                   == [("campaign.created",)])
             page = client.get(f"/calls-out/campaigns/{cid}").text
-            check("its page: no list yet, the upload form", "No list yet." in page and 'type="file"' in page
-                  and "enquiries need the date" in page)
+            check("its page opens at the Upload step: the upload form, the date asked for", 'type="file"' in page
+                  and "Upload your contact list" in page and "The enquiry date: only the last 7 days" in page)
+            check("  Columns and Eligibility can't be opened before a list is in",
+                  "Upload your contact list" in client.get(f"/calls-out/campaigns/{cid}?step=columns").text)
 
             print("\nuploading its list")
             db(urls, "INSERT INTO do_not_call (workspace_id, number, source) VALUES (%s, '+919000000005', 'team')", ws)
@@ -314,19 +322,22 @@ def pages() -> None:
                        f"Ravi,98765 43210,{fresh},Nellore\nAsha,9123456789,{stale},Kavali\nKiran,9000000003,,\n"
                        f"Meena,12345,{fresh},\nRavi twice,+91 98765 43210,{fresh},\nBlocked,9000000005,{fresh},\n").encode()
             r = upload(client, cid, "leads.csv", listing)
-            check("uploaded: back to the page", r.status_code == 303 and r.headers["location"].endswith("?done=uploaded"))
-            page = client.get(f"/calls-out/campaigns/{cid}").text
-            check("6 contacts: 1 from your number, 2 need a 140 number, 3 left out",
-                  '<span class="stat-value">6</span>' in page and 'id="count-ready">1<' in page
-                  and 'id="count-140">2<' in page and 'id="count-skipped">3<' in page, page[page.find("stats"):][:900])
+            check("uploaded: back to the Upload step, the file shown", r.status_code == 303
+                  and r.headers["location"].endswith("?step=upload&done=uploaded")
+                  and "leads.csv" in client.get(r.headers["location"]).text)
+            page = client.get(f"/calls-out/campaigns/{cid}?step=eligibility").text
+            check("6 contacts: 1 from your number, 2 need a 140 number, 2 skipped, 1 on do-not-call",
+                  'Total contacts' in page and '>6</text>' in page and 'id="count-ready">1<' in page
+                  and 'id="count-140">2<' in page and 'id="count-skipped">2<' in page, page[page.find("cw-legend"):][:900])
             check("  the reasons, counted", all(w in page for w in (
-                "<strong>1</strong> enquired more than 7 days ago", "<strong>1</strong> no enquiry date in the list",
-                "<strong>1</strong> not a mobile number", "<strong>1</strong> same number again",
-                "<strong>1</strong> on the do-not-call list")))
+                "<span>Enquired more than 7 days ago</span><strong>1</strong>", "<span>No enquiry date in the list</span><strong>1</strong>",
+                "<span>Not a mobile number</span><strong>1</strong>", "<span>Same number again</span><strong>1</strong>",
+                "<span>On the do-not-call list</span><strong>1</strong>")), page[page.find("cw-skips"):][:1500])
             check("  numbers masked on the page, never in full", "+91 98••• ••210" in page and "9876543210" not in page
                   and "98765 43210" not in page and "Nellore" in page)
             check("  the columns found: Mobile number, Customer name, Enquiry date",
-                  db(urls, "SELECT columns FROM campaigns WHERE id = %s", cid)[0][0] == {"number": 1, "name": 0, "date": 2})
+                  db(urls, "SELECT columns FROM campaigns WHERE id = %s", cid)[0][0]
+                  == {"number": 1, "name": 0, "company": None, "source": None, "date": 2})
             check("  stored, with the workspace, and logged with the counts",
                   db(urls, "SELECT count(*), count(*) FILTER (WHERE skipped = ''), count(DISTINCT workspace_id)"
                            " FROM campaign_contacts WHERE campaign_id = %s", cid) == [(6, 3, 1)]
@@ -341,10 +352,11 @@ def pages() -> None:
 
             print("\nchanging the columns")
             r = post(client, f"/calls-out/campaigns/{cid}/columns", {"col_number": "1", "col_name": "3", "col_date": ""})
-            check("the name from City, no date: read again", r.status_code == 303
+            check("the name from City, no date: read again, on to Eligibility", r.status_code == 303
+                  and r.headers["location"].endswith("?step=eligibility&done=columns")
                   and db(urls, "SELECT name, related_on FROM campaign_contacts WHERE campaign_id = %s AND row_n = 1", cid)
                   == [("Nellore", None)])
-            page = client.get(f"/calls-out/campaigns/{cid}").text
+            page = client.get(f"/calls-out/campaigns/{cid}?step=eligibility").text
             check("  without dates, every enquiry needs a 140 number", 'id="count-ready">0<' in page and 'id="count-140">3<' in page)
             r = post(client, f"/calls-out/campaigns/{cid}/columns", {"col_number": "1", "col_name": "1"})
             check("  one column for two things: refused", r.status_code == 400 and "a different column for each" in r.text)
@@ -352,9 +364,9 @@ def pages() -> None:
 
             print("\nan .xlsx list, and a sales campaign")
             r = post(client, "/calls-out/campaigns", {**good, "name": "Solar offer", "kind": "sales", "list_source": "customers"})
-            sales = r.headers["location"].rsplit("/", 1)[-1]
+            sales = r.headers["location"].rsplit("/", 1)[-1].split("?")[0]
             r = upload(client, sales, "customers.xlsx", xlsx([["Name", "Phone"], ["Ravi", 9876543210], ["Asha", 9123456789]]))
-            page = client.get(f"/calls-out/campaigns/{sales}").text
+            page = client.get(f"/calls-out/campaigns/{sales}?step=eligibility").text
             check("read; sales calls all need a 140 number, whoever is on the list",
                   r.status_code == 303 and 'id="count-140">2<' in page and "A sales or promotional call" in page)
             listing_page = client.get("/calls-out/campaigns").text
@@ -363,25 +375,27 @@ def pages() -> None:
                   and "2 of 2" in listing_page)
 
             print("\nchanging its name or type (15 Dec 2026)")
-            page = client.get(f"/calls-out/campaigns/{cid}").text
-            check("the page offers it; the head's button opens the form, which is folded otherwise",
-                  'href="?edit=1#edit">Change name or type</a>' in page and '<details class="campaign-edit" id="edit">' in page
-                  and '<details class="campaign-edit" id="edit" open>' in client.get(f"/calls-out/campaigns/{cid}?edit=1").text)
+            page = client.get(f"/calls-out/campaigns/{cid}?step=setup").text
+            check("the Setup step offers it, with what was chosen",
+                  f'action="/calls-out/campaigns/{cid}/edit"' in page and 'value="December follow-ups"' in page
+                  and '<option value="follow_up" selected>' in page and '<option value="enquiries" selected>' in page
+                  and f'href="/calls-out/campaigns/{cid}?step=setup">Change name or type</a>'
+                  in client.get("/calls-out/campaigns").text)
             declared = db(urls, "SELECT declared_at FROM campaigns WHERE id = %s", cid)[0][0]
             db(urls, "UPDATE campaigns SET script = '{\"goal\": \"x\"}' WHERE id = %s", cid)
             same = {"name": "  December   follow-ups (2) ", "kind": "follow_up", "list_source": "enquiries"}
             r = post(client, f"/calls-out/campaigns/{cid}/edit", same)
             check("renamed without the tick: saved, tidied, the owner's word and the script kept",
-                  r.status_code == 303 and r.headers["location"].endswith("?done=edited")
+                  r.status_code == 303 and r.headers["location"].endswith("?step=setup&done=edited")
                   and db(urls, "SELECT name, declared_at, script FROM campaigns WHERE id = %s", cid)
                   == [("December follow-ups (2)", declared, {"goal": "x"})]
                   and "Campaign changed." in client.get(r.headers["location"]).text)
             r = post(client, f"/calls-out/campaigns/{cid}/edit", {**same, "kind": "sales"})
-            check("a new type without the tick: refused, the form open with what was typed",
-                  r.status_code == 400 and "Tick the box" in r.text and '<details class="campaign-edit" id="edit" open' in r.text
+            check("a new type without the tick: refused, the Setup step again with what was typed",
+                  r.status_code == 400 and "Tick the box" in r.text and '<option value="sales" selected>' in r.text
                   and db(urls, "SELECT kind FROM campaigns WHERE id = %s", cid) == [("follow_up",)])
             r = post(client, f"/calls-out/campaigns/{cid}/edit", {**same, "kind": "sales", "declare": "1"})
-            page = client.get(f"/calls-out/campaigns/{cid}").text
+            page = client.get(f"/calls-out/campaigns/{cid}?step=eligibility").text
             check("  with it: the new type, its script starts afresh, the owner's word stored anew",
                   r.status_code == 303 and db(urls, "SELECT kind, script, declared_at > %s FROM campaigns WHERE id = %s",
                                               declared, cid) == [("sales", {}, True)])
@@ -401,8 +415,9 @@ def pages() -> None:
 
             print("\nwho may change it")
             db(urls, "UPDATE memberships SET role = 'viewer' WHERE workspace_id = %s", ws)
-            page = client.get(f"/calls-out/campaigns/{cid}").text
-            check("a viewer sees the list, with no forms", "+91 98••• ••210" in page and 'type="file"' not in page
+            page = client.get(f"/calls-out/campaigns/{cid}?step=eligibility").text
+            check("a viewer sees the list, with no forms", "+91 98••• ••210" in page
+                  and 'type="file"' not in client.get(f"/calls-out/campaigns/{cid}?step=upload").text
                   and "Delete this campaign" not in page and "New campaign" not in client.get("/calls-out/campaigns").text)
             check("  and is refused if they post", post(client, "/calls-out/campaigns", good).status_code == 403
                   and upload(client, cid, "x.csv", listing).status_code == 403

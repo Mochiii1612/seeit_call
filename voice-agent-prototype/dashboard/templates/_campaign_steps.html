@@ -1,0 +1,87 @@
+{#- A draft campaign's seven steps (19 Dec 2026 designs), as the hiring steps' bar (.hs). `done`:
+    campaigns.step_states; a step can be opened from any other, except the list's two before a
+    list is in. A new campaign (no id yet) shows only where it is. -#}
+{% macro campaign_steps(STEPS, step, done={}, cid="", has_list=False, NEEDS_LIST=()) -%}
+<nav class="hs cw-steps" aria-label="Campaign steps">
+  <ol class="hs-list">
+  {%- for key, label in STEPS.items() %}
+    {%- set state = "now" if key == step else ("done" if done.get(key) else "todo") %}
+    {%- set link = cid and key != step and (has_list or key not in NEEDS_LIST) %}
+    <li class="hs-step is-{{ state }}"{% if key == step %} aria-current="step"{% endif %}>
+      {%- if link %}<a class="hs-link" href="/calls-out/campaigns/{{ cid }}?step={{ key }}">{% else %}<span class="hs-link">{% endif %}
+        <span class="hs-dot" aria-hidden="true">{% if state == "done" %}<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"/></svg>{% else %}{{ loop.index }}{% endif %}</span>
+        <span class="hs-name">{{ label }}</span>
+      {%- if link %}</a>{% else %}</span>{% endif %}
+    </li>
+  {%- endfor %}
+  </ol>
+</nav>
+{%- endmacro %}
+
+{#- Step 1's form: a new campaign (c none) or a draft's, changed. -#}
+{% macro setup_form(c, employees, KINDS, SOURCES, PROMOTIONAL, values, error, campaign_calls_on) -%}
+{% set v = values or {} %}
+{% set kind = v.get("kind") or (c.kind if c else "") %}
+{% set source = v.get("list_source") or (c.list_source if c else "") %}
+{% set emp_id = v.get("employee_id") or ((c.employee_id | string) if c and c.employee_id else "") %}
+<form method="post" action="{{ '/calls-out/campaigns/' ~ c.id ~ '/edit' if c else '/calls-out/campaigns' }}" class="cw-form" id="cw-setup">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  {% if c %}<input type="hidden" name="next" value="upload">{% endif %}
+  <div class="cw-split">
+    <section class="cw-box" aria-labelledby="details-heading">
+      <h2 class="cw-box-title" id="details-heading">Campaign details</h2>
+      {% if error %}<p class="field-error" role="alert">{{ error }}</p>{% endif %}
+      <label class="cw-label" for="campaign-name"><span class="cw-label-text">Campaign name <span class="cw-req">*</span></span>
+        <input id="campaign-name" class="field" name="name" maxlength="80" required placeholder="e.g. Solar offer – December"
+               value="{{ v.get('name') or (c.name if c else '') }}"></label>
+      <label class="cw-label" for="campaign-kind"><span class="cw-label-text">Purpose of calls <span class="cw-req">*</span></span>
+        <span class="cw-select">{{ icon("tag", 17) }}
+        <select id="campaign-kind" class="field" name="kind" required>
+          {% if not kind %}<option value="">Choose what the calls are for</option>{% endif %}
+          {% for key, (label, _) in KINDS.items() %}<option value="{{ key }}"{% if kind == key %} selected{% endif %}>{{ label }}{% if key in PROMOTIONAL %} (needs a 140 number){% endif %}</option>{% endfor %}
+        </select></span></label>
+      <details class="cw-kinds">
+        <summary class="btn-link">What each purpose means</summary>
+        <dl>{% for key, (label, text) in KINDS.items() %}<dt>{{ label }}{% if key in PROMOTIONAL %} <span class="chip chip-140">140</span>{% endif %}</dt><dd>{{ text }}</dd>{% endfor %}</dl>
+      </details>
+      <label class="cw-label" for="campaign-employee"><span class="cw-label-text">Which AI employee will call? <span class="cw-req">*</span></span>
+        <span class="cw-select">{{ icon("employees", 17) }}
+        <select id="campaign-employee" class="field" name="employee_id" required>
+          {% if not emp_id %}<option value="">Choose an AI employee</option>{% endif %}
+          {% for e in employees %}<option value="{{ e.id }}"{% if emp_id == e.id | string %} selected{% endif %}>{{ e.name }}{% if e.status != "live" %} ({{ e.status }}){% endif %}</option>{% endfor %}
+        </select></span></label>
+      <label class="cw-label" for="campaign-source"><span class="cw-label-text">Whose list is this? <span class="cw-req">*</span></span>
+        <span class="cw-select">{{ icon("users", 17) }}
+        <select id="campaign-source" class="field" name="list_source" required>
+          {% if not source %}<option value="">Choose…</option>{% endif %}
+          {% for key, label in SOURCES.items() %}<option value="{{ key }}"{% if source == key %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select></span></label>
+      <label class="tool-check cw-declare">
+        <input type="checkbox" name="declare" value="1"{% if not c %} required{% endif %}{% if v.get("declare") == "1" %} checked{% endif %}>
+        <span>I confirm we may call these people about this, and that anyone who asks not to be called will not be called again.{% if c %} <em>(Needed again only if you change the purpose or whose list it is.)</em>{% endif %}</span>
+      </label>
+    </section>
+    <aside class="cw-side">
+      <section class="cw-box cw-checks" aria-labelledby="quick-heading">
+        <h2 class="cw-box-title" id="quick-heading">A few quick checks</h2>
+        <ul class="cw-ticks">
+          <li class="{{ 'is-done' if kind }}"><span class="cw-tick" aria-hidden="true">{{ icon("check", 13) }}</span>Choose the campaign purpose</li>
+          <li class="{{ 'is-done' if emp_id }}"><span class="cw-tick" aria-hidden="true">{{ icon("check", 13) }}</span>Select the AI employee</li>
+          <li class="{{ 'is-done' if source }}"><span class="cw-tick" aria-hidden="true">{{ icon("check", 13) }}</span>Confirm the list source</li>
+        </ul>
+      </section>
+      {% if not campaign_calls_on %}
+      <section class="cw-box cw-note" aria-label="Calling is off">
+        <span class="cw-note-icon" aria-hidden="true">{{ icon("info", 18) }}</span>
+        <div><strong>Real campaign calling is currently switched off.</strong>
+          <p>You can set up, upload, write and practise for free.</p></div>
+      </section>
+      {% endif %}
+      <details class="cw-box cw-140">
+        <summary>Which calls need a 140 number?</summary>
+        <p>India's rules for business calls (TRAI) say sales and promotional calls must come from a 140-series number. Calls to your own customers about their service, and to people who enquired in the last 7 days, can come from your ordinary number.</p>
+      </details>
+    </aside>
+  </div>
+</form>
+{%- endmacro %}
