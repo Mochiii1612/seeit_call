@@ -153,7 +153,7 @@ def parts() -> None:
     check("settings for the agent: greeting, languages, details, and the owner's choices",
           settings_["greeting"] == "Namaste, Example Solar here." and settings_["languages"] == ["te", "en"]
           and [d["key"] for d in settings_["details"]] == [f["key"] for f in fields]
-          and settings_["voice"] == {"backend": "sarvam", "speaker": "kavya"} and settings_["template"] == "solar_inbound")
+          and settings_["voice"] == {"backend": "cartesia", "speaker": "akshara"} and settings_["template"] == "solar_inbound")
     own, _ = compose.compose({**employee, "business_name": "Sun Rooftops", "service_areas": [
         " Old  Town", "old town", "", "Lake View Colony"]}, fields, {"name": "Asha's workspace", "city": "Sampletown"})
     check("the employee's own business name, not the workspace's, in Identity and the settings",
@@ -649,18 +649,24 @@ def flow(urls, clips_dir: Path) -> None:
               all(f'name="pick_name" value="{n}"' in text for n in ("Asha", "Meera", "Divya", "Arjun", "Kiran", "Vikram"))
               and re.search(r'<span class="name-set" data-gender="male"\s+hidden>', text) is not None
               and re.search(r'name-chip name-chip-on" type="submit"\s+name="pick_name" value="Asha"', text) is not None)
-        check("each voice's preview, to play", all(f'data-src="/static/voices/{v.key}.wav"' in text for v in catalogue.VOICES)
-              and "previews aren't recorded yet" not in text)
-        check("a preview is served", client.get(f"/static/voices/{catalogue.VOICES[0].key}.wav").headers.get("content-type")
-              in ("audio/wav", "audio/x-wav"))
-        post(client, f"/employees/{eid}/save/review", {"pick_name": "Meera", "name": "Asha", "voice": "priya"})
+        check("every voice speaks the six languages, and says so", all(v.backend == "cartesia" for v in catalogue.VOICES)
+              and "Every voice speaks Telugu, Tamil, Hindi, Kannada, Malayalam and English" in text)
+        recorded = Path(f"dashboard/static/voices/{catalogue.VOICES[0].key}_te.wav").is_file()
+        if recorded:  # dev/make_voice_previews.py: in the employee's first language, Telugu here
+            check("each voice's preview, in its first language", all(f'data-src="/static/voices/{v.key}_te.wav"' in text
+                  for v in catalogue.VOICES) and "previews aren't recorded yet" not in text)
+            check("a preview is served", client.get(f"/static/voices/{catalogue.VOICES[0].key}_te.wav").headers.get(
+                  "content-type") in ("audio/wav", "audio/x-wav"))
+        else:
+            check("no previews yet: the page says so", "previews aren't recorded yet" in text)
+        post(client, f"/employees/{eid}/save/review", {"pick_name": "Meera", "name": "Asha", "voice": "divya"})
         with psycopg.connect(urls.admin, autocommit=True) as admin:
             picked = admin.execute("SELECT name FROM employees WHERE id = %s", (eid,)).fetchone()[0]
-        post(client, f"/employees/{eid}/save/review", {"name": "Meera", "voice": "rahul"})
+        post(client, f"/employees/{eid}/save/review", {"name": "Meera", "voice": "pavan"})
         with psycopg.connect(urls.admin, autocommit=True) as admin:
             followed = admin.execute("SELECT name FROM employees WHERE id = %s", (eid,)).fetchone()[0]
-        post(client, f"/employees/{eid}/save/review", {"name": "Sunita", "voice": "rahul"})
-        post(client, f"/employees/{eid}/save/review", {"name": "Sunita", "voice": "priya"})
+        post(client, f"/employees/{eid}/save/review", {"name": "Sunita", "voice": "pavan"})
+        post(client, f"/employees/{eid}/save/review", {"name": "Sunita", "voice": "divya"})
         with psycopg.connect(urls.admin, autocommit=True) as admin:
             own = admin.execute("SELECT name FROM employees WHERE id = %s", (eid,)).fetchone()[0]
         check("a suggestion picked", picked == "Meera", picked)
@@ -672,7 +678,7 @@ def flow(urls, clips_dir: Path) -> None:
         check("Go live before it is ready: refused, saying why", "error=" in r.headers["location"] and "city" in r.headers["location"])
         post(client, f"/hire/{eid}/business/about", {"business_name": "Example Solar", "city": "Sampletown"})
         form = {"action": "save", "name": "Asha", "opening_line": "నమస్తే అండి, Example Solar నుండి Asha మాట్లాడుతున్నాను.",
-                "voice": "kavya", "mode_monthly_bill": "off", "mode_roof_type": "required", "new_rule": "Discounts on old panels"}
+                "voice": "akshara", "mode_monthly_bill": "off", "mode_roof_type": "required", "new_rule": "Discounts on old panels"}
         rules = list(catalogue.job("solar_enquiry").never_say)
         form.update({f"rule_{n}": rule for n, rule in enumerate(rules)})
         r = post(client, f"/employees/{eid}/save/review", form)
@@ -710,11 +716,11 @@ def flow(urls, clips_dir: Path) -> None:
         check("the version carries the business name and the areas", v[0][1]["business"] == "Example Solar"
               and v[0][1]["areas"] == ["Old Town", "Lake View Colony"], (v[0][1].get("business"), v[0][1].get("areas")))
         n, s, prompt, fact_ids, clip = v[0]
-        check("the version holds what was chosen", s["name"] == "Asha" and s["voice"]["speaker"] == "kavya"
+        check("the version holds what was chosen", s["name"] == "Asha" and s["voice"] == {"backend": "cartesia", "speaker": "akshara"}
               and s["languages"][0] == "te" and "monthly_bill" not in [d["key"] for d in s["details"]]
               and "Discounts on old panels" in s["never_say"] and s["greeting"].startswith("నమస్తే"), s)
         check("only the ticked facts, in order", fact_ids == enabled and len(enabled) >= 4, (len(fact_ids), len(enabled)))
-        clip_file = Path(clip.replace("{backend}", "sarvam"))
+        clip_file = Path(clip.replace("{backend}", "cartesia"))
         check("its greeting recorded (the stand-in voice), where the version says", clip.startswith(str(clips_dir / eid))
               and clip_file.is_file(), clip)
         check("the recording logged as a paid request", usage(urls, "greeting") == 1)
@@ -734,7 +740,7 @@ def flow(urls, clips_dir: Path) -> None:
         page = f"/employees/{eid}"
         text = client.get(page + "?tab=script&live=1").text
         check("ready, with no number yet: never shown as live", "Asha is ready, as version 1" in text
-              and "Ready: needs a phone number" in text and "No phone number yet" in text and "Kavya voice" in text
+              and "Ready: needs a phone number" in text and "No phone number yet" in text and "Akshara voice" in text
               and "chip-live" not in text and "is live" not in text)
         check("the script: opening line, steps, never-say, how closely",
               "నమస్తే అండి" in text and "Greet and listen" in text and "Discounts on old panels" in text and "Word for word" in text)
@@ -759,26 +765,26 @@ def flow(urls, clips_dir: Path) -> None:
                                               "new_mode": "optional", "label_name": "Full name", "mode_name": "required"})
         text = client.get(page + "?tab=details").text
         check("a detail added, one renamed", "Roof size" in text and 'value="Full name"' in text)
-        r = post(client, f"{page}/save/voice", {"voice": "rahul", "lang_en": "1", "lang_te": "1", "primary": "en"})
+        r = post(client, f"{page}/save/voice", {"voice": "pavan", "lang_en": "1", "lang_te": "1", "primary": "en"})
         with psycopg.connect(urls.admin, autocommit=True) as admin:
             langs, voice, opening = admin.execute("SELECT languages, voice, opening_line FROM employees WHERE id = %s",
                                                   (eid,)).fetchone()
-        check("voice and languages: English first, then Telugu", langs == ["en", "te"] and voice["speaker"] == "rahul", (langs, voice))
+        check("voice and languages: English first, then Telugu", langs == ["en", "te"] and voice["speaker"] == "pavan", (langs, voice))
         check("  opening in English now, its Telugu opening line became the template's English one (18 Dec 2026)",
               opening == catalogue.opening_line(catalogue.job("solar_enquiry"), "en", "Example Solar", "Sampletown")
               and "opening=en" in r.headers["location"], (opening, r.headers["location"]))
         text = client.get(r.headers["location"]).text
         check("  and the page says so", "It opens in English now, so its opening line is in English too" in text)
-        r = post(client, f"{page}/save/voice", {"voice": "rahul", "lang_en": "1", "lang_te": "1", "primary": "en"})
+        r = post(client, f"{page}/save/voice", {"voice": "pavan", "lang_en": "1", "lang_te": "1", "primary": "en"})
         check("  saved again in English: its English line is left alone", "opening=" not in r.headers["location"])
         post(client, f"{page}/save/script", {"opening_line": "Namaskaram andi, Example Solar nundi Arjun. Meeku ela help cheyagalanu?"})
-        r = post(client, f"{page}/save/voice", {"voice": "rahul", "lang_en": "1", "lang_te": "1", "primary": "te"})
+        r = post(client, f"{page}/save/voice", {"voice": "pavan", "lang_en": "1", "lang_te": "1", "primary": "te"})
         with psycopg.connect(urls.admin, autocommit=True) as admin:
             opening = admin.execute("SELECT opening_line FROM employees WHERE id = %s", (eid,)).fetchone()[0]
         check("  a Telugu line in Latin letters counts as Telugu: kept when it opens in Telugu",
               opening.startswith("Namaskaram andi") and "opening=" not in r.headers["location"], opening)
-        post(client, f"{page}/save/voice", {"voice": "rahul", "lang_en": "1", "lang_te": "1", "primary": "en"})
-        r = post(client, f"{page}/save/voice", {"voice": "rahul", "primary": "en"})
+        post(client, f"{page}/save/voice", {"voice": "pavan", "lang_en": "1", "lang_te": "1", "primary": "en"})
+        r = post(client, f"{page}/save/voice", {"voice": "pavan", "primary": "en"})
         check("no language: refused", "error=" in r.headers["location"])
 
         r = post(client, f"{page}/rewrite", {"instruction": "Ask if it's a home, shop or factory before anything else."})
@@ -796,8 +802,8 @@ def flow(urls, clips_dir: Path) -> None:
         with psycopg.connect(urls.admin, autocommit=True) as admin:
             v2 = admin.execute("SELECT settings FROM employee_versions WHERE employee_id = %s AND n = 2", (eid,)).fetchone()[0]
             v1 = admin.execute("SELECT settings FROM employee_versions WHERE employee_id = %s AND n = 1", (eid,)).fetchone()[0]
-        check("version 2 has the changes; version 1 is as it was", v2["voice"]["speaker"] == "rahul" and v2["languages"] == ["en", "te"]
-              and v1["voice"]["speaker"] == "kavya" and "roof_size" in [d["key"] for d in v2["details"]])
+        check("version 2 has the changes; version 1 is as it was", v2["voice"]["speaker"] == "pavan" and v2["languages"] == ["en", "te"]
+              and v1["voice"]["speaker"] == "akshara" and "roof_size" in [d["key"] for d in v2["details"]])
         check("a new voice and language: a new greeting recorded", usage(urls, "greeting") == 2)
         r = post(client, f"{page}/publish", {"tab": "script"})
         with psycopg.connect(urls.admin, autocommit=True) as admin:

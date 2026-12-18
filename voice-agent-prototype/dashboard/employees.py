@@ -132,7 +132,7 @@ async def employee_list(db: Database, session: Session) -> list[dict]:
         row["job"] = catalogue.job(row["job_type"])
         row["state"] = shown_state(row["status"], row["hire_step"], row["number"])
         speaker = (row["voice"] or {}).get("speaker", "")
-        row["voice_name"] = next((v.name for v in catalogue.VOICES if v.key == speaker), "")
+        row["voice_name"] = catalogue.voice(speaker).name if speaker else ""
         row["voice_key"] = speaker
     return rows
 

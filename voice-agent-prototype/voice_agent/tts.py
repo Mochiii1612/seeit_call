@@ -47,7 +47,16 @@ DEFAULT_VOICE_ID = "a81fccdc-5595-4dfc-ae76-4de6a515b8a2"
 
 # name -> Cartesia voice id. "divya": native Telugu, female, made for customer support
 # (Cartesia's voice list, 9 Dec 2026); also speaks en, hi, ta, kn, ml with sonic-3.6.
-CARTESIA_VOICES = {"divya": "292708e4-1200-4214-a3b7-f522a88c7284"}
+# The dashboard's voices (dashboard/catalogue.py VOICES), each a public sonic-3.6 voice from Cartesia's
+# library, made in Telugu (divya, pavan), Tamil (akshara, karthik) or Hindi (kavita, amrit).
+CARTESIA_VOICES = {
+    "divya": "292708e4-1200-4214-a3b7-f522a88c7284",    # Divya - Client Support (te)
+    "akshara": "96e6974d-57a9-4325-89c8-43f065f8bd95",  # Akshara - Resourceful Assistant (ta)
+    "kavita": "56e35e2d-6eb6-4226-ab8b-9776515a7094",   # Kavita - Customer Care Agent (hi)
+    "pavan": "ebecd063-10f4-422e-a8ff-556ce5c4d4e4",    # Pavan - Bright Voice (te)
+    "karthik": "19f28c21-ae34-499f-b64a-f7b09cd9b516",  # Karthik - Customer Assistant (ta)
+    "amrit": "97303aad-1a66-4edf-870a-58e6ba545005",    # Amrit - Helpful Guide (hi)
+}
 PAUSES_OFF = "off"
 
 

@@ -142,6 +142,9 @@ class EmployeeConfig:
     # The clip set its nudges and goodbyes come from (voice_agent/goodbye.py, clip_set_for):
     # "sarvam/rahul" for a dashboard employee with that voice's own set; "": its backend's.
     clip_set: str = ""
+    # LIVE_LINES: its voice has no clip set of its own, so its goodbye and "are you there?" are spoken
+    # live in its voice (and paid for on each call) instead of played in another voice's recording.
+    live_lines: bool = False
     # Its business's name (and short form) and the areas it serves (the dashboard's "Areas you serve",
     # or "areas" in employee.json): sent to Sarvam as keyterms when STT_KEYTERMS is on, so the
     # caller's words for them are heard as written (stt.keyterms_for).

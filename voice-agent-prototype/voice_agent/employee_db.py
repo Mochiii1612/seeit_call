@@ -28,10 +28,10 @@ files), or naming a voice this code does not know, speaks in .env's voice, as be
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import logging
+import os
 import re
+from pathlib import Path
 
 from voice_agent import templates
 from voice_agent.config import Settings
@@ -45,6 +45,13 @@ from voice_agent.tts_backend import VoiceConfig, cartesia_voice, voice_from
 log = logging.getLogger(__name__)
 SPEAKER = re.compile(r"[a-z][a-z0-9_-]{1,30}")  # a Bulbul speaker's name, safe in a path
 
+
+
+def live_lines_on() -> bool:
+    """LIVE_LINES: a Cartesia voice with no recorded goodbye and nudges of its own speaks them live, in its
+    own voice, paid for on each call (18 Dec 2026: a trial of what that costs against recording them once).
+    On unless LIVE_LINES=off; off, such a voice plays another voice's recordings, as before."""
+    return (os.getenv("LIVE_LINES") or "on").strip().lower() not in ("off", "0", "no", "false")
 
 def from_files(employee_id: str) -> tuple[dict, str, list[Fact]]:
     """What publishing the employee in EMPLOYEES_DIR/<employee_id>/ as a version freezes: its
@@ -107,7 +114,12 @@ def from_version(settings: Settings, version: dict, facts: list[Fact], *, label:
         raise ValueError("version has no prompt, greeting or languages")
     voice = voice_of(settings, s)
     clip_set, matches = clip_set_for(voice)
-    if not matches:
+    live = not matches and voice.backend == "cartesia" and live_lines_on()
+    if not matches and live:
+        log.info("voice: %s speaks as %s, which has no recorded lines of its own: its goodbye and nudges are "
+                 "spoken live (LIVE_LINES); call-back, busy and closed lines come from %s", label or business,
+                 voice.speaker, clip_set)
+    elif not matches:
         log.warning("voice: %s speaks as %s, but %s's nudges and goodbyes are another voice's; "
                     "record its own with generate_goodbyes.py --%s %s", label or business, voice.speaker,
                     clip_set, "cartesia" if voice.backend == "cartesia" else "speaker", voice.speaker)
@@ -132,6 +144,7 @@ def from_version(settings: Settings, version: dict, facts: list[Fact], *, label:
         details=details,
         greeting_path=((clips or employees_dir()) / clip) if clip else None,
         clip_set=clip_set,
+        live_lines=live,
         stt_keyterms=tuple(keyterms_for(business, s.get("areas") or ())),
     )
 

@@ -53,11 +53,12 @@ class Job:
 
 @dataclass(frozen=True)
 class Voice:
-    key: str  # the Bulbul v3 speaker (voice_agent/tts_sarvam.py), or a CARTESIA_VOICES name (voice_agent/tts.py)
+    key: str  # a CARTESIA_VOICES name (voice_agent/tts.py), or a Bulbul v3 speaker (voice_agent/tts_sarvam.py)
     name: str
     description: str
     gender: str = "female"  # which names it is offered (NAMES)
     backend: str = "sarvam"
+    accent: str = ""  # the language it was made in, so sounds most at home in (LANGUAGE_NAMES)
 
 
 INDUSTRIES = (
@@ -279,15 +280,22 @@ JOBS = (
     *(job for i in INDUSTRIES if i.key != "solar" for job in _general_jobs(i)),
 )
 
+# Every voice is Cartesia sonic-3.6, and speaks all six languages an employee can have (VOICE_LANGUAGES);
+# each sounds most at home in the language it was made in, its accent. Three women's and three men's voices,
+# one of each made in Telugu, Tamil and Hindi (the user's choice, 18 Dec 2026: no Sarvam voices). Greetings
+# in them need CARTESIA_API_KEY in /opt/callvilo/dashboard.env, and calls the agent's (./deploy.sh cartesia-key).
+VOICE_LANGUAGES = ("te", "ta", "hi", "kn", "ml", "en")
 VOICES = (
-    Voice("priya", "Priya", "Female voice"),
-    Voice("kavya", "Kavya", "Female voice"),
-    Voice("rahul", "Rahul", "Male voice", "male"),
-    Voice("aditya", "Aditya", "Male voice", "male"),
-    # Cartesia sonic-3.6, a native Telugu voice. Greetings in it need CARTESIA_API_KEY in
-    # /opt/callvilo/dashboard.env, and calls in it the agent's (./deploy.sh cartesia-key).
-    Voice("divya", "Divya", "Female voice, Telugu-first (Cartesia)", "female", "cartesia"),
+    Voice("divya", "Divya", "Warm and attentive, for customer support", "female", "cartesia", "te"),
+    Voice("akshara", "Akshara", "Bright and helpful, for support calls", "female", "cartesia", "ta"),
+    Voice("kavita", "Kavita", "Mature and caring, for customer care", "female", "cartesia", "hi"),
+    Voice("pavan", "Pavan", "Upbeat and clear, for customer support", "male", "cartesia", "te"),
+    Voice("karthik", "Karthik", "Calm and helpful, for customer support", "male", "cartesia", "ta"),
+    Voice("amrit", "Amrit", "Warm and conversational, for guided help", "male", "cartesia", "hi"),
 )
+# The Sarvam (Bulbul v3) voices employees had before 18 Dec 2026, and the voice of the same kind each has
+# now (migration 0041 moved the drafts; a live version keeps its old voice until it is published again).
+RETIRED_VOICES = {"priya": "divya", "kavya": "akshara", "rahul": "pavan", "aditya": "amrit"}
 
 # Names offered for an employee, by its voice: common across India and easy to say in every
 # language it speaks. The owner picks one or types their own.
@@ -337,6 +345,8 @@ def enquiry_job(industry_key: str) -> Job:
 
 
 def voice(key: str) -> Voice:
+    """The voice with this key; a retired Sarvam voice's successor (RETIRED_VOICES); else the first."""
+    key = RETIRED_VOICES.get(key, key)
     return next((v for v in VOICES if v.key == key), VOICES[0])
 
 

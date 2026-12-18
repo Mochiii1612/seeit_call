@@ -48,6 +48,9 @@ def voice_dir(voice: str) -> Path:
     return ASSET_DIR if voice == "cartesia" else ASSET_DIR / voice
 
 
+FULL_CARTESIA_SET = "divya"  # the Cartesia voice whose lines are recorded in every language
+
+
 def speaker_set(speaker: str, backend: str = "sarvam") -> str:
     """The clip set recorded for one Bulbul speaker, or one named Cartesia voice (it may not
     exist yet)."""
@@ -66,6 +69,10 @@ def clip_set_for(voice) -> tuple[str, bool]:
         label = make_tts(Settings("", "", ""), voice=voice).label
         if voice.speaker and clips_voice(own := speaker_set(voice.speaker, "cartesia")) == label:
             return own, True
+        # A voice with no set of its own borrows Divya's, the one with every line in all six languages
+        # (the shared set has only a few); LIVE_LINES then speaks its goodbye and nudges in its own voice.
+        if clips_voice(full := speaker_set(FULL_CARTESIA_SET, "cartesia")):
+            return full, False
         return "cartesia", clips_voice("cartesia") == label
     if voice.backend != "sarvam":
         return voice.backend, True

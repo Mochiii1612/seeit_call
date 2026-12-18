@@ -151,7 +151,28 @@ check("Divya is offered, a female Cartesia voice", voice.backend == "cartesia" a
       and voice.key in CARTESIA_VOICES)
 check("every Cartesia voice offered is one the agent knows",
       all(v.key in CARTESIA_VOICES for v in catalogue.VOICES if v.backend == "cartesia"))
-check("its preview is recorded", Path(f"dashboard/static/voices/{voice.key}.wav").is_file())
+check("three women's voices and three men's, all Cartesia (no Sarvam voice is offered: 18 Dec 2026)",
+      [v.gender for v in catalogue.VOICES].count("female") == 3 and [v.gender for v in catalogue.VOICES].count("male") == 3
+      and all(v.backend == "cartesia" for v in catalogue.VOICES))
+check("each made in Telugu, Tamil or Hindi, and speaking all six languages",
+      {v.accent for v in catalogue.VOICES} == {"te", "ta", "hi"}
+      and set(catalogue.VOICE_LANGUAGES) == {"te", "ta", "hi", "kn", "ml", "en"})
+check("a retired Sarvam voice becomes a Cartesia voice of the same kind",
+      all(catalogue.voice(old).backend == "cartesia" and catalogue.voice(old).gender == gender
+          for old, gender in (("priya", "female"), ("kavya", "female"), ("rahul", "male"), ("aditya", "male"))))
+divya_set = Path("voice_agent/assets/cartesia") / "divya"
+check("Divya's lines are recorded in all six languages (the set the other voices borrow)",
+      all((divya_set / f"{kind}_{lang}.wav").is_file() for kind in ("goodbye", "busy", "closed", "call_back")
+          for lang in catalogue.VOICE_LANGUAGES))
+for v in catalogue.VOICES:
+    own = (Path("voice_agent/assets/cartesia") / v.key / "voice.json").is_file()
+    clip_set, exact = clip_set_for(cartesia_voice(settings(), v.key))
+    # Without its own recordings (generate_goodbyes.py --cartesia <name>), a voice borrows Divya's call-back,
+    # busy and closed lines, and LIVE_LINES speaks its goodbye and nudges live in its own voice.
+    check(f"{v.name}: its own lines, or Divya's with its goodbye spoken live",
+          (own and exact and clip_set == f"cartesia/{v.key}") or (not own and clip_set == "cartesia/divya" and not exact),
+          (clip_set, exact))
+
 version = {"greeting": "నమస్తే అండి, Example Solar నుంచి మాట్లాడుతున్నాను.", "languages": ["te", "en"],
            "voice": {"backend": "cartesia", "speaker": "divya"}}
 
@@ -182,6 +203,30 @@ with tempfile.TemporaryDirectory() as tmp:
     check("no key, no Cartesia speaker", clips.make_cartesia_speaker("sarvam", "") is None
           and isinstance(clips.make_cartesia_speaker("sarvam", "k" * 20), clips.CartesiaSpeaker)
           and clips.make_cartesia_speaker("off", "k" * 20) is None)
+
+print("\nLIVE_LINES: a voice with no recordings of its own says goodbye live, in its own voice")
+import dataclasses  # noqa: E402
+
+import call_fakes  # noqa: E402,F401
+from call_fakes import FakeLLM, FakeTTS, agent_call, caller_says, default_employee  # noqa: E402
+from voice_agent.config import load_settings  # noqa: E402
+from voice_agent.goodbye import GOODBYES  # noqa: E402
+
+
+async def live_goodbye(live: bool) -> tuple[FakeTTS, object]:
+    employee = dataclasses.replace(default_employee(load_settings()), live_lines=live)
+    tts = FakeTTS()
+    call = agent_call(FakeLLM(), tts=tts, employee=employee)
+    await caller_says(call, "ok bye", "en-IN")
+    return tts, call
+
+tts, call = asyncio.run(live_goodbye(True))
+check("the goodbye is spoken live, in the call's language, and its characters counted",
+      tts.texts()[-1:] == [GOODBYES["en"]] and call.live_chars == len(GOODBYES["en"]), (tts.texts(), call.live_chars))
+check("  and the call ends after it", call._hang_up_after == "goodbye")
+tts, call = asyncio.run(live_goodbye(False))
+check("a voice with its own recordings plays the recording: nothing is sent to the TTS",
+      tts.texts() == [] and call.live_chars == 0, tts.texts())
 
 print(f"\n{problems} FAILED" if problems else "\nall ok")
 sys.exit(1 if problems else 0)

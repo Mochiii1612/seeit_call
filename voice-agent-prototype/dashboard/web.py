@@ -580,9 +580,18 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     # Notes meant for whoever runs a laptop copy ("a stand-in assistant") never show in production,
     # even if a stand-in were ever let through there.
     templates.env.globals["dev_notes"] = not settings.production
-    # Voice previews: recorded once per voice (dev/make_voice_previews.py), the same for everyone.
-    templates.env.globals["previews"] = {v.key: f"/static/voices/{v.key}.wav" for v in catalogue.VOICES
-                                         if (HERE / "static" / "voices" / f"{v.key}.wav").is_file()}
+    # Voice previews: recorded once per voice and language (dev/make_voice_previews.py), the same for
+    # everyone: {voice: {language: url}}. preview() picks the employee's language's, else English's.
+    previews = {v.key: {lang: f"/static/voices/{v.key}_{lang}.wav" for lang in catalogue.VOICE_LANGUAGES
+                        if (HERE / "static" / "voices" / f"{v.key}_{lang}.wav").is_file()} for v in catalogue.VOICES}
+    previews = {key: found for key, found in previews.items() if found}
+
+    def preview(voice_key: str, language: str = "en") -> str:
+        """The sample of this voice to play: in `language`, else English, else any; '' if none."""
+        found = previews.get(catalogue.voice(voice_key).key if voice_key else "", {})
+        return found.get(language) or found.get("en") or next(iter(found.values()), "")
+    templates.env.globals["previews"] = previews
+    templates.env.globals["preview"] = preview
     templates.env.filters["language_name"] = catalogue.language_name
     templates.env.filters["mark_numbers"] = mark_numbers
     # The stylesheet and script by their content: a deploy changes the URL, so no browser keeps

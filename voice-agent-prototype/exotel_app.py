@@ -746,6 +746,7 @@ class LoopbackCall:
         self.search = CallSearch(None)  # replaced in on_start when a search provider is configured
         self.llm: GroqLLM | None = None
         self.tts = None
+        self.live_chars = 0  # LIVE_LINES: characters of fixed lines spoken live instead of played from a recording
         self.stt_client = None  # the call's SarvamSTT, for the audio it sent (the call's cost)
         self.usage: list[call_cost.Use] = []  # what the call used, counted when it has ended
         self._turn_task: asyncio.Task | None = None
@@ -1283,9 +1284,15 @@ class LoopbackCall:
                 self._nudges += 1
                 self.say(f"nobody has said anything for {quiet_for:.0f} s -> asking if the caller "
                          f"is there ({self._nudges} of {NUDGES_BEFORE_GOODBYE})")
-                nudge = self._nudges_24k.get(self.languages.language, self._nudge_24k)
-                self.play(f"nudge-{self._nudges}", await at_rate(nudge, PROMPT_RATE, self.rate))
+                if not self.live_line(f"nudge-{self._nudges}", {**NUDGE_TEXTS, FALLBACK_LANGUAGE: self.employee.nudge_text},
+                                      self.languages.language):
+                    nudge = self._nudges_24k.get(self.languages.language, self._nudge_24k)
+                    self.play(f"nudge-{self._nudges}", await at_rate(nudge, PROMPT_RATE, self.rate))
                 continue
+            if self.live_line("goodbye", GOODBYES, self.languages.language):
+                self.say(f"still nothing after {self._nudges} nudges -> saying goodbye and ending the call")
+                self._hang_up_after = "goodbye"
+                return
             voice = self.employee.clips  # its voice's clip set (voice_agent/goodbye.py)
             clip = (goodbye_at(self.languages.language, self.rate, voice)
                     or goodbye_at(FALLBACK_LANGUAGE, self.rate, voice))
@@ -1317,6 +1324,11 @@ class LoopbackCall:
             if self.failure is not None:
                 return
             if self._hang_up_after is None and not self.busy():
+                if self.live_line("goodbye", GOODBYES, self.languages.language):
+                    self.say("call length: the limit is reached and the line is quiet -> saying goodbye and ending the call")
+                    self._hang_up_after = "goodbye"
+                    await asyncio.sleep(0.5)
+                    continue
                 voice = self.employee.clips
                 clip = (goodbye_at(self.languages.language, self.rate, voice)
                         or goodbye_at(FALLBACK_LANGUAGE, self.rate, voice))
@@ -1930,6 +1942,19 @@ class LoopbackCall:
         line = " ".join(parts)
         self.say(f"QUESTION GUARD: no question left in the reply; saying {line!r} instead")
         return line
+
+    def live_line(self, name: str, texts: dict[str, str], language: str) -> bool:
+        """LIVE_LINES: `name` ("goodbye", "nudge-1") said live in the employee's own voice, from
+        `texts` (English when there is none in `language`), for a voice with no recorded lines of its
+        own (EmployeeConfig.live_lines). False when it is not, and the recording is played instead."""
+        if not self.employee.live_lines or self.tts is None or self.failure is not None:
+            return False
+        text = texts.get(language) or texts[FALLBACK_LANGUAGE]
+        self.live_chars += len(text)
+        self.say(f"LIVE LINE: {name} spoken live in {self.employee.voice.speaker}'s voice, {len(text)} characters "
+                 f"(a recording would cost nothing here): {text!r}")
+        self.play_stream(name, self.speak_line(name, text, language))
+        return True
 
     async def speak_line(self, name: str, text: str, language: str):
         """One of the watchdog's lines, through the live TTS. The TTS may be what is stuck, so it
@@ -2737,6 +2762,9 @@ class LoopbackCall:
     async def hang_up(self, transcript: str, match, language: str) -> None:
         """Play a cached goodbye in the caller's language, then close the stream."""
         clip_language = pick_language(language, match.language)
+        if self.live_line("goodbye", GOODBYES, clip_language):
+            self._hang_up_after = "goodbye"
+            return
         voice = self.employee.clips  # its voice's clip set (voice_agent/goodbye.py)
         clip = goodbye_at(clip_language, self.rate, voice)
         if clip is None and clip_language != FALLBACK_LANGUAGE:
@@ -2813,6 +2841,13 @@ class LoopbackCall:
                  f"{'' if cost.complete else ', some parts have no rate'}: "
                  + "; ".join(f"{p.label.lower()} {call_cost.rupees_text(p.rupees)}{'~' if p.estimated else ''}"
                              f" ({p.detail})" for p in cost.parts))
+        spoken = sum(u.characters for u in self.usage if u.part == "tts")
+        voice = sum(p.rupees for p in cost.parts if p.label.lower() == "voice" and p.rupees is not None)
+        if self.live_chars and spoken:
+            # LIVE_LINES: what speaking the fixed lines live cost this call, which a recording would not have.
+            self.say(f"cost: live lines (LIVE_LINES) {self.live_chars:,} of the voice's {spoken:,} characters, "
+                     f"{call_cost.rupees_text(voice * self.live_chars / spoken)}; with recordings the voice would have "
+                     f"cost {call_cost.rupees_text(voice * (spoken - self.live_chars) / spoken)}")
 
     def submit_record(self) -> None:
         """CALLS_TO_PG=1: the call's record to the writer's queue (voice_agent/call_records.py).

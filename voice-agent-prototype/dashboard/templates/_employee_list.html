@@ -32,8 +32,9 @@
       {% else %}
       <a class="btn btn-quiet" href="{{ href }}">Open employee</a>
       {% endif %}
-      {% if e.voice_key and previews.get(e.voice_key) %}
-      <button class="voice-play" type="button" data-src="{{ previews[e.voice_key] }}" aria-label="Hear {{ e.voice_name }}'s voice" title="Hear the voice">▶</button>
+      {% set src = preview(e.voice_key, (e.languages or ["en"])[0]) if e.voice_key else "" %}
+      {% if src %}
+      <button class="voice-play" type="button" data-src="{{ src }}" aria-label="Hear {{ e.voice_name }}'s voice" title="Hear the voice">▶</button>
       {% endif %}
       {% if session.can("owner", "manager") %}
       <details class="card-menu">
