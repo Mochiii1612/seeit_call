@@ -2239,6 +2239,11 @@ class LoopbackCall:
             self.say(f"questions: the caller answered the check {self.asked.checked[0]!r} with more than a yes; "
                      "no check in this reply (NO_REPEATS)")
         guard = self.asked.guard(acknowledged)
+        self.told.turn(transcript)
+        if self.told.repeat_asked and self.told.on:
+            # "repeat చేస్తావా?": the reply says it all again, check included; no guard holds it back.
+            guard = questions.Guard()
+            self.say("questions: the caller asked to hear it again; nothing is held back as a repeat (REPEAT_ANSWERS)")
         notes = call_notes(self.facts, hits, language, self.employee.language_note)
         if self.past_note:
             notes.append(self.past_note)  # the same all call, so with the notes that stay (CALLER_MEMORY)
@@ -2308,11 +2313,22 @@ class LoopbackCall:
             before = len(spoken)
             started = False
             again = ""
+            dropped = False  # the last piece ended in something left out
             async with aclosing(streamed(request)) as pieces:
                 async for piece in pieces:
                     repeated = self.told.repeated(piece)
+                    if dropped and not repeated and (first := questions.sentences(piece)) \
+                            and questions.bare_check(first[0]):
+                        # "కరెక్టేనా?" after a read-back that was left out would check nothing.
+                        self.say(f"REPEAT GUARD: {first[0]!r} checks what was left out; left out too (REPEAT_ANSWERS)")
+                        piece = " ".join(first[1:])
+                        if not piece:
+                            spoken.pop()
+                            continue
+                        spoken[-1] = piece
                     if not repeated:
                         started = True
+                        dropped = False
                         yield piece
                     elif not started and retry:
                         again = repeated[0]
@@ -2320,6 +2336,7 @@ class LoopbackCall:
                         break  # stops the LLM: none of this reply is spoken
                     else:
                         kept = self.told.drop(piece)
+                        dropped = True
                         self.say(f"REPEAT GUARD: {repeated[0]!r} said again; left out (REPEAT_ANSWERS)")
                         if kept:
                             spoken[-1] = kept

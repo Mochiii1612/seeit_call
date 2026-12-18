@@ -121,12 +121,25 @@ _QUESTION_STEMS = ("ఎక్కడ", "ఎప్పుడ", "ఎవర", "ఎల
 _OR_WORDS = frozenset("or या ya yaa లేదా కాదా அல்லது ಅಥವಾ അതോ അല്ലെങ്കിൽ".split())
 _YES_NO_OPENERS = frozenset("क्या kya".split())
 
-_SENTENCE = re.compile(r"[^.!?।…]*[.!?।…]+|[^.!?।…]+$")
+_ENDS = re.compile(r"[.!?।…]+")
+_INITIAL = re.compile(r"(?:^|[\s,(.])[A-Za-z]$")  # "B" of "B.V. Nagar": an initial, not a sentence's end
 
 
 def sentences(text: str) -> list[str]:
-    """`text` split after each sentence end, each piece stripped; empty pieces dropped."""
-    return [s.strip() for s in _SENTENCE.findall(text or "") if s.strip()]
+    """`text` split after each sentence end, each piece stripped; empty pieces dropped. A full
+    stop after a single Latin letter is an initial ("Rajmohan గారు, B.V. Nagar లో"), not an end."""
+    text = text or ""
+    out: list[str] = []
+    start = 0
+    for m in _ENDS.finditer(text):
+        if m.group() == "." and m.end() < len(text) and _INITIAL.search(text[start:m.start()]):
+            continue
+        if piece := text[start:m.end()].strip():
+            out.append(piece)
+        start = m.end()
+    if tail := text[start:].strip():
+        out.append(tail)
+    return out
 
 
 def questions_in(text: str) -> list[str]:
@@ -173,7 +186,10 @@ def _shared(x: set[str], y: set[str]) -> int:
 
 
 def same_question(a: str, b: str) -> bool:
-    """`a` and `b` ask the same thing (see the module's note)."""
+    """`a` and `b` ask the same thing (see the module's note). Every "anything else?" is one
+    question, in whatever words (anything_else)."""
+    if anything_else(a) and anything_else(b):
+        return True
     x, y = content_words(a), content_words(b)
     if not x or not y:
         return words(a) == words(b) and bool(words(a))
@@ -261,6 +277,14 @@ CHECK_WORDS = ("correct", "right", "కరెక్ట", "సరైన", "సర
                "सही", "ठीक है ना", "sahi", "சரியா", "சரிதான", "ಸರಿನಾ", "ಸರಿ ಅಲ್ವಾ", "ശരിയാണോ")
 
 
+BARE_CHECK_MAX_WORDS = 3
+
+
+def bare_check(sentence: str) -> bool:
+    """`sentence` is only a check ("కరెక్టేనా?", "Is that right?"), about what came before it."""
+    return sentence.rstrip().endswith("?") and len(words(sentence)) <= BARE_CHECK_MAX_WORDS and is_check(sentence)
+
+
 def is_check(question: str) -> bool:
     """`question` checks something back with the caller: a yes/no question with CHECK_WORDS."""
     low = question.lower()
@@ -287,6 +311,91 @@ def about_same(a: str, b: str) -> bool:
 def word_for_word(a: str, b: str) -> bool:
     """`a` and `b` are the same words, punctuation and case aside."""
     return bool(words(a)) and words(a) == words(b)
+
+
+def _has_phrase(text: str, phrases: tuple[str, ...]) -> bool:
+    """One of `phrases` is in `text`, as whole words."""
+    said = words(text)
+    for phrase in phrases:
+        p = words(phrase)
+        if p and any(said[i:i + len(p)] == p for i in range(len(said) - len(p) + 1)):
+            return True
+    return False
+
+
+# "Anything else?" and "what would you like to know?" in their many wordings: one question. On the
+# 18 Dec 2026 09:44 Telugu call the guard stopped "మీరు ఏం తెలుసుకోవాలి?" after two asks, and the
+# model asked "మీకు ఇంకా ఏదైనా doubt ఉందా?" three times and "మీకు ఏదైనా ఇంకా అవసరమా?" instead.
+# Matched as whole words, lower case. NATIVE REVIEW NEEDED.
+ANYTHING_ELSE = (
+    "anything else", "any other question", "any other questions", "any other doubt", "any more questions",
+    "any other query", "what would you like to know", "what do you want to know", "how can i help",
+    "how may i help", "what else",
+    "ఇంకా ఏదైనా", "ఏదైనా ఇంకా", "ఇంకేమైనా", "ఇంకా ఏమైనా", "ఇంకేదైనా", "ఏం తెలుసుకోవాలి", "ఏమి తెలుసుకోవాలి",
+    "ఏం కావాలి", "ఇంకా ఏం", "inka emaina", "inka edaina", "inkemaina",
+    "और कुछ", "कुछ और", "क्या जानना", "aur kuch", "kuch aur", "kya jaanna", "kya janna",
+    "வேற ஏதாவது", "வேறு ஏதாவது", "என்ன தெரிஞ்சுக்கணும்", "vera edhavadhu", "veru edhavathu",
+    "ಇನ್ನೇನಾದ್ರೂ", "ಬೇರೆ ಏನಾದರೂ", "വേറെ എന്തെങ്കിലും",
+)
+
+
+def anything_else(question: str) -> bool:
+    """`question` asks whether the caller wants anything more ("Any other doubt?")."""
+    return _has_phrase(question, ANYTHING_ELSE)
+
+
+# The caller asks to hear something again. On the 18 Dec 2026 09:44 call the caller asked
+# "ఒకసారి నేను చెప్పేది repeat చేస్తావా?" twice; the repeat guard stopped the read-back both times,
+# after up to three requests to the LLM (5.4 s of silence), and the second time the caller heard
+# "which part do you want to know more about?" instead. NATIVE REVIEW NEEDED.
+REPEAT_ASKS = (
+    "repeat", "say again", "say that again", "say it again", "tell again", "once more", "come again",
+    "pardon", "didn't hear", "didnt hear", "did not hear", "didn't catch", "didnt catch",
+    "మళ్ళీ చెప్పు", "మళ్ళీ చెప్పండి", "మళ్లీ చెప్పు", "మళ్లీ చెప్పండి", "ఇంకోసారి చెప్పు", "ఇంకోసారి చెప్పండి",
+    "మళ్ళీ చెప్తావా", "మళ్ళీ చెబుతారా", "వినపడలేదు", "వినిపించలేదు", "malli cheppu", "malli cheppandi",
+    "malli chepu", "inkosari cheppu", "inkosari cheppandi", "vinapadaledu",
+    "फिर से", "दोबारा", "phir se", "fir se", "dobara", "dubara", "sunai nahi",
+    "திரும்ப சொல்லு", "திரும்ப சொல்லுங்க", "மறுபடி சொல்லு", "மறுபடியும் சொல்லுங்க", "கேக்கல",
+    "thirumba sollu", "thirumba sollunga", "marupadi sollu", "marubadiyum sollunga",
+)
+REPEAT_ASK_MAX_WORDS = 14  # a longer turn says something else too
+
+
+def asks_repeat(text: str) -> bool:
+    """The caller's `text` asks the agent to say something again ("repeat చేస్తావా?", "phir se")."""
+    return 0 < len(words(text)) <= REPEAT_ASK_MAX_WORDS and _has_phrase(text, REPEAT_ASKS)
+
+
+# The caller asks when: the time may be said again in the answer. NATIVE REVIEW NEEDED.
+WHEN_ASKS = (
+    "when", "what time", "which time", "time", "timing", "o'clock",
+    "ఎప్పుడు", "ఎన్ని గంటల", "టైం", "టైమ్", "సమయం", "eppudu", "enni gantala",
+    "कब", "कितने बजे", "समय", "kab", "kitne baje", "samay",
+    "எப்போ", "எப்போது", "எத்தனை மணி", "நேரம்", "eppo", "ethana mani",
+)
+
+
+def asks_when(text: str) -> bool:
+    """The caller's `text` asks or talks about a time ("ఎప్పుడు call చేస్తారు?", "what time?")."""
+    return _has_phrase(text, WHEN_ASKS)
+
+
+_HOURS = ("one two three four five six seven eight nine ten eleven twelve").split()
+_TIME_DIGITS = re.compile(r"\b(1[0-2]|0?[1-9])(?:[:.](\d{2}))?\s*([ap])\.?\s?m\b", re.IGNORECASE)
+_TIME_WORDS = re.compile(r"\b(" + "|".join(_HOURS) + r")(?:\s+(o'?clock|fifteen|thirty|forty[- ]five))?\s+([ap])\.?\s?m\b",
+                         re.IGNORECASE)
+_MINUTE_WORDS = {"fifteen": "15", "thirty": "30", "forty-five": "45", "forty five": "45"}
+
+
+def times_in(text: str) -> set[str]:
+    """The clock times `text` says, the same however they are written: "six PM", "6 PM" and
+    "6:00 pm" are all "6:00pm"."""
+    found = set()
+    for hour, minutes, half in _TIME_DIGITS.findall(text or ""):
+        found.add(f"{int(hour)}:{minutes or '00'}{half.lower()}m")
+    for hour, minutes, half in _TIME_WORDS.findall(text or ""):
+        found.add(f"{_HOURS.index(hour.lower()) + 1}:{_MINUTE_WORDS.get(minutes.lower(), '00')}{half.lower()}m")
+    return found
 
 
 @dataclass
@@ -325,6 +434,11 @@ class Guard:
     def retry_note(self, text: str) -> str:
         bad = self.broken(text)
         listed = "; ".join(f'"{q}" ({why})' for q, why in bad)
+        if any(anything_else(q) for q, _ in bad):
+            # Not "ask if they have any other question": that is the question it may not ask.
+            return (f"Your reply asked {listed}. Do not ask whether they want anything else, in any words. If "
+                    "they are about to say or ask something, just say \"please, go ahead\" and ask nothing. If "
+                    "they have nothing more, thank them and say goodbye.")
         return (f"Your reply asked {listed}. Do not ask that. Say your reply again without that question: "
                 "ask it in clearly different, simpler words, or move on to the next thing you need to know, "
                 "or ask if they have any other question.")
@@ -454,6 +568,7 @@ TOLD_MIN_WORDS = 4  # shorter sentences ("சரி, பார்த்தி.",
 TOLD_MIN_CONTENT = 3  # content words each, for two statements to be compared loosely ...
 TOLD_SHARE = 0.8  # ... and this much of both together (Jaccard), shared: the same statement
 TOLD_NOTED = 5  # the most recent statements the model is reminded of
+TIME_MAX_SAID = 2  # a clock time is said when it is agreed, once more in the read-back, then not again
 
 
 def same_statement(a: str, b: str) -> bool:
@@ -477,6 +592,25 @@ class Told:
         self.on = on
         self.lines: list[str] = []
         self._exact = [words(e) for e in exact_lines if words(e)]
+        # How many times the caller has heard each clock time ("6:00pm"): agreed, then read back,
+        # and no more (TIME_MAX_SAID). On the 18 Dec 2026 09:44 call "six PM కి call" came in
+        # five replies running, each worded differently enough to pass same_statement.
+        self.times: dict[str, int] = {}
+        # For this turn only (turn()): the caller asked to hear something again, so nothing is
+        # held back; or they asked when, so a time may be said again.
+        self.repeat_asked = False
+        self.when_asked = False
+
+    def turn(self, caller: str) -> None:
+        """The caller's words this turn: a repeat or a "when?" lets things be said again."""
+        self.repeat_asked = asks_repeat(caller)
+        self.when_asked = asks_when(caller)
+
+    def _time_again(self, sentence: str) -> str:
+        """The time in `sentence` the caller has heard TIME_MAX_SAID times already, or ''."""
+        if self.when_asked:
+            return ""
+        return next((t for t in sorted(times_in(sentence)) if self.times.get(t, 0) >= TIME_MAX_SAID), "")
 
     def _counts(self, sentence: str) -> bool:
         said = words(sentence)
@@ -492,10 +626,18 @@ class Told:
         for s in sentences(text):
             if self._counts(s) and not any(same_statement(s, old) for old in self.lines):
                 self.lines.append(s)
+            if not s.rstrip().endswith("?"):  # "six PM కి call చేయమంటారా?" offers it: not yet agreed
+                for t in times_in(s):
+                    self.times[t] = self.times.get(t, 0) + 1
 
     def repeats(self, sentence: str) -> str:
-        """The statement the caller has already heard that `sentence` says again, or ''."""
-        if not self.on or not self._counts(sentence):
+        """The statement the caller has already heard that `sentence` says again, or ''. A
+        sentence with a time they have heard TIME_MAX_SAID times counts, question or not."""
+        if not self.on or self.repeat_asked:
+            return ""
+        if self._time_again(sentence):
+            return sentence
+        if not self._counts(sentence):
             return ""
         return next((old for old in self.lines if same_statement(sentence, old)), "")
 
@@ -504,19 +646,43 @@ class Told:
         return [s for s in sentences(text) if self.repeats(s)]
 
     def drop(self, text: str) -> str:
-        """`text` without the sentences the caller has already heard."""
-        return " ".join(s for s in sentences(text) if not self.repeats(s))
+        """`text` without the sentences the caller has already heard, nor a bare check ("కరెక్టేనా?")
+        right after one: it would check nothing."""
+        kept, dropped = [], False
+        for s in sentences(text):
+            if self.repeats(s) or (dropped and bare_check(s)):
+                dropped = True
+            else:
+                kept.append(s)
+                dropped = False
+        return " ".join(kept)
 
     def note(self) -> str:
-        """What the model is told on each request: the statements it has made, the latest last."""
-        if not self.on or not self.lines:
+        """What the model is told on each request: the statements it has made, the latest last;
+        the times it has said enough; or, when the caller asked for it, to say it again."""
+        if not self.on:
             return ""
-        listed = "\n".join(f'- "{s}"' for s in self.lines[-TOLD_NOTED:])
-        return ("You have already told the caller:\n" + listed + "\nDo not say any of that again in the same "
-                "words. If they ask about it again, they want more than that: give another fact that answers "
-                "it, explain it more simply or with an example, or ask which part they want to know.")
+        if self.repeat_asked:
+            return ("The caller asked you to repeat. Say again, in full and in simple words, what they asked "
+                    "for: what you last said, or the details they gave you. Repeating is right this time.")
+        out = []
+        if self.lines:
+            listed = "\n".join(f'- "{s}"' for s in self.lines[-TOLD_NOTED:])
+            out.append("You have already told the caller:\n" + listed + "\nDo not say any of that again in the "
+                       "same words. If they ask about it again, they want more than that: give another fact that "
+                       "answers it, explain it more simply or with an example, or ask which part they want to know.")
+        said = [t for t, n in self.times.items() if n >= TIME_MAX_SAID]
+        if said and not self.when_asked:
+            out.append("The caller has heard the time " + ", ".join(f'"{t}"' for t in said) + " enough already: "
+                       "it is agreed. Do not say it again, nor read the details back again, unless they ask when "
+                       "or ask you to repeat. If they have nothing more, thank them and say goodbye.")
+        return "\n\n".join(out)
 
     def retry_note(self, sentence: str) -> str:
+        if time := self._time_again(sentence):
+            return (f'Your reply says the time "{time}" again ("{sentence}"); the caller has heard it enough and '
+                    "it is agreed. Do not say it again, nor read the details back again. Answer what they just "
+                    "said; if they have nothing more, thank them and say goodbye.")
         return (f'Your reply starts with "{sentence}", which the caller has already heard from you, word for '
                 "word. Do not say it again. Answer what they just said with something new: another fact that "
                 "answers it, a simpler explanation or an example, or ask which part they want to know.")
