@@ -26,7 +26,7 @@ import psycopg
 warnings.filterwarnings("ignore", message="Using `httpx` with `starlette.testclient`")
 from fastapi.testclient import TestClient  # noqa: E402
 
-from dashboard import assistant, drafting, grounding  # noqa: E402
+from dashboard import assistant, drafting, grounding, knowledge  # noqa: E402
 from dashboard.config import ConfigError, load_dashboard_settings  # noqa: E402
 from dashboard.otp import FakeSender  # noqa: E402
 from dashboard.testdb import ready_to_go_live, throwaway_database  # noqa: E402
@@ -108,7 +108,16 @@ def flow(urls, clips_dir: Path) -> None:
         r = post(client, "/hire/new", {"words": WORDS, "website": "localhost"})
         check("a website that isn't one: said so, their words kept", r.status_code == 400
               and "website address" in r.text and "Example Solar fits rooftop solar" in r.text)
+        check("  the chat reopens at the website question: it is the one marked wrong, not the business",
+              re.search(r'name="website"[^>]*aria-invalid="true"', r.text) is not None
+              and re.search(r'name="biz"[^>]*aria-invalid', r.text) is None)
         check("  nothing was made", db(urls, "SELECT count(*) FROM employees")[0][0] == 0)
+        # 18 Dec 2026: an owner with no website typed an answer that wasn't one, and the whole form came back.
+        check("'no', 'No.', 'లేదు', 'nahi hai', 'we don't have one', 'not yet': no website, not a wrong one",
+              all(knowledge.means_no_site(t) for t in ("no", "No.", "లేదు", "nahi hai", "we don't have one", "Not yet",
+                                                         "ఇంకా లేదు", "नहीं")))
+        check("  'callvilo', 'callvilo.tech', 'www.no.in', '': not read as 'no website'",
+              not any(knowledge.means_no_site(t) for t in ("callvilo", "callvilo.tech", "www.no.in", "")))
 
         print("\ndrafting, with the stand-in (the rules)")
         r = post(client, "/hire/new", {"words": WORDS, "website": "examplesolar.in"})

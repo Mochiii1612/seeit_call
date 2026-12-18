@@ -53,6 +53,24 @@ class ReadError(RuntimeError):
 # ------------------------------------------------------------------ fetching, public internet only
 
 
+# What owners type for "Do you have a website?" when they have none (18 Dec 2026: an answer that was
+# not a web address sent the whole hire form back with an error). With no dot in it, any of these words,
+# or these phrases, means no website. app.js has the same list for the hire chat (NO_SITE).
+NO_SITE_WORDS = {"no", "nope", "none", "nil", "na", "n/a", "nothing", "nahi", "nahin", "nai", "ledu", "illa", "illai",
+                 "లేదు", "లేవు", "नहीं", "नही", "இல்லை", "ಇಲ್ಲ", "ഇല്ല"}
+NO_SITE_PHRASES = ("don't have", "dont have", "do not have", "not yet", "no website", "not available")
+
+
+def means_no_site(typed: str) -> bool:
+    """True when the owner's answer to "Do you have a website?" means they have none ("no", "లేదు",
+    "we don't have one"), not a web address."""
+    text = (typed or "").strip().lower()
+    if not text or "." in text.rstrip(".!"):
+        return False
+    words = set(re.findall(r"[^\s,!?।.]+", text))
+    return bool(words & NO_SITE_WORDS) or any(p in text for p in NO_SITE_PHRASES)
+
+
 def site_url(typed: str) -> str:
     """The site's root as https://host/ from what the owner typed ("examplesolar.in",
     "www.examplesolar.in/about"); ReadError if it is not a web address."""

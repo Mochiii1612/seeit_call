@@ -394,6 +394,16 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
     return e;
   };
   const isPick = (q) => q.tagName === "FIELDSET";
+  // The website answer, checked as the server does (dashboard/knowledge.py site_url, means_no_site).
+  const SITE = /^(https?:\/\/)?[a-z0-9-]+(\.[a-z0-9-]+)+(:(80|443))?(\/\S*)?$/i;
+  const NO_SITE = new Set(["no", "nope", "none", "nil", "na", "n/a", "nothing", "nahi", "nahin", "nai", "ledu", "illa",
+                           "illai", "లేదు", "లేవు", "नहीं", "नही", "இல்லை", "ಇಲ್ಲ", "ഇല്ല"]);
+  const noSite = (typed) => {
+    const text = typed.trim().toLowerCase();
+    if (!text || text.replace(/[.!]+$/, "").includes(".")) return false;
+    return text.split(/[\s,!?।.]+/).some((w) => NO_SITE.has(w))
+      || ["don't have", "dont have", "do not have", "not yet", "no website", "not available"].some((p) => text.includes(p));
+  };
   const keyOf = (q) => q.dataset.q;
   const answerOf = (q) => {
     if (!isPick(q)) return q.querySelector("input, textarea").value.trim();
@@ -404,7 +414,9 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
   };
   // The questions asked, as indexes into qs: all of them, or with a document only what it lacks.
   let order = qs.map((_, i) => i);
-  let at = form.dataset.ready && !form.querySelector("[aria-invalid]") ? order.length : 0;
+  // A form sent back with an error starts at the question it is about (the website, say), else the first.
+  const invalid = qs.findIndex((q) => q.querySelector("[aria-invalid]"));
+  let at = invalid >= 0 ? invalid : form.dataset.ready ? order.length : 0;
   let doc = null;            // { name, passages, file, shown: keys it answered, missing: keys it didn't }
   let reading = "";          // the name of a file being read
   let docError = "";
@@ -605,6 +617,13 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
       input.addEventListener("input", () => { field.value = input.value; });
       send.addEventListener("click", () => {
         if (!("optional" in q.dataset) && !input.value.trim()) { input.focus(); return hint("I need this one to get started."); }
+        if (q.dataset.q === "website" && input.value.trim()) {
+          if (noSite(input.value)) { field.value = ""; input.value = ""; }  // "no", "లేదు": skipped
+          else if (!SITE.test(input.value.trim())) {
+            input.focus();
+            return hint("That doesn't look like a website address, like yourbusiness.in. Type it again, or press Skip.");
+          }
+        }
         next();
       });
     }

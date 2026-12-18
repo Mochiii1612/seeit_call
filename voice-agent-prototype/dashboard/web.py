@@ -2401,16 +2401,23 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             except knowledge.ReadError as exc:
                 read_error = f"{Path(filename).name[:80]}: {exc}"
         words, site = guided_words(fields, ticked), fields.get("website", "").strip()
+        if knowledge.means_no_site(site):  # "no", "లేదు": no website, not a wrong one
+            site = ""
+        error_field = ""
         try:
             if read_error:
                 raise employees.Refused(read_error)
-            url = knowledge.site_url(site) if site else ""
+            try:
+                url = knowledge.site_url(site) if site else ""
+            except knowledge.ReadError:
+                error_field = "website"  # the chat reopens at the website question, not the first
+                raise
             employee_id = await employees.create_described(db, session, words, site_url=url, doc=doc)
         except (knowledge.ReadError, employees.Refused) as exc:
             kept = {k: fields.get(k, "")[:1000] for k in ("biz", "offer", "hours", "ask_more", "words")}
             kept |= {"lang": ticked.get("lang", []), "ask": ticked.get("ask", [])}
             return await home_page(request, "/hire", {"describe_error": str(exc), "guided": kept,
-                                                      "website": site[:200]}, 400)
+                                                      "website": site[:200], "error_field": error_field}, 400)
         start_draft(session, employee_id)
         return RedirectResponse(f"/hire/{employee_id}/drafting", status_code=303)
 

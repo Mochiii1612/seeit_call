@@ -44,7 +44,7 @@
         <span class="hc-label">Your business: its name and what it does</span>
         <input name="biz" class="field" maxlength="200" required value="{{ g.biz or '' }}" {{ off }}
                placeholder="e.g. Sunrise Solar, rooftop solar for homes in Hyderabad"
-               {% if describe_error %}aria-invalid="true" aria-describedby="describe-error"{% endif %}></label>
+               {% if describe_error and error_field != "website" %}aria-invalid="true" aria-describedby="describe-error"{% endif %}></label>
       <label class="hc-q" data-q="offer" data-optional data-ask="Nice! What do callers usually ask about? Tell me your services and prices."
              data-doc-ask="It doesn't list your services or prices. What do callers usually ask about?">
         <span class="hc-label">What callers ask about: services and prices</span>
@@ -74,6 +74,7 @@
       <label class="hc-q" data-q="website" data-optional data-ask="Do you have a website? I'll read it for anything you haven't told me.">
         <span class="hc-label">Your website <span class="optional">optional</span></span>
         <input name="website" class="field" maxlength="200" inputmode="url" autocomplete="url" value="{{ website or '' }}" {{ off }}
+               {% if describe_error and error_field == "website" %}aria-invalid="true" aria-describedby="describe-error"{% endif %}
                placeholder="yourbusiness.in"></label>
       <label class="hc-q" data-q="words" data-optional data-ask="Last one: is there anything I should never say, or a rule to follow?">
         <span class="hc-label">Anything else <span class="optional">optional</span></span>
