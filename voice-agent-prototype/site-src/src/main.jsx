@@ -120,7 +120,7 @@ if (orb && gl2) {
 
 // Parts rise into place the first time they scroll into view; the dashboard straightens up.
 if (!reduced && 'IntersectionObserver' in window) {
-  const parts = document.querySelectorAll('.sec-head, .browser, .product-points, .room, .pricing-in, .faq-in, .finale > *, .marquee');
+  const parts = document.querySelectorAll('.sec-head, .browser, .product-points, .biz-grid, .biz-more, .feature-grid, .soon-grid, .room, .pricing-in, .faq-in, .finale > *, .marquee');
   const seen = new IntersectionObserver(entries => {
     entries.forEach(entry => {
       if (entry.isIntersecting) { entry.target.classList.add('in'); seen.unobserve(entry.target); }
