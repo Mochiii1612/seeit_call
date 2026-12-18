@@ -31,10 +31,14 @@ VOICE_LOOKS = {
 DEFAULT_LOOK = {"female": "divya", "male": "pavan"}
 
 
-def gender_of(name: str | None = None, voice_key: str | None = None) -> str:
+def gender_of(name: str | None = None, voice_key: object = None) -> str:
     """The look to draw: the voice's key when it is one of ours (a retired voice's replacement), else
-    "female" or "male" from the name if it is one of the suggested names, else "female"."""
-    key = catalogue.RETIRED_VOICES.get(voice_key or "", voice_key or "")
+    "female" or "male" from the name if it is one of the suggested names, else "female". `voice_key`
+    may be the key, or an employee's whole voice setting ({"speaker": key, ...}) as lists give it."""
+    if isinstance(voice_key, dict):
+        voice_key = voice_key.get("speaker")
+    voice_key = voice_key if isinstance(voice_key, str) else ""
+    key = catalogue.RETIRED_VOICES.get(voice_key, voice_key)
     if key in VOICE_LOOKS:
         return key
     return catalogue.suggested_name(name or "") or "female"

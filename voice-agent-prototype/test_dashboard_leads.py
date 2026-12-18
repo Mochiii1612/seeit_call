@@ -147,6 +147,9 @@ def pages(urls, root: Path, ids: dict) -> None:
         admin.execute("INSERT INTO memberships (workspace_id, user_id, role) VALUES (%s, %s, 'viewer')",
                       (ids["workspace_id"], viewer))
         call_ids = {r[0]: r[1] for r in admin.execute("SELECT provider_call_id, id FROM calls")}
+        # A voice as production's employees have it (18 Dec 2026: the lists' pictures crashed on it).
+        admin.execute("""UPDATE employees SET voice = '{"speaker": "pavan", "backend": "cartesia"}' """
+                      "WHERE workspace_id = %s", (ids["workspace_id"],))
         # What CALL-ANIL used, as the agent writes it (voice_agent/call_records.py), priced by RATES below.
         admin.execute(
             "INSERT INTO usage_log (workspace_id, call_id, kind, model, input_tokens, cached_tokens, output_tokens,"
@@ -171,6 +174,10 @@ def pages(urls, root: Path, ids: dict) -> None:
         print("\nLeads")
         r = client.get("/leads")
         text = r.text
+        check("the pages with the employee's picture open with a real voice setting (its own face)", r.status_code == 200
+              and client.get("/calendar").status_code == 200
+              and client.get(f"/conversations/{call_ids['CALL-ANIL']}").status_code == 200
+              and client.get("/conversations").status_code == 200, r.status_code)
         check("the page, under Leads in the sidebar", r.status_code == 200 and 'href="/leads" aria-current="page"' in text)
         check("a lead for each caller who spoke, newest first (no lead for the silent call)",
               text.index("Anil Rao") < text.index("Meena") < text.index("=HYPERLINK") and "+91 90" not in text)
