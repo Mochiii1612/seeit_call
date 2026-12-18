@@ -30,6 +30,8 @@ import re
 import secrets
 import time
 import uuid
+
+import httpx
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -58,7 +60,7 @@ from dashboard.db import Database
 from dashboard.mailer import make_mailer
 from dashboard.otp import OtpSender, make_sender
 from dashboard.usage import LimitReached, Meter
-from dashboard.vobiz_api import Vobiz, clean_search, make_vobiz
+from dashboard.vobiz_api import Vobiz, VobizError, clean_search, make_vobiz
 from voice_agent import call_cost, finance, pricing
 from voice_agent.booking import DAY_NAMES, MAX_AHEAD_DAYS, NOTICE_MINUTES, PER_SLOT_MAX, SLOT_MINUTES, Hours
 
@@ -107,6 +109,11 @@ LEGAL_UPDATED = "13 December 2026"  # /privacy and /terms: change it with their 
 NOTICES_EVERY_S = 300  # rent reminders, unpaid numbers stopped at 6 PM, the daily summary (dashboard/rent_notices.py)
 WALLET_WATCH_S = 3600  # how often our provider wallets are checked (dashboard/wallets.py); each level alerted once a day
 LOSS_ALERTS_AT_ONCE = 20
+VOBIZ_READ_S = 4.0  # the Numbers & credits page waits this long for Vobiz at most, then shows itself without
+FOR_SALE_SHOWN = 6  # numbers for sale on the Numbers & credits page; /numbers has them all
+CART_PACKS = (100, 250, 500, 1000)  # minutes the cart offers, besides any number of the owner's own
+CART_DEFAULT = 250
+CART_MOST_MINUTES = 100_000
 HOST_NAME = re.compile(r"[A-Za-z0-9.-]+(:[0-9]{1,5})?")  # a Host header fit to go into a header
 SECURITY_HEADERS = {
     "Content-Security-Policy": ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
@@ -124,6 +131,20 @@ rupees = pricing.rupees  # ₹ with Indian digit grouping (voice_agent/pricing.p
 def greeting(hour: int) -> str:
     """Home's hello, by the hour where the workspace is."""
     return "Good morning" if 4 <= hour < 12 else "Good afternoon" if 12 <= hour < 17 else "Good evening"
+
+
+def cart_of(prices: pricing.Pricing | None, query) -> dict | None:
+    """The Numbers & credits cart (18 Dec 2026): minutes at one price a minute, and a number from those for sale.
+    Online payment is the payments track's: until then its Pay button stays off. None without one price a
+    minute (two tiers, or billing at cost: credit, not minutes, is what is bought then)."""
+    if prices is None or not prices.one_rate:
+        return None
+    rate = prices.one_rate
+    least = max(1, math.ceil(prices.min_topup / rate))
+    raw = str(query.get("minutes", "") or query.get("own", "") or "")
+    minutes = int(raw) if raw.isdigit() and least <= int(raw) <= CART_MOST_MINUTES else CART_DEFAULT
+    return {"per_minute": rate, "packs": [{"minutes": m, "paise": m * rate} for m in CART_PACKS],
+            "minutes": minutes, "least": least, "most": CART_MOST_MINUTES, "min_topup": prices.min_topup}
 
 
 def initials(name: str) -> str:
@@ -573,6 +594,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         tier = current.tier_of(backend)
         if current.at_cost:  # billing at cost: what a minute usually costs, not a price
             return {"tier": pricing.TIER_NAMES[tier], "per_minute": current.usual_per_minute[tier], "about": True}
+        if current.one_rate:  # every voice the same price: no Starter or Premium to show
+            return {"tier": "", "per_minute": current.one_rate, "about": False}
         return {"tier": pricing.TIER_NAMES[tier], "per_minute": current.per_minute[tier], "about": False}
     templates.env.globals["voice_price"] = voice_price
     templates.env.globals["drafting"] = drafting
@@ -1143,11 +1166,48 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         overview = await credits.overview(db, session, filters, context["tz"])
         today = datetime.now(context["tz"]).date()
         numbers = [{**n, **credits.number_state(n, current, today)} for n in overview["numbers"]]
+        search = clean_search(request.query_params.get("q", ""))
+        renewals, for_sale = await asyncio.gather(vobiz_renewals(numbers), billing_for_sale(search))
+        for n in numbers:
+            n["renews"] = renewals.get(n["e164"])
+        cart = cart_of(current, request.query_params)
+        if cart is not None:
+            wanted = request.query_params.get("number", "")
+            cart["number"] = next((x for x in for_sale["numbers"] if x["e164"] == wanted), None)
+            cart["total"] = cart["minutes"] * cart["per_minute"] + (cart["number"]["quote"].first_month
+                                                                    if cart["number"] else 0)
         return render(request, "billing.html", {
             **context, **overview, "numbers": numbers, "filters": filters, "prices": current,
-            "numbers_on": settings.numbers_on,
+            "numbers_on": settings.numbers_on, "for_sale": for_sale, "search": search,
+            "cart": cart,
             "KIND_FILTERS": credits.KIND_FILTERS, "query": credits.query_of(filters),
             "is_filtered": any(filters.values()), "today_iso": today.isoformat()})
+
+    async def vobiz_renewals(rows: list[dict]) -> dict:
+        """e164 -> the date Vobiz next renews it, for each number of the page with no rent date of ours (a
+        number set up by hand, like the first one). Read-only; a slow or failed read just leaves it out."""
+        async def one(e164: str):
+            try:
+                owned = await asyncio.wait_for(vobiz.reader.owned_one(e164), VOBIZ_READ_S)
+            except (VobizError, asyncio.TimeoutError, httpx.HTTPError) as exc:
+                log.warning("billing: Vobiz renewal of %s not read: %s", e164, exc)
+                return e164, None
+            return e164, owned.next_billing if owned is not None else None
+        found = await asyncio.gather(*(one(n["e164"]) for n in rows if n.get("next") is None))
+        return {e164: day for e164, day in found if day is not None}
+
+    async def billing_for_sale(search: str) -> dict:
+        """The first FOR_SALE_SHOWN landline numbers Vobiz has for sale, at our price (dashboard/numbers.py),
+        for the Numbers & credits page. Read-only: buying stays on /numbers (NUMBERS=1)."""
+        try:
+            found = await asyncio.wait_for(numbers.available(vobiz, number_price(), search=search, page=1,
+                                                             kind="landline"), VOBIZ_READ_S)
+        except asyncio.TimeoutError:
+            found = {"numbers": [], "error": "Our provider took too long to answer.", "total": 0, "source": ""}
+        except httpx.HTTPError as exc:
+            log.warning("billing: numbers for sale not read: %s", exc)
+            found = {"numbers": [], "error": "Our provider couldn’t be reached.", "total": 0, "source": ""}
+        return {**found, "numbers": found["numbers"][:FOR_SALE_SHOWN]}
 
     @app.get("/billing.csv")
     async def billing_csv(request: Request) -> Response:

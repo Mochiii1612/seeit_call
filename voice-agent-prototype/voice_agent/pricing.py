@@ -7,8 +7,10 @@ pricing.json (all amounts in paise, 100 paise = ₹1):
     billing                     "per_minute" (calls at call_per_minute_paise) or "at_cost" (15 Dec 2026:
                                 a call takes what it cost us, with GST, from the credit, and a top-up
                                 keeps at_cost.fee_percent of itself as Callvilo's fee; see at_cost)
-    call_per_minute_paise       {"standard": 500, "premium": 700}: ₹5 and ₹7 a minute, billed per
-                                second (a call is charged seconds × rate / 60, rounded up to a paisa)
+    call_per_minute_paise       {"standard": 500, "premium": 500}: ₹5 a minute for every voice since
+                                18 Dec 2026 (the owner's choice; it was ₹7 for a premium voice), billed per
+                                second (a call is charged seconds × rate / 60, rounded up to a paisa).
+                                With both the same, the pages show one price and no Starter/Premium
     at_cost                     with billing "at_cost": fee_percent (30: ₹100 paid is ₹70 of credit
                                 and a ₹30 fee); most_per_minute_paise, the most a minute has cost
                                 (estimates: campaign reserves, a call's length on the credit left, a
@@ -61,6 +63,14 @@ class Pricing:
     @property
     def at_cost(self) -> bool:
         return self.billing == "at_cost"
+
+    @property
+    def one_rate(self) -> int | None:
+        """Paise a minute when every voice costs the same (per minute only), else None: the pages then
+        show one price, without Starter and Premium."""
+        if self.at_cost or len(set(self.per_minute.values())) != 1:
+            return None
+        return next(iter(self.per_minute.values()))
 
     def tier_of(self, voice_backend: str) -> str:
         return "premium" if (voice_backend or "").lower() in self.premium_backends else "standard"

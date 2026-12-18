@@ -226,7 +226,7 @@ def price_of(record: CallRecord) -> Charge:
     pricing = load_pricing()
     tier = pricing.tier_of(record.voice_backend)
     billed = math.ceil(seconds - 1e-9) if seconds > 0 else 0
-    length = f"{billed // 60} min {billed % 60} s, {TIER_NAMES[tier]} voice"
+    length = f"{billed // 60} min {billed % 60} s" + ("" if pricing.one_rate else f", {TIER_NAMES[tier]} voice")
     if pricing.at_cost:
         return at_cost_charge(record, pricing, seconds, length)
     return Charge(call_charge(pricing, seconds, record.voice_backend),

@@ -904,3 +904,88 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
     }
   }
 })();
+
+// The cart on Numbers & credits (templates/billing.html, 18 Dec 2026): the total follows the minutes
+// and the number chosen, with no reload. Without this file the form still works (GET /billing).
+(() => {
+  const cart = document.querySelector("[data-cart]");
+  if (!cart) return;
+  const rate = Number(cart.dataset.rate);
+  const least = Number(cart.dataset.least);
+  const most = Number(cart.dataset.most);
+  const $ = (id) => document.getElementById(id);
+  const rupees = (paise) => {  // as voice_agent/pricing.py rupees(): Indian grouping, paise only when there are any
+    const whole = Math.floor(paise / 100), part = paise % 100;
+    return "₹" + whole.toLocaleString("en-IN") + (part ? "." + String(part).padStart(2, "0") : "");
+  };
+  const ownRadio = cart.querySelector("[data-own]");
+  const ownInput = cart.querySelector('input[name="own"]');
+  const numberField = cart.querySelector("[data-number-field]");
+  let number = null;  // {e164, label, first, monthly}
+  const chosenButton = cart.querySelector("[data-number][aria-pressed='true']");
+  if (chosenButton) number = { ...chosenButton.dataset };
+
+  function minutes() {
+    const on = cart.querySelector('input[name="minutes"]:checked');
+    if (!on) return 0;
+    if (on === ownRadio) {
+      const n = Math.floor(Number(ownInput.value));
+      return n >= least && n <= most ? n : 0;
+    }
+    return Number(on.value);
+  }
+
+  function update() {
+    const m = minutes();
+    for (const label of cart.querySelectorAll(".pack")) {
+      label.classList.toggle("is-on", label.querySelector('input[type="radio"]').checked);
+    }
+    if (ownRadio) ownRadio.value = ownRadio.checked && m ? String(m) : "";
+    $("sum-min").textContent = m ? `${m.toLocaleString("en-IN")} minutes` : `Minutes (at least ${least})`;
+    $("sum-min-price").textContent = m ? rupees(m * rate) : "—";
+    const row = $("sum-number");
+    row.hidden = !number;
+    if ($("one-number")) $("one-number").hidden = !number;
+    if (number) {
+      $("sum-number-label").textContent = number.label;
+      $("sum-number-monthly").textContent = rupees(Number(number.monthly));
+      $("sum-number-price").textContent = rupees(Number(number.first));
+    }
+    numberField.value = number ? number.number : "";
+    numberField.disabled = !number;
+    for (const b of cart.querySelectorAll("button[data-number]")) {
+      const on = number && b.dataset.number === number.number;
+      b.textContent = on ? "In cart" : "Add to cart";
+      b.classList.toggle("btn-primary", !on);
+      b.classList.toggle("btn-quiet", on);
+      b.setAttribute("aria-pressed", String(Boolean(on)));
+      b.closest(".number-row").classList.toggle("is-chosen", Boolean(on));
+    }
+    const total = m * rate + (number ? Number(number.first) : 0);
+    $("sum-total").textContent = m || number ? rupees(total) : "—";
+    $("pay-total").textContent = m || number ? rupees(total) : "";
+    const url = new URL(window.location.href);
+    if (m) url.searchParams.set("minutes", String(m)); else url.searchParams.delete("minutes");
+    if (number) url.searchParams.set("number", number.number); else url.searchParams.delete("number");
+    history.replaceState(null, "", url.pathname + url.search + url.hash);
+  }
+
+  cart.addEventListener("change", update);
+  if (ownInput) {
+    ownInput.addEventListener("input", () => { ownRadio.checked = true; update(); });
+    ownInput.addEventListener("focus", () => { ownRadio.checked = true; update(); });
+  }
+  cart.addEventListener("click", (e) => {
+    const add = e.target.closest("button[data-number]");
+    const remove = e.target.closest("[data-remove-number]");
+    if (add) {
+      e.preventDefault();
+      number = number && number.number === add.dataset.number ? null : { ...add.dataset };
+      update();
+    } else if (remove) {
+      e.preventDefault();
+      number = null;
+      update();
+    }
+  });
+})();

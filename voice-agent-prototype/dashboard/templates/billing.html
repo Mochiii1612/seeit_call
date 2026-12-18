@@ -76,7 +76,7 @@
         </div>
         <div class="number-side">
           <span class="chip chip-rent-{{ n.tone }}">{{ n.label }}</span>
-          <span class="number-rent">{{ n.rent | rupees }} a month · {% if n.next %}next rent {{ n.next.day }} {{ n.next.strftime("%b %Y") }}{% else %}rent date not set{% endif %}</span>
+          <span class="number-rent">{{ n.rent | rupees }} a month · {% if n.next %}next rent {{ n.next.day }} {{ n.next.strftime("%b %Y") }}{% elif n.renews %}renews {{ n.renews.day }} {{ n.renews.strftime("%b %Y") }}{% else %}rent date not set{% endif %}</span>
         </div>
       </li>
       {% endfor %}
@@ -92,7 +92,7 @@
     {% endif %}
   </section>
 
-  <section class="panel" aria-labelledby="rates-title" id="add-credits">
+  <section class="panel" aria-labelledby="rates-title" id="{{ 'rates' if cart else 'add-credits' }}">
     <div class="panel-head"><h2 class="panel-title" id="rates-title">Rates</h2></div>
     {% if prices and prices.at_cost %}
     <dl class="rates" id="rates-at-cost">
@@ -105,6 +105,13 @@
     <p class="panel-note">Each top-up keeps {{ prices.fee_percent }}% as Callvilo's fee: ₹100 paid gives ₹{{ 100 - prices.fee_percent }} of credit.
       A call then takes what it cost from your credit, and each call's page shows how much it took. Credit never expires.
       {% if prices.low_credit %}We warn you when your balance falls under {% for t in prices.low_credit %}{{ t | rupees }}{{ " and " if not loop.last else "" }}{% endfor %}.{% endif %}</p>
+    {% elif prices and prices.one_rate %}
+    <dl class="rates" id="rates-one">
+      <div><dt>Calls, any voice</dt><dd>{{ prices.one_rate | rupees }} a minute</dd></div>
+      <div><dt>Phone number</dt><dd>{{ prices.number_rent | rupees }} a month</dd></div>
+    </dl>
+    <p class="panel-note">Every voice costs the same. Calls are billed by the second, from when your employee answers to when the call ends.
+      {% if prices.low_credit %}We warn you when your balance falls under {% for t in prices.low_credit %}{{ t | rupees }}{{ " and " if not loop.last else "" }}{% endfor %}.{% endif %}</p>
     {% elif prices %}
     <dl class="rates">
       <div><dt>Calls, Starter voice</dt><dd>{{ prices.per_minute.standard | rupees }} a minute</dd></div>
@@ -116,12 +123,98 @@
     {% else %}
     <p class="panel-note">Rates can't be shown right now.</p>
     {% endif %}
+    {% if not cart %}
     <div class="add-credits">
       <strong>Adding credits</strong>
       <span>Online payment is coming soon. Until then the Callvilo team adds your credits: contact us, and it shows here as a top-up.</span>
     </div>
+    {% endif %}
   </section>
 </div>
+
+{% if cart %}
+{# The cart (18 Dec 2026): minutes at one price, and a number from those for sale. It works as a plain form
+   (GET /billing); app.js keeps its total up to date without a reload. Paying is the payments track's. #}
+<form class="cart panel" id="add-credits" method="get" action="/billing#add-credits" data-cart data-rate="{{ cart.per_minute }}"
+      data-least="{{ cart.least }}" data-most="{{ cart.most }}" aria-labelledby="cart-title">
+  <div class="cart-pick">
+    <div class="panel-head"><h2 class="panel-title" id="cart-title">Add credits</h2>
+      <span class="cart-rate">{{ cart.per_minute | rupees }} a minute, any voice</span></div>
+    <fieldset class="packs">
+      <legend class="sr-only">Minutes</legend>
+      {% for pk in cart.packs %}
+      <label class="pack{% if cart.minutes == pk.minutes %} is-on{% endif %}">
+        <input type="radio" name="minutes" value="{{ pk.minutes }}"{% if cart.minutes == pk.minutes %} checked{% endif %}>
+        <span class="pack-min">{{ "{:,}".format(pk.minutes) }} min</span>
+        <span class="pack-price">{{ pk.paise | rupees }}</span>
+      </label>
+      {% endfor %}
+      {% set own = cart.minutes not in (cart.packs | map(attribute="minutes") | list) %}
+      <label class="pack pack-own{% if own %} is-on{% endif %}">
+        <input type="radio" name="minutes" value="{{ cart.minutes if own else '' }}" data-own{% if own %} checked{% endif %}>
+        <span class="pack-min">Other</span>
+        <span class="pack-price"><input class="field" type="number" name="own" inputmode="numeric"
+          min="{{ cart.least }}" max="{{ cart.most }}" step="1" value="{{ cart.minutes if own else '' }}"
+          placeholder="{{ cart.least }}+" aria-label="Minutes, at least {{ cart.least }}"> min</span>
+      </label>
+    </fieldset>
+    <p class="panel-note">At least {{ cart.least }} minutes ({{ cart.min_topup | rupees }}). Credit never expires.</p>
+
+    <div class="panel-head cart-numbers-head"><h3 class="panel-title" id="for-sale-title">Numbers for sale</h3>
+      {% if numbers_on %}<a class="btn-link" href="/numbers">See all</a>{% endif %}</div>
+    <div class="tools-row cart-search">
+      <label class="search"><span class="sr-only">Digits in the number</span>
+        <input class="field" type="search" name="q" value="{{ search }}" inputmode="numeric" maxlength="16"
+               placeholder="Digits you’d like in it, e.g. 4444"></label>
+      <button class="btn btn-quiet btn-small" type="submit">Search</button>
+      {% if search %}<a class="btn-link tools-clear" href="/billing#add-credits">Clear</a>{% endif %}
+    </div>
+    {% if for_sale.source == "mock" %}<p class="panel-note" id="sample-numbers">Sample numbers: these aren’t real, they only show how the list will look.</p>{% endif %}
+    {% if for_sale.error %}
+    <p class="panel-note">Numbers for sale can’t be shown right now. {{ for_sale.error }}</p>
+    {% elif for_sale.numbers %}
+    <ul class="number-list sale-list" aria-labelledby="for-sale-title">
+      {% for x in for_sale.numbers %}
+      {% set chosen = cart.number and cart.number.e164 == x.e164 %}
+      <li class="number-row{% if chosen %} is-chosen{% endif %}">
+        <div class="number-main">
+          <span class="number-e164">{{ x.e164 | pretty_phone }}</span>
+          <span class="number-who">{{ x.region or "India" }} · landline</span>
+        </div>
+        <div class="number-side">
+          <span class="number-rent">{{ x.quote.monthly | rupees }} a month{% if x.quote.setup %} · {{ x.quote.setup | rupees }} to set up{% endif %}</span>
+          <button class="btn btn-small {{ 'btn-quiet' if chosen else 'btn-primary' }}" type="submit" name="number" value="{{ x.e164 }}"
+                  data-number="{{ x.e164 }}" data-label="{{ x.e164 | pretty_phone }}" data-first="{{ x.quote.first_month }}"
+                  data-monthly="{{ x.quote.monthly }}"{% if chosen %} aria-pressed="true"{% endif %}>{{ "In cart" if chosen else "Add to cart" }}</button>
+        </div>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="panel-note">{% if search %}No numbers with {{ search }} in them for now.{% else %}No numbers for sale just now. Check again later.{% endif %}</p>
+    {% endif %}
+  </div>
+
+  <aside class="cart-sum" aria-labelledby="sum-title">
+    <h3 class="panel-title" id="sum-title">Your cart</h3>
+    <dl class="sum-lines">
+      <div><dt id="sum-min">{{ "{:,}".format(cart.minutes) }} minutes</dt><dd id="sum-min-price">{{ (cart.minutes * cart.per_minute) | rupees }}</dd></div>
+      <div id="sum-number"{% if not cart.number %} hidden{% endif %}>
+        <dt><span id="sum-number-label">{{ cart.number.e164 | pretty_phone if cart.number else "" }}</span>
+          <small>first month{% if cart.number and cart.number.quote.setup %} + setup{% endif %}, then <span id="sum-number-monthly">{{ cart.number.quote.monthly | rupees if cart.number else "" }}</span> a month</small>
+          <button class="btn-link" type="submit" name="number" value="" data-remove-number>Remove</button></dt>
+        <dd id="sum-number-price">{{ cart.number.quote.first_month | rupees if cart.number else "" }}</dd>
+      </div>
+      <div class="sum-total"><dt>Total</dt><dd id="sum-total">{{ cart.total | rupees }}</dd></div>
+    </dl>
+    {% if numbers %}<p class="panel-note" id="one-number"{% if not cart.number %} hidden{% endif %}>Your workspace already has {{ numbers[0].e164 | pretty_phone }}. For now each workspace has one number, so this one waits until more are allowed.</p>{% endif %}
+    <input type="hidden" name="number" value="{{ cart.number.e164 if cart.number else '' }}" data-number-field disabled>
+    <button class="btn btn-primary btn-block" type="button" disabled aria-describedby="pay-soon" id="pay">Pay <span id="pay-total">{{ cart.total | rupees }}</span></button>
+    <p class="panel-note" id="pay-soon">Online payment is coming soon. Until then the Callvilo team adds your credits: contact us, and it shows here as a top-up.</p>
+    <noscript><button class="btn btn-quiet btn-small" type="submit">Update total</button></noscript>
+  </aside>
+</form>
+{% endif %}
 
 <section class="ledger" aria-labelledby="ledger-title">
   <div class="panel-head"><h2 class="panel-title" id="ledger-title">Credit history</h2></div>

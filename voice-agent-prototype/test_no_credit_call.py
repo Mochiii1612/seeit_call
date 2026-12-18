@@ -123,9 +123,10 @@ def charges() -> None:
     from voice_agent.pricing import call_charge, load_pricing
 
     real = load_pricing(call_fakes.REAL_PRICING)
-    check("the real pricing.json: ₹5 a minute in a standard voice, ₹7 in a premium one (what customers see; "
-          "the 30% margin is internal), billing per minute", real.per_minute == {"standard": 500, "premium": 700}
-          and real.billing == "per_minute" and call_charge(real, 95, "sarvam") == 792, real.per_minute)
+    check("the real pricing.json: ₹5 a minute for every voice (the owner's choice, 18 Dec 2026; what customers see; "
+          "the 30% margin is internal), billing per minute", real.per_minute == {"standard": 500, "premium": 500}
+          and real.one_rate == 500 and real.billing == "per_minute" and call_charge(real, 95, "cartesia") == 792,
+          real.per_minute)
     prices = load_pricing()
     check("the tests' prices: ₹5 a minute in a standard voice, ₹7 in a premium (Cartesia) one",
           prices.per_minute == {"standard": 500, "premium": 700} and prices.tier_of("cartesia") == "premium"

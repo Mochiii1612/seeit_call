@@ -98,8 +98,9 @@ def main() -> None:
                   "pass your request to that business" in privacy and "Data Protection Board of India" in privacy)
             prices = load_pricing()
             check("the Terms: prices from pricing.json, per second, test call limits from the code",
-                  f"{rupees(prices.per_minute['standard'])} a minute for a Starter voice" in terms
-                  and f"{rupees(prices.per_minute['premium'])} a minute for a Premium voice" in terms
+                  (f"{rupees(prices.one_rate)} a minute for every voice" in terms if prices.one_rate else
+                   f"{rupees(prices.per_minute['standard'])} a minute for a Starter voice" in terms
+                   and f"{rupees(prices.per_minute['premium'])} a minute for a Premium voice" in terms)
                   and "by the second" in terms
                   and f"up to {dashboard_test_calls.TEST_SECONDS_A_CALL // 60} minutes a call" in terms
                   and f"{dashboard_test_calls.TEST_SECONDS_A_DAY // 60} minutes a day" in terms)

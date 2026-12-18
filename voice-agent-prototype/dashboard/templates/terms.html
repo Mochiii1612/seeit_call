@@ -60,7 +60,8 @@ whose details you receive.</p>
     call's page shows what it took. No tax is added on top.</li>
   {% else %}
   <li>Calls are charged by the second, from when your AI employee answers to when the call ends, at the
-    rates on the Numbers &amp; credits page{% if prices %}: {{ prices.per_minute.standard | rupees }} a minute
+    rates on the Numbers &amp; credits page{% if prices and prices.one_rate %}: {{ prices.one_rate | rupees }} a minute
+    for every voice{% elif prices %}: {{ prices.per_minute.standard | rupees }} a minute
     for a Starter voice and {{ prices.per_minute.premium | rupees }} a minute for a Premium voice{% endif %}.
     No tax is added on top.</li>
   {% endif %}
