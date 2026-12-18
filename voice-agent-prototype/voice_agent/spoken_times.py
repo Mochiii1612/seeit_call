@@ -24,7 +24,7 @@ _TIME = re.compile(
     r"(?<![\d:.,₹/])"                                  # not the end of a longer number, price or date
     r"(?:" + _CLOCK + r"\s*(?:-|–|—|to)\s*)?"          # the start of a range: "10-", "10:30 to "
     + _CLOCK
-    + r"\s*([ap])\.?\s?m(\.?)"                         # am, a.m., a. m., PM, P.M.
+    + r"\s*([ap])(\.?)\s?m(\.?)"                       # am, a.m., a. m., PM, P.M.
     r"(?![A-Za-z])(?!\s*Surya)",                       # "PM Surya Ghar" is the scheme
     re.IGNORECASE)
 
@@ -45,10 +45,14 @@ def _words(hour: str, minute: str | None) -> str:
 
 
 def _say(match: re.Match) -> str:
-    start_h, start_m, hour, minute, half, dot = match.groups()
+    start_h, start_m, hour, minute, half, inner, dot = match.groups()
     said = (f"{_words(start_h, start_m)} to " if start_h else "") + _words(hour, minute) + f" {half.upper()}M"
-    # "at 6 p.m." ending the text: the dot of "p.m." was also the sentence's full stop, and stays.
-    return said + ("." if dot and match.end() == len(match.string) else "")
+    # The dot after "PM." is the sentence's full stop, and stays: on 18 Dec "a call at 6 PM. Did I get
+    # that right?" was spoken as one sentence, "six PM Did I get that right?". The last dot of
+    # "p.m." is the sentence's too at the end of the text, or before a new sentence ("6 p.m. Did").
+    rest = match.string[match.end():]
+    ends = not inner or not rest.strip() or re.match(r"\s+[A-Z]", rest)
+    return said + ("." if dot and ends else "")
 
 
 def english_times(text: str) -> str:

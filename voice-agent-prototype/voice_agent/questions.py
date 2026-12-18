@@ -277,7 +277,7 @@ CHECK_WORDS = ("correct", "right", "కరెక్ట", "సరైన", "సర
                "सही", "ठीक है ना", "sahi", "சரியா", "சரிதான", "ಸರಿನಾ", "ಸರಿ ಅಲ್ವಾ", "ശരിയാണോ")
 
 
-BARE_CHECK_MAX_WORDS = 3
+BARE_CHECK_MAX_WORDS = 5  # "Did I get that right?"
 
 
 def bare_check(sentence: str) -> bool:
@@ -314,12 +314,18 @@ def word_for_word(a: str, b: str) -> bool:
 
 
 def _has_phrase(text: str, phrases: tuple[str, ...]) -> bool:
-    """One of `phrases` is in `text`, as whole words."""
+    """One of `phrases` is in `text`, as whole words. A phrase ending in "*" may have its last
+    word go on ("ఎన్ని గంటల*" is in "ఎన్ని గంటలకు"): Indian languages put endings on words."""
     said = words(text)
     for phrase in phrases:
-        p = words(phrase)
-        if p and any(said[i:i + len(p)] == p for i in range(len(said) - len(p) + 1)):
-            return True
+        stem = phrase.endswith("*")
+        p = words(phrase.rstrip("*"))
+        if not p:
+            continue
+        for i in range(len(said) - len(p) + 1):
+            got = said[i:i + len(p)]
+            if got[:-1] == p[:-1] and (got[-1].startswith(p[-1]) if stem else got[-1] == p[-1]):
+                return True
     return False
 
 
@@ -328,13 +334,16 @@ def _has_phrase(text: str, phrases: tuple[str, ...]) -> bool:
 # model asked "మీకు ఇంకా ఏదైనా doubt ఉందా?" three times and "మీకు ఏదైనా ఇంకా అవసరమా?" instead.
 # Matched as whole words, lower case. NATIVE REVIEW NEEDED.
 ANYTHING_ELSE = (
-    "anything else", "any other question", "any other questions", "any other doubt", "any more questions",
-    "any other query", "what would you like to know", "what do you want to know", "how can i help",
-    "how may i help", "what else",
+    "anything else", "any other question", "any other questions", "any other doubt", "any other doubts",
+    "any more questions", "any other query", "any other queries", "what would you like to know",
+    "what do you want to know", "what else", "how can i help", "how may i help", "how else can i help",
+    "is there something else", "something else",
     "ఇంకా ఏదైనా", "ఏదైనా ఇంకా", "ఇంకేమైనా", "ఇంకా ఏమైనా", "ఇంకేదైనా", "ఏం తెలుసుకోవాలి", "ఏమి తెలుసుకోవాలి",
-    "ఏం కావాలి", "ఇంకా ఏం", "inka emaina", "inka edaina", "inkemaina",
-    "और कुछ", "कुछ और", "क्या जानना", "aur kuch", "kuch aur", "kya jaanna", "kya janna",
-    "வேற ஏதாவது", "வேறு ஏதாவது", "என்ன தெரிஞ்சுக்கணும்", "vera edhavadhu", "veru edhavathu",
+    "ఏం కావాలి", "ఇంకా ఏం", "inka emaina", "inka edaina", "inkemaina", "inka emi",
+    "और कुछ", "कुछ और", "क्या जानना", "और कोई", "कोई और", "कैसे मदद", "क्या मदद",
+    "aur kuch", "kuch aur", "kya jaanna", "kya janna", "aur koi", "koi aur", "kaise madad", "kya madad",
+    "வேற ஏதாவது", "வேறு ஏதாவது", "வேற எதாவது", "வேற ஏதும்", "வேற கேள்வி*", "என்ன தெரிஞ்சுக்க*", "என்ன தெரியண*",
+    "எப்படி உதவ*", "என்ன உதவி", "vera edhavadhu", "vera ethavathu", "veru edhavathu", "vera kelvi*",
     "ಇನ್ನೇನಾದ್ರೂ", "ಬೇರೆ ಏನಾದರೂ", "വേറെ എന്തെങ്കിലും",
 )
 
@@ -349,14 +358,18 @@ def anything_else(question: str) -> bool:
 # after up to three requests to the LLM (5.4 s of silence), and the second time the caller heard
 # "which part do you want to know more about?" instead. NATIVE REVIEW NEEDED.
 REPEAT_ASKS = (
-    "repeat", "say again", "say that again", "say it again", "tell again", "once more", "come again",
-    "pardon", "didn't hear", "didnt hear", "did not hear", "didn't catch", "didnt catch",
-    "మళ్ళీ చెప్పు", "మళ్ళీ చెప్పండి", "మళ్లీ చెప్పు", "మళ్లీ చెప్పండి", "ఇంకోసారి చెప్పు", "ఇంకోసారి చెప్పండి",
-    "మళ్ళీ చెప్తావా", "మళ్ళీ చెబుతారా", "వినపడలేదు", "వినిపించలేదు", "malli cheppu", "malli cheppandi",
-    "malli chepu", "inkosari cheppu", "inkosari cheppandi", "vinapadaledu",
-    "फिर से", "दोबारा", "phir se", "fir se", "dobara", "dubara", "sunai nahi",
-    "திரும்ப சொல்லு", "திரும்ப சொல்லுங்க", "மறுபடி சொல்லு", "மறுபடியும் சொல்லுங்க", "கேக்கல",
-    "thirumba sollu", "thirumba sollunga", "marupadi sollu", "marubadiyum sollunga",
+    "repeat*", "say again", "say that again", "say it again", "tell again", "tell me again", "once more",
+    "one more time", "come again", "pardon", "didn't hear", "didnt hear", "did not hear", "didn't catch",
+    "didnt catch", "couldn't hear", "couldnt hear", "could not hear", "didn't get that", "didnt get that",
+    "మళ్ళీ చెప్ప*", "మళ్లీ చెప్ప*", "మళ్ళీ చెబ*", "మళ్లీ చెబ*", "ఇంకోసారి చెప్ప*", "ఇంకొకసారి చెప్ప*",
+    "వినపడలేదు", "వినిపించలేదు", "అర్థం కాలేదు", "malli chepp*", "malli chep*", "inkosari chepp*",
+    "vinapadaledu", "ardham kaledu",
+    "फिर से", "फिरसे", "दोबारा", "एक बार और", "सुनाई नहीं", "समझ नहीं आया",
+    "phir se", "fir se", "phirse", "firse", "dobara", "dubara", "ek baar aur", "ek bar aur", "sunai nahi",
+    "samajh nahi aaya", "samjh nahi aaya",
+    "திரும்ப சொல்*", "மறுபடி சொல்*", "மறுபடியும் சொல்*", "இன்னொரு தடவை", "இன்னொரு முறை", "கேக்கல",
+    "கேட்கல", "புரியல", "thirumba soll*", "marupadi soll*", "marubadiyum soll*", "innoru thadava*",
+    "kekkala", "puriyala",
 )
 REPEAT_ASK_MAX_WORDS = 14  # a longer turn says something else too
 
@@ -368,10 +381,10 @@ def asks_repeat(text: str) -> bool:
 
 # The caller asks when: the time may be said again in the answer. NATIVE REVIEW NEEDED.
 WHEN_ASKS = (
-    "when", "what time", "which time", "time", "timing", "o'clock",
-    "ఎప్పుడు", "ఎన్ని గంటల", "టైం", "టైమ్", "సమయం", "eppudu", "enni gantala",
-    "कब", "कितने बजे", "समय", "kab", "kitne baje", "samay",
-    "எப்போ", "எப்போது", "எத்தனை மணி", "நேரம்", "eppo", "ethana mani",
+    "when", "what time", "which time", "time", "timing", "timings", "o'clock", "slot",
+    "ఎప్పుడు", "ఎన్ని గంటల*", "టైం*", "టైమ్*", "సమయం", "eppudu", "enni gantal*",
+    "कब", "कितने बजे", "किस समय", "समय", "टाइम", "kab", "kitne baje", "kis samay", "samay",
+    "எப்போ", "எப்போது", "எப்ப", "எத்தனை மணி*", "நேரம்", "டைம்*", "eppo", "eppa", "ethana mani*", "ethanai mani*",
 )
 
 
@@ -381,20 +394,39 @@ def asks_when(text: str) -> bool:
 
 
 _HOURS = ("one two three four five six seven eight nine ten eleven twelve").split()
-_TIME_DIGITS = re.compile(r"\b(1[0-2]|0?[1-9])(?:[:.](\d{2}))?\s*([ap])\.?\s?m\b", re.IGNORECASE)
+# The same hours in Hindi (both scripts), Telugu and Tamil, 1 to 12; a word may appear twice where
+# it is written two ways ("पांच" / "पाँच"). NATIVE REVIEW NEEDED.
+_INDIC_HOURS = {
+    "एक": 1, "दो": 2, "तीन": 3, "चार": 4, "पांच": 5, "पाँच": 5, "छह": 6, "छः": 6, "छे": 6, "सात": 7, "आठ": 8,
+    "नौ": 9, "दस": 10, "ग्यारह": 11, "बारह": 12,
+    "ek": 1, "do": 2, "teen": 3, "char": 4, "chaar": 4, "paanch": 5, "panch": 5, "chhe": 6, "chhah": 6, "che": 6,
+    "saat": 7, "aath": 8, "nau": 9, "das": 10, "gyarah": 11, "barah": 12, "baarah": 12,
+    "ఒంటి": 1, "ఒక": 1, "రెండు": 2, "మూడు": 3, "నాలుగు": 4, "ఐదు": 5, "ఆరు": 6, "ఏడు": 7, "ఎనిమిది": 8,
+    "తొమ్మిది": 9, "పది": 10, "పదకొండు": 11, "పన్నెండు": 12,
+    "ஒரு": 1, "ரெண்டு": 2, "இரண்டு": 2, "மூணு": 3, "மூன்று": 3, "நாலு": 4, "நான்கு": 4, "அஞ்சு": 5, "ஐந்து": 5,
+    "ஆறு": 6, "ஏழு": 7, "எட்டு": 8, "ஒம்பது": 9, "ஒன்பது": 9, "பத்து": 10, "பதினொரு": 11, "பதினொன்று": 11,
+    "பன்னிரண்டு": 12,
+}
+# "o'clock" after an hour in each language, as a clock time, not a length of time: "6 बजे", "6 గంటలకు"
+# (not "6 గంటలు", six hours), "6 மணிக்கு" or "6 மணி" (not "6 மணி நேரம்", six hours).
+_OCLOCK = r"(?:बजे|बजकर|baje|bje|గంటలక|గంటక|గంటలకి|gantalak|gantak|மணிக்கு|மணி(?!\s*நேர)|manikku|mani(?!\s*neram))"
+_TIME_DIGITS = re.compile(r"\b(1[0-2]|0?[1-9])(?:[:.](\d{2}))?\s*(?:([ap])\.?\s?m\b|" + _OCLOCK + ")", re.IGNORECASE)
 _TIME_WORDS = re.compile(r"\b(" + "|".join(_HOURS) + r")(?:\s+(o'?clock|fifteen|thirty|forty[- ]five))?\s+([ap])\.?\s?m\b",
                          re.IGNORECASE)
+_TIME_INDIC_WORDS = re.compile(r"(?<![^\W\d_])(" + "|".join(sorted(_INDIC_HOURS, key=len, reverse=True)) + r")\s*"
+                               + _OCLOCK, re.IGNORECASE)
 _MINUTE_WORDS = {"fifteen": "15", "thirty": "30", "forty-five": "45", "forty five": "45"}
 
 
 def times_in(text: str) -> set[str]:
-    """The clock times `text` says, the same however they are written: "six PM", "6 PM" and
-    "6:00 pm" are all "6:00pm"."""
-    found = set()
-    for hour, minutes, half in _TIME_DIGITS.findall(text or ""):
-        found.add(f"{int(hour)}:{minutes or '00'}{half.lower()}m")
-    for hour, minutes, half in _TIME_WORDS.findall(text or ""):
-        found.add(f"{_HOURS.index(hour.lower()) + 1}:{_MINUTE_WORDS.get(minutes.lower(), '00')}{half.lower()}m")
+    """The clock times `text` says, the same however they are written, as "h:mm": "six PM", "6 PM",
+    "6:00 pm", "6 बजे", "ఆరు గంటలకు" and "6 மணிக்கு" are all "6:00". Morning or evening is left out:
+    a call rarely has both."""
+    text = text or ""
+    found = {f"{int(hour)}:{minutes or '00'}" for hour, minutes, _ in _TIME_DIGITS.findall(text)}
+    found |= {f"{_HOURS.index(hour.lower()) + 1}:{_MINUTE_WORDS.get(minutes.lower(), '00')}"
+              for hour, minutes, _ in _TIME_WORDS.findall(text)}
+    found |= {f"{_INDIC_HOURS[hour.lower()]}:00" for hour in _TIME_INDIC_WORDS.findall(text)}
     return found
 
 

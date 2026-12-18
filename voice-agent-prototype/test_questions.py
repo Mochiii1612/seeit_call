@@ -13,6 +13,7 @@ import call_fakes  # noqa: F401  (fake keys and a throwaway database, before the
 from call_fakes import LOG, FakeLLM, FakeTTS, agent_call, caller_says, end_call
 from voice_agent import questions
 from voice_agent.questions import AskedQuestions, Guard, close_question, same_question, yes_no
+from voice_agent.spoken_times import english_times
 from voice_agent.style import MOVE_ON, SAY_AGAIN, STYLE_NOTES
 
 failures = 0
@@ -447,8 +448,8 @@ READ_BACK = "Rajmohan గారు, B.V. Nagar లో, six PM కి call. క�
 def call_18_dec_rules() -> None:
     print("\n18 Dec 09:44: a time said enough, a repeat asked for, and 'anything else?' in other words")
     check("'six PM', '6 PM' and '6:00 pm' are one time", questions.times_in("six PM") == questions.times_in("6 PM")
-          == questions.times_in("at 6:00 pm") == {"6:00pm"})
-    check("  and 'six thirty PM' is 6:30", questions.times_in("six thirty PM కి") == {"6:30pm"})
+          == questions.times_in("at 6:00 pm") == {"6:00"})
+    check("  and 'six thirty PM' is 6:30", questions.times_in("six thirty PM కి") == {"6:30"})
     check("initials are not a sentence's end", questions.sentences(READ_BACK)
           == ["Rajmohan గారు, B.V. Nagar లో, six PM కి call.", "కరెక్టేనా?"], questions.sentences(READ_BACK))
     for a, b in (("మీకు ఇంకా ఏదైనా doubt ఉందా?", "మీరు ఏం తెలుసుకోవాలి?"),
@@ -481,6 +482,38 @@ def call_18_dec_rules() -> None:
     check("next turn, the read-back is a repeat again", bool(told.repeated(READ_BACK)))
     check("a time only offered as a question is not yet said", not questions.Told().repeated("six PM ok?"))
 
+    print("\n...and the same in Hindi, Tamil and English")
+    for text, time in (("शाम 6 बजे call करेंगे", "6:00"), ("शाम छह बजे", "6:00"), ("sham 6 baje", "6:00"),
+                       ("ஆறு மணிக்கு call பண்ணுவாங்க", "6:00"), ("6 மணிக்கு", "6:00"), ("ఆరు గంటలకు", "6:00"),
+                       ("tomorrow at 10:30 am", "10:30")):
+        check(f"a time: {text!r}", questions.times_in(text) == {time}, questions.times_in(text))
+    for text in ("6 மணி நேரம் ஆகும்", "5 గంటలు పడుతుంది", "3 kW system", "I have 2 kids"):
+        check(f"  not a time: {text!r}", not questions.times_in(text), questions.times_in(text))
+    for said in ("फिर से बताइए", "ek baar aur boliye", "समझ नहीं आया", "இன்னொரு தடவை சொல்லுங்க", "puriyala",
+                 "Can you repeat that?", "Sorry, I didn't get that"):
+        check(f"a repeat asked for: {said!r}", questions.asks_repeat(said))
+    check("  not 'I didn't get any call'", not questions.asks_repeat("I didn't get any call yesterday"))
+    for said in ("कब call करेंगे?", "kitne baje?", "எப்ப call பண்ணுவீங்க?", "எத்தனை மணிக்கு?", "What time will they call?"):
+        check(f"asked when: {said!r}", questions.asks_when(said))
+    check("  'எப்படி' (how) is not 'when'", not questions.asks_when("எப்படி இருக்கீங்க?"))
+    for a, b in (("और कोई सवाल है?", MOVE_ON["hi"][1]), ("வேற கேள்விகள் இருக்கா?", MOVE_ON["ta"][1]),
+                 ("Is there anything else I can help with?", MOVE_ON["en"][1])):
+        check(f"'anything else?' in other words is one question: {a!r} / {b!r}", same_question(a, b))
+    for lines, caller, again in (
+            (["ठीक है जी, शाम 6 बजे हमारी team call करेगी।", "रमेश जी, Nellore, शाम 6 बजे call। सही है ना?"], "हाँ सही है",
+             "धन्यवाद जी। हमारी team 6 बजे आपको call करेगी।"),
+            (["சரிங்க, ஆறு மணிக்கு எங்க team call பண்ணுவாங்க.", "ரவி சார், Chennai, 6 மணிக்கு call. சரியா?"], "சரி தான்",
+             "நன்றி சார். எங்க team ஆறு மணிக்கு call பண்ணுவாங்க."),
+            (["Okay, our team will call you at six PM.", "Ravi, Nellore, a call at 6 PM. Did I get that right?"],
+             "Yes, that's right", "Thanks. Our team will call you at 6:00 pm to plan the survey.")):
+        told = questions.Told()
+        for line in lines:
+            told.heard(line)
+        told.turn(caller)
+        check(f"a third time is a repeat: {again!r}", bool(told.repeated(again)), told.times)
+        told.turn(lines[0].split()[0] + " repeat")
+        check("  unless they ask to repeat", not told.repeated(again))
+
 
 async def repeat_asked_for() -> None:
     print("\n18 Dec 09:44: 'repeat చేస్తావా?' gets the read-back, on the first request")
@@ -512,6 +545,29 @@ async def time_said_enough() -> None:
     await end_call(call)
 
 
+async def other_languages() -> None:
+    for code, agreed, read_back, ok, third, thanks, again_ask in (
+            ("hi-IN", "ठीक है जी, शाम 6 बजे हमारी team call करेगी।", "रमेश जी, Nellore, शाम 6 बजे call। सही है ना?",
+             "हाँ सही है", "धन्यवाद जी। हमारी team 6 बजे आपको call करेगी।", "धन्यवाद जी।", "एक बार फिर से बताइए"),
+            ("ta-IN", "சரிங்க, ஆறு மணிக்கு எங்க team call பண்ணுவாங்க.", "ரவி சார், Chennai, 6 மணிக்கு call. சரியா?",
+             "சரி தான்", "நன்றி சார். எங்க team ஆறு மணிக்கு call பண்ணுவாங்க.", "நன்றி சார்.", "திரும்ப சொல்லுங்க"),
+            ("en-IN", "Okay, our team will call you at six PM.", "Ravi, Nellore, a call at 6 PM. Did I get that right?",
+             "Yes, that's right", "Thanks. Our team will call you at 6:00 pm to plan the survey.", "Thanks.",
+             "Sorry, can you repeat that?")):
+        print(f"\n{code}: the time said enough, then a repeat asked for")
+        llm = FakeLLM(agreed, read_back, third, thanks, read_back)
+        tts = FakeTTS()
+        call = agent_call(llm, tts=tts)
+        await caller_says(call, "6", code)
+        await caller_says(call, "5000", code)
+        await caller_says(call, ok, code)
+        check("the third time is not spoken", tts.texts()[-1].strip() == thanks, tts.texts()[-1:])
+        await caller_says(call, again_ask, code)
+        check("  asked to repeat, the read-back is spoken again",
+              tts.texts()[-1].replace(" ", "") == english_times(read_back).replace(" ", ""), tts.texts()[-1:])
+        await end_call(call)
+
+
 async def main() -> None:
     rules()
     tamil_call_rules()
@@ -520,7 +576,7 @@ async def main() -> None:
     call_18_dec_rules()
     for scenario in (hmm_then_the_same_words, never_a_third_time, a_real_answer_is_not_guarded, telugu_yes,
                      flag_off, put_off_bill, corrected_name, half_sentence, no_repeats_off, said_again,
-                     repeat_asked_for, time_said_enough):
+                     repeat_asked_for, time_said_enough, other_languages):
         await scenario()
     print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")
     sys.exit(1 if failures else 0)

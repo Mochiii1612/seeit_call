@@ -35,6 +35,10 @@ CASES = [
      "Our team will call you back at six PM to schedule the survey."),
     # forms and minutes
     ("at 6 p.m.", "at six PM."),
+    # 18 Dec: the full stop after "PM." stays, or the read-back and its check are one sentence
+    ("Ravi, Nellore, a call at 6 PM. Did I get that right?", "Ravi, Nellore, a call at six PM. Did I get that right?"),
+    ("రేపు 6 PM. మీ bill ఎంత?", "రేపు six PM. మీ bill ఎంత?"),
+    ("at 6 p.m. tomorrow", "at six PM tomorrow"),
     ("at 6:00pm", "at six PM"),
     ("12:45 pm", "twelve forty-five PM"),
     ("9.15am", "nine fifteen AM"),
