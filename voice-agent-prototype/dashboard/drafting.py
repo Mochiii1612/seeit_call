@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from dashboard import catalogue, grounding
 from dashboard.assistant import flagged
 from dashboard.compose import clean_line
+from voice_agent.stt import web_address
 from voice_agent.style import LANGUAGE_NAMES
 
 log = logging.getLogger(__name__)
@@ -287,6 +288,8 @@ def ground(raw: dict, sources: list[Source], words: str, *, by: str = "rules") -
 
     # The business's name, only as a source writes it.
     name = clean_line(str(raw.get("business_name") or ""), catalogue.LIMITS["business"])
+    if web_address(name):  # a website's address is not what callers call the business (18 Dec 2026)
+        name = ""
     if name and any(grounding.quote_found(name, t) or name.casefold() in t.casefold() for t in texts):
         draft.business_name = name
     elif name:

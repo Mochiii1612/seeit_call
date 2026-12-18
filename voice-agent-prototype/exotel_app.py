@@ -184,6 +184,13 @@ def reply_reminder(language: str, languages: tuple[str, ...] = tuple(LANGUAGE_NA
     romanised = (f" The caller's words may be {' or '.join(indian)} written in English letters "
                  f"(\"meeru ekkada unnaru\", \"aapka naam kya hai\"): if they are, the caller is speaking "
                  f"that language, so reply in it, in its own script." if language == "en" and indian else "")
+    if len(offered) == 1 and language in languages:
+        # One language chosen for the employee (18 Dec 2026: "when I keep Telugu it should speak only
+        # that"): it is the only one spoken, whatever the caller speaks or asks for.
+        return (f"Reply only in {name}{script}, keeping the English words people normally mix in, even if "
+                f"the caller speaks another language or asks for one: {name} is the only language on this "
+                f"line. 1-2 short spoken sentences, about 20 words in total, with at most one question. "
+                f"No lists.")
     return (f"The caller is speaking {name}. Reply in {name}{script}, keeping the English words "
             f"people normally mix in. Do not switch language on your own.{romanised} You can speak "
             f"{can_speak}: if the caller asks you to speak one of them, reply in that language, "
@@ -725,7 +732,8 @@ class LoopbackCall:
         self.t0 = time.monotonic()
         self._stt_queue: asyncio.Queue[bytes | None] = asyncio.Queue()
         self.finals: list[tuple[float, str, str]] = []
-        self.languages = LanguageTracker(supported=employee.languages)
+        self.languages = LanguageTracker(supported=employee.languages,
+                                         default=(employee.languages or ('en',))[0])
         self.errors: list[str] = []
         self.first_audio_out: float | None = None
         # agent mode only
@@ -1178,7 +1186,8 @@ class LoopbackCall:
             self._prompt_24k = picked.prompt
             if picked.nudge:  # its own voice's nudges; without them it keeps EMPLOYEE's
                 self._nudge_24k, self._nudges_24k = picked.nudge, picked.nudges
-            self.languages = LanguageTracker(supported=self.employee.languages)
+            self.languages = LanguageTracker(supported=self.employee.languages,
+                                             default=(self.employee.languages or ('en',))[0])
             self.location = CallerLocation(private=not self.employee.keeps_locality)
         self.say(f"routing: {self.employee.id} answers ({picked.how})")
 

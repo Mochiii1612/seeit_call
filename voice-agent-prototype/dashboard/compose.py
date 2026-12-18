@@ -33,6 +33,7 @@ import unicodedata
 
 from dashboard import catalogue, onboarding
 from voice_agent import templates
+from voice_agent.stt import web_address
 
 SECTION = re.compile(r"^# (\w+)\s*$", re.M)
 # Asked something its facts don't answer: 'confirm' adds nothing (the template's own line, "our
@@ -147,6 +148,8 @@ def check(employee: dict, fields: list[dict], workspace: dict, facts: int, *, to
     business = business_name(employee, workspace)
     if not business or onboarding.is_default_name(business):
         missing.append("the business's name (what callers hear it called)")
+    elif web_address(business):
+        missing.append("the business's name as callers say it, not its web address")
     if not clean_line(workspace.get("city", ""), 80):
         missing.append("the city the business is in")
     if not clean_line(employee.get("name", ""), catalogue.LIMITS["name"]):
@@ -180,7 +183,7 @@ def checklist(employee: dict, fields: list[dict], workspace: dict, facts: int, t
     missing = check(employee, fields, workspace, facts)
     business = business_name(employee, workspace)
     items = [
-        ("Business name and city", bool(business) and not onboarding.is_default_name(business)
+        ("Business name and city", bool(business) and not onboarding.is_default_name(business) and not web_address(business)
          and bool(clean_line(workspace.get("city", ""), 80))),
         ("Employee's name, language and opening line", not any(
             m.startswith(("the employee's name", "an opening line", "the business's name in the opening", "a language"))

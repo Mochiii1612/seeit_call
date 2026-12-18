@@ -17,6 +17,7 @@ import asyncio
 import base64
 import json
 import logging
+import re
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Literal
@@ -53,12 +54,25 @@ GENERIC_NAME_WORDS = {"solar", "solars", "pvt", "ltd", "private", "limited",
                       "technologies", "tech", "india", "and", "&"}
 
 
+_WEB_ADDRESS = re.compile(r"https?://|\bwww\.|\b[\w-]+\.(?:com|in|net|org|co|io|tech|info|biz|online|store|shop)\b",
+                          re.IGNORECASE)
+
+
+def web_address(text: str) -> bool:
+    """True if `text` holds a web address ("powerastrasolar.com"): not a name callers say. On 18 Dec
+    2026 a business named "powerastrasolar.com -" was a keyterm, and Sarvam wrote a caller's first
+    words as "powerastrasolar.com"."""
+    return bool(_WEB_ADDRESS.search(text or ""))
+
+
 def keyterms_for(business: str, areas) -> list[str]:
     """What Sarvam listens for on an employee's calls (STT_KEYTERMS): the business's name, and
     its short form without the trade words at its end, then the areas it serves. On 10 Dec
     20:54 a caller's "Power Astra" in Telugu came back as "forest", and the agent said it was
     no forest business."""
     name = " ".join(str(business or "").split())
+    if web_address(name):
+        name = ""
     names = [name] if name else []
     short = name.split()
     while len(short) > 1 and short[-1].lower().strip(".,") in GENERIC_NAME_WORDS:

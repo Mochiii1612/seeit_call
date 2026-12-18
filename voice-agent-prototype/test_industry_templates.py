@@ -180,6 +180,14 @@ def the_go_live_checklist() -> None:
           and not drafting.answers_the_phone("Hi, {name} calling from {business}.")
           and drafting.answers_the_phone("Hello, {business}, this is {name}. How can I help you?")
           and drafting.answers_the_phone("Namaskaram, {business} nundi {name}. Meeku ela help cheyagalanu?"))
+    from voice_agent.stt import keyterms_for, web_address
+    check("a web address is not a business name: held back, ticked off, never a keyterm (18 Dec 2026)",
+          "the business's name as callers say it, not its web address" in compose.check(
+              {**employee, "business_name": "powerastrasolar.com -"}, draft.fields, workspace, 3)
+          and not compose.checklist({**employee, "business_name": "powerastrasolar.com -"}, draft.fields, workspace, 3,
+                                    ready, None)[0]["ok"]
+          and keyterms_for("powerastrasolar.com -", ["Nellore"]) == ["Nellore"]
+          and not web_address("Power Astra Solar") and web_address("www.example.in") and web_address("https://x.org"))
     gone_live = asyncio.run(employees._readiness(None, "e1", {"live_version_id": "v1"}, [], True))
     check("an employee that has been live: never held back again (republishing, a paused one resumed)",
           gone_live == (None, None), gone_live)

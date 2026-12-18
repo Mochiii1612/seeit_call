@@ -243,7 +243,8 @@ async def caller_memory_lookup(urls, ids, router) -> None:
                 (timedelta(days=1), "Wanted a callback tomorrow at 6 PM.",
                  {"name": "Parthi", "locality": "Nellore", "monthly_bill": "2000"}, {"name": "unconfirmed"},
                  now + timedelta(hours=8), False),
-                (timedelta(days=2), "", {"name": "Partha", "roof_type": "concrete"}, {}, None, False),
+                (timedelta(days=2), "", {"name": "Partha", "roof_type": "concrete", "callback_time": "today at 11 AM",
+                                         "visit_date": "tomorrow"}, {}, None, False),
                 (timedelta(days=200), "Long ago.", {"ownership": "own"}, {}, None, False))):
             call_id = conn.execute(
                 "INSERT INTO calls (workspace_id, provider, provider_call_id, direction, from_number, started_at, summary)"
@@ -256,6 +257,9 @@ async def caller_memory_lookup(urls, ids, router) -> None:
     past = await router().past(route, "09000000001")  # as a provider may write it
     check("its calls of the last 90 days, the latest first", past is not None and past.calls == 2
           and past.last_summary == "Wanted a callback tomorrow at 6 PM.", past)
+    check("a time given on an earlier day ('today at 11 AM') is never known: it meant that day (18 Dec 2026)",
+          past is not None and "callback_time" not in past.known and "visit_date" not in past.known,
+          past and past.known)
     check("each detail's latest value, and its check", past is not None
           and past.known == {"name": "Parthi", "locality": "Nellore", "monthly_bill": "2000", "roof_type": "concrete"}
           and past.checks == {"name": "unconfirmed"}, past and (past.known, past.checks))

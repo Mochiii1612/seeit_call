@@ -34,6 +34,10 @@ from voice_agent.booking import book_on_call_on, clock
 from voice_agent.clock import IST
 
 LOOKBACK_DAYS = 90  # calls older than this are not brought up
+# Details that are a time ("today at 11 AM", "tomorrow 10:30"): said on an earlier day they mean another
+# day, so they are never "already known" (18 Dec 2026: a caller's 14 Dec "today at 11 AM" came back as a
+# promise to call at 11 today). A call back still due is told with its real date (callback_at).
+TIME_WORDS = ("time", "date", "day", "when", "slot")
 MAX_CALLS = 3  # earlier calls read; the note gives the last one's summary and counts the rest
 MAX_LEADS = 5  # leads read, newest first, for the details
 LOOKUP_TIMEOUT_S = 2.0  # the greeting plays for about 4 s, and nothing waits on this
@@ -75,7 +79,8 @@ async def read_past(conn, workspace_id, caller: str, now: datetime) -> Past | No
     checks: dict[str, str] = {}
     for lead in leads:  # newest first: the latest value of each detail wins
         for key, value in (lead["fields"] or {}).items():
-            if key not in known and isinstance(value, str) and value.strip():
+            if (key not in known and isinstance(value, str) and value.strip()
+                    and not any(word in key.lower() for word in TIME_WORDS)):
                 known[key] = value.strip()
                 check = (lead["field_checks"] or {}).get(key)
                 if check:
