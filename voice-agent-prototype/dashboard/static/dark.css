@@ -1942,10 +1942,10 @@ html[data-theme="dark"] .ep-bar-n { fill: var(--v3-ink); }
 html[data-theme="dark"] .ep-bar-day { fill: var(--v3-muted); }
 html[data-theme="dark"] .ep-donut-hole { fill: none; stroke: #202638; }
 html[data-theme="dark"] .ep-seg { fill: none; }
-html[data-theme="dark"] .ep-seg-lead, html[data-theme="dark"] .ep-key-lead { stroke: var(--v3-blue); background: var(--v3-blue); }
-html[data-theme="dark"] .ep-seg-asking, html[data-theme="dark"] .ep-key-asking { stroke: #22B8CF; background: #22B8CF; }
-html[data-theme="dark"] .ep-seg-other, html[data-theme="dark"] .ep-key-other { stroke: #444856; background: #414654; }
-html[data-theme="dark"] .ep-seg-missed, html[data-theme="dark"] .ep-key-missed { stroke: var(--v3-amber); background: var(--v3-amber); }
+html[data-theme="dark"] .ep-seg-lead, html[data-theme="dark"] .ep-key-lead { stroke: #34B77D; background: #34B77D; }
+html[data-theme="dark"] .ep-seg-asking, html[data-theme="dark"] .ep-key-asking { stroke: var(--v3-blue); background: var(--v3-blue); }
+html[data-theme="dark"] .ep-seg-other, html[data-theme="dark"] .ep-key-other { stroke: #806930; background: #876D2E; }
+html[data-theme="dark"] .ep-seg-missed, html[data-theme="dark"] .ep-key-missed { stroke: #783732; background: #7C352F; }
 html[data-theme="dark"] .ep-seg-none, html[data-theme="dark"] .ep-key-none { stroke: #2A2F3E; background: #1F2330; }
 html[data-theme="dark"] .ep-donut-n { fill: var(--v3-ink); }
 html[data-theme="dark"] .ep-donut-label { fill: var(--v3-muted); }
