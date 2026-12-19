@@ -2,6 +2,7 @@
 {% import "_test_call.html" as test_call with context %}
 {% import "_number_card.html" as number_card with context %}
 {% block title %}Callvilo · {{ employee.name }}{% endblock %}
+{% block inner_class %} ep-page{% endblock %}
 {# An employee's page. Its tabs (web.py EMPLOYEE_TABS): with HIRE_V2 on (18 Dec 2026 designs),
    Overview, Knowledge, Call settings, Versions, Activity; off, the tabs as they were. Each part
    is a macro below, so both tab sets show the same forms. It is shown "Live" only with a phone

@@ -5554,3 +5554,10 @@ html[data-theme="dark"] .ep-callout text { fill: #121633; }
 .ep-knows .ep-box-title { white-space: nowrap; font-size: 16px; }
 .ep-knows .btn-link { margin-top: 0; font-size: 13.5px; white-space: nowrap; }
 .ep-kpi-label { white-space: nowrap; }
+
+/* The employee page: the page's own 16 px between its blocks, not the 30 px of every page on top of each block's margin
+   (the gaps were 46-48 px), and wide enough to fill the screen as the picture does. */
+.main-inner.ep-page { max-width: 1280px; gap: 16px; }
+.ep-page .ep-crumbs, .ep-page .ep-head, .ep-page .publish-bar, .ep-page .ep-draft, .ep-page .ep-status,
+.ep-page .ep-pills, .ep-page .ep-tabs { margin-bottom: 0; }
+.ep-page .ep-pills { padding-bottom: 6px; }
