@@ -653,6 +653,16 @@
 {% elif tab == "overview" %}
 {% include "_employee_overview.html" %}
 
+{% elif tab == "versions" %}
+<div class="tab-stack">
+  {{ versions_panel() }}
+  <section class="v3-card ep-freeze">
+    <span class="ep-freeze-icon" aria-hidden="true">{{ icon("snowflake", 20) }}</span>
+    <div><strong>Each version is frozen</strong>
+      <p>Calls use the live version only. Changes you make under Knowledge and Call settings wait as a draft until you publish them, which saves the next version.</p></div>
+  </section>
+</div>
+
 {% elif tab == "behaviour" %}
 <div class="cs-grid">
   <div class="cs-col cs-col-a">{{ greeting_card() }}{{ details_card() }}</div>
@@ -661,5 +671,7 @@
 </div>
 {{ names_card() }}
 
+{% elif tab == "calls" %}
+{% include "_employee_calls.html" %}
 {% endif %}
 {% endblock %}

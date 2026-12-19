@@ -4702,10 +4702,10 @@ a.hs-link:hover .hs-name { color: var(--v3-blue); }
 .ep-donut { width: 170px; height: 170px; flex: none; }
 .ep-donut-hole { fill: none; stroke: #EEF1FA; stroke-width: 6; }
 .ep-seg { fill: none; stroke-width: 6; }
-.ep-seg-lead, .ep-key-lead { stroke: var(--v3-blue); background: var(--v3-blue); }
-.ep-seg-asking, .ep-key-asking { stroke: #22B8CF; background: #22B8CF; }
-.ep-seg-other, .ep-key-other { stroke: #A0A8C3; background: #A0A8C3; }
-.ep-seg-missed, .ep-key-missed { stroke: var(--v3-amber); background: var(--v3-amber); }
+.ep-seg-lead, .ep-key-lead { stroke: #34B77D; background: #34B77D; }
+.ep-seg-asking, .ep-key-asking { stroke: var(--v3-blue); background: var(--v3-blue); }
+.ep-seg-other, .ep-key-other { stroke: #F5C242; background: #F5C242; }
+.ep-seg-missed, .ep-key-missed { stroke: #EE6055; background: #EE6055; }
 .ep-seg-none, .ep-key-none { stroke: #D9DEEE; background: #D9DEEE; }
 .ep-donut-n { font-size: 8px; font-weight: 800; fill: var(--v3-ink); }
 .ep-donut-label { font-size: 3.6px; fill: var(--v3-muted); }
@@ -5334,8 +5334,8 @@ html[data-theme="dark"] .ep-callout text { fill: #121633; }
 @media (max-width: 1100px) { .ep-actions { position: static; grid-column: 1 / -1; } }
 .ep-bars { max-height: none; }
 .ep-col-main .ep-charts { grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr); }
-.ep-donut { width: 128px; height: 128px; }
-.ep-donut-row { gap: 14px; flex-wrap: nowrap; }
+.ep-donut { width: 112px; height: 112px; }
+.ep-donut-row { gap: 12px; flex-wrap: nowrap; }
 .ep-legend { min-width: 0; font-size: 13px; }
 .ep-legend li { grid-template-columns: 12px minmax(0, 1fr) auto auto; gap: 8px; }
 .ep-perf .ep-kpi-label { white-space: nowrap; }
@@ -5541,3 +5541,16 @@ html[data-theme="dark"] .ep-callout text { fill: #121633; }
 @media (max-width: 760px) { .ov-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .ov-tile-length strong { font-size: 16px; }
 .cs-plain { font-size: 13.5px; }
+
+/* Overview, as in the Performance picture: a smaller doughnut with its whole legend beside it, one-line labels,
+   the knowledge card's title and link on one line */
+.ep-donut { width: 112px; height: 112px; }
+.ep-donut-row { gap: 12px; flex-wrap: nowrap; }
+.ep-legend { min-width: 0; gap: 11px; }
+.ep-legend li { grid-template-columns: 10px minmax(0, 1fr) auto auto; gap: 7px; font-size: 12.5px; }
+.ep-legend li > span { line-height: 1.25; }
+.ep-legend small { white-space: nowrap; }
+.ep-knows .ep-box-head { flex-wrap: nowrap; }
+.ep-knows .ep-box-title { white-space: nowrap; font-size: 16px; }
+.ep-knows .btn-link { margin-top: 0; font-size: 13.5px; white-space: nowrap; }
+.ep-kpi-label { white-space: nowrap; }

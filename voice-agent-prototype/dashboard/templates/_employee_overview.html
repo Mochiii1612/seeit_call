@@ -1,7 +1,8 @@
-{# The live employee page's Overview (19 Dec 2026 designs; employees.overview): this week at a glance
-   (calls, answered, leads, bookings, reply speed, call length), a few plain observations drawn from
-   them by rules (nothing paid for), and the calls of each day of the week as a line. The chart is SVG:
-   the page allows no inline styles. Nothing here is about one kind of business. #}
+{# The live employee page's Overview (19 Dec 2026 designs; employees.overview): the last 7 days
+   against the 7 before (calls, leads, bookings, call-backs), calls a day for two weeks, how the
+   week's calls ended, the latest conversations with a play button, five plain observations drawn
+   from them by rules (nothing paid for), a free test call, and the state of its knowledge. The
+   charts are SVG: the page allows no inline styles. Nothing here is about one kind of business. #}
 {% set s = stats or {} %}
 {% if state != "live" %}
 <section class="v3-card ep-status ep-status-{{ state }}" aria-labelledby="status-heading">
@@ -12,58 +13,128 @@
 </section>
 {% endif %}
 
-<div class="ov-grid">
-  <section class="v3-card ov-glance" aria-labelledby="glance-heading">
-    <div class="ep-box-head">
-      <h2 id="glance-heading" class="ep-box-title">This week at a glance</h2>
-      <span class="ep-box-note">{{ s.period }}</span>
-    </div>
-    <div class="ov-tiles">
-      {% for t in s.tiles or [] %}
-      <div class="ov-tile ov-tile-{{ t.key }}">
-        <span class="ov-tile-icon" aria-hidden="true">{{ icon(t.icon, 20) }}</span>
-        <strong>{{ t.n }}</strong>
-        <span class="ov-tile-label">{{ t.label }}</span>
-        {% if t.sub %}<small>{{ t.sub }}</small>{% endif %}
+<div class="ep-grid">
+<div class="ep-col-main">
+  <section class="v3-card ep-perf" aria-labelledby="perf-heading">
+    <h2 id="perf-heading" class="ep-box-title">Performance <small>(last 7 days)</small></h2>
+    <div class="ep-kpis">
+      {% for k in s.kpis or [] %}
+      <div class="ep-kpi ep-kpi-{{ k.key }}">
+        <span class="ep-kpi-icon" aria-hidden="true">{{ icon(k.icon, 20) }}</span>
+        <span class="ep-kpi-label">{{ k.label }}</span>
+        <span class="ep-kpi-row"><strong class="ep-kpi-n">{{ k.n }}</strong>
+          <span class="ep-kpi-change{% if k.same %} is-same{% elif k.up %} is-up{% else %} is-down{% endif %}" title="Against the 7 days before">
+            {% if k.pct is none %}{{ "New" if k.n else "–" }}
+            {% elif k.same %}Same
+            {% else %}{{ icon("up" if k.up else "down", 12) }}{{ "+" if k.up else "−" }}{{ k.pct }}%{% endif %}</span></span>
       </div>
       {% endfor %}
     </div>
   </section>
 
-  <section class="v3-card ov-notes" aria-labelledby="notes-heading">
-    <h2 id="notes-heading" class="ep-box-title">{{ icon("sparkles", 18) }}Plain observations</h2>
-    {% if s.notes %}
-    <ul class="ov-note-list">
-      {% for n in s.notes %}
-      <li class="{{ 'is-ok' if n.ok else 'is-attention' }}"><span class="ov-note-icon" aria-hidden="true">{{ icon("check" if n.ok else "alert", 13) }}</span>{{ n.text }}</li>
-      {% endfor %}
-    </ul>
-    {% else %}
-    <p class="ep-empty">Observations show here after a few calls this week.</p>
-    {% endif %}
-    <a class="btn btn-quiet ov-notes-link" href="/employees/{{ employee.id }}?tab=knowledge#needs">View unanswered questions {{ icon("arrow", 15) }}</a>
-  </section>
-
-  <section class="v3-card ov-chart" aria-labelledby="week-heading">
-    <h2 id="week-heading" class="ep-box-title">Calls this week</h2>
-    {% set c = s.chart %}
-    {% if c %}
-    <svg class="ov-line" viewBox="0 0 250 190" role="img" aria-label="Calls each day: {% for p in c.points %}{{ p.label }} {{ p.n }}{{ ', ' if not loop.last }}{% endfor %}">
-      {% for g in c.grid %}
-      <line class="ov-grid-line" x1="{{ c.left }}" y1="{{ g.y }}" x2="{{ c.right }}" y2="{{ g.y }}"/>
-      <text class="ov-axis" x="23" y="{{ g.y + 3.5 }}" text-anchor="end">{{ g.v }}</text>
-      {% endfor %}
-      <path class="ov-area" d="{{ c.area }}"/>
-      <path class="ov-path" d="{{ c.line }}"/>
-      {% for p in c.points %}
-      <text class="ov-axis" x="{{ p.x }}" y="172" text-anchor="middle">{{ p.label }}</text>
-      <circle class="ov-dot{% if p.peak %} is-peak{% endif %}" cx="{{ p.x }}" cy="{{ p.y }}" r="{{ 4 if p.peak else 2.6 }}"><title>{{ p.label }}: {{ p.n }}</title></circle>
-      {% if p.peak %}
-      <g class="ov-tip" transform="translate({{ p.x }} {{ p.y - 10 }})"><rect x="-27" y="-24" width="54" height="22" rx="6"/><path d="M-5 -2h10l-5 6z"/><text x="0" y="-9" text-anchor="middle">{{ p.n }} call{{ "" if p.n == 1 else "s" }}</text></g>
+  <div class="ep-charts">
+    <section class="v3-card ep-chart" aria-labelledby="trend-heading">
+      <div class="ep-box-head">
+        <h2 id="trend-heading" class="ep-box-title">Calls over the last 14 days</h2>
+        <span class="ep-box-note">{{ s.trend_total or 0 }} call{{ "" if s.trend_total == 1 else "s" }}</span>
+      </div>
+      {% if s.trend %}
+      {% set n = s.trend | count %}
+      <svg class="ep-bars" viewBox="0 0 {{ n * 20 + 40 }} 220" role="img"
+           aria-label="Calls each day: {% for d in s.trend %}{{ d.day.strftime('%-d %b') }} {{ d.n }}{{ ', ' if not loop.last }}{% endfor %}">
+        {% for t in s.axis %}
+        <line class="ep-grid-line" x1="30" y1="{{ 190 - t.pct * 1.5 }}" x2="{{ n * 20 + 40 }}" y2="{{ 190 - t.pct * 1.5 }}"/>
+        <text class="ep-axis" x="24" y="{{ 193 - t.pct * 1.5 }}" text-anchor="end">{{ t.v }}</text>
+        {% endfor %}
+        {% for d in s.trend %}
+        {% set h = [d.pct * 1.5, 3 if d.n else 0] | max %}
+        {% set x = 38 + loop.index0 * 20 %}
+        <rect class="ep-bar{% if loop.last %} is-today{% endif %}" x="{{ x }}" y="{{ 190 - h }}" width="12" height="{{ h }}" rx="3"><title>{{ d.day.strftime('%a %-d %b') }}: {{ d.n }}</title></rect>
+        {% if (n - 1 - loop.index0) % 2 == 0 %}<text class="ep-bar-day" x="{{ x + 6 }}" y="207" text-anchor="middle">{{ d.day.strftime('%-d %b') }}</text>{% endif %}
+        {% if loop.last and d.n %}
+        <g class="ep-callout" transform="translate({{ x + 7 }} {{ 190 - h - 7 }})">
+          <rect x="-36" y="-32" width="72" height="30" rx="6"/><path d="M-5 -2h10l-5 6z"/>
+          <text x="0" y="-19" text-anchor="middle">{{ d.day.strftime('%-d %b') }}</text><text x="0" y="-8" text-anchor="middle">{{ d.n }} call{{ "" if d.n == 1 else "s" }}</text>
+        </g>
+        {% endif %}
+        {% endfor %}
+      </svg>
       {% endif %}
+    </section>
+
+    <section class="v3-card ep-chart" aria-labelledby="outcomes-heading">
+      <div class="ep-box-head">
+        <h2 id="outcomes-heading" class="ep-box-title">Call outcomes <small>(last 7 days)</small></h2>
+      </div>
+      {% if s.outcomes_total %}
+      <div class="ep-donut-row">
+        <svg class="ep-donut" viewBox="0 0 42 42" role="img" aria-label="{% for g in s.outcomes %}{{ g.label }} {{ g.pct }}%{{ ', ' if not loop.last }}{% endfor %}">
+          <circle class="ep-donut-hole" cx="21" cy="21" r="15.915"/>
+          {% for g in s.outcomes %}
+          <circle class="ep-seg ep-seg-{{ g.key }}" cx="21" cy="21" r="15.915" stroke-dasharray="{{ '%.2f' % (g.to - g.from) }} {{ '%.2f' % (100 - (g.to - g.from)) }}" stroke-dashoffset="{{ '%.2f' % (25 - g.from) }}"/>
+          {% endfor %}
+          <text class="ep-donut-n" x="21" y="21.5" text-anchor="middle">{{ s.outcomes_total }}</text>
+          <text class="ep-donut-label" x="21" y="26.5" text-anchor="middle">Total calls</text>
+        </svg>
+        <ul class="ep-legend">
+          {% for g in s.outcomes %}
+          <li><i class="ep-key ep-key-{{ g.key }}" aria-hidden="true"></i><span>{{ g.label }}{% if g.key == "missed" %} <small>(no answer)</small>{% endif %}</span><strong>{{ g.n }}</strong><small>({{ g.pct }}%)</small></li>
+          {% endfor %}
+        </ul>
+      </div>
+      {% else %}
+      <p class="ep-empty">No calls in the last 7 days yet.</p>
+      {% endif %}
+    </section>
+  </div>
+
+  <section class="v3-card ep-recent" aria-labelledby="recent-heading">
+    <div class="ep-box-head">
+      <h2 id="recent-heading" class="ep-box-title">Recent conversations</h2>
+      <a class="btn-link" href="/conversations?employee={{ employee.id }}">View all conversations {{ icon("arrow", 14) }}</a>
+    </div>
+    {% if calls %}
+    <div class="table-wrap"><table class="ep-calls-table">
+      <thead><tr><th scope="col">Caller</th><th scope="col">Summary</th><th scope="col">Outcome</th><th scope="col">Time</th><th scope="col"><span class="sr-only">Open</span></th></tr></thead>
+      <tbody>
+      {% for c in calls %}
+      <tr>
+        <td><a class="ep-caller" href="/conversations/{{ c.id }}"><span class="ep-call-av" aria-hidden="true">{{ (c.name or "?")[:1] | upper }}</span>
+          <span><strong>{{ c.name or "Unknown caller" }}</strong><small>{{ c.from_number | mask if c.from_number else "" }}</small></span></a></td>
+        <td class="ep-call-summary"><span title="{{ c.summary }}">{{ c.summary or ((c.duration_s | length) ~ " call") }}</span></td>
+        <td>{% if c.outcome %}<span class="chip chip-{{ c.outcome }}">{{ c.outcome | outcome }}</span>{% else %}<span class="cell-muted">Not noted</span>{% endif %}</td>
+        <td class="ep-call-time">{{ when(c.started_at, tz) }}</td>
+        <td><a class="ep-open" href="/conversations/{{ c.id }}" aria-label="Open this conversation">{{ icon("play", 14) }}</a></td>
+      </tr>
       {% endfor %}
-    </svg>
+      </tbody>
+    </table></div>
+    {% else %}
+    <p class="ep-empty">No calls yet. {% if state == "live" %}Calls to {{ number | pretty }} show here.{% else %}They show here once {{ employee.name }} answers a phone number.{% endif %}</p>
     {% endif %}
   </section>
 </div>
-{% if test_calls_on %}<div class="ov-test">{{ test_call.try_card(employee, test_calls, heading="Try a free test call", lead="Call " ~ employee.name ~ " in the browser to hear the current version.", button="Test call") }}</div>{% endif %}
+
+<aside class="ep-col-side">
+  <section class="v3-card ep-insights" aria-labelledby="insights-heading">
+    <h2 id="insights-heading" class="ep-box-title">{{ icon("sparkles", 18) }}Insights <small>(last 7 days)</small></h2>
+    <dl class="ep-insight-list">
+      {% for i in s.insights or [] %}
+      <div><dt><span class="ep-insight-icon" aria-hidden="true">{{ icon(i.icon, 16) }}</span>{{ i.label }}</dt>
+        <dd>{% if i.href %}<a class="btn-link" href="{{ i.href }}">{{ i.value }}</a>{% else %}{{ i.value }}{% endif %}</dd></div>
+      {% endfor %}
+    </dl>
+  </section>
+  {% if test_calls_on %}{{ test_call.try_card(employee, test_calls, heading="Try a free test call", lead="Call " ~ employee.name ~ " in the browser to hear the current version.", button="Test call") }}{% endif %}
+  <section class="v3-card ep-knows" aria-labelledby="knows-heading">
+    <div class="ep-box-head">
+      <h2 id="knows-heading" class="ep-box-title">{{ icon("book", 18) }}Knowledge status</h2>
+      <a class="btn-link" href="/employees/{{ employee.id }}?tab=knowledge">Manage knowledge {{ icon("arrow", 14) }}</a>
+    </div>
+    <div class="ep-knows-tiles">
+      <div><span class="ep-knows-icon" aria-hidden="true">{{ icon("file", 20) }}</span><strong>{{ enabled_facts }}</strong><span>Fact{{ "" if enabled_facts == 1 else "s" }}<small>(what it can say)</small></span></div>
+      <div><span class="ep-knows-icon is-amber" aria-hidden="true">{{ icon("question", 20) }}</span><strong>{{ open_gaps }}</strong><span>Open question{{ "" if open_gaps == 1 else "s" }}<small>(needs your answer)</small></span></div>
+    </div>
+  </section>
+</aside>
+</div>

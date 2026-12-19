@@ -115,15 +115,16 @@ def flow(urls, clips_dir: Path) -> None:
         check("  Get a number (coming soon), off, and no Pause with no number",
               "Get a number (coming soon)</button>" in text and "Pause employee" not in text and "Resume employee" not in text)
         check("  no phone test call (test calls are in the browser)", "Test call my phone" not in text)
-        check("  Versions and Activity are gone: their old links open Overview", all(
-              client.get(f"{page}?tab={t}").status_code == 200 and "Status" in client.get(f"{page}?tab={t}").text
-              and f"?tab={t}" not in client.get(f"{page}?tab={t}").text for t in ("versions", "calls")))
+        versions = client.get(f"{page}?tab=versions").text
+        check("  the version is 'Current', not 'Live'", ">Current</span>" in versions and ">Live</span>" not in versions)
         settings_tab = client.get(f"{page}?tab=behaviour").text
-        check("  name, business name and delete are under Call settings", all(
-              w in settings_tab for w in ('name="name"', 'name="business_name"', f'href="{page}/delete"')))
-        check("  this week at a glance, plain observations, and the week's calls as a line",
-              all(w in text for w in ("This week at a glance", "Plain observations", "Calls this week", "View unanswered questions"))
-              and all(f"ov-tile-{k}" in text for k in ("calls", "answered", "leads", "booked", "reply", "length")))
+        check("  name, business name and delete are under Call settings, versions on Versions", all(
+              w in settings_tab for w in ('name="name"', 'name="business_name"', f'href="{page}/delete"'))
+              and "Version 1" in versions)
+        check("  the last 7 days: calls, leads, bookings and call-backs, against the week before",
+              all(f"ep-kpi-{k}" in text for k in ("calls", "leads", "booked", "callbacks")) and "Calls over the last 14 days" in text
+              and "Call outcomes" in text and "Recent conversations" in text and "Insights" in text
+              and "Knowledge status" in text and "Performance" in text)
 
         listing = client.get("/employees").text
         check("All employees: Ready, with its count", "Ready: needs a phone number" in listing
@@ -133,9 +134,10 @@ def flow(urls, clips_dir: Path) -> None:
         check("Home: ready, not live", "chip-ready" in client.get("/").text)
 
         print("\nthe tabs")
-        tabs = {"overview": "Status", "knowledge": "what Asha can say", "behaviour": "How the call goes"}
+        tabs = {"overview": "Status", "knowledge": "what Asha can say", "behaviour": "How the call goes",
+                "versions": "Each version is frozen", "calls": "No calls yet"}
         text = client.get(f"{page}?tab=overview").text
-        check("three tabs, in order", re.findall(r'\?tab=(\w+)"(?: aria-current="page")?>', text)[:3] == list(tabs),
+        check("five tabs, in order", re.findall(r'\?tab=(\w+)"(?: aria-current="page")?>', text)[:5] == list(tabs),
               re.findall(r'\?tab=(\w+)"(?: aria-current="page")?>', text))
         check("  Call settings has the voice, languages and phone number; their old links open it",
               all(w in client.get(f"{page}?tab={t}").text for t in ("behaviour", "voice", "phone")
@@ -256,12 +258,14 @@ def flow(urls, clips_dir: Path) -> None:
         db(urls, "INSERT INTO calls (workspace_id, provider, provider_call_id, direction, from_number, to_number,"
                  " started_at, summary) VALUES (%s, 'vobiz', %s, 'inbound', '+919833334444', '+918000000077', now(),"
                  " 'Asked for the other branch.') RETURNING id", ws, uuid.uuid4().hex)
-        text = client.get(f"{page}?tab=overview").text
-        check("its call and its lead are counted, and the call it didn't take isn't",
-              re.search(r'ov-tile-calls">.*?<strong>1</strong>', text, re.S) is not None
-              and re.search(r'ov-tile-leads">.*?<strong>1</strong>', text, re.S) is not None
-              and re.search(r'ov-tile-booked">.*?<strong>1</strong>', text, re.S) is not None)
-        check("  the observation says what most leads are", "Most leads this week are bookings." in text)
+        text = client.get(f"{page}?tab=calls").text
+        check("its call and its lead", "Wants a survey for a 3 kW system." in text and "Ravi" in text
+              and f'href="/conversations/{call}"' in text)
+        check("  not a call it didn't take", "Asked for the other branch." not in text)
+        check("  and links to all of them, filtered to it", f'href="/conversations?employee={eid}"' in text
+              and f'href="/leads?employee={eid}"' in text)
+        check("Overview counts its call", re.search(r'ep-kpi-calls">.*?<strong class="ep-kpi-n">1</strong>', client.get(
+              f"{page}?tab=overview").text, re.S) is not None)
 
         print("\ndiscarding changes")
         post(client, f"{page}/facts/add", {"text": "A fact added after publishing, to be discarded.", "from": ""})
@@ -339,7 +343,7 @@ def flow(urls, clips_dir: Path) -> None:
         text = client.get(f"{page}?tab=overview").text
         check("sees Overview, with nothing to change or delete", "Status" in text and f"{page}/delete" not in text
               and "Rename" not in text and "Pause employee" not in text)
-        check("  sees the week at a glance", "This week at a glance" in client.get(f"{page}?tab=overview").text)
+        check("  sees Calls & leads", "Ravi" in client.get(f"{page}?tab=calls").text)
         check("  and no Discard changes", "Discard changes" not in client.get(f"{page}?tab=overview").text)
         gap = db(urls, "SELECT id FROM fact_gaps WHERE employee_id = %s AND status = 'open' LIMIT 1", eid)
         if gap:

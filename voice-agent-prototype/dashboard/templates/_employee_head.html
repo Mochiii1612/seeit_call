@@ -51,18 +51,8 @@
       </details>
     </div>
   </div>
-  {% if tab == "overview" and state == "live" %}
-  <aside class="ep-live-card" aria-label="Status">
-    <span class="ep-live-check" aria-hidden="true">{{ icon("check", 20) }}</span>
-    <div><strong>This employee is live</strong><p>It's published and on a phone number. It answers every call to {{ number | pretty }}.</p></div>
-  </aside>
-  {% endif %}
-  <div class="ep-greeting{% if tab == 'overview' %} ep-greeting-big{% endif %}" data-greeting-row>
-    {% if tab == "overview" and greeting_url %}
-    <button class="ep-play-big" type="button" data-greeting="{{ greeting_url }}" aria-pressed="false">
-      {{ icon("play", 20, "ep-i-play") }}{{ icon("pause", 20, "ep-i-pause") }}<span class="sr-only" data-greeting-label>Play greeting</span>
-    </button>
-    {% else %}<span class="ep-greeting-icon" aria-hidden="true">{{ icon("chat", 18) }}</span>{% endif %}
+  <div class="ep-greeting" data-greeting-row>
+    <span class="ep-greeting-icon" aria-hidden="true">{{ icon("chat", 18) }}</span>
     <div class="ep-greeting-main">
       <span class="ep-greeting-label">Greeting (what callers hear first)</span>
       <p class="ep-greeting-text">“{{ employee.opening_line }}”</p>
@@ -72,12 +62,10 @@
       <svg class="ep-wave" viewBox="0 0 120 24" aria-hidden="true">{% for h in (6, 12, 8, 18, 10, 20, 14, 8, 16, 22, 12, 6, 14, 20, 10, 16, 8, 12, 18, 6, 10, 14, 8, 12) %}<rect x="{{ loop.index0 * 5 }}" y="{{ 12 - h / 2 }}" width="2.4" height="{{ h }}" rx="1.2"/>{% endfor %}</svg>
       <time data-greeting-time>0:00</time>{{ icon("volume", 16) }}
     </span>
-    {% if tab != "overview" %}
     <button class="ep-play" type="button" data-greeting="{{ greeting_url }}" aria-pressed="false">
       <span class="ep-play-icon" aria-hidden="true">{{ icon("play", 15, "ep-i-play") }}{{ icon("pause", 15, "ep-i-pause") }}</span>
       <span data-greeting-label>Play greeting</span>
     </button>
-    {% endif %}
     {% endif %}
   </div>
 </header>
