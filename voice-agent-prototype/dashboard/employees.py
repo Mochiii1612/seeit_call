@@ -137,115 +137,103 @@ async def employee_list(db: Database, session: Session) -> list[dict]:
     return rows
 
 
-# The live employee page's Overview (18 Dec 2026 designs): this week against the one before, calls a
-# day, how calls ended, and a few plain observations drawn from them by rules (no model, nothing paid).
-TREND_DAYS = 14
-OUTCOME_GROUPS = (("lead", "Leads", ("booked", "call_back")), ("asking", "Questions answered", ("just_asking",)),
-                  ("other", "Not interested or wrong number", ("not_interested", "wrong_number")),
-                  ("missed", "Missed", ("no_credit", "closed")), ("none", "Not noted", ("",)))
-
-
-def change(now: int, before: int) -> dict:
-    """This week against last: {'pct': whole percent or None (nothing last week), 'up': bool}."""
-    if not before:
-        return {"pct": None, "up": now > 0, "same": now == 0}
-    pct = round((now - before) * 100 / before)
-    return {"pct": abs(pct), "up": pct > 0, "same": pct == 0}
+# The live employee page's Overview (19 Dec 2026 designs): this week at a glance (calls, answered,
+# leads, bookings, reply speed, call length), a few plain observations drawn from them by rules (no
+# model, nothing paid), and the calls of each day of the week as a line.
+WEEK_DAYS = 7
+MAX_REPLY_GAP_MS = 30_000  # a longer pause than this between a caller and the reply isn't "reply speed"
+LEAD_KINDS = {"booked": "bookings", "call_back": "call-back requests", "just_asking": "people just asking"}
 
 
 async def overview(db: Database, session: Session, employee_id: str, timezone: str) -> dict:
-    """The Overview's figures for one employee, the days in the workspace's own time zone."""
+    """The Overview's figures for one employee: the last 7 days (today and the 6 before it, in the
+    workspace's own time zone), and the observations the figures allow."""
     eid = _uuid(employee_id)
     if eid is None:
         return {}
-    async with db.workspace(session.workspace_id, session.user_id) as q:
-        week = await q.one(
-            "SELECT count(*) FILTER (WHERE c.started_at > now() - interval '7 days') AS calls,"
-            " count(*) FILTER (WHERE c.started_at <= now() - interval '7 days') AS calls_before,"
-            " avg(c.duration_s) FILTER (WHERE c.started_at > now() - interval '7 days'"
-            "   AND c.outcome NOT IN ('closed', 'no_credit')) AS avg_s,"
-            " count(*) FILTER (WHERE c.started_at > now() - interval '7 days'"
-            "   AND c.outcome IN ('closed', 'no_credit')) AS missed"
-            " FROM calls c WHERE c.workspace_id = %(ws)s AND c.employee_id = %(id)s"
-            " AND c.started_at > now() - interval '14 days'", id=eid)
-        leads_ = await q.one(
-            "SELECT count(*) FILTER (WHERE l.created_at > now() - interval '7 days') AS leads,"
-            " count(*) FILTER (WHERE l.created_at <= now() - interval '7 days') AS leads_before,"
-            " count(*) FILTER (WHERE l.outcome = 'booked' AND l.created_at > now() - interval '7 days') AS booked,"
-            " count(*) FILTER (WHERE l.outcome = 'booked' AND l.created_at <= now() - interval '7 days') AS booked_before,"
-            " count(*) FILTER (WHERE l.outcome = 'call_back' AND l.created_at > now() - interval '7 days') AS callbacks,"
-            " count(*) FILTER (WHERE l.outcome = 'call_back' AND l.created_at <= now() - interval '7 days')"
-            "   AS callbacks_before,"
-            " count(*) FILTER (WHERE NOT l.done AND l.created_at > now() - interval '7 days') AS open"
-            " FROM leads l WHERE l.workspace_id = %(ws)s AND l.employee_id = %(id)s"
-            " AND l.created_at > now() - interval '14 days'", id=eid)
-        days = await q.all(
-            "SELECT (c.started_at AT TIME ZONE %(tz)s)::date AS day, count(*) AS n FROM calls c"
-            " WHERE c.workspace_id = %(ws)s AND c.employee_id = %(id)s"
-            " AND c.started_at > (date_trunc('day', now() AT TIME ZONE %(tz)s) AT TIME ZONE %(tz)s)"
-            "   - make_interval(days => %(back)s) GROUP BY 1", id=eid, tz=timezone, back=TREND_DAYS - 1)
-        ended = await q.all("SELECT c.outcome, count(*) AS n FROM calls c WHERE c.workspace_id = %(ws)s"
-                            " AND c.employee_id = %(id)s AND c.started_at > now() - interval '7 days' GROUP BY 1", id=eid)
-        hours = await q.all("SELECT extract(hour FROM c.started_at AT TIME ZONE %(tz)s)::int AS h, count(*) AS n"
-                            " FROM calls c WHERE c.workspace_id = %(ws)s AND c.employee_id = %(id)s"
-                            " AND c.started_at > now() - interval '7 days' GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 1",
-                            id=eid, tz=timezone)
-        spoken = await q.all("SELECT c.language, count(*) AS n FROM calls c WHERE c.workspace_id = %(ws)s"
-                             " AND c.employee_id = %(id)s AND c.language <> ''"
-                             " AND c.started_at > now() - interval '7 days' GROUP BY 1 ORDER BY 2 DESC", id=eid)
-        open_gaps = (await q.one("SELECT count(*) AS n FROM fact_gaps WHERE workspace_id = %(ws)s"
-                                 " AND employee_id = %(id)s AND status = 'open'", id=eid))["n"]
     from datetime import datetime, timedelta
     from zoneinfo import ZoneInfo
-    today = datetime.now(ZoneInfo(timezone)).date()
+    zone = ZoneInfo(timezone)
+    today = datetime.now(zone).date()
+    first = today - timedelta(days=WEEK_DAYS - 1)
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        since = datetime.combine(first, datetime.min.time(), zone)
+        week = await q.one(
+            "SELECT count(*) AS calls,"
+            " count(*) FILTER (WHERE coalesce(c.outcome, '') NOT IN ('closed', 'no_credit')) AS answered,"
+            " avg(c.duration_s) FILTER (WHERE coalesce(c.outcome, '') NOT IN ('closed', 'no_credit')) AS avg_s"
+            " FROM calls c WHERE c.workspace_id = %(ws)s AND c.employee_id = %(id)s AND c.started_at >= %(since)s",
+            id=eid, since=since)
+        leads_ = await q.all("SELECT l.outcome, count(*) AS n FROM leads l WHERE l.workspace_id = %(ws)s"
+                             " AND l.employee_id = %(id)s AND l.created_at >= %(since)s GROUP BY 1", id=eid, since=since)
+        days = await q.all("SELECT (c.started_at AT TIME ZONE %(tz)s)::date AS day, count(*) AS n FROM calls c"
+                           " WHERE c.workspace_id = %(ws)s AND c.employee_id = %(id)s AND c.started_at >= %(since)s"
+                           " GROUP BY 1", id=eid, tz=timezone, since=since)
+        speed = await q.one(
+            "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY gap) AS median FROM ("
+            " SELECT t.speaker, lag(t.speaker) OVER w AS before, t.at_ms - lag(t.at_ms) OVER w AS gap"
+            " FROM transcript_turns t JOIN calls c ON c.workspace_id = t.workspace_id AND c.id = t.call_id"
+            " WHERE t.workspace_id = %(ws)s AND c.employee_id = %(id)s AND c.started_at >= %(since)s"
+            " WINDOW w AS (PARTITION BY t.call_id ORDER BY t.n)) x"
+            " WHERE speaker = 'agent' AND before = 'caller' AND gap > 0 AND gap <= %(cap)s",
+            id=eid, since=since, cap=MAX_REPLY_GAP_MS)
+        open_gaps = (await q.one("SELECT count(*) AS n FROM fact_gaps WHERE workspace_id = %(ws)s"
+                                 " AND employee_id = %(id)s AND status = 'open'", id=eid))["n"]
+    calls, answered = week["calls"], week["answered"]
+    by_kind = {r["outcome"]: r["n"] for r in leads_}
+    leads_total = sum(r["n"] for r in leads_)
+    reply_s = float(speed["median"]) / 1000 if speed and speed["median"] is not None else None
+    avg_s = int(week["avg_s"]) if week["avg_s"] else None
+    answered_pct = round(answered * 100 / calls) if calls else 0
+    tiles = [
+        {"key": "calls", "icon": "phone", "n": f"{calls}", "label": "Calls"},
+        {"key": "answered", "icon": "check", "n": f"{answered}", "label": "Answered", "sub": f"({answered_pct}%)" if calls else ""},
+        {"key": "leads", "icon": "users", "n": f"{leads_total}", "label": "Leads"},
+        {"key": "booked", "icon": "calendar", "n": f"{by_kind.get('booked', 0)}", "label": "Bookings"},
+        {"key": "reply", "icon": "clock", "n": f"{round(reply_s)}s" if reply_s is not None else "–", "label": "Reply speed",
+         "sub": "(median)" if reply_s is not None else ""},
+        {"key": "length", "icon": "history", "n": f"{avg_s // 60}m {avg_s % 60:02d}s" if avg_s else "–", "label": "Avg. call duration"},
+    ]
+    notes: list[dict] = []
+    if calls >= 3:
+        notes.append({"ok": answered_pct >= 50,
+                      "text": (f"Call answer rate is good at {answered_pct}%." if answered_pct >= 50 else
+                               f"Call answer rate is low at {answered_pct}%: some calls weren't answered "
+                               "(paused, or out of credit).")})
+    if leads_total:
+        top = max(by_kind, key=by_kind.get)
+        notes.append({"ok": True, "text": f"Most leads this week are {LEAD_KINDS.get(top, 'enquiries')}."})
+    if reply_s is not None:
+        notes.append({"ok": reply_s <= 10, "text": f"Average reply speed is {round(reply_s)} second{'' if round(reply_s) == 1 else 's'}."})
+    if calls >= 3 or open_gaps:
+        notes.append({"ok": not open_gaps,
+                      "text": (f"{open_gaps} recurring question{'' if open_gaps == 1 else 's'} weren't answered and need updates."
+                               if open_gaps else "Every question callers asked has an answer.")})
     per_day = {r["day"]: r["n"] for r in days}
-    trend = [{"day": today - timedelta(days=i), "n": per_day.get(today - timedelta(days=i), 0)}
-             for i in range(TREND_DAYS - 1, -1, -1)]
-    top = _axis_top(max([d["n"] for d in trend] + [1]))
-    for d in trend:
-        d["pct"] = round(d["n"] * 100 / top)
-    counts = {r["outcome"]: r["n"] for r in ended}
-    total = sum(counts.values())
-    groups, start = [], 0.0
-    for key, label, codes in OUTCOME_GROUPS:
-        n = sum(counts.get(c, 0) for c in codes)
-        if n:
-            share = n * 100 / total
-            groups.append({"key": key, "label": label, "n": n, "pct": round(share), "from": start, "to": start + share})
-            start += share
-    kpis = [
-        {"key": "calls", "label": "Calls", "icon": "phone", "n": week["calls"], **change(week["calls"], week["calls_before"])},
-        {"key": "leads", "label": "Leads", "icon": "users", "n": leads_["leads"],
-         **change(leads_["leads"], leads_["leads_before"])},
-        {"key": "booked", "label": "Bookings", "icon": "calendar", "n": leads_["booked"],
-         **change(leads_["booked"], leads_["booked_before"])},
-        {"key": "callbacks", "label": "Call-backs", "icon": "callback", "n": leads_["callbacks"],
-         **change(leads_["callbacks"], leads_["callbacks_before"])},
-    ]
-    # Insights (last 7 days): a label and its value, always the same five rows, "Not enough calls
-    # yet" where a figure would mean nothing. Rules over the numbers above; nothing is paid for.
-    quiet = "Not enough calls yet"
-    busiest = (f"{_clock(hours[0]['h'])} – {_clock(hours[0]['h'] + 1)} ({hours[0]['n']} call"
-               f"{'' if hours[0]['n'] == 1 else 's'})") if hours and total >= 3 else quiet
-    spoken_total = sum(r["n"] for r in spoken)
-    main_language = ", ".join(f"{_language(r['language'])} ({round(r['n'] * 100 / spoken_total)}%)"
-                              for r in spoken[:3]) if spoken and total >= 3 else quiet
-    secs = int(week["avg_s"]) if week["avg_s"] else 0
-    insights = [
-        {"icon": "clock", "label": "Busiest hour", "value": busiest},
-        {"icon": "globe", "label": "Main language", "value": main_language},
-        {"icon": "clock", "label": "Average call length", "value": f"{secs // 60}m {secs % 60:02d}s" if secs else quiet},
-        {"icon": "callback", "label": "Follow-ups needed",
-         "value": (f"{leads_['open']} contact{'' if leads_['open'] == 1 else 's'} (call-back or re-engage)"
-                   if leads_["open"] else "None waiting"), "href": f"/leads?employee={eid}" if leads_["open"] else ""},
-        {"icon": "question", "label": "Open knowledge questions",
-         "value": (f"{open_gaps} question{'' if open_gaps == 1 else 's'} that need your answer"
-                   if open_gaps else "None: every question has an answer"),
-         "href": f"/employees/{eid}?tab=knowledge#needs" if open_gaps else ""},
-    ]
-    return {"kpis": kpis, "trend": trend, "trend_total": sum(d["n"] for d in trend), "outcomes": groups,
-            "outcomes_total": total, "insights": insights, "missed": week["missed"],
-            "axis": [{"v": v, "pct": round(v * 100 / top)} for v in _ticks(top)]}
+    series = [{"day": first + timedelta(days=i), "n": per_day.get(first + timedelta(days=i), 0)} for i in range(WEEK_DAYS)]
+    return {"period": f"{first.strftime('%-d')} – {today.strftime('%-d %b %Y')}" if first.month == today.month
+            else f"{first.strftime('%-d %b')} – {today.strftime('%-d %b %Y')}",
+            "tiles": tiles, "calls": calls, "notes": notes, "chart": _line_chart(series), "open_gaps": open_gaps}
+
+
+def _line_chart(series: list[dict]) -> dict:
+    """The week's calls a day as a smooth line on a ruled axis, as SVG path strings (the page allows no inline
+    styles): 250 x 190 units, the plot from x 30 to 240 and y 24 (the top) to 150 (zero)."""
+    left, right, top, base = 30.0, 240.0, 24.0, 150.0
+    peak = _axis_top(max([d["n"] for d in series] + [1]))
+    step = (right - left) / (len(series) - 1)
+    pts = [(left + i * step, base - d["n"] * (base - top) / peak) for i, d in enumerate(series)]
+    path = f"M{pts[0][0]:.1f} {pts[0][1]:.1f}"
+    for i in range(len(pts) - 1):  # Catmull-Rom to cubic Beziers, held between the day's neighbours
+        p0, p1, p2, p3 = pts[max(i - 1, 0)], pts[i], pts[i + 1], pts[min(i + 2, len(pts) - 1)]
+        c1 = (p1[0] + (p2[0] - p0[0]) / 6, min(max(p1[1] + (p2[1] - p0[1]) / 6, top), base))
+        c2 = (p2[0] - (p3[0] - p1[0]) / 6, min(max(p2[1] - (p3[1] - p1[1]) / 6, top), base))
+        path += f" C{c1[0]:.1f} {c1[1]:.1f} {c2[0]:.1f} {c2[1]:.1f} {p2[0]:.1f} {p2[1]:.1f}"
+    best = max(range(len(series)), key=lambda i: series[i]["n"])
+    return {"line": path, "area": f"{path} L{pts[-1][0]:.1f} {base:.1f} L{pts[0][0]:.1f} {base:.1f} Z",
+            "points": [{"x": round(x, 1), "y": round(y, 1), "n": d["n"], "label": d["day"].strftime("%a"),
+                        "peak": i == best and d["n"] > 0} for i, ((x, y), d) in enumerate(zip(pts, series))],
+            "grid": [{"y": round(base - v * (base - top) / peak, 1), "v": v} for v in _ticks(peak)], "left": left, "right": right}
 
 
 def _axis_top(biggest: int) -> int:
@@ -259,15 +247,6 @@ def _axis_top(biggest: int) -> int:
 
 def _ticks(top: int) -> list[int]:
     return [round(top * i / 4) for i in range(5)] if top % 4 == 0 else [0, top // 2, top] if top % 2 == 0 else [0, top]
-
-
-def _clock(h: int) -> str:
-    h %= 24
-    return f"{12 if h % 12 == 0 else h % 12}:00 {'AM' if h < 12 else 'PM'}"
-
-
-def _language(code: str) -> str:
-    return catalogue.language_name(code.split("-")[0]) if code else "Unknown"
 
 
 async def load(db: Database, session: Session, employee_id: str, *, require_test_call: bool = False) -> dict | None:
@@ -299,7 +278,8 @@ async def load(db: Database, session: Session, employee_id: str, *, require_test
                             " ORDER BY position, created_at", id=eid)
         gaps = await q.all("SELECT * FROM fact_gaps WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
                            " ORDER BY position, created_at", id=eid)
-        versions = await q.all("SELECT v.id, v.n, v.published_at, v.greeting_clip, u.name AS by_name, u.email AS by_email"
+        versions = await q.all("SELECT v.id, v.n, v.published_at, v.greeting_clip, v.snapshot IS NOT NULL AS has_snapshot,"
+                               " u.name AS by_name, u.email AS by_email"
                                " FROM employee_versions v LEFT JOIN users u ON u.id = v.published_by"
                                " WHERE v.workspace_id = %(ws)s AND v.employee_id = %(id)s ORDER BY v.n DESC", id=eid)
         number = await q.one("SELECT e164 FROM phone_numbers WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
@@ -317,7 +297,8 @@ async def load(db: Database, session: Session, employee_id: str, *, require_test
         "voice": catalogue.voice((employee["voice"] or {}).get("speaker", "")),
         "enabled_facts": enabled, "flagged_facts": sum(1 for f in facts if f["flagged"] and f["enabled"]),
         "reading": any(s["status"] == "pending" for s in sources),
-        "unpublished": bool(live and employee["updated_at"] > live["published_at"]),
+        "unpublished": bool(live and employee["updated_at"] > live["published_at"]
+                            and (employee["draft_clean_at"] is None or employee["updated_at"] > employee["draft_clean_at"])),
         "missing": compose.check(employee, fields, workspace, enabled, topics=topics, tested=tested),
         # The go-live checklist, ticked (None once it has gone live: it is never held back again).
         "checklist": (compose.checklist(employee, fields, workspace, enabled, topics, tested)
@@ -845,6 +826,25 @@ async def save_facts(db: Database, session: Session, employee_id: str, form: dic
             await activity.add(q, session, "employee.edited", target=f"{name}: knowledge")
 
 
+async def reorder_facts(db: Database, session: Session, employee_id: str, order: list[str]) -> None:
+    """The facts in the order given (their ids, as dropped on the Knowledge tab). Ids that aren't this
+    employee's are ignored, and facts not named keep their place after the named ones."""
+    eid = _editable(session, employee_id)
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        facts = await q.all("SELECT id FROM facts WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
+                            " ORDER BY position, created_at", id=eid)
+        mine = {str(f["id"]): f["id"] for f in facts}
+        named = [mine[i] for i in dict.fromkeys(order) if i in mine]
+        rest = [f["id"] for f in facts if f["id"] not in named]
+        before = [f["id"] for f in facts]
+        if named + rest == before:
+            return
+        for place, fid in enumerate(named + rest, 1):
+            await q.execute("UPDATE facts SET position = %(place)s WHERE workspace_id = %(ws)s AND id = %(fid)s",
+                            place=place, fid=fid)
+        await _touch(q, eid)
+
+
 async def add_fact(db: Database, session: Session, employee_id: str, text: str, *,
                    answers: tuple[uuid.UUID, ...] = ()) -> uuid.UUID:
     """Adds a fact the owner wrote; returns its id. `answers`: unanswered questions of this
@@ -1174,6 +1174,73 @@ async def _composed(q, eid, *, ready_checks: bool = False, require_test_call: bo
     return employee, {"settings": settings, "prompt": prompt}, facts
 
 
+# What a version keeps of the draft, to put it back with discard(): the employee's own settings, its
+# details to collect and its facts, exactly as they were when it was published.
+SNAPSHOT_SQL = (
+    "SELECT (SELECT jsonb_build_object('name', e.name, 'business_name', e.business_name, 'opening_line', e.opening_line,"
+    "   'languages', to_jsonb(e.languages), 'voice', e.voice, 'steps', e.steps, 'never_say', to_jsonb(e.never_say),"
+    "   'script_strictness', e.script_strictness, 'script_style', e.script_style, 'unknown_action', e.unknown_action,"
+    "   'service_areas', to_jsonb(e.service_areas))"
+    "  FROM employees e WHERE e.workspace_id = %(ws)s AND e.id = %(id)s) AS employee,"
+    " (SELECT coalesce(jsonb_agg(to_jsonb(f) ORDER BY f.position, f.key), '[]'::jsonb) FROM employee_fields f"
+    "  WHERE f.workspace_id = %(ws)s AND f.employee_id = %(id)s) AS fields,"
+    " (SELECT coalesce(jsonb_agg(to_jsonb(x) ORDER BY x.position, x.created_at), '[]'::jsonb) FROM facts x"
+    "  WHERE x.workspace_id = %(ws)s AND x.employee_id = %(id)s) AS facts")
+
+
+async def discard(db: Database, session: Session, employee_id: str, ip: str | None) -> int:
+    """Puts the draft back to the live version: the employee's settings, its details to collect and its
+    facts as they were when it was published (not its booking hours: they apply at once and are not part of a
+    version); what was added since is removed, what was removed comes back. Returns the version's number. Refused for a version published before versions kept a copy."""
+    eid = _editable(session, employee_id)
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        employee = await _employee(q, eid, lock=True)
+        if employee is None:
+            raise Refused("No such employee in this workspace.")
+        live = await q.one("SELECT n, published_at, snapshot FROM employee_versions WHERE workspace_id = %(ws)s"
+                           " AND id = %(v)s", v=employee["live_version_id"]) if employee["live_version_id"] else None
+        if live is None:
+            raise Refused("Only an employee that has gone live has a version to go back to.")
+        if not live["snapshot"]:
+            raise Refused(f"Version {live['n']} was published before changes could be discarded. Publish once more, "
+                          "and Discard will work for the changes after it.")
+        snap = live["snapshot"]
+        await q.execute(
+            "UPDATE employees e SET name = r.name, business_name = r.business_name, opening_line = r.opening_line,"
+            " languages = r.languages, voice = r.voice, steps = r.steps, never_say = r.never_say,"
+            " script_strictness = r.script_strictness, script_style = r.script_style, unknown_action = r.unknown_action,"
+            " service_areas = r.service_areas, proposed_steps = NULL, proposal_note = '', draft_clean_at = clock_timestamp()"
+            " FROM jsonb_populate_record(NULL::employees, %(emp)s::jsonb) r WHERE e.workspace_id = %(ws)s AND e.id = %(id)s",
+            id=eid, emp=json.dumps(snap["employee"]))
+        await q.execute("DELETE FROM employee_fields WHERE workspace_id = %(ws)s AND employee_id = %(id)s", id=eid)
+        await q.execute("INSERT INTO employee_fields SELECT (jsonb_populate_record(NULL::employee_fields, x)).*"
+                        " FROM jsonb_array_elements(%(rows)s::jsonb) x WHERE x->>'workspace_id' = %(ws)s::text", rows=json.dumps(snap["fields"]))
+        ids = [f["id"] for f in snap["facts"]]
+        await q.execute("DELETE FROM facts WHERE workspace_id = %(ws)s AND employee_id = %(id)s AND NOT (id::text = ANY(%(ids)s))",
+                        id=eid, ids=ids)
+        await q.execute(
+            "UPDATE facts f SET topic = r.topic, text = r.text, keywords = r.keywords, pinned = r.pinned, enabled = r.enabled,"
+            " flagged = r.flagged, flag_reason = r.flag_reason, fact_key = r.fact_key, source_note = r.source_note,"
+            " position = r.position, source_kind = r.source_kind, source_quote = r.source_quote, edited = r.edited"
+            " FROM (SELECT (jsonb_populate_record(NULL::facts, x)).* FROM jsonb_array_elements(%(rows)s::jsonb) x) r"
+            " WHERE f.workspace_id = %(ws)s AND f.employee_id = %(id)s AND f.id = r.id",
+            id=eid, rows=json.dumps(snap["facts"]))
+        # A fact deleted since comes back (with its source and author only if they still exist).
+        await q.execute(
+            "INSERT INTO facts SELECT (jsonb_populate_record(NULL::facts, jsonb_set(jsonb_set(x, '{source_id}',"
+            "   coalesce((SELECT to_jsonb(s.id) FROM knowledge_sources s WHERE s.workspace_id = %(ws)s"
+            "     AND s.id::text = x->>'source_id'), 'null'::jsonb)), '{created_by}',"
+            "   coalesce((SELECT to_jsonb(u.id) FROM users u WHERE u.id::text = x->>'created_by'), 'null'::jsonb)))).*"
+            " FROM jsonb_array_elements(%(rows)s::jsonb) x"
+            " WHERE NOT EXISTS (SELECT 1 FROM facts f WHERE f.workspace_id = %(ws)s AND f.id::text = x->>'id')",
+            rows=json.dumps(snap["facts"]))
+        # A question answered by a fact that is gone is waiting for an answer again.
+        await q.execute("UPDATE fact_gaps SET status = 'open' WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
+                        " AND status = 'answered' AND fact_id IS NULL", id=eid)
+        await activity.add(q, session, "employee.discarded", target=employee["name"], after=f"back to version {live['n']}", ip=ip)
+    return live["n"]
+
+
 async def publish(db: Database, session: Session, employee_id: str, ip: str | None, *,
                   recorder: Recorder | None = None, meter: Meter | None = None,
                   require_test_call: bool = False) -> int:
@@ -1203,11 +1270,13 @@ async def publish(db: Database, session: Session, employee_id: str, ip: str | No
                          " AND employee_id = %(id)s", id=eid))["n"]
         # With no clip (GREETING_CLIPS=off), routing (ROUTING=db) answers its number with the
         # EMPLOYEE fallback.
+        snapshot = await q.one(SNAPSHOT_SQL, id=eid)
         row = await q.one("INSERT INTO employee_versions (workspace_id, employee_id, n, settings, system_prompt,"
-                          " fact_ids, greeting_clip, published_by) VALUES (%(ws)s, %(id)s, %(n)s, %(settings)s,"
-                          " %(prompt)s, %(facts)s, %(clip)s, %(user)s) RETURNING id, published_at",
+                          " fact_ids, greeting_clip, published_by, snapshot) VALUES (%(ws)s, %(id)s, %(n)s, %(settings)s,"
+                          " %(prompt)s, %(facts)s, %(clip)s, %(user)s, %(snapshot)s::jsonb) RETURNING id, published_at",
                           id=eid, n=n, settings=json.dumps(settings), prompt=prompt,
-                          facts=[f["id"] for f in facts], clip=clip, user=session.user_id)
+                          facts=[f["id"] for f in facts], clip=clip, user=session.user_id,
+                          snapshot=json.dumps({k: snapshot[k] for k in ("employee", "fields", "facts")}))
         await q.execute("UPDATE employees SET live_version_id = %(version)s, hire_step = 'done', updated_at = %(at)s,"
                         " status = CASE WHEN status = 'paused' THEN 'paused' ELSE 'live' END"
                         " WHERE workspace_id = %(ws)s AND id = %(id)s", version=row["id"], at=row["published_at"],

@@ -28,6 +28,7 @@ ACTIONS = {
     "employee.started": "Started hiring an employee",
     "employee.live": "Put an employee live",
     "employee.published": "Published changes to an employee",
+    "employee.discarded": "Discarded an employee's unpublished changes",
     "employee.paused": "Paused an employee",
     "employee.resumed": "Resumed an employee",
     "employee.deleted": "Deleted a draft employee",

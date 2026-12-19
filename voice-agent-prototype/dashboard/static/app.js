@@ -1190,8 +1190,65 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
   for (const button of document.querySelectorAll("[data-open-details]")) {
     button.addEventListener("click", () => open(button.dataset.openDetails));
   }
+  for (const button of document.querySelectorAll("[data-confirm]")) {
+    button.addEventListener("click", (event) => { if (!confirm(button.dataset.confirm)) event.preventDefault(); });
+  }
   for (const input of document.querySelectorAll("[data-autosubmit]")) {
     input.addEventListener("change", () => input.form?.requestSubmit());
+  }
+  // The facts: a switch or an edited text saves without leaving the page (the first change of a draft
+  // reloads once, so the "Changes aren't live yet" bar shows).
+  for (const form of document.querySelectorAll("form[data-live-save]")) {
+    form.addEventListener("change", async (event) => {
+      const row = event.target.closest(".kn-fact");
+      if (event.target.type === "checkbox") row?.classList.toggle("is-off", !event.target.checked);
+      try {
+        const body = new URLSearchParams(new FormData(form));
+        const reply = await fetch(form.action, { method: "POST", body, credentials: "same-origin", redirect: "manual" });
+        if (!(reply.ok || reply.type === "opaqueredirect")) throw new Error(String(reply.status));
+        if (!document.querySelector(".ep-draft")) location.reload();
+      } catch {
+        form.requestSubmit();
+      }
+    });
+  }
+  // The facts' drag handles (or the arrow keys on one): the order is saved as it is dropped.
+  for (const list of document.querySelectorAll("[data-fact-list]")) {
+    const save = () => fetch(list.dataset.order, {
+      method: "POST", credentials: "same-origin",
+      body: new URLSearchParams({ csrf: list.dataset.csrf, order: Array.from(list.children, (li) => li.dataset.id).join(",") }),
+    });
+    let dragged = null;
+    for (const item of list.children) {
+      const grip = item.querySelector(".kn-grip");
+      grip?.addEventListener("pointerdown", () => { item.draggable = true; });
+      grip?.addEventListener("keydown", (event) => {
+        const other = event.key === "ArrowUp" ? item.previousElementSibling : event.key === "ArrowDown" ? item.nextElementSibling : null;
+        if (!other) return;
+        event.preventDefault();
+        if (event.key === "ArrowUp") list.insertBefore(item, other); else list.insertBefore(other, item);
+        grip.focus();
+        save();
+      });
+      item.addEventListener("dragstart", (event) => {
+        dragged = item;
+        item.classList.add("is-dragging");
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData("text/plain", item.dataset.id);
+      });
+      item.addEventListener("dragend", () => {
+        item.draggable = false;
+        item.classList.remove("is-dragging");
+        if (dragged) save();
+        dragged = null;
+      });
+      item.addEventListener("dragover", (event) => {
+        if (!dragged || dragged === item) return;
+        event.preventDefault();
+        const box = item.getBoundingClientRect();
+        list.insertBefore(dragged, event.clientY > box.top + box.height / 2 ? item.nextSibling : item);
+      });
+    }
   }
   const select = document.querySelector("[data-voice-select]");
   const play = document.querySelector("[data-voice-play]");

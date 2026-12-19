@@ -2811,9 +2811,9 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                      "voice": "Voice & language", "rules": "Calling rules", "settings": "Settings"}
     # 18 Dec 2026 designs: Overview, Knowledge, Call settings (how it talks, what it collects, its
     # voice, languages and number), Versions, Activity. "voice" and "phone" open Call settings.
-    EMPLOYEE_TABS_V2 = {"overview": "Overview", "knowledge": "Knowledge", "behaviour": "Call settings",
-                        "versions": "Versions", "calls": "Activity"}
-    TAB_ALIASES_V2 = {"voice": "behaviour", "phone": "behaviour"}
+    EMPLOYEE_TABS_V2 = {"overview": "Overview", "knowledge": "Knowledge", "behaviour": "Call settings"}
+    # Versions and Activity are gone (19 Dec 2026, at the user's word): their old links open Overview.
+    TAB_ALIASES_V2 = {"voice": "behaviour", "phone": "behaviour", "versions": "overview", "calls": "overview"}
     # Where each part of the page is, as (tab, anchor), with the old tabs and with the new: so a
     # form's "tab", an old link or a new one each land where that part now is.
     TAB_PLACES = {
@@ -2946,6 +2946,37 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return with_error(back_to(employee_id, where, "knowledge"), str(exc))
         return RedirectResponse(back_to(employee_id, where, "knowledge", saved="1"), status_code=303)
 
+    @app.post("/employees/{employee_id}/discard")
+    async def employee_discard(request: Request, employee_id: str) -> Response:
+        """"Discard changes": the draft goes back to the live version."""
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await editor(request)
+        if isinstance(session, Response):
+            return session
+        tab = fields.get("tab", "")
+        try:
+            await employees.discard(db, session, employee_id, client_ip(request))
+        except employees.Refused as exc:
+            return with_error(back_to(employee_id, "", tab), str(exc))
+        return RedirectResponse(back_to(employee_id, "", tab, discarded="1"), status_code=303)
+
+    @app.post("/employees/{employee_id}/facts/order")
+    async def employee_facts_order(request: Request, employee_id: str) -> Response:
+        """The Knowledge tab's drag handles: the facts in the order they were dropped in."""
+        fields = await form(request, BIG_FORM_BYTES)
+        if fields is None:
+            return forbidden()
+        session = await editor(request)
+        if isinstance(session, Response):
+            return session
+        try:
+            await employees.reorder_facts(db, session, employee_id, [i for i in fields.get("order", "").split(",") if i])
+        except employees.Refused as exc:
+            return Response(str(exc), status_code=400, media_type="text/plain")
+        return Response(status_code=204)
+
     @app.post("/employees/{employee_id}/facts/add")
     async def employee_fact_add(request: Request, employee_id: str) -> Response:
         fields = await form(request)
@@ -3063,13 +3094,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if request.query_params.get("moved_from"):  # a number just moved here: the notice, with Undo
             extra["moved_from"] = await number_requests.moved_from(db, session, employee_id,
                                                                    request.query_params["moved_from"])
-        if context["test_calls_on"] and tab in ("overview", "calls"):
+        if context["test_calls_on"] and tab == "overview":
             extra["test_calls"] = await test_calls.recent(db, session, employee_id)
-        if settings.hire_v2 and tab == "calls":
-            mine = {"employee": str(context["employee"]["id"])}
-            extra["calls"] = await leads.calls_list(db, session, mine, tz=context["tz"], limit=EMPLOYEE_PAGE_ROWS)
-            extra["leads"] = (await leads.lead_list(db, session, mine, tz=context["tz"],
-                                                    limit=EMPLOYEE_PAGE_ROWS))["leads"]
         return render(request, "employee.html", {**context, **extra, "tab": tab, "tabs": tabs,
                                                  "hire_v2": settings.hire_v2, "numbers_on": settings.numbers_on,
                                                  "can_buy": credits.can_see_money(session),

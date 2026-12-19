@@ -2255,3 +2255,58 @@ html[data-theme="dark"] .cs-play { border: 1px solid var(--v3-blue-line); backgr
 html[data-theme="dark"] .cs-play.playing { background: var(--v3-blue); color: #FFFFFF; }
 html[data-theme="dark"] .cs-langs { border: 0; }
 html[data-theme="dark"] .cs-switch.is-locked { background: #212D54; }
+html[data-theme="dark"] .cs-count { color: var(--v3-muted); }
+html[data-theme="dark"] .cs-lang span { border: 1px solid var(--v3-line); background: #141414; color: #6A7396; }
+html[data-theme="dark"] .cs-lang input:checked + span { background: var(--v3-blue-tint); border-color: var(--v3-blue-line); color: #8499EA; }
+html[data-theme="dark"] .cs-lang input:focus-visible + span { outline: 2px solid var(--v3-blue); }
+html[data-theme="dark"] .kn-grip { border: 0; background: transparent; color: #A3ABC7; }
+html[data-theme="dark"] .kn-grip:hover, html[data-theme="dark"] .kn-grip:focus-visible { background: var(--v3-blue-tint); color: var(--v3-blue); }
+html[data-theme="dark"] .kn-fact.is-dragging { background: var(--v3-blue-tint); }
+html[data-theme="dark"] .kn-fact.is-off .kn-fact-text { color: #8A93B2; }
+html[data-theme="dark"] .kn-fact-flag { color: var(--v3-muted); }
+html[data-theme="dark"] .kn-kebab summary { color: var(--v3-muted); }
+html[data-theme="dark"] .kn-kebab summary:hover, html[data-theme="dark"] .kn-kebab[open] summary { background: var(--v3-blue-tint); color: var(--v3-blue); }
+html[data-theme="dark"] .kn-kebab-menu { background: #141414; border: 1px solid var(--v3-blue-line); box-shadow: var(--v3-shadow); }
+html[data-theme="dark"] .kn-kebab-menu small { color: var(--v3-muted); }
+html[data-theme="dark"] .ep-pills { border-bottom: 0; }
+html[data-theme="dark"] .ep-pills a { border: 1px solid var(--v3-line); background: #141414; color: var(--v3-ink); box-shadow: var(--v3-shadow); }
+html[data-theme="dark"] .ep-pills a:hover { border-color: var(--v3-blue-line); color: var(--v3-blue); }
+html[data-theme="dark"] .ep-pills a[aria-current="page"] { background: var(--v3-blue); border-color: var(--v3-blue); color: #FFFFFF; }
+html[data-theme="dark"] .ep-pills a[aria-current="page"] .icon { color: #FFFFFF; }
+html[data-theme="dark"] .ep-draft .btn-quiet { background: #141414; }
+html[data-theme="dark"] .ep-live-card { background: #16271D; border: 1px solid #2E4A39; }
+html[data-theme="dark"] .ep-live-card strong { color: var(--v3-ink); }
+html[data-theme="dark"] .ep-live-card p { color: #C2CFCA; }
+html[data-theme="dark"] .ep-live-check { background: var(--v3-green); color: #FFFFFF; }
+html[data-theme="dark"] .ep-play-big { border: 0; background: var(--v3-blue); color: #FFFFFF; box-shadow: 0 6px 14px -6px rgba(43, 85, 230, 0.7); }
+html[data-theme="dark"] .ep-play-big:hover { background: var(--v3-blue-dark); }
+html[data-theme="dark"] .ov-tile { border: 1px solid var(--v3-line); background: #141414; }
+html[data-theme="dark"] .ov-tile-icon { border: 1.5px solid var(--v3-blue-line); color: var(--v3-blue); }
+html[data-theme="dark"] .ov-tile-answered .ov-tile-icon { border-color: #2E4A39; color: var(--v3-green); }
+html[data-theme="dark"] .ov-tile-booked .ov-tile-icon { border-color: #271F48; color: #6941C6; }
+html[data-theme="dark"] .ov-tile-reply .ov-tile-icon, html[data-theme="dark"] .ov-tile-length .ov-tile-icon { border-color: #534022; color: var(--v3-amber); }
+html[data-theme="dark"] .ov-tile-label { color: var(--v3-muted); }
+html[data-theme="dark"] .ov-tile small { color: var(--v3-muted); }
+html[data-theme="dark"] .ov-note-list li { color: #B7BDDC; }
+html[data-theme="dark"] .ov-note-icon { background: var(--v3-green); color: #FFFFFF; }
+html[data-theme="dark"] .ov-note-list .is-attention .ov-note-icon { background: var(--v3-amber); }
+html[data-theme="dark"] .ov-notes-link { color: var(--v3-blue); }
+html[data-theme="dark"] .ov-grid-line { stroke: #212638; }
+html[data-theme="dark"] .ov-axis { fill: var(--v3-muted); }
+html[data-theme="dark"] .ov-area { fill: rgba(43, 85, 230, 0.1); }
+html[data-theme="dark"] .ov-path { fill: none; stroke: var(--v3-blue); }
+html[data-theme="dark"] .ov-dot { fill: #141414; stroke: var(--v3-blue); }
+html[data-theme="dark"] .ov-dot.is-peak { fill: var(--v3-blue); stroke: #262626; }
+html[data-theme="dark"] .ov-tip rect, html[data-theme="dark"] .ov-tip path { fill: var(--v3-blue); }
+html[data-theme="dark"] .ov-tip text { fill: #141414; }
+html[data-theme="dark"] .ov-test .try-card { background: #141414; color: var(--v3-ink); border: 1px solid var(--v3-line); box-shadow: var(--v3-shadow); }
+html[data-theme="dark"] .ov-test .try-card h3 { color: var(--v3-ink); }
+html[data-theme="dark"] .ov-test .try-card .try-note { color: var(--v3-muted); }
+html[data-theme="dark"] .ov-test .try-card .test-call-status, html[data-theme="dark"] .ov-test .try-card .test-call-turns { color: var(--v3-muted); }
+html[data-theme="dark"] .ov-test .try-card .btn-primary { background: var(--v3-blue); color: #FFFFFF; }
+html[data-theme="dark"] .cs-card .cs-switch input:checked + label, html[data-theme="dark"] .cs-switch.is-locked { background: #22A859; }
+html[data-theme="dark"] .cs-opt-radio { border: 2px solid #33394C; background: #141414; }
+html[data-theme="dark"] .cs-opt-radio.is-on { border-color: var(--v3-blue); }
+html[data-theme="dark"] .cs-opt-radio.is-on::after { background: var(--v3-blue); }
+html[data-theme="dark"] .cs-gcal { color: #4285F4; background: #141414; border: 2px solid #314F80; }
+html[data-theme="dark"] .ov-test .try-card #try-heading, html[data-theme="dark"] .ov-test .try-card h3 { color: var(--v3-ink); }

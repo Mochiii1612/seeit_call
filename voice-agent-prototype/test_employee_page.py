@@ -115,16 +115,15 @@ def flow(urls, clips_dir: Path) -> None:
         check("  Get a number (coming soon), off, and no Pause with no number",
               "Get a number (coming soon)</button>" in text and "Pause employee" not in text and "Resume employee" not in text)
         check("  no phone test call (test calls are in the browser)", "Test call my phone" not in text)
-        versions = client.get(f"{page}?tab=versions").text
-        check("  the version is 'Current', not 'Live'", ">Current</span>" in versions and ">Live</span>" not in versions)
+        check("  Versions and Activity are gone: their old links open Overview", all(
+              client.get(f"{page}?tab={t}").status_code == 200 and "Status" in client.get(f"{page}?tab={t}").text
+              and f"?tab={t}" not in client.get(f"{page}?tab={t}").text for t in ("versions", "calls")))
         settings_tab = client.get(f"{page}?tab=behaviour").text
-        check("  name, business name and delete are under Call settings, versions on Versions", all(
-              w in settings_tab for w in ('name="name"', 'name="business_name"', f'href="{page}/delete"'))
-              and "Version 1" in versions)
-        check("  the last 7 days: calls, leads, bookings and call-backs, against the week before",
-              all(f"ep-kpi-{k}" in text for k in ("calls", "leads", "booked", "callbacks")) and "Calls over the last 14 days" in text
-              and "Call outcomes" in text and "Recent conversations" in text and "Insights" in text
-              and "Knowledge status" in text and "Performance" in text)
+        check("  name, business name and delete are under Call settings", all(
+              w in settings_tab for w in ('name="name"', 'name="business_name"', f'href="{page}/delete"')))
+        check("  this week at a glance, plain observations, and the week's calls as a line",
+              all(w in text for w in ("This week at a glance", "Plain observations", "Calls this week", "View unanswered questions"))
+              and all(f"ov-tile-{k}" in text for k in ("calls", "answered", "leads", "booked", "reply", "length")))
 
         listing = client.get("/employees").text
         check("All employees: Ready, with its count", "Ready: needs a phone number" in listing
@@ -134,10 +133,9 @@ def flow(urls, clips_dir: Path) -> None:
         check("Home: ready, not live", "chip-ready" in client.get("/").text)
 
         print("\nthe tabs")
-        tabs = {"overview": "Status", "knowledge": "what Asha can say", "behaviour": "How the call goes",
-                "versions": "Each version is frozen", "calls": "No calls yet"}
+        tabs = {"overview": "Status", "knowledge": "what Asha can say", "behaviour": "How the call goes"}
         text = client.get(f"{page}?tab=overview").text
-        check("five tabs, in order", re.findall(r'\?tab=(\w+)"(?: aria-current="page")?>', text)[:5] == list(tabs),
+        check("three tabs, in order", re.findall(r'\?tab=(\w+)"(?: aria-current="page")?>', text)[:3] == list(tabs),
               re.findall(r'\?tab=(\w+)"(?: aria-current="page")?>', text))
         check("  Call settings has the voice, languages and phone number; their old links open it",
               all(w in client.get(f"{page}?tab={t}").text for t in ("behaviour", "voice", "phone")
@@ -148,17 +146,17 @@ def flow(urls, clips_dir: Path) -> None:
         text = client.get(f"{page}?tab=behaviour").text
         check("Behaviour: script, details, never-say, always on, booking hours, when it doesn't know", all(
               w in text for w in ('id="steps"', 'id="details"', 'id="never"', 'id="always"', 'id="booking"',
-                                  "When Asha doesn't know", 'value="message" checked')))
+                                  "When the AI does not know", 'value="message" checked')))
         check("  always on: a solar job keeps its subsidy line", "Never promise the subsidy" in text)
         check("  script style: Professional chosen, and saved when another is picked", 'value="professional" checked' in text
               and all(w in text for w in ("Friendly", "Brief", "Transfer to a person")))
         check("  details: Required, If they share, Don't collect for each detail", 'type="radio" name="mode_name"' in text
               and text.count('name="mode_name"') == 3 and "Don't collect" in text)
-        check("Voice & languages points to Greeting & script for the opening line",
-              "under Greeting &amp; script" in client.get(f"{page}?tab=voice").text)
+        check("Voice & languages: the voice, the languages it speaks and the one it opens in",
+              all(w in client.get(f"{page}?tab=voice").text for w in ('id="voice-pick"', 'name="lang_en"', 'id="primary-lang"')))
         text = client.get(f"{page}?tab=knowledge").text
-        check("Knowledge: each fact with the words it came from", 'class="fact-quote fact-quote-small"' in text
-              and "Open 9 am to 6 pm" in text)
+        check("Knowledge: each fact as its words only (the hiring review shows where it came from)",
+              'class="fact-quote' not in text and "Open 9 am to 6 pm" in text and "From: " not in text)
         open_gaps = db(urls, "SELECT id, question FROM fact_gaps WHERE employee_id = %s AND status = 'open'"
                              " ORDER BY position", eid)
         check("  and the questions that need an answer, in a form to /gaps", bool(open_gaps)
@@ -207,6 +205,17 @@ def flow(urls, clips_dir: Path) -> None:
               and 'name="remove_area" value="0"' in text and 'name="remove_area" value="1"' in text)
         post(client, f"{page}/save/knowledge", {"remove_area": "0", "from": ""})
         check("  one removed by its place", db(urls, "SELECT service_areas FROM employees WHERE id = %s", eid)[0][0] == ["Kavali"])
+        fact_ids = [str(r[0]) for r in db(urls, "SELECT id FROM facts WHERE employee_id = %s ORDER BY position, created_at", eid)]
+        if len(fact_ids) >= 2:
+            flipped = list(reversed(fact_ids))
+            r = post(client, f"{page}/facts/order", {"order": ",".join(flipped + ["not-an-id"])})
+            check("facts dragged into a new order: saved, unknown ids ignored", r.status_code == 204 and [
+                  str(x[0]) for x in db(urls, "SELECT id FROM facts WHERE employee_id = %s ORDER BY position, created_at", eid)]
+                  == flipped, r.status_code)
+            text = client.get(f"{page}?tab=knowledge").text
+            check("  shown in that order, each with a handle, its words, a switch and a bin", text.index(f'data-id="{flipped[0]}"')
+                  < text.index(f'data-id="{fact_ids[0]}"') and "kn-grip" in text and "kn-trash" in text
+                  and 'class="fact-quote' not in text)
         gap_id, _ = open_gaps[0]
         r = post(client, f"{page}/gaps", {f"answer_{gap_id}": "Main Road, Sampletown, opposite the bus stand"})
         check("a question answered from Knowledge: a fact, back at the questions", r.headers["location"]
@@ -247,14 +256,49 @@ def flow(urls, clips_dir: Path) -> None:
         db(urls, "INSERT INTO calls (workspace_id, provider, provider_call_id, direction, from_number, to_number,"
                  " started_at, summary) VALUES (%s, 'vobiz', %s, 'inbound', '+919833334444', '+918000000077', now(),"
                  " 'Asked for the other branch.') RETURNING id", ws, uuid.uuid4().hex)
-        text = client.get(f"{page}?tab=calls").text
-        check("its call and its lead", "Wants a survey for a 3 kW system." in text and "Ravi" in text
-              and f'href="/conversations/{call}"' in text)
-        check("  not a call it didn't take", "Asked for the other branch." not in text)
-        check("  and links to all of them, filtered to it", f'href="/conversations?employee={eid}"' in text
-              and f'href="/leads?employee={eid}"' in text)
-        check("Overview counts its call", re.search(r'ep-kpi-calls">.*?<strong class="ep-kpi-n">1</strong>', client.get(
-              f"{page}?tab=overview").text, re.S) is not None)
+        text = client.get(f"{page}?tab=overview").text
+        check("its call and its lead are counted, and the call it didn't take isn't",
+              re.search(r'ov-tile-calls">.*?<strong>1</strong>', text, re.S) is not None
+              and re.search(r'ov-tile-leads">.*?<strong>1</strong>', text, re.S) is not None
+              and re.search(r'ov-tile-booked">.*?<strong>1</strong>', text, re.S) is not None)
+        check("  the observation says what most leads are", "Most leads this week are bookings." in text)
+
+        print("\ndiscarding changes")
+        post(client, f"{page}/facts/add", {"text": "A fact added after publishing, to be discarded.", "from": ""})
+        fid = db(urls, "SELECT id FROM facts WHERE employee_id = %s ORDER BY position, created_at LIMIT 1", eid)[0][0]
+        post(client, f"{page}/facts", {f"text_{fid}": "Words changed after publishing.", f"on_{fid}": "1", "from": ""})
+        post(client, f"{page}/save/script", {"script_style": "brief"})
+        text = client.get(f"{page}?tab=overview").text
+        check("changes waiting: the bar offers Discard changes beside Publish changes",
+              "Discard changes</button>" in text and "Publish changes" in text and "You have unpublished changes" in text
+              and f'formaction="{page}/discard"' in text)
+        snap = db(urls, "SELECT snapshot FROM employee_versions WHERE employee_id = %s ORDER BY n DESC LIMIT 1", eid)[0][0]
+        r = post(client, f"{page}/discard", {"tab": "overview"})
+        check("Discard: back to the page, saying so", r.status_code == 303 and r.headers["location"] == f"{page}?tab=overview&discarded=1",
+              r.headers.get("location"))
+        e = snap["employee"]
+        now = db(urls, "SELECT name, opening_line, never_say, script_style, unknown_action, service_areas, languages FROM employees"
+                       " WHERE id = %s", eid)[0]
+        check("  the employee's settings are the version's", now == (e["name"], e["opening_line"], e["never_say"], e["script_style"],
+                                                                   e["unknown_action"], e["service_areas"], e["languages"]), (now, e))
+        facts_now = {str(x[0]): x[1] for x in db(urls, "SELECT id, text FROM facts WHERE employee_id = %s", eid)}
+        check("  its facts are the version's: the added one gone, the changed one as it was",
+              facts_now == {f["id"]: f["text"] for f in snap["facts"]})
+        fields_now = [(x[0], x[1], x[2], x[3]) for x in db(urls, "SELECT key, label, ask, required FROM employee_fields"
+                                                          " WHERE employee_id = %s ORDER BY position, key", eid)]
+        check("  and its details to collect", fields_now == [(f["key"], f["label"], f["ask"], f["required"]) for f in snap["fields"]])
+        text = client.get(f"{page}?tab=overview&discarded=1").text
+        check("  nothing waiting to publish, and the notice", "You have unpublished changes" not in text and "Changes discarded" in text)
+        post(client, f"{page}/save/script", {"script_style": "friendly"})
+        db(urls, "UPDATE employee_versions SET snapshot = NULL WHERE employee_id = %s RETURNING 1", eid)
+        text = client.get(f"{page}?tab=overview").text
+        check("a version published before snapshots: Discard is there but off, saying why", re.search(
+              r'<button[^>]*formaction="[^"]*/discard"[^>]*disabled', text) is not None and "Available after the next publish" in text)
+        r = post(client, f"{page}/discard", {"tab": "overview"})
+        check("  and refused if posted anyway", r.status_code == 303 and "error=" in r.headers["location"]
+              and db(urls, "SELECT script_style FROM employees WHERE id = %s", eid)[0][0] == "friendly", r.headers.get("location"))
+        db(urls, "UPDATE employee_versions SET snapshot = %s WHERE employee_id = %s RETURNING 1", json.dumps(snap), eid)
+
         owner = dict(client.cookies)
 
     print("\nwith NUMBERS on")
@@ -295,7 +339,8 @@ def flow(urls, clips_dir: Path) -> None:
         text = client.get(f"{page}?tab=overview").text
         check("sees Overview, with nothing to change or delete", "Status" in text and f"{page}/delete" not in text
               and "Rename" not in text and "Pause employee" not in text)
-        check("  sees Calls & leads", "Ravi" in client.get(f"{page}?tab=calls").text)
+        check("  sees the week at a glance", "This week at a glance" in client.get(f"{page}?tab=overview").text)
+        check("  and no Discard changes", "Discard changes" not in client.get(f"{page}?tab=overview").text)
         gap = db(urls, "SELECT id FROM fact_gaps WHERE employee_id = %s AND status = 'open' LIMIT 1", eid)
         if gap:
             r = post(client, f"{page}/gaps", {f"answer_{gap[0][0]}": "From a viewer"})
