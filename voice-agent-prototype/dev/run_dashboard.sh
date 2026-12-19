@@ -3,6 +3,9 @@
 #
 #   dev/run_dashboard.sh [--owner 98xxxxxxxx] [--owner-email you@gmail.com]
 #                                                 then open http://127.0.0.1:8090 (not localhost)
+#   dev/run_dashboard.sh --supabase               the same, on the Supabase project .env.supabase is for
+#                                                 (python -m dashboard.supabase setup makes it): real
+#                                                 data, so no Docker and no Example Solar
 #
 # Starts the database if it is not running, applies the migrations, seeds Example Solar
 # (--owner makes your number its owner, --owner-email your Google address, so you can sign in),
@@ -18,6 +21,15 @@ cd "$(dirname "$0")/.."
 if [ -f dev/.env ]; then
   git check-ignore -q dev/.env || { echo "dev/.env is not gitignored; refusing to read secrets from it" >&2; exit 1; }
   set -a; . dev/.env; set +a
+fi
+
+if [ "${1:-}" = --supabase ]; then
+  [ $# -eq 1 ] || { echo "--supabase takes nothing after it: Example Solar is never put there" >&2; exit 2; }
+  [ -f .env.supabase ] || { echo "no .env.supabase: run venv/bin/python -m dashboard.supabase setup first" >&2; exit 1; }
+  git check-ignore -q .env.supabase || { echo ".env.supabase is not gitignored; refusing to read secrets from it" >&2; exit 1; }
+  set -a; . ./.env.supabase; set +a
+  export CALLVILO_ENV=development OTP_SENDER=dev
+  exec venv/bin/python dashboard_app.py --port 8090
 fi
 
 ADMIN=postgresql://postgres@127.0.0.1:55432/callvilo
