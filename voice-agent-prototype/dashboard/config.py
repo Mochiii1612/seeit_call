@@ -18,6 +18,9 @@ dev/run_dashboard.sh sets them.
     RECORDINGS_DIR   where the phone agent writes call recordings, read for the Conversation
                      page's player: /opt/trana/app/recordings on the server (readable through
                      the callvilo-rec group, deploy/calls_setup.sh), recordings/ on a laptop
+    SUPABASE_URL, SUPABASE_STORAGE_KEY, RECORDINGS_BUCKET
+                     recordings this machine does not have are read from Supabase Storage
+                     (voice_agent/recording_store.py); off when empty
     ASSISTANT        who drafts facts, jobs and script changes in the hire flow (dashboard/assistant.py):
                      off (the default in production: facts are the website's own passages,
                      flagged by rules; nothing is drafted), fake (the default on a laptop: fixed
@@ -157,6 +160,7 @@ from dashboard.mailer import ADDRESS_RE
 from dashboard.mailer import SENDERS as EMAIL_SENDERS
 from dashboard.phones import normalize_phone
 from dashboard.vobiz_api import APP_ID_RE, AUTH_ID_RE, TOKEN_RE
+from voice_agent.recording_store import RecordingStore, load_store
 
 log = logging.getLogger(__name__)
 
@@ -201,6 +205,7 @@ class DashboardSettings:
     google_client_secret: str = field(default="", repr=False)
     otp_allowlist: frozenset[str] = frozenset()
     recordings_dir: Path = DEFAULT_RECORDINGS["development"]
+    recording_store: RecordingStore | None = None
     assistant: str = "fake"
     assistant_model: str = ""
     daily_limit: int = DEFAULT_DAILY_LIMIT
@@ -472,6 +477,7 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
                              google_client_id=google_id, google_client_secret=google_secret,
                              otp_allowlist=allowlist,
                              recordings_dir=Path((e.get("RECORDINGS_DIR") or "").strip() or DEFAULT_RECORDINGS[env]),
+                             recording_store=load_store(e),
                              assistant=assistant, assistant_model=(e.get("ASSISTANT_MODEL") or "").strip(),
                              daily_limit=limits["ASSISTANT_DAILY_LIMIT"],
                              daily_limit_unpaid=limits["ASSISTANT_DAILY_LIMIT_UNPAID"], greeting_clips=clips,

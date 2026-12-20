@@ -29,6 +29,7 @@ if [ "${1:-}" = --supabase ]; then
   git check-ignore -q .env.supabase || { echo ".env.supabase is not gitignored; refusing to read secrets from it" >&2; exit 1; }
   set -a; . ./.env.supabase; set +a
   export CALLVILO_ENV=development OTP_SENDER=dev
+  export TEST_CALL_SOCKET="${TEST_CALL_SOCKET:-ws://127.0.0.1:8080/test-call/ws}"  # dev/run_agent.sh answers it
   exec venv/bin/python dashboard_app.py --port 8090
 fi
 
