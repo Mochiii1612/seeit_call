@@ -61,7 +61,7 @@ from dashboard.mailer import make_mailer
 from dashboard.otp import OtpSender, make_sender
 from dashboard.usage import LimitReached, Meter
 from dashboard.vobiz_api import Vobiz, VobizError, clean_search, make_vobiz
-from voice_agent import call_cost, finance, pricing
+from voice_agent import call_cost, finance, pricing, recording_store
 from voice_agent.booking import DAY_NAMES, MAX_AHEAD_DAYS, NOTICE_MINUTES, PER_SLOT_MAX, SLOT_MINUTES, Hours
 from voice_agent.style import LANGUAGE_NAMES
 
@@ -284,6 +284,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                graph=None, brain=None, watch_whatsapp: bool = True) -> FastAPI:
     db = db or Database(settings.database_url)
     vobiz = vobiz or make_vobiz(settings)
+    fetched = recording_store.Fetched(settings.recordings_dir, settings.recording_store)
     assistant = assistant or make_assistant(settings.assistant, api_key=settings.sarvam_api_key,
                                             model=settings.assistant_model)
     recorder = recorder or Recorder(make_speaker(settings.greeting_clips, settings.sarvam_api_key), settings.clips_dir,
@@ -604,12 +605,17 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                                   "live": f"LIVE through Meta's Cloud API ({whatsapp_api.VERSION}); replies by the "
                                           f"{settings.whatsapp_ai} model; Embedded Signup "
                                           f"{'on' if settings.meta_config_id else 'off (no META_CONFIG_ID)'}"}[settings.whatsapp])
+        store = settings.recording_store
+        expiring = asyncio.create_task(recording_store.prune_forever(store), name="recordings retention") if store else None
+        log.info("recordings: %s", f"this machine's, then Supabase's (bucket {store.bucket}); Supabase's deleted after "
+                 f"{recording_store.KEEP_DAYS} days" if store else "this machine's only")
         yield
-        for task in (alerts, syncing, watching, resuming, guarding, checking, noticing, dialing, chatting, *buying):
+        for task in (expiring, alerts, syncing, watching, resuming, guarding, checking, noticing, dialing, chatting, *buying):
             if task is not None:
                 task.cancel()
         for task in list(reading):
             task.cancel()
+        fetched.close()
         await db.close()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -2169,9 +2175,10 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         found = await leads.conversation(db, session, call_id)
         if found is None:
             return Response("No such conversation in this workspace.\n", status_code=404, media_type="text/plain")
-        playable = recording.files(settings.recordings_dir, found["call"]["recording_path"])
+        recordings_dir = await asyncio.to_thread(fetched.root_for, found["call"]["recording_path"])
+        playable = recording.files(recordings_dir, found["call"]["recording_path"])
         # Where each turn begins in the recording: the player lights the one being heard.
-        starts = leads.play_starts(found["turns"], *recording.agent_spans(settings.recordings_dir,
+        starts = leads.play_starts(found["turns"], *recording.agent_spans(recordings_dir,
                                                                           found["call"]["recording_path"]))
         for turn, start in zip(found["turns"], starts):
             turn["start_s"] = start
@@ -2322,7 +2329,10 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if session is None:
             return Response("Sign in first.\n", status_code=401, media_type="text/plain")
         found = await leads.conversation(db, session, call_id)
-        wav = recording.mixed(settings.recordings_dir, found["call"]["recording_path"]) if found else None
+        wav = None
+        if found:
+            stem = found["call"]["recording_path"]
+            wav = recording.mixed(await asyncio.to_thread(fetched.root_for, stem), stem)
         if wav is None:
             return Response("No recording for this call.\n", status_code=404, media_type="text/plain")
         response = ranged(request, wav, "audio/wav")

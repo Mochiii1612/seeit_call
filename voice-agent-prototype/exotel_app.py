@@ -58,6 +58,7 @@ from voice_agent.conversation import CUT_OFF_MARKER, Conversation
 from voice_agent import details as caller_details
 from voice_agent.agent_db import load_agent_db_settings
 from voice_agent.call_records import CallWriter, prune_forever, record_from
+from voice_agent import recording_store
 from voice_agent.credits import rent_forever
 from voice_agent.routing import Router
 from voice_agent.employee import (GREETING_CLIP, GREETING_TEXT, NUDGE_CLIP, NUDGE_TEXT, EmployeeConfig,
@@ -2923,14 +2924,6 @@ class LoopbackCall:
         folder.mkdir(parents=True, exist_ok=True)
         stem = f"{datetime.now():%Y%m%d-%H%M%S}_{self.info.call_id if self.info else 'unknown'}"
         self.recording_stem = f"{self.telephony.name}/{stem}"
-        if self.records is not None:
-            # When the agent's audio played, for the dashboard to mix the two files (record_out).
-            # The caller's audio is continuous, so it began its own length before the last of it
-            # arrived; the first frame's arrival is no anchor, as frames wait while a call starts.
-            starts = ((self.last_media_at or 0.0) - self.seconds(len(self.inbound))) if self.inbound else 0.0
-            (folder / f"{stem}_timeline.json").write_text(json.dumps({
-                "rate": self.rate, "in_starts_at": round(starts, 3),
-                "out": [[offset, at] for offset, at in self._out_segments]}))
         for suffix, pcm in (("in", self.inbound), ("out", self.outbound)):
             path = folder / f"{stem}_{suffix}.wav"
             with wave.open(str(path), "wb") as w:
@@ -2939,6 +2932,17 @@ class LoopbackCall:
                 w.setframerate(self.rate)
                 w.writeframes(bytes(pcm))
             self.say(f"wrote {shown_path(path)} ({self.seconds(len(pcm)):.1f} s)")
+        if self.records is not None:
+            # When the agent's audio played, for the dashboard to mix the two files (record_out).
+            # The caller's audio is continuous, so it began its own length before the last of it
+            # arrived; the first frame's arrival is no anchor, as frames wait while a call starts.
+            # Last, and moved into place whole: the copy to Supabase starts from it (recording_store).
+            starts = ((self.last_media_at or 0.0) - self.seconds(len(self.inbound))) if self.inbound else 0.0
+            part = folder / f"{stem}_timeline.part"
+            part.write_text(json.dumps({
+                "rate": self.rate, "in_starts_at": round(starts, 3),
+                "out": [[offset, at] for offset, at in self._out_segments]}))
+            part.replace(folder / f"{stem}_timeline.json")
 
     def gap_report(self) -> str:
         """Delivery jitter: how late each media event was compared with the one before."""
@@ -3192,12 +3196,19 @@ def build_app(mode: str = "loopback") -> FastAPI:
                         speaking, recorded or "an unrecorded voice")
         # Postgres (voice_agent/agent_db.py): both off unless switched on in agent-db.env.
         pg = load_agent_db_settings()
-        state["records"] = state["router"] = None
+        state["records"] = state["router"] = state["uploader"] = None
         background: list[asyncio.Task] = []
         if mode == "agent" and pg.calls_to_pg:
             state["records"] = CallWriter(pg.url)
             state["records"].start()
             background.append(asyncio.create_task(prune_forever(pg.url, RECORDINGS_ROOT), name="retention"))
+            store = recording_store.load_store()
+            if store is not None:
+                state["uploader"] = recording_store.Uploader(store, RECORDINGS_ROOT)
+                background.append(asyncio.create_task(state["uploader"].run(), name="recordings to supabase"))
+                background.append(asyncio.create_task(recording_store.prune_forever(store), name="supabase retention"))
+            log.info("recordings: %s", f"copied to Supabase (bucket {store.bucket}), kept {recording_store.KEEP_DAYS} days"
+                     if store else "on this machine only")
         if mode == "agent" and pg.routing:
             state["router"] = Router(pg.url, fallback=employee, fallback_prompt=state["prompt"], settings=settings,
                                      clip=recorded_clip, rates=line_rates(), warm=load_goodbyes, credits=pg.credits,
@@ -3282,6 +3293,8 @@ def build_app(mode: str = "loopback") -> FastAPI:
                                router=state["router"]).run()
         finally:
             state["live"] -= 1
+            if state["uploader"] is not None:
+                state["uploader"].wake()
         with suppress(Exception):
             await ws.close()
 
