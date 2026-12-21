@@ -2310,3 +2310,6 @@ html[data-theme="dark"] .cs-opt-radio.is-on { border-color: var(--v3-blue); }
 html[data-theme="dark"] .cs-opt-radio.is-on::after { background: var(--v3-blue); }
 html[data-theme="dark"] .cs-gcal { color: #4285F4; background: #141414; border: 2px solid #314F80; }
 html[data-theme="dark"] .ov-test .try-card #try-heading, html[data-theme="dark"] .ov-test .try-card h3 { color: var(--v3-ink); }
+html[data-theme="dark"] .kn-facts .kn-fact-list { border-top: 1px solid var(--v3-line); }
+html[data-theme="dark"] .kn-foot { border-top: 1px solid var(--v3-line); color: var(--v3-muted); background: inherit; }
+html[data-theme="dark"] .kn-foot { --lp-green: var(--v3-blue); --lp-ink: var(--v3-ink); --lp-line: var(--v3-line); --lp-card: transparent; }
