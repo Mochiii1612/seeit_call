@@ -1214,6 +1214,41 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
   }
   // The facts' drag handles (or the arrow keys on one): the order is saved as it is dropped.
   for (const list of document.querySelectorAll("[data-fact-list]")) {
+    // Ten facts a page: the others stay in the form (hidden), so a save still sends them all.
+    const box = list.closest("[data-fact-box]");
+    const count = box?.querySelector("[data-fact-count]");
+    const pager = box?.querySelector("[data-fact-pager]");
+    const perPage = Number(box?.dataset.perPage) || 10;
+    const storeKey = "facts-page-" + location.pathname;
+    const pagesOf = () => Math.max(1, Math.ceil(list.children.length / perPage));
+    let page = Math.min(pagesOf(), Math.max(1, Number(sessionStorage.getItem(storeKey)) || 1));
+    const show = (n, keep) => {
+      page = Math.min(pagesOf(), Math.max(1, n));
+      sessionStorage.setItem(storeKey, String(page));
+      const total = list.children.length;
+      Array.from(list.children).forEach((li, i) => { li.hidden = Math.floor(i / perPage) + 1 !== page; });
+      if (!keep) list.scrollTop = 0;
+      if (count) count.textContent = pagesOf() > 1
+        ? `Showing ${(page - 1) * perPage + 1}–${Math.min(total, page * perPage)} of ${total} facts`
+        : `${total} fact${total === 1 ? "" : "s"}`;
+      if (!pager) return;
+      pager.hidden = pagesOf() < 2;
+      const arrow = (to, label, name, on) => on
+        ? `<a href="#" data-to="${to}" aria-label="${label}"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${name}</svg></a>`
+        : `<span class="is-off" aria-hidden="true"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${name}</svg></span>`;
+      let html = arrow(page - 1, "Previous page", '<path d="m15 6-6 6 6 6"/>', page > 1);
+      for (let n = 1; n <= pagesOf(); n++) {
+        html += n === page ? `<span class="is-on" aria-current="page">${n}</span>` : `<a href="#" data-to="${n}" aria-label="Page ${n}">${n}</a>`;
+      }
+      pager.innerHTML = html + arrow(page + 1, "Next page", '<path d="m9 6 6 6-6 6"/>', page < pagesOf());
+    };
+    pager?.addEventListener("click", (event) => {
+      const link = event.target.closest("a[data-to]");
+      if (!link) return;
+      event.preventDefault();
+      show(Number(link.dataset.to));
+    });
+    if (box) show(page, true);
     const save = () => fetch(list.dataset.order, {
       method: "POST", credentials: "same-origin",
       body: new URLSearchParams({ csrf: list.dataset.csrf, order: Array.from(list.children, (li) => li.dataset.id).join(",") }),
@@ -1227,6 +1262,7 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
         if (!other) return;
         event.preventDefault();
         if (event.key === "ArrowUp") list.insertBefore(item, other); else list.insertBefore(other, item);
+        if (box) show(Math.floor(Array.from(list.children).indexOf(item) / perPage) + 1, true);
         grip.focus();
         save();
       });

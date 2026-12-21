@@ -5561,3 +5561,22 @@ html[data-theme="dark"] .ep-callout text { fill: #121633; }
 .ep-page .ep-crumbs, .ep-page .ep-head, .ep-page .publish-bar, .ep-page .ep-draft, .ep-page .ep-status,
 .ep-page .ep-pills, .ep-page .ep-tabs { margin-bottom: 0; }
 .ep-page .ep-pills { padding-bottom: 6px; }
+
+/* Facts in one fixed box (21 Dec 2026): the card is as tall as the left column; its heading stays on
+   top, only the facts scroll (ten a page) and "Showing 1-10 of 17 facts" with the page numbers stays
+   at its foot, as on Leads. */
+.kn-facts { display: flex; flex-direction: column; gap: 0; overflow: hidden; height: 640px; }
+.kn-facts .kn-head { flex: none; padding-bottom: 12px; }
+.kn-facts > .kn-sub { margin-top: 6px; }
+.kn-facts-form { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.kn-facts .kn-fact-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-width: thin; margin-right: -8px; padding-right: 8px; border-top: 1px solid var(--v3-line); }
+.kn-facts .kn-fact[hidden] { display: none; }
+.kn-foot { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 0 -22px -20px; padding: 14px 22px;
+  border-top: 1px solid var(--v3-line); font-size: 13px; color: var(--v3-muted); background: inherit; }
+.kn-foot { --lp-green: var(--v3-blue); --lp-ink: var(--v3-ink); --lp-line: var(--v3-line); --lp-card: transparent; }
+.kn-foot .lp-pager[hidden] { display: none; }
+.kn-foot .lp-pager a { text-decoration: none; }
+@media (min-width: 1101px) {
+  .kn-grid { align-items: stretch; }
+  .kn-facts { align-self: stretch; height: auto; min-height: 520px; contain: size; }
+}
