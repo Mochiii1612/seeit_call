@@ -141,6 +141,7 @@ def main() -> None:
     restarts()
     arguments()
     env_line()
+    razorpay_keys()
 
     print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")
     sys.exit(1 if failures else 0)
@@ -313,6 +314,81 @@ def env_line() -> None:
               r.stderr)
     finally:
         shutil.rmtree(folder)
+
+
+FAKE_CURL = """#!/usr/bin/env bash
+# Stands in for curl in razorpay_keys(): no network. Keeps its arguments and its stdin (the -K config) for the
+# test, and answers the HTTP code in $FAKE_CODE.
+printf '%s\\n' "$*" > "$FAKE_LOG.args"
+cat > "$FAKE_LOG.stdin"
+printf '%s' "${FAKE_CODE:-200}"
+"""
+
+
+def razorpay_keys() -> None:
+    """./deploy.sh razorpay-keys laptop, in a made-up checkout: Razorpay is a fake curl, so no network and
+    nothing reaches the server (the laptop form never uses SSH)."""
+    print("\nrazorpay-keys laptop: the keys checked, then into dev/.env, one line each")
+    root = Path(tempfile.mkdtemp())
+    try:
+        shutil.copy(HERE / "deploy.sh", root / "deploy.sh")
+        git(root, "init", "-q")
+        put(root, ".gitignore", ".env\n")
+        env = root / "dev" / ".env"
+        put(root, "dev/.env", "GOOGLE_CLIENT_ID=123-abc.apps.googleusercontent.com\nOTHER=kept\n")
+        env.chmod(0o600)
+        bin_dir = root / "fakebin"
+        bin_dir.mkdir()
+        (bin_dir / "curl").write_text(FAKE_CURL)
+        (bin_dir / "curl").chmod(0o755)
+        log = root / "curl"
+        key_id, key_secret = "rzp_test_Fake0123456", "FakeSecretAbcdef0123456789"
+
+        def run(typed: str, code: str = "200") -> subprocess.CompletedProcess:
+            return subprocess.run(["bash", str(root / "deploy.sh"), "razorpay-keys", "laptop"], input=typed,
+                                  capture_output=True, text=True, timeout=60,
+                                  env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "FAKE_CODE": code,
+                                       "FAKE_LOG": str(log)})
+
+        before = env.read_text()
+        r = run(f"rzp_live_Fake0123456\n{key_secret}\n")
+        check("a live key on the laptop: refused, nothing changed", r.returncode != 0 and "test keys only" in r.stderr
+              and env.read_text() == before, r.stderr)
+        r = run(f"{key_id}\nshort\n")
+        check("a secret that isn't one: refused, nothing changed", r.returncode != 0 and env.read_text() == before, r.stderr)
+        r = run(f"{key_id}\n{key_secret}\n", code="401")
+        check("Razorpay refuses the keys: nothing changed", r.returncode != 0 and "refused these keys" in r.stderr
+              and env.read_text() == before, r.stderr)
+        check("the secret went to curl on its stdin, not its command line",
+              key_secret not in (log.with_suffix(".args")).read_text()
+              and f'user = "{key_id}:{key_secret}"' in log.with_suffix(".stdin").read_text())
+
+        r = run(f"{key_id}\n{key_secret}\n")
+        lines = env.read_text().splitlines()
+        hook = next((x.split("=", 1)[1] for x in lines if x.startswith("RAZORPAY_WEBHOOK_SECRET=")), "")
+        check("accepted: the key id, key secret and a new webhook secret saved", r.returncode == 0
+              and f"RAZORPAY_KEY_ID={key_id}" in lines and f"RAZORPAY_KEY_SECRET={key_secret}" in lines
+              and len(hook) >= 24, (r.returncode, r.stderr, lines))
+        check("every other line as it was, in its place", lines[:2] == before.splitlines())
+        check("dev/.env still readable by its owner only", env.stat().st_mode & 0o777 == 0o600, oct(env.stat().st_mode))
+        check("the key secret is never printed", key_secret not in r.stdout + r.stderr)
+        check("the webhook to set up: its secret, once, and the events", f"Secret:          {hook}" in r.stdout
+              and "payment.captured, order.paid" in r.stdout, r.stdout)
+
+        r = run(f"{key_id}\n{key_secret}\nn\n")
+        check("again, keeping the webhook secret: it stays, and isn't printed", r.returncode == 0
+              and f"RAZORPAY_WEBHOOK_SECRET={hook}" in env.read_text().splitlines() and hook not in r.stdout
+              and env.read_text().count("RAZORPAY_KEY_ID=") == 1, r.stdout)
+        r = run(f"{key_id}\n{key_secret}\ny\n")
+        check("again, asking for a new one: replaced", r.returncode == 0
+              and f"RAZORPAY_WEBHOOK_SECRET={hook}" not in env.read_text().splitlines(), r.stdout)
+
+        put(root, ".gitignore", "")
+        r = run(f"{key_id}\n{key_secret}\n")
+        check("dev/.env not gitignored: refused before anything is asked", r.returncode != 0
+              and "not gitignored" in r.stderr, r.stderr)
+    finally:
+        shutil.rmtree(root)
 
 
 if __name__ == "__main__":

@@ -47,6 +47,8 @@ Dependency shorthand: **→ needs X first**.
 
 - [ ] **Payment gateway** — *→ needs incorporation + bank account*
   - Razorpay/Stripe-style integration, invoices, GST on invoices.
+  - 21 Dec 2026: Razorpay Standard Checkout built for top-ups, working with test keys (docs/HANDOFF.md).
+    The payment.captured webhook too. Live keys, invoices and GST still wait for incorporation and a bank account.
 
 ## Go-to-market
 

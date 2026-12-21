@@ -1,7 +1,8 @@
 """The dashboard's pages: sign-in, and the app shell (sidebar and a page per section).
 
 Server-rendered HTML (Jinja2, autoescaped), one stylesheet, one small script; no build step,
-nothing loaded from another site (Content-Security-Policy: 'self' only).
+nothing loaded from another site (Content-Security-Policy: 'self' only), except Razorpay's checkout
+on Numbers & credits when paying online is on (PAY_SOURCES, dashboard/payments.py).
 
 Every form POST carries a CSRF token that must match the cv_csrf cookie (double submit), and
 a POST from another origin is refused. Cookies are HttpOnly and SameSite; in production they
@@ -24,6 +25,7 @@ import asyncio
 import hashlib
 import hmac
 import ipaddress
+import json
 import logging
 import math
 import re
@@ -52,7 +54,7 @@ from email.policy import HTTP
 from markupsafe import Markup, escape
 
 from dashboard import whatsapp, whatsapp_api, whatsapp_brain, whatsapp_web
-from dashboard import activity, auth, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, performance, recording, rent_notices, schedule, test_calls, wallets
+from dashboard import activity, auth, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, backend_of, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -106,7 +108,7 @@ OWNER_ONLY = {"/activity"}
 LATER: dict[str, tuple[str, str]] = {}
 ALERT_EVERY_S = 600  # how often the low-credit emails are looked for (dashboard/credits.py)
 LOSS_WATCH_S = 60  # how often the loss guard looks for charged calls that lost money (migrations/0018)
-LEGAL_UPDATED = "13 December 2026"  # /privacy and /terms: change it with their words
+LEGAL_UPDATED = "21 December 2026"  # /privacy and /terms: change it with their words
 NOTICES_EVERY_S = 300  # rent reminders, unpaid numbers stopped at 6 PM, the daily summary (dashboard/rent_notices.py)
 WALLET_WATCH_S = 3600  # how often our provider wallets are checked (dashboard/wallets.py); each level alerted once a day
 LOSS_ALERTS_AT_ONCE = 20
@@ -115,6 +117,12 @@ FOR_SALE_SHOWN = 6  # numbers for sale on the Numbers & credits page; /numbers h
 CART_PACKS = (100, 250, 500, 1000)  # minutes the cart offers, besides any number of the owner's own
 CART_DEFAULT = 250
 CART_MOST_MINUTES = 100_000
+RAZORPAY_WEBHOOK_BYTES = 64 * 1024  # a payment's webhook is a few KB
+# Numbers & credits, when paying online is on: Razorpay's checkout script, the frame it opens, its
+# JSONP and its error reports (checkout.js). Its one <style> is not allowed: app.css has its rules.
+PAY_SOURCES = {"script-src": ("https://checkout.razorpay.com", "https://api.razorpay.com"),
+               "frame-src": ("https://api.razorpay.com",),
+               "connect-src": ("https://api.razorpay.com", "https://lumberjack.razorpay.com")}
 HOST_NAME = re.compile(r"[A-Za-z0-9.-]+(:[0-9]{1,5})?")  # a Host header fit to go into a header
 SECURITY_HEADERS = {
     "Content-Security-Policy": ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
@@ -134,9 +142,22 @@ def greeting(hour: int) -> str:
     return "Good morning" if 4 <= hour < 12 else "Good afternoon" if 12 <= hour < 17 else "Good evening"
 
 
+def with_sources(policy: str, extra: dict[str, tuple[str, ...]]) -> str:
+    """A Content-Security-Policy with more sources for some directives; a directive it lacks starts from
+    'self' (what default-src gave it)."""
+    parts = [p.strip() for p in policy.split(";") if p.strip()]
+    for directive, sources in extra.items():
+        at = next((i for i, p in enumerate(parts) if p.split()[0] == directive), None)
+        if at is None:
+            parts.append(" ".join((directive, "'self'", *sources)))
+        else:
+            parts[at] = " ".join((parts[at], *sources))
+    return "; ".join(parts)
+
+
 def cart_of(prices: pricing.Pricing | None, query) -> dict | None:
     """The Numbers & credits cart (18 Dec 2026): minutes at one price a minute, and a number from those for sale.
-    Online payment is the payments track's: until then its Pay button stays off. None without one price a
+    Its Pay button pays for it online when Razorpay's keys are set (dashboard/payments.py). None without one price a
     minute (two tiers, or billing at cost: credit, not minutes, is what is bought then)."""
     if prices is None or not prices.one_rate:
         return None
@@ -281,8 +302,11 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                vobiz: Vobiz | None = None, watch_numbers: bool = True,
                watch_losses: bool = True, watch_wallets: bool | None = None,
                watch_notices: bool = True, calls=None, watch_dialer: bool = True, test_calls_dialer=None,
-               graph=None, brain=None, watch_whatsapp: bool = True) -> FastAPI:
+               graph=None, brain=None, watch_whatsapp: bool = True,
+               razorpay: payments.Razorpay | None = None) -> FastAPI:
     db = db or Database(settings.database_url)
+    if razorpay is None and settings.pay_on:
+        razorpay = payments.Razorpay(settings.razorpay_key_id, settings.razorpay_key_secret)
     vobiz = vobiz or make_vobiz(settings)
     fetched = recording_store.Fetched(settings.recordings_dir, settings.recording_store)
     assistant = assistant or make_assistant(settings.assistant, api_key=settings.sarvam_api_key,
@@ -348,7 +372,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return None
 
     async def admin_alert(kind: str, text: str) -> None:
-        """An alert for us (kind "numbers", "finance" or "wallet"): always in the journal ("<kind> alert:"), and
+        """An alert for us (kind "numbers", "finance", "wallet" or "payments"): always in the journal ("<kind> alert:"), and
         emailed to ALERT_EMAIL when a sender is on. Never shown to a customer."""
         log.warning("%s alert: %s", kind, text)
         if mailer.enabled and settings.alert_email:
@@ -677,6 +701,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if settings.test_call_socket:
             socket_origin = "{0.scheme}://{0.netloc}".format(urlsplit(settings.test_call_socket))
             security["Content-Security-Policy"] += f"; connect-src 'self' {socket_origin}"
+    pay_policy = with_sources(security["Content-Security-Policy"], PAY_SOURCES) if razorpay else ""
 
     same_host_socket = settings.test_calls_on and not settings.test_call_socket
 
@@ -1218,12 +1243,103 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             cart["number"] = next((x for x in for_sale["numbers"] if x["e164"] == wanted), None)
             cart["total"] = cart["minutes"] * cart["per_minute"] + (cart["number"]["quote"].first_month
                                                                     if cart["number"] else 0)
-        return render(request, "billing.html", {
+        response = render(request, "billing.html", {
             **context, **overview, "numbers": numbers, "filters": filters, "prices": current,
             "numbers_on": settings.numbers_on, "for_sale": for_sale, "search": search,
-            "cart": cart,
+            "cart": cart, "pay_on": razorpay is not None and cart is not None,
+            "paid": request.query_params.get("paid") == "1",
             "KIND_FILTERS": credits.KIND_FILTERS, "query": credits.query_of(filters),
             "is_filtered": any(filters.values()), "today_iso": today.isoformat()})
+        if razorpay is not None and cart is not None:
+            response.headers["Content-Security-Policy"] = pay_policy
+        return response
+
+    async def pay_session(request: Request) -> tuple[auth.Session | None, dict | None, JSONResponse | None]:
+        """(session, form) for the Pay endpoints, or the JSON answer to send instead."""
+        if razorpay is None:
+            return None, None, JSONResponse({"error": "Paying online isn’t switched on."}, status_code=404)
+        fields = await form(request)
+        if fields is None:
+            return None, None, JSONResponse({"error": "This page is out of date. Reload it and try again."},
+                                            status_code=403)
+        session = await app_session(request)
+        if session is None:
+            return None, None, JSONResponse({"error": "Sign in again."}, status_code=401)
+        if not credits.can_see_money(session):
+            return None, None, JSONResponse({"error": "Only the workspace's owner and managers can add credits."},
+                                            status_code=403)
+        return session, fields, None
+
+    @app.post("/billing/pay")
+    async def billing_pay(request: Request) -> Response:
+        """The cart's Pay button: a Razorpay order for its minutes (and number), priced here. JSON."""
+        session, fields, refused = await pay_session(request)
+        if refused is not None:
+            return refused
+        number = None
+        e164 = (fields.get("number") or "").strip()
+        if e164:
+            try:
+                _, quote = await asyncio.wait_for(number_buy.prepare(vobiz, number_price(), e164), VOBIZ_READ_S)
+            except number_buy.BuyRefused as exc:
+                return JSONResponse({"error": f"{exc} Remove it from your cart to pay for the minutes."},
+                                    status_code=409)
+            except asyncio.TimeoutError:
+                return JSONResponse({"error": "Our number provider took too long to answer. Please try again."},
+                                    status_code=504)
+            number = (e164, quote.first_month)
+        try:
+            order = await payments.start(db, razorpay, session, prices(), fields.get("minutes", ""), number)
+        except payments.PayRefused as exc:
+            return JSONResponse({"error": str(exc)}, status_code=exc.status)
+        return JSONResponse(order)
+
+    @app.post("/billing/pay/verify")
+    async def billing_pay_verify(request: Request) -> Response:
+        """What Razorpay's checkout handed the page when the payment succeeded: credited once it is proven. JSON."""
+        session, fields, refused = await pay_session(request)
+        if refused is not None:
+            return refused
+        try:  # rent is due by the India date, as in ./deploy.sh add-credits
+            done = await payments.confirm(db, razorpay, session, prices(), fields.get("razorpay_order_id", ""),
+                                          fields.get("razorpay_payment_id", ""), fields.get("razorpay_signature", ""),
+                                          datetime.now(ZoneInfo("Asia/Kolkata")).date(), client_ip(request))
+        except payments.PayRefused as exc:
+            return JSONResponse({"error": str(exc)}, status_code=exc.status)
+        if done["number"] and settings.numbers_on:  # the cart had a number: buy it with the credits just added
+            after = "/numbers/buy?" + urlencode({"e164": done["number"]})
+        else:
+            after = "/billing?paid=1#ledger-title"
+        return JSONResponse({"ok": True, "credited": done["credited"], "balance": done["balance"], "next": after})
+
+    @app.post("/razorpay/webhook")
+    async def razorpay_webhook(request: Request) -> Response:
+        """Razorpay's webhook (payment.captured, order.paid): credits a payment the page never confirmed.
+        No session and no CSRF token: Razorpay's signature under RAZORPAY_WEBHOOK_SECRET is the proof."""
+        if razorpay is None or not settings.razorpay_webhook_secret:
+            return Response(status_code=404)
+        if int(request.headers.get("content-length") or 0) > RAZORPAY_WEBHOOK_BYTES:
+            return Response(status_code=413)
+        body = bytearray()
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > RAZORPAY_WEBHOOK_BYTES:
+                return Response(status_code=413)
+        if not payments.webhook_signed(settings.razorpay_webhook_secret, bytes(body),
+                                       request.headers.get("x-razorpay-signature")):
+            log.warning("payments: a Razorpay webhook with a missing or wrong signature was refused")
+            return Response(status_code=400)
+        try:
+            payload = json.loads(bytes(body))
+        except ValueError:
+            return Response(status_code=200)  # signed but unreadable: sending it again won't help
+        # The database down raises: a 5xx, and Razorpay sends it again later.
+        done, alert = await payments.on_webhook(db, payload, prices(), datetime.now(ZoneInfo("Asia/Kolkata")).date())
+        if done:
+            log.info("payments: webhook: %s", done)
+        if alert:
+            await admin_alert("payments", alert)
+        return Response(status_code=200)
 
     async def vobiz_renewals(rows: list[dict]) -> dict:
         """e164 -> the date Vobiz next renews it, for each number of the page with no rent date of ours (a

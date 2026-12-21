@@ -56,9 +56,13 @@ def main() -> None:
     pages = " ".join(p.read_text() for p in (HERE / "dashboard/templates").glob("*.html")) \
         + (HERE / "site/index.html").read_text()
     scripts = " ".join(re.findall(r"<script[^>]*>", pages, re.I))
-    check("no analytics or advertising script anywhere: every script is our own",
-          scripts and all("src=" not in tag or re.search(r'src="(/static/|/site/|\{\{)', tag) for tag in re.findall(r"<script[^>]*>", pages, re.I))
+    # Razorpay's checkout (Numbers & credits, Pay) is the one script from elsewhere: a payment processor the
+    # Privacy policy names, not analytics.
+    check("no analytics or advertising script anywhere: every script is our own, or Razorpay's checkout",
+          scripts and all("src=" not in tag or re.search(r'src="(/static/|/site/|\{\{|https://checkout\.razorpay\.com/v1/checkout\.js")', tag)
+                          for tag in re.findall(r"<script[^>]*>", pages, re.I))
           and not re.search(r"gtag|googletagmanager|plausible|umami|facebook\.net|hotjar", pages, re.I), scripts)
+    check("and the Privacy policy names Razorpay", "<strong>Razorpay</strong>" in (HERE / "dashboard/templates/privacy.html").read_text())
 
     with throwaway_database() as urls:
         base = settings(urls.dashboard)

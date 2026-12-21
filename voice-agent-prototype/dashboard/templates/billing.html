@@ -1,5 +1,6 @@
 {% extends "app.html" %}
 {% block title %}Callvilo · Numbers & credits{% endblock %}
+{% block head %}{% if pay_on %}<script src="https://checkout.razorpay.com/v1/checkout.js" defer></script>{% endif %}{% endblock %}
 {% block main %}
 <div class="page-head page-head-row">
   <div class="head-main">
@@ -26,6 +27,9 @@
 </div>
 {% else %}
 
+{% if paid %}
+<div class="alert alert-notice billing-paid" role="status">Payment received. Your credits are in your balance, and the top-up is in your credit history below.</div>
+{% endif %}
 {% if rent_warning %}
 <div class="credit-banner is-{{ rent_warning.tone }}" role="status">
   <strong>{{ rent_warning.title }}</strong>
@@ -134,7 +138,7 @@
 
 {% if cart %}
 {# The cart (18 Dec 2026): minutes at one price, and a number from those for sale. It works as a plain form
-   (GET /billing); app.js keeps its total up to date without a reload. Paying is the payments track's. #}
+   (GET /billing); app.js keeps its total up to date without a reload. Pay (with RAZORPAY_KEY_ID set) opens Razorpay's checkout: dashboard/payments.py. #}
 <form class="cart panel" id="add-credits" method="get" action="/billing#add-credits" data-cart data-rate="{{ cart.per_minute }}"
       data-least="{{ cart.least }}" data-most="{{ cart.most }}" aria-labelledby="cart-title">
   <div class="cart-pick">
@@ -209,8 +213,15 @@
     </dl>
     {% if numbers %}<p class="panel-note" id="one-number"{% if not cart.number %} hidden{% endif %}>Your workspace already has {{ numbers[0].e164 | pretty_phone }}. For now each workspace has one number, so this one waits until more are allowed.</p>{% endif %}
     <input type="hidden" name="number" value="{{ cart.number.e164 if cart.number else '' }}" data-number-field disabled>
+    {% if pay_on %}
+    <button class="btn btn-primary btn-block" type="button" aria-describedby="pay-how" id="pay" data-pay
+            data-csrf="{{ csrf }}">Pay <span id="pay-total">{{ cart.total | rupees }}</span></button>
+    <p class="alert alert-error pay-error" id="pay-error" role="alert" hidden></p>
+    <p class="panel-note" id="pay-how">Paid securely through Razorpay: UPI, cards, net banking or wallets. Your credits show here as soon as the payment is done.</p>
+    {% else %}
     <button class="btn btn-primary btn-block" type="button" disabled aria-describedby="pay-soon" id="pay">Pay <span id="pay-total">{{ cart.total | rupees }}</span></button>
     <p class="panel-note" id="pay-soon">Online payment is coming soon. Until then the Callvilo team adds your credits: contact us, and it shows here as a top-up.</p>
+    {% endif %}
     <noscript><button class="btn btn-quiet btn-small" type="submit">Update total</button></noscript>
   </aside>
 </form>
