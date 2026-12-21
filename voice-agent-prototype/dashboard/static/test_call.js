@@ -25,6 +25,24 @@
   const againButton = document.querySelector("[data-test-call-again]");
   const spokeTime = document.querySelector("[data-spoke-time]");
   const SPOKE_S = 15;
+  // The campaign practice page's "Call summary" (data-tc-summary): what the call just made came to,
+  // from the call itself (its length, how often each side spoke), then the saved call's own link and
+  // what it noted. Pages without it (the hiring page) are untouched.
+  const summary = document.querySelector("[data-tc-summary]");
+  const sum = (key) => summary?.querySelector(`[data-sum="${key}"]`);
+  const times = (n) => `${n} time${n === 1 ? "" : "s"}`;
+  const summarise = (patch) => {
+    if (!summary) return;
+    summary.querySelector("[data-sum-empty]").hidden = true;
+    summary.querySelector("[data-sum-body]").hidden = false;
+    const state = summary.querySelector("[data-sum-state]");
+    if ("state" in patch) { state.textContent = patch.state; state.classList.toggle("is-warn", !!patch.warn); }
+    for (const key of ["length", "limit", "you", "it"]) if (key in patch && sum(key)) sum(key).textContent = patch[key];
+    if (patch.reset) {
+      summary.querySelector("[data-sum-link]").hidden = true;
+      summary.querySelector("[data-sum-noted]").hidden = true;
+    }
+  };
   const tick = (key, on = true) => checks?.querySelector(`[data-check="${key}"]`)?.classList.toggle("is-done", on);
 
   function say(text) {
@@ -177,6 +195,7 @@
     tick() {
       began = performance.now();
       timer.hidden = false;
+      timer.classList.remove("is-idle");
       const update = () => {
         const gone = (performance.now() - began) / 1000;
         if (live) {
@@ -270,13 +289,13 @@
       for (const track of this.mic.getTracks()) track.stop();
       if (this.node) this.node.port.onmessage = null;
       setTimeout(() => this.context.close(), this.untilPlayed() + 100);
-      timer.hidden = true;
+      const gone = elapsed();
+      if (live && summary) { timer.classList.add("is-idle"); if (began) timer.textContent = mmss(gone); } else timer.hidden = true;
       endButton.hidden = true;
       startButton.hidden = false;
       startButton.disabled = false;
       if (live) {
         startButton.querySelector("span:last-child").textContent = "Call again";
-        const gone = elapsed();
         tick("ended");
         if (liveBadge) liveBadge.hidden = true;
         if (going) going.hidden = true;
@@ -284,6 +303,20 @@
         const passed = callerSpoke && agentSpoke && gone >= SPOKE_S;
         if (passed && doneButton) doneButton.disabled = false;
         say(passed ? "Call ended. That counts as your test call." : `Call ended. Talk for at least ${SPOKE_S} seconds for it to count.`);
+        if (summary) {
+          if (!began) {
+            summarise({ state: "The call didn't connect. Try again.", warn: true, length: "—", limit: "—", you: "—", it: "—" });
+          } else {
+            const keys = Array.from(seen.keys());
+            const max = Number(summary.dataset.maxSeconds) || 0;
+            summarise({
+              state: passed ? "Call completed" : `A short call: talk for at least ${SPOKE_S} seconds for it to count`, warn: !passed,
+              length: mmss(gone), limit: `${max && gone > max ? "Over" : "Within"} ${summary.dataset.maxMinutes} min`,
+              you: times(keys.filter((k) => k.endsWith(":you")).length), it: times(keys.filter((k) => k.endsWith(":it")).length),
+            });
+            this.showSummary(0);
+          }
+        }
         call = null;
         return;
       }
@@ -291,6 +324,32 @@
       say("Call ended.");
       call = null;
       this.showSaved(0);
+    }
+
+    // The summary's link to the saved call, and what the call noted, once the agent has written its end.
+    async showSummary(attempt) {
+      await new Promise((resolve) => setTimeout(resolve, 1500 * (attempt + 1)));
+      try {
+        const url = `${summary.dataset.result}${this.started.id}`;
+        const response = await fetch(`${url}?part=1`, { credentials: "same-origin" });
+        if (!response.ok) return;
+        const page = new DOMParser().parseFromString(await response.text(), "text/html");
+        const result = page.querySelector("[data-test-call-result]");
+        if (!result) return;
+        if (result.dataset.ended !== "1" && attempt < 2) {
+          this.showSummary(attempt + 1);
+          return;
+        }
+        const link = summary.querySelector("[data-sum-link]");
+        link.href = url;
+        link.hidden = false;
+        const rows = Array.from(result.querySelectorAll(".test-call-noted > div"));
+        const noted = summary.querySelector("[data-sum-noted]");
+        summary.querySelector(".tc-sum-noted").replaceChildren(...rows.map((row) => row.cloneNode(true)));
+        noted.hidden = rows.length === 0;
+      } catch {
+        // the summary stays as the call left it
+      }
     }
 
     // The transcript as saved (once the agent has written the call's end), in place of the live one.
@@ -385,6 +444,11 @@
       return;
     }
     say("Connecting…");
+    if (summary) {
+      timer.textContent = "00:00";
+      timer.classList.add("is-idle");
+      summarise({ state: "Call in progress…", warn: false, length: "—", limit: "—", you: "—", it: "—", reset: true });
+    }
     call = new Call(context, mic, started);
     startButton.hidden = true;
     endButton.hidden = false;

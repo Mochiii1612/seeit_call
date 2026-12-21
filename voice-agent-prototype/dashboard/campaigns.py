@@ -82,7 +82,18 @@ SOURCES = {
     "opted_in": "People who agreed to get calls from us",
     "other": "Another list (bought, collected elsewhere, or not sure)",
 }
-SKIPPED = {"bad_number": "Not a mobile number", "duplicate": "Same number again", "do_not_call": "On the do-not-call list"}
+SKIPPED = {"bad_number": "Invalid phone number", "duplicate": "Duplicate contact", "do_not_call": "On the do-not-call list"}
+# A bad_number with nothing in the number's cell is a missing one, said apart from an invalid one
+# (21 Dec 2026): the stored reason stays "bad_number".
+MISSING_NUMBER = "Missing phone number"
+SKIP_ORDER = ("Invalid phone number", "Duplicate contact", MISSING_NUMBER, "On the do-not-call list")
+
+
+def skip_reason(skipped: str, raw_number: str | None) -> str:
+    """Why a contact is left out, as the pages say it."""
+    if skipped == "bad_number" and not (raw_number or "").strip():
+        return MISSING_NUMBER
+    return SKIPPED[skipped]
 # Column roles, and the header words that suggest each (lower case, matched as parts of the header).
 # Company and source (19 Dec 2026 designs) are kept with each contact under those names, for the
 # agent and the results; the other columns under their own headers.
@@ -618,8 +629,12 @@ async def delete(db: Database, session: Session, campaign_id: str, ip: str | Non
 
 
 # The steps a draft campaign goes through (19 Dec 2026 designs), each its own page (?step=).
-STEPS = {"setup": "Setup", "upload": "Upload list", "columns": "Columns", "eligibility": "Eligibility",
+STEPS = {"setup": "Setup", "upload": "Upload", "columns": "Columns", "eligibility": "Eligibility",
          "script": "Script", "practice": "Practice", "review": "Review"}
+# The journey as the progress bar shows it (21 Dec 2026): the draft's seven steps, then the two
+# a started campaign is in. Running and Results are never pages of ?step=: they are what a
+# campaign that has been started shows, so a draft cannot open them.
+STAGES = {**STEPS, "running": "Running", "results": "Results"}
 NEEDS_LIST = ("columns", "eligibility")
 
 
@@ -673,7 +688,7 @@ async def page(db: Database, session: Session, campaign_id: str, today: date,
     for c in contacts:
         c["shown"] = mask(c["number"]) if c["number"] else (c["raw_number"] or "(empty)")
         if c["skipped"]:
-            c["state"], c["why"] = "skipped", SKIPPED[c["skipped"]]
+            c["state"], c["why"] = "skipped", skip_reason(c["skipped"], c["raw_number"])
             counts["skipped"] += 1
             counts["dnc" if c["skipped"] == "do_not_call" else "left_out"] += 1
             reasons[c["why"]] = reasons.get(c["why"], 0) + 1
@@ -692,8 +707,8 @@ async def page(db: Database, session: Session, campaign_id: str, today: date,
     return {"campaign": campaign, "contacts": contacts, "counts": counts, "reasons": reasons,
             "header": table.get("header") or [], "columns": campaign["columns"] or {},
             "can_edit": can_edit(session), "script": script, "calls": calls, "results": results,
-            "skipped_reasons": {SKIPPED[k]: sum(1 for c in contacts if c["skipped"] == k) for k in SKIPPED},
-            "needs_140_reasons": {why: n for why, n in reasons.items() if why not in SKIPPED.values()},
+            "skipped_reasons": {why: reasons.get(why, 0) for why in SKIP_ORDER},
+            "needs_140_reasons": {why: n for why, n in reasons.items() if why not in SKIP_ORDER},
             "line": mask(line["e164"]) if line else "", "hours": hours,
             "money": coverage(money["balance"], money["reserve"],
                               calls["counts"]["queued"] + calls["counts"]["calling"] if calls else counts["ready"])

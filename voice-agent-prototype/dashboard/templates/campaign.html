@@ -83,9 +83,7 @@
       </details>
       {% endif %}
     </header>
-    {% if c.status == "draft" %}
-    {{ campaign_steps(STEPS, step, steps_done, c.id, c.file_name, NEEDS_LIST) }}
-    {% endif %}
+    {{ campaign_steps(STAGES, step, steps_done, c.id, c.file_name, NEEDS_LIST, c.status, can_edit) }}
     {{ alerts() }}
 
     {# ------------------------------------------------------------ 1 Setup #}
@@ -112,35 +110,44 @@
     {% elif step == "upload" %}
     <div class="cw-split">
       <section class="cw-box" aria-label="The list">
-        {% if can_edit %}
+        {% if can_edit and not c.file_name %}
         <form method="post" action="/calls-out/campaigns/{{ c.id }}/upload" enctype="multipart/form-data" class="cw-drop" data-upload-auto>
           <input type="hidden" name="csrf" value="{{ csrf }}">
           <label class="cw-drop-zone" for="list-file">
             <span class="cw-drop-icon" aria-hidden="true">{{ icon("upload", 26) }}</span>
             <strong>Drag and drop your file here</strong>
             <span>or <u>click to browse</u></span>
-            <small>CSV, XLSX (max {{ MAX_CONTACTS }} contacts){% if c.file_name %} · a new file replaces this list{% endif %}</small>
+            <small>CSV, XLSX (max {{ MAX_CONTACTS }} contacts, up to 2 MB)</small>
             <input id="list-file" class="cw-drop-input" type="file" name="file" accept=".csv,.xlsx,text/csv" required>
           </label>
           <button class="btn btn-quiet btn-small cw-drop-send" type="submit">Upload and check</button>
-          {% if upload_error %}<p class="field-error" role="alert">{{ upload_error }}</p>{% endif %}
         </form>
-        {% endif %}
-        {% if c.file_name %}
-        <div class="cw-file">
-          <span class="cw-file-icon{% if c.file_name.lower().endswith('.xlsx') %} is-xlsx{% endif %}" aria-hidden="true">{{ "X" if c.file_name.lower().endswith(".xlsx") else "CSV" }}</span>
-          <span class="cw-file-main"><strong>{{ c.file_name }}</strong><small>{{ counts.total }} row{{ "" if counts.total == 1 else "s" }} · {{ counts.total - counts.skipped }} kept</small></span>
+        {% elif c.file_name %}
+        {% set ext = "XLSX" if c.file_name.lower().endswith(".xlsx") else "CSV" %}
+        <div class="cw-file cw-file-card">
+          <span class="cw-file-icon{% if ext == 'XLSX' %} is-xlsx{% endif %}" aria-hidden="true">{{ "X" if ext == "XLSX" else "CSV" }}</span>
+          <span class="cw-file-main"><strong>{{ c.file_name }}</strong>
+            <small>{{ ext }} · {{ counts.total }} row{{ "" if counts.total == 1 else "s" }} · {{ counts.total - counts.skipped }} kept{% if counts.skipped %} · {{ counts.skipped }} left out{% endif %}</small></span>
           <span class="chip chip-live cw-file-ok">{{ icon("check", 13) }}Uploaded</span>
-          {% if can_edit %}
+        </div>
+        {% if can_edit %}
+        <div class="cw-file-actions">
+          <form method="post" action="/calls-out/campaigns/{{ c.id }}/upload" enctype="multipart/form-data" class="cw-replace" data-upload-auto>
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <label class="btn btn-quiet btn-small cw-replace-btn">{{ icon("refresh", 15) }}Replace file
+              <input class="cw-drop-input" type="file" name="file" accept=".csv,.xlsx,text/csv" required aria-label="Choose a new file to replace this list"></label>
+          </form>
           <form method="post" action="/calls-out/campaigns/{{ c.id }}/list/clear">
             <input type="hidden" name="csrf" value="{{ csrf }}">
-            <button class="cw-bin" type="submit" title="Remove this list" aria-label="Remove this list">{{ icon("x-circle", 18) }}</button>
+            <button class="btn btn-quiet btn-small cw-remove" type="submit" data-confirm="Remove this list? Its contacts and column choices are deleted.">{{ icon("trash", 15) }}Remove file</button>
           </form>
-          {% endif %}
+          <small class="cw-file-note">A new file replaces this list; you'll map its columns again.</small>
         </div>
+        {% endif %}
         {% elif not can_edit %}
         <p class="cw-sub">No list yet. Only the owner or a manager can upload one.</p>
         {% endif %}
+        {% if upload_error %}<p class="field-error" role="alert">{{ upload_error }}</p>{% endif %}
       </section>
       <aside class="cw-side">
         <section class="cw-box" aria-labelledby="guide-heading">
@@ -231,7 +238,7 @@
         <h2 class="cw-box-title" id="skips-heading">Skipped contacts ({{ counts.skipped }})</h2>
         <ul class="cw-reasons">
           {% for why, n in skipped_reasons.items() %}
-          <li><span class="cw-reason-icon" aria-hidden="true">{{ icon("x-circle" if "do-not-call" not in why else "missed", 16) }}</span><span>{{ why }}</span><strong>{{ n }}</strong></li>
+          <li class="{{ 'is-none' if not n }}"><span class="cw-reason-icon" aria-hidden="true">{{ icon({"Invalid phone number": "x-circle", "Duplicate contact": "layers", "Missing phone number": "alert", "On the do-not-call list": "missed"}.get(why, "x-circle"), 16) }}</span><span>{{ why }}</span><strong>{{ n }}</strong></li>
           {% endfor %}
         </ul>
         {% if counts.needs_140 %}
@@ -403,7 +410,7 @@
             </div>
             <p class="tc-name">{{ emp.name }}</p>
             <p class="tc-what">Practice mode · {{ c.name }}</p>
-            <span class="tc-timer" data-test-call-timer hidden>00:00</span>
+            <span class="tc-timer is-idle" data-test-call-timer aria-label="Call length">00:00</span>
             {% if editable %}
             <div class="tc-controls">
               <button class="tc-btn" type="button" data-test-call-mute disabled aria-pressed="false">
@@ -466,6 +473,25 @@
         </details>
         {% endif %}
       </aside>
+      {% set last = practised[0] if practised else none %}
+      <section class="v3-card tc-summary" aria-labelledby="sum-heading" data-tc-summary data-max-seconds="{{ sc.max_minutes * 60 }}" data-max-minutes="{{ sc.max_minutes }}" data-result="/employees/{{ emp.id }}/test-calls/">
+        <h2 class="tc-box-title" id="sum-heading">{{ icon("chart", 20) }}Call summary</h2>
+        <p class="tc-sum-empty" data-sum-empty{% if last %} hidden{% endif %}>Make a practice call, and how it went shows here.</p>
+        <div data-sum-body{% if not last %} hidden{% endif %}>
+          <p class="tc-sum-state{% if last and not last.ended %} is-warn{% endif %}" data-sum-state>{% if last %}{% if last.ended %}Last practice call, {{ when(last.at, tz) }}{% else %}Last practice call, {{ when(last.at, tz) }}: it didn't end properly{% endif %}{% endif %}</p>
+          <dl class="tc-sum-grid">
+            <div><dt>Length</dt><dd data-sum="length">{{ "%02d:%02d" | format(last.seconds // 60, last.seconds % 60) if last and last.ended and last.seconds else "—" }}</dd></div>
+            <div><dt>Limit</dt><dd data-sum="limit">{% if last and last.seconds %}{{ "Within" if last.seconds <= sc.max_minutes * 60 else "Over" }} {{ sc.max_minutes }} min{% else %}—{% endif %}</dd></div>
+            <div><dt>You spoke</dt><dd data-sum="you">{% if last %}{{ last.turns | selectattr("caller") | list | count }} time{{ "" if last.turns | selectattr("caller") | list | count == 1 else "s" }}{% else %}—{% endif %}</dd></div>
+            <div><dt>{{ emp.name }} spoke</dt><dd data-sum="it">{% if last %}{{ last.turns | selectattr("agent") | list | count }} time{{ "" if last.turns | selectattr("agent") | list | count == 1 else "s" }}{% else %}—{% endif %}</dd></div>
+          </dl>
+          <div data-sum-noted{% if not (last and last.noted) %} hidden{% endif %}>
+            <h3 class="tc-sum-sub">What it noted</h3>
+            <dl class="tc-sum-noted">{% if last %}{% for n in last.noted %}<div><dt>{{ n.label }}</dt><dd>{{ n.value }}</dd></div>{% endfor %}{% endif %}</dl>
+          </div>
+          <a class="btn-link tc-sum-link" data-sum-link href="{{ '/employees/' ~ emp.id ~ '/test-calls/' ~ last.id if last else '#' }}"{% if not last %} hidden{% endif %}>Read the transcript {{ icon("arrow", 14) }}</a>
+        </div>
+      </section>
     </div>
     {% else %}
     <section class="cw-box cw-note">
@@ -606,6 +632,7 @@
       <a class="btn btn-quiet" href="/calls-out/campaigns/{{ c.id }}/export.csv">{{ icon("download", 15) }}Export report</a>
     </div>
   </header>
+  <div class="cw-run-steps">{{ campaign_steps(STAGES, "", steps_done, c.id, c.file_name, NEEDS_LIST, c.status, can_edit) }}</div>
   {{ alerts() }}
   {% if started %}<div class="alert alert-notice" role="status">Campaign started: {{ started }} {{ "call is" if started == "1" else "calls are" }} waiting. They go out during your calling hours, one at a time.</div>{% endif %}
   {% if start_error is defined %}<div class="alert alert-error" role="alert">{{ start_error }}</div>{% endif %}

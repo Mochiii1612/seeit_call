@@ -20,6 +20,7 @@ No network, no paid request. Needs the laptop's Postgres (dev/compose.yaml).
 """
 
 import io
+import re
 import sys
 import warnings
 import zipfile
@@ -277,10 +278,16 @@ def pages() -> None:
                   'href="/calls-out/campaigns" aria-current="page"' in text and 'href="/calls-out">' in text
                   and "No calls are made yet." in text and 'href="/calls-out/campaigns/new"' in text)
             text = client.get("/calls-out/campaigns/new").text
-            check("  step 1 of 7: all 8 kinds and the employees to choose from", text.count('<option value="') >= 8 + 1
+            check("  stage 1: all 8 purposes as tiles (Payment due too) and the employees to choose from",
+                  text.count('type="radio" name="kind" value="') == 8 and 'value="payment"' in text
                   and all(label in text for label, _ in campaigns.KINDS.values()) and "Swathi" in text
                   and 'aria-current="step"' in text and "Review" in text)
             check("  sales, win-back and offers marked as needing a 140 number", text.count("(needs a 140 number)") == 3)
+            names = re.findall(r'class="hs-name">([^<]+)<', text)
+            check("  the bar shows the nine stages; Running and Results are not links",
+                  names == ["Setup", "Upload", "Columns", "Eligibility", "Script", "Practice", "Review", "Running", "Results"]
+                  and "?step=running" not in text and "?step=results" not in text, names)
+            check("  an About card says what outbound campaigns do", "About outbound campaigns" in text)
             check("  Callbacks and reminders shows the tabs too",
                   'href="/calls-out" aria-current="page"' in client.get("/calls-out").text)
 
@@ -331,7 +338,8 @@ def pages() -> None:
                   and 'id="count-140">2<' in page and 'id="count-skipped">2<' in page, page[page.find("cw-legend"):][:900])
             check("  the reasons, counted", all(w in page for w in (
                 "<span>Enquired more than 7 days ago</span><strong>1</strong>", "<span>No enquiry date in the list</span><strong>1</strong>",
-                "<span>Not a mobile number</span><strong>1</strong>", "<span>Same number again</span><strong>1</strong>",
+                "<span>Invalid phone number</span><strong>1</strong>", "<span>Duplicate contact</span><strong>1</strong>",
+                "<span>Missing phone number</span><strong>0</strong>",
                 "<span>On the do-not-call list</span><strong>1</strong>")), page[page.find("cw-skips"):][:1500])
             check("  numbers masked on the page, never in full", "+91 98••• ••210" in page and "9876543210" not in page
                   and "98765 43210" not in page and "Nellore" in page)
@@ -369,6 +377,29 @@ def pages() -> None:
             page = client.get(f"/calls-out/campaigns/{sales}?step=eligibility").text
             check("read; sales calls all need a 140 number, whoever is on the list",
                   r.status_code == 303 and 'id="count-140">2<' in page and "A sales or promotional call" in page)
+            print("\nmissing and invalid phone numbers, said apart (21 Dec 2026)")
+            check("skip_reason: a blank cell is a missing number, anything else bad_number an invalid one",
+                  campaigns.skip_reason("bad_number", "") == "Missing phone number"
+                  and campaigns.skip_reason("bad_number", "  ") == "Missing phone number"
+                  and campaigns.skip_reason("bad_number", "12345") == "Invalid phone number"
+                  and campaigns.skip_reason("duplicate", "9876543210") == "Duplicate contact"
+                  and campaigns.skip_reason("do_not_call", "9876543210") == "On the do-not-call list")
+            r = post(client, "/calls-out/campaigns", {**good, "name": "Gaps"})
+            gaps = r.headers["location"].rsplit("/", 1)[-1].split("?")[0]
+            upload(client, gaps, "gaps.csv", f"Name,Mobile,Enquiry date\nRavi,9876543210,{fresh}\nNo number,,{fresh}\nShort,12345,{fresh}\nAsha,9123456789,{fresh}\n".encode())
+            page = client.get(f"/calls-out/campaigns/{gaps}?step=eligibility").text
+            check("a list with a blank and a short number: each counted under its own reason, all skipped ones listed",
+                  "<span>Missing phone number</span><strong>1</strong>" in page and "<span>Invalid phone number</span><strong>1</strong>" in page
+                  and "Skipped contacts (2)" in page and "<td>Missing phone number" not in page and "Missing phone number" in page)
+            page = client.get(f"/calls-out/campaigns/{gaps}?step=upload").text
+            check("the upload step shows the file's card with Replace and Remove (and no drop zone)",
+                  "gaps.csv" in page and "4 rows" in page and "2 kept" in page and "2 left out" in page and "Replace file" in page
+                  and "Remove file" in page and "cw-drop-zone" not in page and f"/calls-out/campaigns/{gaps}/list/clear" in page)
+            r = post(client, f"/calls-out/campaigns/{gaps}/list/clear", {})
+            page = client.get(f"/calls-out/campaigns/{gaps}?step=upload").text
+            check("removing the file: the card goes, the drop zone is back",
+                  r.status_code == 303 and "cw-drop-zone" in page and "Replace file" not in page)
+            post(client, f"/calls-out/campaigns/{gaps}/delete", {})
             listing_page = client.get("/calls-out/campaigns").text
             check("the list of campaigns: both, newest first, with their counts",
                   listing_page.index("Solar offer") < listing_page.index("December follow-ups") and "3 of 6" in listing_page
@@ -378,7 +409,7 @@ def pages() -> None:
             page = client.get(f"/calls-out/campaigns/{cid}?step=setup").text
             check("the Setup step offers it, with what was chosen",
                   f'action="/calls-out/campaigns/{cid}/edit"' in page and 'value="December follow-ups"' in page
-                  and '<option value="follow_up" selected>' in page and '<option value="enquiries" selected>' in page
+                  and re.search(r'value="follow_up"[^>]*checked', page) and '<option value="enquiries" selected>' in page
                   and f'href="/calls-out/campaigns/{cid}?step=setup">Change name or type</a>'
                   in client.get("/calls-out/campaigns").text)
             declared = db(urls, "SELECT declared_at FROM campaigns WHERE id = %s", cid)[0][0]
@@ -392,7 +423,7 @@ def pages() -> None:
                   and "Campaign changed." in client.get(r.headers["location"]).text)
             r = post(client, f"/calls-out/campaigns/{cid}/edit", {**same, "kind": "sales"})
             check("a new type without the tick: refused, the Setup step again with what was typed",
-                  r.status_code == 400 and "Tick the box" in r.text and '<option value="sales" selected>' in r.text
+                  r.status_code == 400 and "Tick the box" in r.text and re.search(r'value="sales"[^>]*checked', r.text)
                   and db(urls, "SELECT kind FROM campaigns WHERE id = %s", cid) == [("follow_up",)])
             r = post(client, f"/calls-out/campaigns/{cid}/edit", {**same, "kind": "sales", "declare": "1"})
             page = client.get(f"/calls-out/campaigns/{cid}?step=eligibility").text
@@ -409,6 +440,11 @@ def pages() -> None:
                   == [("December follow-ups", "follow_up")]
                   and db(urls, "SELECT count(*) FROM activity_log WHERE action = 'campaign.edited'") == [(3,)])
             db(urls, "UPDATE campaigns SET status = 'running' WHERE id = %s", cid)
+            page = client.get(f"/calls-out/campaigns/{cid}?step=running").text
+            bar = page[page.find('class="hs cw-steps"'):page.find("</nav>", page.find('class="hs cw-steps"'))]
+            check("a started campaign: ?step=running is no step; the bar has Running lit, Setup to Review done and fixed",
+                  "Campaign in progress" in page and re.search(r'is-now"[^>]*>\s*<span class="hs-link">[\s\S]*?hs-name">Running<', bar)
+                  and bar.count("is-done") == 7 and "<a " not in bar, bar[:400])
             r = post(client, f"/calls-out/campaigns/{cid}/edit", {**same, "declare": "1"})
             check("  once it has started: refused", r.status_code == 400 and "has started" in r.text)
             db(urls, "UPDATE campaigns SET status = 'draft' WHERE id = %s", cid)

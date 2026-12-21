@@ -13,7 +13,7 @@
         <p class="cw-sub">Set up your campaign and prepare to call your contacts.</p>
       </div>
     </header>
-    {{ campaign_steps(STEPS, "setup") }}
+    {{ campaign_steps(STAGES, "setup") }}
     {% if can_edit %}
     {{ setup_form(none, employees, KINDS, SOURCES, PROMOTIONAL, draft, create_error, campaign_calls_on) }}
     <div class="cw-foot">

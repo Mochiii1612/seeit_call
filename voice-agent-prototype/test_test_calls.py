@@ -519,6 +519,12 @@ def practice(urls, client: TestClient, port: int, eid: str, ws_id) -> None:
     page = client.get(f"/calls-out/campaigns/{cid}?step=practice").text
     check("  listed on the Practice step, linked to its transcript", "Earlier practice calls (1)" in page
           and f"/employees/{eid}/test-calls/{started['id']}" in page)
+    check("  the call timer is on the page (idle at 00:00) and the Call summary shows the last call: length, limit, turns, link",
+          'class="tc-timer is-idle" data-test-call-timer' in page and ">00:00<" in page and "Call summary" in page
+          and 'data-tc-summary data-max-seconds="120" data-max-minutes="2"' in page
+          and f'data-sum-link href="/employees/{eid}/test-calls/{started["id"]}"' in page
+          and re.search(r'data-sum="length">\d\d:\d\d<|data-sum="length">—<', page) and 'data-sum="you"' in page,
+          page[page.find("tc-summary"):][:700])
     check("  and not a call: nothing in calls or leads", db(urls, "SELECT (SELECT count(*) FROM calls)"
                                                                   " + (SELECT count(*) FROM leads)")[0][0] == 0)
     db(urls, "UPDATE test_calls SET created_at = now() - interval '1 day' WHERE id = %s", started["id"])

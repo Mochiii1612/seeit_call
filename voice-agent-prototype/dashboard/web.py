@@ -1996,7 +1996,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                     if employee is not None else []}
         steps = campaigns.step_states(c, found["script"]["script"].saved, bool(practice["practised"]))
         return render(request, "campaign.html", {
-            **context, **found, **practice, "step": step, "STEPS": campaigns.STEPS, "steps_done": steps,
+            **context, **found, **practice, "step": step, "STEPS": campaigns.STEPS, "STAGES": campaigns.STAGES, "steps_done": steps,
             "NEEDS_LIST": campaigns.NEEDS_LIST, "tab": tab, "RESULT_TABS": campaigns.RESULT_TABS, "search": search,
             "shown_rows": shown, "PROMOTIONAL": campaigns.PROMOTIONAL,
             "ROLES": campaigns.ROLES, "ROLE_LABELS": campaigns.ROLE_LABELS,
@@ -2017,7 +2017,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         return render(request, "campaign_new.html", {
             **context, "employees": found["employees"], "can_edit": found["can_edit"], "KINDS": campaigns.KINDS,
             "PROMOTIONAL": campaigns.PROMOTIONAL, "SOURCES": campaigns.SOURCES, "STEPS": campaigns.STEPS,
-            "campaign_calls_on": settings.campaign_calls_on, "draft": {}, **(extra or {})}, status)
+            "STAGES": campaigns.STAGES, "campaign_calls_on": settings.campaign_calls_on, "draft": {}, **(extra or {})}, status)
 
     @app.get("/calls-out/campaigns")
     async def campaigns_page(request: Request) -> Response:

@@ -1,13 +1,24 @@
-{#- A draft campaign's seven steps (19 Dec 2026 designs), as the hiring steps' bar (.hs). `done`:
-    campaigns.step_states; a step can be opened from any other, except the list's two before a
-    list is in. A new campaign (no id yet) shows only where it is. -#}
-{% macro campaign_steps(STEPS, step, done={}, cid="", has_list=False, NEEDS_LIST=()) -%}
-<nav class="hs cw-steps" aria-label="Campaign steps">
+{#- A campaign's nine stages (21 Dec 2026 designs), as the hiring steps' bar (.hs). Setup to Review
+    are a draft's steps (`done`: campaigns.step_states; a step can be opened from any other, except
+    the list's two before a list is in). Running and Results are never opened from here: they are
+    where a started campaign is (running or paused: Running; finished or stopped: Results), and
+    before that they only show what comes next. Once started, steps 1-7 are done and fixed; Script
+    alone opens again, while the campaign is paused. A new campaign (no id yet) shows only where it is. -#}
+{% macro campaign_steps(STAGES, step, done={}, cid="", has_list=False, NEEDS_LIST=(), status="draft", can_edit=False) -%}
+{%- set started = status != "draft" -%}
+{%- set ended = status in ("finished", "stopped") -%}
+{%- set here = step or ("results" if ended else "running") -%}
+<nav class="hs cw-steps" aria-label="Campaign stages">
   <ol class="hs-list">
-  {%- for key, label in STEPS.items() %}
-    {%- set state = "now" if key == step else ("done" if done.get(key) else "todo") %}
-    {%- set link = cid and key != step and (has_list or key not in NEEDS_LIST) %}
-    <li class="hs-step is-{{ state }}"{% if key == step %} aria-current="step"{% endif %}>
+  {%- for key, label in STAGES.items() %}
+    {%- if key == here %}{% set state = "now" %}
+    {%- elif key == "running" %}{% set state = "done" if ended else "todo" %}
+    {%- elif key == "results" %}{% set state = "todo" %}
+    {%- elif started %}{% set state = "done" %}
+    {%- else %}{% set state = "done" if done.get(key) else "todo" %}{% endif %}
+    {%- if started %}{% set link = cid and can_edit and status == "paused" and key == "script" and key != here %}
+    {%- else %}{% set link = cid and key in ("setup", "upload", "columns", "eligibility", "script", "practice", "review") and key != step and (has_list or key not in NEEDS_LIST) %}{% endif %}
+    <li class="hs-step is-{{ state }}"{% if key == here %} aria-current="step"{% endif %}>
       {%- if link %}<a class="hs-link" href="/calls-out/campaigns/{{ cid }}?step={{ key }}">{% else %}<span class="hs-link">{% endif %}
         <span class="hs-dot" aria-hidden="true">{% if state == "done" %}<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"/></svg>{% else %}{{ loop.index }}{% endif %}</span>
         <span class="hs-name">{{ label }}</span>
@@ -34,21 +45,29 @@
       <label class="cw-label" for="campaign-name"><span class="cw-label-text">Campaign name <span class="cw-req">*</span></span>
         <input id="campaign-name" class="field" name="name" maxlength="80" required placeholder="e.g. Solar offer – December"
                value="{{ v.get('name') or (c.name if c else '') }}"></label>
-      <label class="cw-label" for="campaign-kind"><span class="cw-label-text">Purpose of calls <span class="cw-req">*</span></span>
-        <span class="cw-select">{{ icon("tag", 17) }}
-        <select id="campaign-kind" class="field" name="kind" required>
-          {% if not kind %}<option value="">Choose what the calls are for</option>{% endif %}
-          {% for key, (label, _) in KINDS.items() %}<option value="{{ key }}"{% if kind == key %} selected{% endif %}>{{ label }}{% if key in PROMOTIONAL %} (needs a 140 number){% endif %}</option>{% endfor %}
-        </select></span></label>
-      <details class="cw-kinds">
-        <summary class="btn-link">What each purpose means</summary>
-        <dl>{% for key, (label, text) in KINDS.items() %}<dt>{{ label }}{% if key in PROMOTIONAL %} <span class="chip chip-140">140</span>{% endif %}</dt><dd>{{ text }}</dd>{% endfor %}</dl>
-      </details>
+      {% set KIND_ICONS = {"sales": "performance", "follow_up": "callback", "reminder": "calendar", "payment": "rupee",
+                           "renewal": "refresh", "win_back": "history", "feedback": "chat", "offer": "sparkles"} %}
+      {% set KIND_SHORT = {"sales": "Sales", "follow_up": "Follow-up", "reminder": "Reminder", "payment": "Payment due",
+                           "renewal": "Renewal", "win_back": "Win-back", "feedback": "Feedback", "offer": "Offers"} %}
+      <fieldset class="cw-kind-pick">
+        <legend class="cw-label-text">Purpose of calls <span class="cw-req">*</span></legend>
+        <div class="cw-kind-tiles" role="radiogroup" aria-label="Purpose of calls">
+          {% for key, (label, text) in KINDS.items() %}
+          <label class="cw-kind-tile" data-label="{{ label }}" title="{{ label }}">
+            <input type="radio" name="kind" value="{{ key }}" required data-label="{{ label }}" data-desc="{{ text }}" data-promo="{{ 1 if key in PROMOTIONAL else 0 }}"{% if kind == key %} checked{% endif %}>
+            <span class="cw-kind-icon" aria-hidden="true">{{ icon(KIND_ICONS.get(key, "tag"), 22) }}</span>
+            <span class="cw-kind-name">{{ KIND_SHORT.get(key, label) }}<span class="sr-only">: {{ label }}{% if key in PROMOTIONAL %} (needs a 140 number){% endif %}</span></span>
+            {% if key in PROMOTIONAL %}<span class="chip chip-140" aria-hidden="true">140</span>{% endif %}
+          </label>
+          {% endfor %}
+        </div>
+        <p class="cw-kind-desc" data-kind-desc aria-live="polite">{% if kind in KINDS %}<strong>{{ KINDS[kind][0] }}.</strong> {{ KINDS[kind][1] }}{% if kind in PROMOTIONAL %} <em>Needs a 140-series number.</em>{% endif %}{% else %}Choose what the calls are for.{% endif %}</p>
+      </fieldset>
       <label class="cw-label" for="campaign-employee"><span class="cw-label-text">Which AI employee will call? <span class="cw-req">*</span></span>
         <span class="cw-select">{{ icon("employees", 17) }}
         <select id="campaign-employee" class="field" name="employee_id" required>
           {% if not emp_id %}<option value="">Choose an AI employee</option>{% endif %}
-          {% for e in employees %}<option value="{{ e.id }}"{% if emp_id == e.id | string %} selected{% endif %}>{{ e.name }}{% if e.status != "live" %} ({{ e.status }}){% endif %}</option>{% endfor %}
+          {% for e in employees %}<option value="{{ e.id }}"{% if emp_id == e.id | string %} selected{% endif %}>{{ e.name }}{% if e.status and e.status != "live" %} ({{ e.status }}){% endif %}</option>{% endfor %}
         </select></span></label>
       <label class="cw-label" for="campaign-source"><span class="cw-label-text">Whose list is this? <span class="cw-req">*</span></span>
         <span class="cw-select">{{ icon("users", 17) }}
@@ -62,6 +81,17 @@
       </label>
     </section>
     <aside class="cw-side">
+      <section class="cw-box cw-about" aria-labelledby="about-heading">
+        <span class="cw-about-art" aria-hidden="true">{{ icon("callout", 34) }}</span>
+        <h2 class="cw-box-title" id="about-heading">About outbound campaigns</h2>
+        <p class="cw-about-lead">Your AI employee phones the people on your list, one at a time, and tells you how each call went.</p>
+        <ul class="cw-ticks is-done">
+          <li><span class="cw-tick" aria-hidden="true">{{ icon("check", 13) }}</span>Calls the people on your list, within your calling hours</li>
+          <li><span class="cw-tick" aria-hidden="true">{{ icon("check", 13) }}</span>Follows the script you write, and asks your questions</li>
+          <li><span class="cw-tick" aria-hidden="true">{{ icon("check", 13) }}</span>Practise it for free before anyone is called</li>
+          <li><span class="cw-tick" aria-hidden="true">{{ icon("check", 13) }}</span>Keeps every result: leads, call-backs and do-not-call requests</li>
+        </ul>
+      </section>
       <section class="cw-box cw-checks" aria-labelledby="quick-heading">
         <h2 class="cw-box-title" id="quick-heading">A few quick checks</h2>
         <ul class="cw-ticks">

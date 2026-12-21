@@ -1421,3 +1421,35 @@ for (const field of document.querySelectorAll("textarea[data-count]")) {
   field.addEventListener("input", update);
   update();
 }
+
+// A new campaign's purpose tiles (21 Dec 2026): the line under them says what the chosen one does.
+for (const group of document.querySelectorAll(".cw-kind-pick")) {
+  const line = group.querySelector("[data-kind-desc]");
+  group.addEventListener("change", (event) => {
+    const input = event.target.closest('input[name="kind"]');
+    if (!input || !line) return;
+    const strong = document.createElement("strong");
+    strong.textContent = `${input.dataset.label}.`;
+    line.replaceChildren(strong, ` ${input.dataset.desc}`);
+    if (input.dataset.promo === "1") {
+      const note = document.createElement("em");
+      note.textContent = "Needs a 140-series number.";
+      line.append(" ", note);
+    }
+  });
+}
+
+// The Setup form's "quick checks" tick as each answer is chosen.
+for (const form of document.querySelectorAll("form#cw-setup")) {
+  const ticks = form.querySelectorAll(".cw-checks li");
+  const sync = () => {
+    const chosen = [
+      !!form.querySelector('input[name="kind"]:checked'),
+      !!form.elements.employee_id?.value,
+      !!form.elements.list_source?.value,
+    ];
+    ticks.forEach((li, i) => li.classList.toggle("is-done", chosen[i]));
+  };
+  form.addEventListener("change", sync);
+  sync();
+}
