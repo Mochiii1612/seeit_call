@@ -1077,6 +1077,72 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
       update();
     }
   });
+
+  // Pay (dashboard/payments.py): the server prices the cart and makes a Razorpay order, Razorpay's checkout
+  // (checkout.js, loaded by billing.html) takes the payment, and the server adds the credits once Razorpay's
+  // signature checks out. The page only ever has the key id.
+  const pay = $("pay");
+  if (!pay || !pay.hasAttribute("data-pay")) return;
+  const payError = $("pay-error");
+  const say = (text) => { payError.textContent = text; payError.hidden = !text; };
+  const ready = () => { pay.disabled = false; pay.removeAttribute("aria-busy"); };
+  const post = async (url, fields) => {
+    const r = await fetch(url, {
+      method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ csrf: pay.dataset.csrf, ...fields }),
+    });
+    let data = {};
+    try { data = await r.json(); } catch { /* not JSON: a proxy's error page */ }
+    if (!r.ok) throw new Error(data.error || "Something went wrong. Please try again.");
+    return data;
+  };
+  pay.addEventListener("click", async () => {
+    say("");
+    const m = minutes();
+    if (!m) { say(`Pick at least ${least.toLocaleString("en-IN")} minutes.`); return; }
+    if (typeof window.Razorpay !== "function") {
+      say("The payment window couldn’t load. Check your connection, reload the page and try again.");
+      return;
+    }
+    pay.disabled = true;
+    pay.setAttribute("aria-busy", "true");
+    let order;
+    try {
+      order = await post("/billing/pay", { minutes: String(m), number: number ? number.number : "" });
+    } catch (err) {
+      say(err.message);
+      ready();
+      return;
+    }
+    let failed = "";
+    const checkout = new window.Razorpay({
+      key: order.key, order_id: order.order_id, amount: order.amount, currency: order.currency,
+      name: "Callvilo", description: order.description,
+      theme: { color: getComputedStyle(document.documentElement).getPropertyValue("--teal").trim() || "#4162F1" },
+      handler: async (paid) => {
+        say("");
+        try {
+          const done = await post("/billing/pay/verify", {
+            razorpay_order_id: paid.razorpay_order_id || "",
+            razorpay_payment_id: paid.razorpay_payment_id || "",
+            razorpay_signature: paid.razorpay_signature || "",
+          });
+          window.location.assign(done.next);
+        } catch (err) {
+          say(err.message);
+          ready();
+        }
+      },
+      modal: { ondismiss: () => { say(failed || "Payment cancelled. Nothing was charged."); ready(); } },
+    });
+    // A failed try keeps the window open for another; what went wrong shows once it is closed.
+    checkout.on("payment.failed", (resp) => {
+      const why = resp && resp.error && resp.error.description;
+      failed = `The payment didn’t go through${why ? `: ${why}` : ""}. Nothing was charged; you can try again.`;
+    });
+    checkout.open();
+  });
 })();
 
 // Tabs inside one form (the hire review, 18 Dec 2026 designs): [data-tabs] buttons show one

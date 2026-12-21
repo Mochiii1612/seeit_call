@@ -16,6 +16,15 @@
 #   GOOGLE_CLIENT_ID=...apps.googleusercontent.com
 #   GOOGLE_CLIENT_SECRET=...
 # for a client whose redirect URIs include http://127.0.0.1:8090/login/google/callback.
+#
+# The Pay button on Numbers & credits (Razorpay, dashboard/payments.py) works when dev/.env has
+# Razorpay's test keys (dashboard.razorpay.com, Test mode, Account & Settings > API keys).
+# ./deploy.sh razorpay-keys laptop asks for them, checks them with Razorpay and writes these lines:
+#   RAZORPAY_KEY_ID=rzp_test_...
+#   RAZORPAY_KEY_SECRET=...
+# and, for Razorpay's webhook (which can't reach 127.0.0.1 without a tunnel to port 8090), the
+# secret typed into it (Account & Settings > Webhooks, events payment.captured and order.paid):
+#   RAZORPAY_WEBHOOK_SECRET=...
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [ -f dev/.env ]; then

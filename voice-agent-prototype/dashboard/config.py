@@ -145,6 +145,17 @@ dev/run_dashboard.sh sets them.
                      order held, rent unpaid past grace) and finance (a charged call that lost money).
                      They are always in the dashboard's journal. NUMBER_ALERT_EMAIL, its older name,
                      still works
+    RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET
+                     the Pay button of Numbers & credits (Razorpay Standard Checkout, dashboard/payments.py):
+                     both or neither (then it stays off, saying payment is coming soon). Test keys
+                     (rzp_test_…) take test payments only, so they are refused in production. The key id
+                     is shown to the page; the secret never leaves the server: a laptop's dev/.env or
+                     /opt/callvilo/dashboard.env, never a tracked file
+    RAZORPAY_WEBHOOK_SECRET
+                     the secret typed into Razorpay's webhook (Account & Settings > Webhooks, URL
+                     DASHBOARD_URL/razorpay/webhook, events payment.captured and order.paid): Razorpay signs
+                     each call with it. Needs the keys above. Empty: the webhook answers 404, and a payment
+                     whose page closed before it was confirmed waits for ./deploy.sh add-credits
 """
 
 from __future__ import annotations
@@ -187,6 +198,9 @@ DEFAULT_CLIPS = {"production": Path("/opt/callvilo-clips"),
                  "development": Path(__file__).resolve().parent.parent / "data" / "clips"}
 GOOGLE_CLIENT_ID_RE = re.compile(r"[0-9]+-[0-9a-z]+\.apps\.googleusercontent\.com")
 GOOGLE_SECRET_RE = re.compile(r"[A-Za-z0-9_-]{20,100}")
+RAZORPAY_KEY_ID_RE = re.compile(r"rzp_(test|live)_[A-Za-z0-9]{6,40}")
+RAZORPAY_SECRET_RE = re.compile(r"[A-Za-z0-9]{16,64}")
+RAZORPAY_WEBHOOK_SECRET_RE = re.compile(r"[\x21-\x7e]{12,200}")  # chosen by us: printable, no spaces
 
 
 class ConfigError(RuntimeError):
@@ -256,6 +270,9 @@ class DashboardSettings:
     smtp_password: str = field(default="", repr=False)
     email_from: str = ""
     legal: dict = field(default_factory=dict)  # name, address, contact, grievance, city: /privacy and /terms
+    razorpay_key_id: str = ""
+    razorpay_key_secret: str = field(default="", repr=False)
+    razorpay_webhook_secret: str = field(default="", repr=False)
 
     @property
     def production(self) -> bool:
@@ -264,6 +281,11 @@ class DashboardSettings:
     @property
     def google_enabled(self) -> bool:
         return bool(self.google_client_id and self.google_client_secret)
+
+    @property
+    def pay_on(self) -> bool:
+        """The Pay button: Razorpay's keys are set."""
+        return bool(self.razorpay_key_id and self.razorpay_key_secret)
 
     @property
     def google_redirect_uri(self) -> str:
@@ -472,6 +494,21 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
     alert_email = (e.get("ALERT_EMAIL") or e.get("NUMBER_ALERT_EMAIL") or "").strip()
     if alert_email and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", alert_email):
         raise ConfigError("ALERT_EMAIL is not an email address")
+    razorpay_id = (e.get("RAZORPAY_KEY_ID") or "").strip()
+    razorpay_secret = (e.get("RAZORPAY_KEY_SECRET") or "").strip()
+    if bool(razorpay_id) != bool(razorpay_secret):
+        raise ConfigError("RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET go together: set both, or neither")
+    if razorpay_id and not RAZORPAY_KEY_ID_RE.fullmatch(razorpay_id):
+        raise ConfigError("RAZORPAY_KEY_ID is not a Razorpay key id (rzp_test_… or rzp_live_…)")
+    if razorpay_secret and not RAZORPAY_SECRET_RE.fullmatch(razorpay_secret):
+        raise ConfigError("RAZORPAY_KEY_SECRET does not look like a Razorpay key secret")
+    if production and razorpay_id.startswith("rzp_test_"):
+        raise ConfigError("RAZORPAY_KEY_ID is a test key: test payments would add real credits in production")
+    razorpay_hook = (e.get("RAZORPAY_WEBHOOK_SECRET") or "").strip()
+    if razorpay_hook and not razorpay_id:
+        raise ConfigError("RAZORPAY_WEBHOOK_SECRET needs RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET")
+    if razorpay_hook and not RAZORPAY_WEBHOOK_SECRET_RE.fullmatch(razorpay_hook):
+        raise ConfigError("RAZORPAY_WEBHOOK_SECRET must be 12 to 200 printable characters, no spaces")
     return DashboardSettings(env=env, database_url=database_url, secret=secret.encode(),
                              otp_sender=sender, cookie_secure=secure, dashboard_url=url,
                              google_client_id=google_id, google_client_secret=google_secret,
@@ -495,4 +532,6 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
                              cartesia_admin_key=cartesia_admin_key,
                              **wallet,
                              whatsapp=whatsapp, whatsapp_ai=whatsapp_ai, **meta,
-                             alert_email=alert_email, legal=legal, **smtp)
+                             alert_email=alert_email, legal=legal, **smtp,
+                             razorpay_key_id=razorpay_id, razorpay_key_secret=razorpay_secret,
+                             razorpay_webhook_secret=razorpay_hook)

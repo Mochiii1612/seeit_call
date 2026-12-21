@@ -1158,6 +1158,13 @@ body { background: radial-gradient(1100px 700px at 0% 0%, #CED5F3 0%, transparen
 .sum-total dt, .sum-total dd { font-size: 17px; font-weight: 700; }
 .btn-block { width: 100%; justify-content: center; }
 .cart-sum .btn[disabled] { opacity: .55; cursor: not-allowed; }
+.cart-sum .btn[aria-busy="true"] { cursor: progress; }
+.cart-sum .pay-error { margin: 0; }
+.billing-paid { margin: 0 0 18px; }
+/* Razorpay's checkout (billing.html, Pay): checkout.js sets these in a <style> of its own, which the
+   Content-Security-Policy refuses (style-src 'self'), so they are here. */
+@keyframes rzp-rot { to { transform: rotate(360deg); } }
+.razorpay-container > iframe { min-height: 100% !important; }
 .ledger { display: flex; flex-direction: column; gap: 12px; }
 .ledger-tools .perf-date .field { height: 36px; }
 .ledger-table .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }

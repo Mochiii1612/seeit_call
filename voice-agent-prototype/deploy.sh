@@ -56,6 +56,11 @@
 #                        configuration ID, and a webhook verify word (made here once); sets only those lines of
 #                        /opt/callvilo/dashboard.env, restarts the dashboard only, and prints what to paste in
 #                        Meta's App Dashboard (the webhook URL and the verify word)
+#   ./deploy.sh razorpay-keys [laptop]  online payment for credits (dashboard/payments.py): asks here for the
+#                        Razorpay key id, key secret (hidden) and makes a webhook secret; checks the keys with
+#                        Razorpay (free, read-only) before saving. Live keys go in the server's
+#                        /opt/callvilo/dashboard.env (dashboard restarted only); with "laptop", test keys go in
+#                        this machine's dev/.env, which dev/run_dashboard.sh reads. Prints the webhook to set up
 #   ./deploy.sh whatsapp live|off  WhatsApp AI chat (dashboard/whatsapp*.py): live talks to Meta's Cloud API and
 #                        answers customers with Sarvam's model (paid per reply); needs whatsapp-app and sarvam-key
 #   ./deploy.sh whatsapp-connect  connects a WhatsApp number to a workspace by hand (Meta's test number, or one
@@ -206,7 +211,8 @@ LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashbo
              test_employee_import test_call_records test_routing test_two_calls test_assign_number test_credits
              test_dashboard_calendar test_numbers test_number_buy test_finance test_wallets
              test_grounding test_hire_v2 test_hire_doc test_employee_page test_test_calls test_number_requests test_rent_notices test_legal_pages test_calls_out test_outbound test_reminders
-             test_campaigns test_campaign_scripts test_campaign_calls test_whatsapp test_supabase test_recording_store)
+             test_campaigns test_campaign_scripts test_campaign_calls test_whatsapp test_supabase test_recording_store
+             test_payments)
 DRAIN_MAX_S=900   # how long push and env wait for live calls to end
 
 # What push copies: the files git tracks in this directory, as they are on disk (the files
@@ -225,7 +231,7 @@ FORCE=0
 case "${1:-}" in
   owners|fingerprints) ;;  # take paths, for the tests
   # Take an argument of their own (on|off, a number, an employee id); each checks it itself.
-  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|max-call|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|calls-out|campaigns|campaign-calls|campaign-tests|outbound|vobiz-numbers|numbers-admin|email|whatsapp)
+  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|max-call|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|calls-out|campaigns|campaign-calls|campaign-tests|outbound|vobiz-numbers|numbers-admin|email|whatsapp|razorpay-keys)
      [ -z "${3:-}" ] || { echo "unexpected ${3}: ./deploy.sh $1 takes one argument" >&2; exit 1; } ;;
   # Take two of their own (wallets floor 50, finance losses 7).
   wallets|finance)
@@ -461,6 +467,12 @@ s="$(sed -n 's/^VOBIZ_STREAM_SECRET=//p' "$app_env" | head -1 | tr -d "\"'")"
 [ -n "$s" ] || { echo "  the agent has no VOBIZ_STREAM_SECRET; nothing changed" >&2; exit 1; }
 printf 'https://callvilo.tech/vobiz/answer/%s\n' "$s" | bash -c "$line_script"
 EOF
+}
+
+set_laptop_env() {
+  # Sets one line, $1=<stdin>, of this machine's dev/.env (env_line_script, as on the server): every other
+  # line stays. Prints SAME or CHANGED.
+  bash -c "$(env_line_script "$PROJECT/dev/.env" "$1")"
 }
 
 restart_dashboard() {
@@ -796,6 +808,89 @@ case "${1:-status}" in
     fi
     echo "  then subscribe the fields: messages, account_update, smb_message_echoes, history, smb_app_state_sync."
     echo "  Meta checks the URL only while WHATSAPP is live or mock (./deploy.sh whatsapp live)."
+    ;;
+  razorpay-keys)
+    # Razorpay (dashboard/payments.py, config.py). Typed here, the secrets hidden, sent on stdin: never on a
+    # command line (ps), in shell history or in any file but the one they go in: the server's dashboard.env
+    # (live keys), or with "laptop" this machine's dev/.env (test keys; gitignored, read by
+    # dev/run_dashboard.sh). Nothing is saved unless Razorpay accepts the keys.
+    where="${2:-server}"
+    case "$where" in
+      server) mode=live; env_file="$DASHBOARD_ENV"
+              ssh "$HOST" "[ -f $DASHBOARD_ENV ]" || { echo "  set the dashboard up first (./deploy.sh setup-dashboard)" >&2; exit 1; } ;;
+      laptop) mode=test; env_file="$PROJECT/dev/.env"
+              git -C "$PROJECT" check-ignore -q dev/.env \
+                || { echo "  dev/.env is not gitignored: keys would be committed; nothing changed" >&2; exit 1; }
+              [ -f "$env_file" ] || (umask 077; : > "$env_file") ;;
+      *) echo "usage: ./deploy.sh razorpay-keys [laptop]  (live keys on the server; test keys in this machine's dev/.env)" >&2; exit 1 ;;
+    esac
+    echo "  Razorpay dashboard ($([ $mode = live ] && echo "Live" || echo "Test") mode) > Account & Settings > API keys"
+    read -r -p "  Key id (rzp_${mode}_...): " rzp_id
+    rzp_id="${rzp_id//[$'\r\t ']/}"; rzp_id="${rzp_id#[\"\']}"; rzp_id="${rzp_id%[\"\']}"
+    if ! [[ "$rzp_id" =~ ^rzp_${mode}_[A-Za-z0-9]{6,40}$ ]]; then
+      if [[ "$rzp_id" =~ ^rzp_(test|live)_ ]]; then
+        why="that is a ${BASH_REMATCH[1]} key; $([ $mode = live ] \
+          && echo "the server takes live keys only (test payments would add real credits): use ./deploy.sh razorpay-keys laptop" \
+          || echo "this machine takes test keys only (a live key takes real money): use ./deploy.sh razorpay-keys")"
+      else
+        why="a key id starts with rzp_${mode}_"
+      fi
+      echo "  not saved: $why; nothing changed" >&2; exit 1
+    fi
+    read -r -s -p "  Key secret (hidden: paste, then Enter): " rzp_secret; echo
+    rzp_secret="${rzp_secret//[$'\r\t ']/}"; rzp_secret="${rzp_secret#[\"\']}"; rzp_secret="${rzp_secret%[\"\']}"
+    if ! [[ "$rzp_secret" =~ ^[A-Za-z0-9]{16,64}$ ]]; then
+      if [ -z "$rzp_secret" ]; then why="nothing was entered (a paste shows nothing here: paste once, then press Enter)"
+      else why="${#rzp_secret} characters were entered, or a character other than letters and digits"; fi
+      echo "  not saved: $why; nothing changed" >&2; exit 1
+    fi
+    # GET /v1/orders?count=1: free, changes nothing. The keys go to curl on stdin (-K -), not its command line.
+    code="$(printf 'user = "%s:%s"\n' "$rzp_id" "$rzp_secret" \
+      | curl -sS -o /dev/null -w '%{http_code}' --max-time 15 -K - 'https://api.razorpay.com/v1/orders?count=1' 2>/dev/null)" \
+      || code=000
+    case "$code" in
+      200) echo "  Razorpay accepted the keys" ;;
+      401) unset rzp_secret; echo "  Razorpay refused these keys (the secret doesn't go with that key id?); nothing changed" >&2; exit 1 ;;
+      *)   unset rzp_secret; echo "  couldn't check the keys with Razorpay (HTTP $code); nothing changed" >&2; exit 1 ;;
+    esac
+    # Only whether a webhook secret is there is read (grep -q); a new one is made only when there is none, or asked for.
+    if { [ $mode = live ] && ssh "$HOST" "grep -q '^RAZORPAY_WEBHOOK_SECRET=.' $DASHBOARD_ENV"; } \
+       || { [ $mode = test ] && grep -q '^RAZORPAY_WEBHOOK_SECRET=.' "$env_file"; }; then
+      read -r -p "  There is a webhook secret already. Make a new one (Razorpay's webhook must then be saved again)? [y/N] " fresh
+    else
+      fresh=y
+    fi
+    hook=""
+    if [[ "$fresh" =~ ^[Yy]$ ]]; then
+      hook="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
+    fi
+    for pair in "RAZORPAY_KEY_ID=$rzp_id" "RAZORPAY_KEY_SECRET=$rzp_secret" ${hook:+"RAZORPAY_WEBHOOK_SECRET=$hook"}; do
+      if [ $mode = live ]; then
+        printf '%s\n' "${pair#*=}" | set_dashboard_env "${pair%%=*}" >/dev/null
+      else
+        printf '%s\n' "${pair#*=}" | set_laptop_env "${pair%%=*}" >/dev/null
+      fi || { echo "  could not change $env_file (${pair%%=*}); stopped: run this again" >&2; exit 1; }
+    done
+    unset rzp_secret pair
+    echo "  saved in $env_file: key id ${rzp_id:0:9}...${rzp_id: -3}, key secret$([ -n "$hook" ] && echo ", webhook secret"); no other line was touched"
+    if [ $mode = live ]; then
+      restart_dashboard
+      echo "  the dashboard restarted (the agent did not). Pay is on for every workspace with one price a minute."
+      url="https://app.callvilo.tech/razorpay/webhook"
+    else
+      echo "  restart dev/run_dashboard.sh to use them. Pay with Razorpay's test cards and UPI ids: no real money."
+      url="https://<a tunnel to 127.0.0.1:8090, e.g. ngrok or cloudflared>/razorpay/webhook"
+    fi
+    echo "  In Razorpay ($mode mode) > Account & Settings > Webhooks > Add new webhook:"
+    echo "    Webhook URL:     $url"
+    if [ -n "$hook" ]; then
+      echo "    Secret:          $hook"
+      echo "                     (shown only now; it is in $env_file)"
+    else
+      echo "    Secret:          the one saved before (unchanged)"
+    fi
+    echo "    Active events:   payment.captured, order.paid"
+    unset hook
     ;;
   whatsapp)
     case "${2:-}" in live|off) ;; *) echo "  usage: ./deploy.sh whatsapp live|off" >&2; exit 1 ;; esac

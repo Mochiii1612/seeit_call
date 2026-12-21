@@ -295,8 +295,18 @@ Short notes for whoever works on the other part. Newest first.
   busy line). It starts again only when its rent is taken: `charge_number_rent(today, rent, workspace)`
   (migrations/0012) moves `rent_paid_until` on, and a trigger (migrations/0023) clears
   `phone_numbers.rent_stopped_at`. `./deploy.sh add-credits` already calls it after writing the top-up
-  row; please do the same after a Razorpay payment, under the same balance lock, with today's India
-  date and `load_pricing().number_rent` as the default rent.
+  row; a Razorpay payment does the same (21 Dec 2026: `credit_razorpay_payment()`, migrations/0045, under
+  the same balance lock, with today's India date and `load_pricing().number_rent` as the default rent).
+- **Paying online (21 Dec 2026).** The cart's Pay button on Numbers & credits opens Razorpay Standard
+  Checkout when `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` are set (`dashboard/payments.py`,
+  `test_payments.py`). The amount is priced on the server; a payment is credited only after its
+  signature checks out and Razorpay says it is captured, once per order. A payment whose page closed
+  before it was confirmed is credited by Razorpay's webhook, `POST /razorpay/webhook` (payment.captured
+  and order.paid, signed with `RAZORPAY_WEBHOOK_SECRET`; migrations/0046); one that can't be credited
+  (wrong amount, an order paid twice) is a "payments alert" in the journal and to ALERT_EMAIL. The keys:
+  `./deploy.sh razorpay-keys` (live keys, the server's dashboard.env) or `./deploy.sh razorpay-keys laptop`
+  (test keys, dev/.env); each checks them with Razorpay first, makes the webhook secret and prints what
+  to paste into Razorpay's webhook form. Not done yet: invoices and GST on them.
 - **Email.** `EMAIL_SENDER=smtp` sends through any provider's SMTP relay (`dashboard/mailer.py`,
   `./deploy.sh email-setup`). A payment receipt can use `make_mailer(settings.email_sender, settings)`.
   To send something once, claim it first with `claim_notice(key)` (and `unclaim_notice(key)` if the
