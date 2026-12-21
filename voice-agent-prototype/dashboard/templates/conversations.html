@@ -1,4 +1,5 @@
 {% extends "app.html" %}
+{% from "_full_export.html" import full_export with context %}
 {% block title %}Callvilo · Conversations{% endblock %}
 {% block inner_class %} main-wide{% if calls %} fit-page{% endif %}{% endblock %}
 {% block main %}
@@ -13,7 +14,8 @@
   </div>
   <div class="head-actions">
     <a class="btn btn-quiet btn-small btn-icon" href="/conversations{{ page_query(filters) }}" title="Refresh">{{ icon("refresh", 17) }}<span class="sr-only">Refresh</span></a>
-    <a class="btn btn-quiet btn-small" href="/conversations.csv{{ page_query(filters) }}" download>{{ icon("download", 17) }}Download CSV</a>
+    <a class="btn btn-quiet btn-small" href="/conversations.csv{{ page_query(filters) }}" download title="Phone numbers are masked in this file">{{ icon("download", 17) }}Download CSV</a>
+    {{ full_export("/conversations-full.csv" ~ page_query(filters)) }}
   </div>
 </div>
 

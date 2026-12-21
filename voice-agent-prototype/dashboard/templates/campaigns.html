@@ -29,7 +29,7 @@
     {% for c in campaigns %}
     {% set page = "/calls-out/campaigns/" ~ c.id %}
     <tr>
-      <td class="cell-name"><a href="{{ page }}"><strong>{{ c.name }}</strong></a><span class="check-note">{% if c.employee_name %}{{ c.employee_name }}{% else %}No employee chosen{% endif %}</span></td>
+      <td class="cell-name"><a href="{{ page }}"><strong>{{ c.name }}</strong></a><span class="check-note">{% if c.employee_name %}{{ c.employee_name }}{% else %}No employee chosen{% endif %}</span><span class="check-note cell-kind-narrow">{{ c.kind_name }}</span></td>
       <td class="cell-for">{{ c.kind_name }}{% if c.promotional %} <span class="chip chip-140" title="Sales and promotional calls must come from a 140-series number">140</span>{% endif %}</td>
       <td class="cell-when">{% if c.file_name %}{{ c.usable }} of {{ c.contacts }}{% else %}<span class="not-given">No list yet</span>{% endif %}</td>
       <td><span class="chip chip-status s-{{ c.status }}">{% if c.status == "draft" %}Not started{% else %}{{ c.status | capitalize }}{% endif %}</span></td>

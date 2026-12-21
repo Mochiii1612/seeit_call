@@ -1,0 +1,198 @@
+{% extends "app.html" %}
+{% from "_avatar.html" import avatar %}
+{% set c = campaign %}
+{% set k = contact %}
+{% set display_name = k.name or k.shown %}
+{% block title %}Callvilo · {{ display_name }} · {{ c.name }}{% endblock %}
+{% block inner_class %} main-wide{% endblock %}
+{#- One person on a campaign's list (21 Dec 2026): who they are and where they stand (left), every call
+    made to them (left, below), and the call chosen: its recording, summary, the answers they gave, the
+    transcript and what comes next (right). Everything is from the database; where there is nothing,
+    the page says so. ?tab= and ?q= are the results' tab and search it was opened from. -#}
+{% set results_url = "/calls-out/campaigns/" ~ c.id ~ "?tab=" ~ tab ~ ("&q=" ~ (search | urlencode) if search else "") ~ "#results" %}
+{% set here_query = "tab=" ~ tab ~ ("&q=" ~ (search | urlencode) if search else "") %}
+{% set TONE_ICONS = {"answered": "check", "lead": "leads", "not_interested": "question", "dnc": "x-circle", "no_answer": "missed",
+                     "busy": "clock", "retry": "refresh", "calling": "phone", "waiting": "clock", "stopped": "x-circle", "other": "phone"} %}
+{% set cat = row.category if row else "" %}
+{% set status_tone = {"lead": "lead", "not_interested": "not_interested", "dnc": "dnc", "answered": "answered", "not_reached": "no_answer", "waiting": "waiting"}.get(cat, "waiting") %}
+{% set status_label = {"lead": "Lead", "not_interested": "Not interested", "dnc": "Do-not-call", "answered": "Answered, no lead", "not_reached": "Not reached", "waiting": "Not called yet"}.get(cat, "Not called yet") if row else ("Left out: " ~ k.skipped if k.skipped else "Not called yet") %}
+{% macro nav_link(person, label, direction) %}{% if person %}<a class="btn btn-quiet btn-small cd-nav-btn" href="/calls-out/campaigns/{{ c.id }}/contacts/{{ person.id }}?{{ here_query }}" rel="{{ direction }}" title="{{ person.name }}">{% if direction == 'prev' %}{{ icon("chev-left", 16) }}{{ label }}{% else %}{{ label }}{{ icon("chev-right", 16) }}{% endif %}</a>{% else %}<span class="btn btn-quiet btn-small cd-nav-btn is-off" aria-disabled="true">{% if direction == 'prev' %}{{ icon("chev-left", 16) }}{{ label }}{% else %}{{ label }}{{ icon("chev-right", 16) }}{% endif %}</span>{% endif %}{% endmacro %}
+{% block main %}
+<div class="cd cvp">
+  <div class="cd-top">
+    <a class="hp-back" href="{{ results_url }}">{{ icon("arrow", 15, "hp-back-icon") }}Back to campaign results</a>
+    <nav class="cd-nav" aria-label="Contacts in this list">
+      {{ nav_link(previous, "Previous", "prev") }}
+      {% if position %}<span class="cd-pos">Contact {{ position }} of {{ of }}</span>{% endif %}
+      {{ nav_link(following, "Next", "next") }}
+    </nav>
+  </div>
+
+  <header class="cd-head">
+    <span class="cd-avatar" aria-hidden="true">{{ (k.name | initials) if k.name else "#" }}</span>
+    <div class="cd-head-main">
+      <h1 class="cd-name">{{ display_name }}</h1>
+      <p class="cd-sub">{{ c.name }} · {{ c.kind_name }}</p>
+    </div>
+    <span class="chip cd-status cd-tone-{{ status_tone }}">{{ icon(TONE_ICONS.get(status_tone, "phone"), 14) }}{{ status_label }}</span>
+  </header>
+
+  <div class="cd-grid">
+    <div class="cd-left">
+      {# ---------------------------------------------------------------- A. the profile #}
+      <section class="v3-card cd-card cd-profile" aria-labelledby="profile-heading">
+        <h2 class="cd-h" id="profile-heading">{{ icon("user", 18) }}Contact</h2>
+        <dl class="cd-kv">
+          <div><dt>Phone</dt><dd class="cell-phone">{{ k.shown }}</dd></div>
+          {% if k.email %}<div><dt>Email</dt><dd>{{ k.email }}</dd></div>{% endif %}
+          {% if k.company %}<div><dt>Company</dt><dd>{{ k.company }}</dd></div>{% endif %}
+          <div><dt>Source</dt><dd>{% if k.source %}{{ k.source }} · {% endif %}{{ c.source_text }}</dd></div>
+          {% if k.related_on %}<div><dt>Last dealt with us</dt><dd>{{ k.related_on.strftime("%-d %b %Y") }}</dd></div>{% endif %}
+          <div><dt>Campaign</dt><dd><a class="btn-link" href="{{ results_url }}">{{ c.name }}</a></dd></div>
+          <div><dt>AI employee</dt><dd class="cd-emp">{% if c.employee_id %}{{ avatar(c.employee_id, avatar_gender(c.employee_name or "", None), 22, "cd-emp-face") }}{% endif %}{{ c.employee_name or "Not chosen" }}</dd></div>
+          <div><dt>Outcome</dt><dd><span class="chip cd-tone-{{ status_tone }}">{{ row.outcome_text if row else status_label }}</span></dd></div>
+          <div><dt>Last contacted</dt><dd>{{ last_contacted or "Not contacted yet" }}</dd></div>
+          {% if row %}<div><dt>Tries</dt><dd>{{ row.attempts }} of {{ tries }} {{ "try" if tries == 1 else "tries" }}</dd></div>{% endif %}
+        </dl>
+        {% if k.others %}
+        <details class="cd-others">
+          <summary>Other details from the list ({{ k.others | count }})</summary>
+          <dl class="cd-kv">{% for key, value in k.others.items() %}<div><dt>{{ key }}</dt><dd>{{ value }}</dd></div>{% endfor %}</dl>
+        </details>
+        {% endif %}
+      </section>
+
+      {# ---------------------------------------------------------------- B. the call attempts #}
+      <section class="v3-card cd-card cd-activity" aria-labelledby="activity-heading">
+        <div class="cd-card-head">
+          <h2 class="cd-h" id="activity-heading">{{ icon("history", 18) }}Call activity</h2>
+          {% if row %}<small class="cd-count">{{ row.attempts }} {{ "try" if row.attempts == 1 else "tries" }} · {{ records }} with a call record</small>{% endif %}
+        </div>
+        {% if attempts or next %}
+        <ol class="cd-timeline">
+          {% for a in attempts %}
+          <li class="cd-attempt cd-tone-{{ a.tone }}{% if chosen and a.call_id == chosen.call_id %} is-picked{% endif %}">
+            <span class="cd-dot" aria-hidden="true">{{ icon(TONE_ICONS.get(a.tone, "phone"), 14) }}</span>
+            {% if a.recorded %}<a class="cd-attempt-body" href="?{{ here_query }}&amp;call={{ a.call_id }}#details"{% if chosen and a.call_id == chosen.call_id %} aria-current="true"{% endif %}>{% else %}<div class="cd-attempt-body">{% endif %}
+              <span class="cd-attempt-top"><strong>{% if a.number %}Attempt {{ a.number }}{% elif a.recorded %}Answered call{% else %}No answer{% endif %}</strong><span class="chip cd-tone-{{ a.tone }}">{{ a.label }}{% if a.tone == "lead" and a.lead_outcome %}: {{ a.lead_outcome }}{% endif %}</span></span>
+              <span class="cd-attempt-meta">{% if a.when %}{{ a.when }}{% endif %}{% if a.duration %} · {{ a.duration }}{% endif %}{% if a.recorded %} · Outgoing{% endif %}{% if a.employee %} · {{ a.employee }}{% endif %}</span>
+              {% if a.summary %}<span class="cd-attempt-sum">{{ a.summary }}</span>{% endif %}
+            {% if a.recorded %}</a>{% else %}</div>{% endif %}
+          </li>
+          {% endfor %}
+          {% if next %}
+          <li class="cd-attempt cd-next cd-tone-{{ next.tone }}">
+            <span class="cd-dot" aria-hidden="true">{{ icon(TONE_ICONS.get(next.tone, "clock"), 14) }}</span>
+            <div class="cd-attempt-body"><span class="cd-attempt-top"><strong>{{ next.label }}</strong></span><span class="cd-attempt-sum">{{ next.text }}</span></div>
+          </li>
+          {% endif %}
+        </ol>
+        {% else %}
+        <p class="cd-empty">{% if k.skipped %}This contact was left out of the campaign ({{ k.skipped | lower }}), so no one has called them.{% elif c.status == "draft" %}The campaign hasn't started, so no calls have been made.{% else %}No calls have been made to this contact yet.{% endif %}</p>
+        {% endif %}
+      </section>
+    </div>
+
+    {# ---------------------------------------------------------------- C. the chosen call #}
+    <div class="cd-right" id="details">
+      {% if convo %}
+      {% set call = convo.call %}
+      {% set lead = convo.lead %}
+      {% set emp_name = call.employee_name or "AI employee" %}
+      {% set caller_name = k.name or "Contact" %}
+      <section class="v3-card cd-card cd-call-head" aria-label="The call">
+        <div>
+          <h2 class="cd-h">{{ icon("chat", 18) }}{% if chosen.number %}Attempt {{ chosen.number }}{% else %}Answered call{% endif %}
+            <span class="chip cd-tone-{{ chosen.tone }}">{{ chosen.label }}{% if chosen.tone == "lead" and chosen.lead_outcome %}: {{ chosen.lead_outcome }}{% endif %}</span></h2>
+          <p class="cd-sub">{{ chosen.when }}{% if chosen.duration %} · {{ chosen.duration }}{% endif %} · Outgoing · {{ emp_name }}</p>
+        </div>
+        <div class="cd-actions">
+          <a class="btn btn-quiet btn-small" href="/conversations/{{ call.id }}">{{ icon("external", 15) }}Open full conversation</a>
+        </div>
+      </section>
+
+      {% if playable %}
+      <section class="cvp-card cvp-player-card" aria-label="Recording">
+        <div class="player-box cv-player" data-player>
+          <audio class="player" id="call-player" controls preload="metadata" src="/conversations/{{ call.id }}/recording.wav">
+            <a href="/conversations/{{ call.id }}/recording.wav?download=1">Download the recording</a>
+          </audio>
+          <div class="cv-controls" data-controls hidden>
+            <button class="cv-play" type="button" data-play aria-label="Play the recording"><span class="cv-play-i">{{ icon("play", 18) }}</span><span class="cv-pause-i">{{ icon("pause", 18) }}</span></button>
+            <span class="cv-time"><span data-now>0:00</span><span class="cv-total"> / <span data-total>{{ (call.duration_s or 0) // 60 }}:{{ "%02d" % ((call.duration_s or 0) % 60) }}</span></span></span>
+            <svg class="cv-wave" viewBox="0 0 {{ wave | count * 3 }} 28" preserveAspectRatio="none" role="slider" tabindex="0"
+                 aria-label="Where in the call" aria-valuemin="0" aria-valuemax="{{ call.duration_s or 0 }}" aria-valuenow="0" data-wave>
+              {% for b in wave %}<rect x="{{ b.x }}" y="{{ b.y }}" width="1.8" height="{{ b.h }}" rx="0.9"/>{% endfor %}
+            </svg>
+            <details class="cv-speed">
+              <summary aria-label="Playback speed"><span data-rate-shown>1x</span>{{ icon("chevron", 13) }}</summary>
+              <div class="menu-panel speeds" role="group" aria-label="Playback speed" hidden>
+                {% for rate in ("0.75", "1", "1.25", "1.5", "2") %}
+                <button type="button" class="speed{% if rate == '1' %} speed-on{% endif %}" data-rate="{{ rate }}" aria-pressed="{{ 'true' if rate == '1' else 'false' }}">{{ rate }}x</button>
+                {% endfor %}
+              </div>
+            </details>
+            <button class="cv-vol" type="button" data-mute aria-label="Mute" aria-pressed="false"><span class="cv-vol-on">{{ icon("volume", 19) }}</span><span class="cv-vol-off">{{ icon("muted", 19) }}</span></button>
+          </div>
+          <details class="player-menu">
+            <summary aria-label="More: download the recording" title="Download">{{ icon("dots-v", 19) }}</summary>
+            <div class="menu-panel"><a class="menu-item" href="/conversations/{{ call.id }}/recording.wav?download=1">{{ icon("download", 16) }}Download recording</a></div>
+          </details>
+        </div>
+      </section>
+      {% else %}
+      <p class="player-missing cvp-card cd-norec">{{ icon("recording", 18) }}<span>No recording for this call.{% if convo.turns %} The transcript below is what was said.{% endif %}</span></p>
+      {% endif %}
+
+      <div class="cd-two">
+        <section class="v3-card cd-card" aria-labelledby="summary-heading">
+          <h2 class="cd-h" id="summary-heading">{{ icon("sparkles", 18) }}AI summary</h2>
+          {% if call.summary %}<p class="cd-summary">{{ call.summary }}</p>{% else %}<p class="cd-empty">No summary was written for this call.</p>{% endif %}
+        </section>
+        <section class="v3-card cd-card" aria-labelledby="answers-heading">
+          <h2 class="cd-h" id="answers-heading">{{ icon("list", 18) }}Key responses</h2>
+          {% if answers %}
+          <dl class="cd-kv cd-answers">{% for a in answers %}<div><dt>{{ a.label }}</dt><dd>{{ a.value }}</dd></div>{% endfor %}</dl>
+          {% else %}<p class="cd-empty">{% if lead %}No details were noted on this call.{% else %}No details were noted: the call didn't become a lead.{% endif %}</p>{% endif %}
+        </section>
+      </div>
+
+      <section class="v3-card cd-card cvp-card-less" aria-labelledby="talk-heading">
+        <div class="cd-card-head"><h2 class="cd-h" id="talk-heading">{{ icon("conversations", 18) }}Transcript</h2>
+          {% if convo.turns %}<small class="cd-count">{{ convo.turns | count }} turn{{ "" if convo.turns | count == 1 else "s" }}</small>{% endif %}</div>
+        {% if convo.turns %}
+        <ol class="transcript cd-transcript"{% if playable %} data-follows="call-player"{% endif %}>
+          {% for t in convo.turns %}
+          {% set same = loop.previtem is defined and loop.previtem.speaker == t.speaker %}
+          <li id="t{{ t.n }}" class="turn turn-{{ t.speaker }}{% if same %} turn-same{% endif %}{% if t.interrupted %} turn-cut{% endif %}{% if not t.text %} turn-only-note{% endif %}"{% if t.start_s is defined %} data-start="{{ t.start_s }}"{% endif %}>
+            <span class="turn-av" aria-hidden="true">{% if t.speaker == "agent" %}{{ avatar(call.employee_id, avatar_gender(call.employee_name or "", call.employee_voice), 34, "turn-face") }}{% else %}{{ (caller_name | initials) if k.name else "C" }}{% endif %}</span>
+            <span class="turn-who"><span class="turn-name">{{ emp_name ~ " (AI)" if t.speaker == "agent" else caller_name }}</span> <span class="turn-clock">{{ t.clock }}</span></span>
+            {% if t.text %}<div class="turn-text">{% for p in t.parts %}{% if p.kind %}<mark class="hl k-{{ p.kind }}" title="{{ p.label }}">{{ p.text }}</mark>{% else %}{{ p.text }}{% endif %}{% endfor %}</div>{% endif %}
+            {% if t.note %}<span class="turn-note">{{ t.note }}</span>{% endif %}
+          </li>
+          {% endfor %}
+        </ol>
+        {% else %}<p class="cd-empty">Nothing was said on this call.</p>{% endif %}
+      </section>
+
+      <section class="v3-card cd-card" aria-labelledby="follow-heading">
+        <h2 class="cd-h" id="follow-heading">{{ icon("callback", 18) }}Follow-up</h2>
+        <dl class="cd-kv">
+          <div><dt>Next action</dt><dd>{{ row.next_step or "None" }}</dd></div>
+          {% if lead and lead.callback_at %}<div><dt>Call back at</dt><dd>{{ lead.callback_at.astimezone(tz).strftime("%-d %b %Y, %-I:%M %p") }}</dd></div>{% endif %}
+          {% if lead %}<div><dt>Lead status</dt><dd>{{ OUTCOMES.get(lead.outcome, "Not noted") }}{% if lead.done %} · marked done{% endif %}</dd></div>{% endif %}
+        </dl>
+        {% if lead %}<p class="cd-note">Change the lead's details, outcome or call-back time on the <a class="btn-link" href="/conversations/{{ call.id }}#lead">conversation page</a>.</p>
+        {% else %}<p class="cd-note">This call didn't become a lead, so there are no details to follow up.</p>{% endif %}
+      </section>
+      {% else %}
+      <section class="v3-card cd-card cd-blank" aria-label="No call to show">
+        <span class="cd-blank-icon" aria-hidden="true">{{ icon("phone", 26) }}</span>
+        <h2 class="cd-h">No call to show</h2>
+        <p class="cd-empty">{% if next %}{{ next.label }}: {{ next.text }}{% elif attempts %}There were tries, but no call was answered, so there is no recording or transcript.{% elif k.skipped %}This contact was left out of the campaign: {{ k.skipped | lower }}.{% else %}Calls to this contact show here, with their recording and transcript, once they are made.{% endif %}</p>
+      </section>
+      {% endif %}
+    </div>
+  </div>
+</div>
+{% endblock %}

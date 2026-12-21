@@ -1,0 +1,17 @@
+{#- The owner's request for a spreadsheet with customers' full phone numbers (21 Dec 2026): behind a button,
+    a warning and a tick, posted to its own address (the masked file is the plain Download CSV link next to
+    it). Shown to the owner only; the server asks again who they are. `action` carries the page's filters. -#}
+{% from "_icons.html" import icon %}
+{% macro full_export(action) -%}
+{% if session.can("owner") %}
+<details class="cw-fullx">
+  <summary class="btn btn-quiet btn-small" aria-haspopup="true">{{ icon("lock", 14) }}Full numbers…</summary>
+  <form method="post" action="{{ action }}" class="cw-fullx-box">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <p class="check-note"><strong>This file will contain your customers' full phone numbers.</strong> Keep it somewhere safe and share it only with people who need it. The download is recorded in Activity.</p>
+    <label class="tool-check"><input type="checkbox" name="confirm" value="1" required> <span>I understand. Download it.</span></label>
+    <button class="btn btn-danger btn-small" type="submit">{{ icon("download", 14) }}Download with full numbers</button>
+  </form>
+</details>
+{% endif %}
+{%- endmacro %}

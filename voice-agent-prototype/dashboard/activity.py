@@ -63,6 +63,10 @@ ACTIONS = {
     "campaign.started": "Started a campaign's calls",
     "campaign.paused": "Paused a campaign's calls",
     "campaign.resumed": "Resumed a campaign's calls",
+    "campaign.exported_full": "Downloaded a campaign's report with full phone numbers",
+    "leads.exported_full": "Downloaded the leads with full phone numbers",
+    "conversations.exported_full": "Downloaded the conversations with full phone numbers",
+    "calendar.exported_full": "Downloaded a day's calls with full phone numbers",
     "campaign.stopped": "Stopped a campaign's calls", "campaign.tested": "Made test calls for a campaign", "campaign.tests": "Turned test calls",
     "dnc.added": "Put a number on the do-not-call list",
     "dnc.removed": "Took a number off the do-not-call list",
@@ -95,3 +99,10 @@ async def recent(db: Database, session: Session, limit: int = 200) -> list[dict]
     for row in rows:
         row["what"] = ACTIONS.get(row["action"], row["action"])
     return rows
+
+
+async def record_full_export(db: Database, session: Session, action: str, what: str, count: int, ip: str | None) -> None:
+    """A download with customers' full phone numbers is written down before it is handed over (21 Dec 2026):
+    who, what, how many. If this fails, nothing is downloaded."""
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        await add(q, session, action, target=what, after=f"{count} rows with full phone numbers", ip=ip)

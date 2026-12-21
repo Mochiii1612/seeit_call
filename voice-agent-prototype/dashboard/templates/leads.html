@@ -8,6 +8,7 @@
     Location, More filters), the list, and beside it the chosen lead (?sel=, the first on the page by default). -#}
 {% set RANGE_LABELS = {"": "Any time", "today": "Today", "7d": "This week", "30d": "Last 30 days", "90d": "Last 90 days"} %}
 {% set can_edit = session.can("owner", "manager") %}
+{% from "_full_export.html" import full_export with context %}
 {% set base_q = page_query(filters) %}
 {% set page_part = ("&page=" ~ pager.page) if pager and pager.page > 1 else "" %}
 {% macro sel_href(id) -%}/leads{{ base_q }}{{ "&" if base_q else "?" }}sel={{ id }}{{ page_part }}{%- endmacro %}
@@ -36,7 +37,8 @@
         {{ icon("chevron", 15, "lp-chev") }}</label>
       <button class="sr-only" type="submit">Show</button>
     </form>
-    <a class="lp-pill" href="/leads.csv{{ base_q }}" download>{{ icon("download", 18) }}Download CSV</a>
+    <a class="lp-pill" href="/leads.csv{{ base_q }}" download title="Phone numbers are masked in this file">{{ icon("download", 18) }}Download CSV</a>
+    {{ full_export("/leads-full.csv" ~ base_q) }}
     {% if can_edit %}<a class="lp-btn lp-btn-green" href="#add-lead" data-open-modal="add-lead">{{ icon("plus", 18) }}Add lead</a>{% endif %}
   </div>
 </header>

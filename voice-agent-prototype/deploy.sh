@@ -203,7 +203,7 @@ OFFLINE_TESTS=(test_exit_intent test_language test_resample test_sanitize test_c
                test_prompt_cache test_templates test_retrieval test_ingest test_details
                test_reply_end test_llm_provider test_call_cost test_latency test_questions test_failures
                test_cartesia_voice test_no_credit_call test_booking test_caller_memory test_general_job
-               test_max_call test_spoken_times test_closed_call test_industry_templates)
+               test_max_call test_spoken_times test_closed_call test_industry_templates test_loopback_no_paid)
 # Run here only, before copying: they need this git checkout, which the server does not have.
 # The dashboard's need the laptop's Postgres (docker compose -f dev/compose.yaml up -d --wait).
 LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashboard_google test_dashboard_leads test_dashboard_hire
@@ -211,7 +211,7 @@ LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashbo
              test_employee_import test_call_records test_routing test_two_calls test_assign_number test_credits
              test_dashboard_calendar test_numbers test_number_buy test_finance test_wallets
              test_grounding test_hire_v2 test_hire_doc test_employee_page test_test_calls test_number_requests test_rent_notices test_legal_pages test_calls_out test_outbound test_reminders
-             test_campaigns test_campaign_scripts test_campaign_calls test_whatsapp test_supabase test_recording_store
+             test_campaigns test_campaign_scripts test_campaign_calls test_campaign_results test_campaign_contact test_privacy_exports test_whatsapp test_supabase test_recording_store
              test_payments)
 DRAIN_MAX_S=900   # how long push and env wait for live calls to end
 

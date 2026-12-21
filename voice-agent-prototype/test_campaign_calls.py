@@ -233,7 +233,7 @@ def pages(urls) -> None:
         check("  its page: started, the counts, Pause and Stop; each contact's call",
               "Campaign started: 2 calls are waiting" in page and "Campaign in progress" in page
               and "<strong>0 / 2</strong>" in page and "/pause" in page and "/stop" in page and "/resume" not in page
-              and "Call records (2)" in page and calls_tab.count('<span class="chip cw-out">Waiting</span>') == 2,
+              and "All contacts (2)" in page and calls_tab.count('<span class="chip cw-out">Waiting</span>') == 2,
               page[page.find('id="calls"'):][:1200])
         check("  Calls out's own lists leave them out", "98••• ••210" not in client.get("/calls-out").text)
         r = post(client, f"/calls-out/campaigns/{cid}/start", {})
@@ -323,9 +323,13 @@ def pages(urls) -> None:
         db(urls, "UPDATE outbound_calls SET status = 'done', closed_at = now(), result_call_id = %s,"
                  " result = 'Talked: not interested' WHERE id = %s", lead_call, ravi_id)
         page = client.get(f"/calls-out/campaigns/{cid}?tab=calls").text
-        check("Ravi reached: linked to the conversation, with what he said; counted",
-              f'<a href="/conversations/{lead_call}">Ravi</a>' in page and '<span class="cw-kpi-n">1</span><span class="cw-kpi-label">Reached' in page
+        ravi_k = db(urls, "SELECT id FROM campaign_contacts WHERE campaign_id = %s AND name = 'Ravi'", cid)[0][0]
+        check("Ravi reached: his name opens his contact page (21 Dec 2026), with what he said; counted",
+              f'<a href="/calls-out/campaigns/{cid}/contacts/{ravi_k}?tab=all">Ravi</a>' in page
+              and '<span class="cw-kpi-n">1</span><span class="cw-kpi-label">Reached' in page
               and ">Not interested</span>" in page, page[page.find('cw-kpis'):][:1500])
+        check("  and the contact page leads on to the full conversation",
+              f'href="/conversations/{lead_call}"' in client.get(f"/calls-out/campaigns/{cid}/contacts/{ravi_k}").text)
         asha_by = db(urls, "SELECT call_by FROM outbound_calls o JOIN campaign_contacts k ON k.id = o.contact_id"
                            " WHERE k.name = 'Asha'")[0][0]
         late = working_day((asha_by.astimezone(IST).date() - TODAY).days)

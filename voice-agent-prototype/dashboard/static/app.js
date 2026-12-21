@@ -1453,3 +1453,56 @@ for (const form of document.querySelectorAll("form#cw-setup")) {
   form.addEventListener("change", sync);
   sync();
 }
+
+// "Insert variable" in a campaign's script (21 Dec 2026): a list of the words the agent really fills in
+// (dashboard/campaign_scripts.py VARIABLES). A choice goes in at the cursor of the text it belongs to,
+// the text around it untouched; arrow keys move through the list, Escape closes it and gives the
+// focus back to the button; it stays out of a text that would then be too long.
+for (const menu of document.querySelectorAll("details[data-insert-variable]")) {
+  const area = document.getElementById(`script-${menu.dataset.insertVariable}`);
+  const items = Array.from(menu.querySelectorAll(".cw-var-item"));
+  const summary = menu.querySelector("summary");
+  if (!area || !items.length) continue;
+  let note = null;
+  const say = (text) => {
+    note?.remove();
+    note = document.createElement("p");
+    note.className = "cw-var-note";
+    note.setAttribute("role", "status");
+    note.textContent = text;
+    menu.after(note);
+    setTimeout(() => note?.remove(), 4000);
+  };
+  const close = (back) => { menu.open = false; if (back) summary.focus(); };
+  // What was selected in the text when it lost the focus (clicking the button takes it away).
+  let from = area.value.length, to = area.value.length;
+  const remember = () => { from = area.selectionStart ?? from; to = area.selectionEnd ?? to; };
+  for (const event of ["keyup", "mouseup", "select", "blur", "input"]) area.addEventListener(event, remember);
+  summary.addEventListener("mousedown", remember);
+  for (const item of items) {
+    item.addEventListener("click", () => {
+      const word = item.dataset.var;
+      const room = area.maxLength > 0 ? area.maxLength - (area.value.length - (to - from)) : Infinity;
+      if (word.length > room) {
+        say("There isn't room for that in this text.");
+        return;
+      }
+      area.focus();
+      area.setRangeText(word, from, to, "end");
+      from = to = area.selectionStart;
+      area.dispatchEvent(new Event("input", { bubbles: true }));  // the character count
+      close(false);
+      area.focus();
+    });
+  }
+  menu.addEventListener("toggle", () => { if (menu.open) items[0].focus({ preventScroll: true }); });
+  menu.addEventListener("keydown", (event) => {
+    const at = items.indexOf(document.activeElement);
+    if (event.key === "Escape") { event.preventDefault(); close(true); }
+    else if (event.key === "ArrowDown") { event.preventDefault(); items[(at + 1) % items.length].focus(); }
+    else if (event.key === "ArrowUp") { event.preventDefault(); items[(at - 1 + items.length) % items.length].focus(); }
+    else if (event.key === "Home") { event.preventDefault(); items[0].focus(); }
+    else if (event.key === "End") { event.preventDefault(); items[items.length - 1].focus(); }
+  });
+  document.addEventListener("click", (event) => { if (menu.open && !menu.contains(event.target)) close(false); });
+}

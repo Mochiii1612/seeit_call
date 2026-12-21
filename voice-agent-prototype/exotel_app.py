@@ -38,7 +38,7 @@ import re
 import time
 import wave
 from collections import Counter, deque
-from functools import lru_cache
+from functools import lru_cache, partial
 from contextlib import aclosing, asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime
@@ -3037,11 +3037,29 @@ def shown_path(path: Path) -> str:
     return str(path.relative_to(ROOT)) if path.is_relative_to(ROOT) else str(path)
 
 
-def load_or_make_clip(path: Path, text: str, voice: VoiceConfig) -> bytes:
+def prompt_synthesis_on() -> bool:
+    """PROMPT_SYNTHESIS=on: the loopback and transcribe test lines may be made through the paid TTS when
+    their clip is missing. Off by default (21 Dec 2026): starting a test mode made one without anyone
+    asking, and a test mode must not spend on its own. Agent mode is the paid mode and is not asked."""
+    return (os.getenv("PROMPT_SYNTHESIS") or "").strip().lower() in ("1", "on", "yes", "true")
+
+
+def _chime() -> bytes:
+    """A two-tone chime: what stands in for a prompt that is not recorded, so a test still proves that
+    audio reaches the caller. Made here, from nothing: no service is asked."""
+    t = np.arange(int(PROMPT_RATE * 0.25)) / PROMPT_RATE
+    envelope = np.minimum(1, np.minimum(t, t[::-1]) * 40)
+    beep = lambda f: np.rint(9000 * envelope * np.sin(2 * np.pi * f * t)).astype("<i2").tobytes()  # noqa: E731
+    return beep(660) + bytes(2 * PROMPT_RATE // 10) + beep(880)
+
+
+def load_or_make_clip(path: Path, text: str, voice: VoiceConfig, *, synthesize: bool = True) -> bytes:
     """A fixed line in `voice`, synthesized once and cached at `path`, like the goodbye clips
     (and next to them: voice_agent/assets/, or assets/sarvam/ for Bulbul).
 
-    If the TTS is unavailable, a two-tone chime stands in, so the test still proves that
+    With `synthesize` False (the test modes, unless PROMPT_SYNTHESIS=on) a clip that is not there is
+    never made through the paid TTS: the chime stands in, and the log says how to record it.
+    If the TTS is unavailable, the chime stands in too, so the test still proves that
     audio reaches the caller.
     """
     if path.exists():
@@ -3051,14 +3069,15 @@ def load_or_make_clip(path: Path, text: str, voice: VoiceConfig) -> bytes:
                 return w.readframes(w.getnframes())
         log.warning("%s is not 16-bit mono %d Hz; regenerating", path.name, PROMPT_RATE)
 
+    if not synthesize:
+        log.warning("prompt %s is not recorded, and this is a test mode: using a chime, and nothing was sent to a "
+                    "paid service. To record it once (a paid request) start with PROMPT_SYNTHESIS=on.", shown_path(path))
+        return _chime()
     try:
         pcm = asyncio.run(_synthesize_prompt(text, voice))
     except Exception as exc:  # the test must not depend on Cartesia being up
         log.warning("could not synthesize the prompt (%s); using a chime instead", exc)
-        t = np.arange(int(PROMPT_RATE * 0.25)) / PROMPT_RATE
-        envelope = np.minimum(1, np.minimum(t, t[::-1]) * 40)
-        beep = lambda f: np.rint(9000 * envelope * np.sin(2 * np.pi * f * t)).astype("<i2").tobytes()
-        return beep(660) + bytes(2 * PROMPT_RATE // 10) + beep(880)
+        return _chime()
 
     # On the server the app folder is read-only (13 Dec: TTS_BACKEND=cartesia found no
     # phone_nudge.wav, made one and crashed writing it). Not being able to cache a clip must never
@@ -3168,7 +3187,10 @@ def build_app(mode: str = "loopback") -> FastAPI:
             prompt_clip, prompt_text = employee.greeting_clip, employee.greeting_text
         else:  # the test lines, in the same voice's clip folder
             prompt_clip, prompt_text = employee.clip_dir / PROMPTS[mode][0].name, PROMPTS[mode][1]
-        state["prompt"] = await asyncio.to_thread(load_or_make_clip, prompt_clip, prompt_text, voice)
+        # Only agent mode (the paid mode) or an explicit PROMPT_SYNTHESIS=on may make a missing prompt with the TTS.
+        may_synthesize = mode == "agent" or prompt_synthesis_on()
+        state["prompt"] = await asyncio.to_thread(partial(load_or_make_clip, synthesize=may_synthesize), prompt_clip,
+                                                  prompt_text, voice)
         state["nudge"] = (await asyncio.to_thread(load_or_make_clip, employee.nudge_clip, employee.nudge_text, voice)
                           if mode == "agent" else b"")
         nudges = state["nudges"] = {}

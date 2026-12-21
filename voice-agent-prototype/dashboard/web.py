@@ -1657,8 +1657,30 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return Response("You can't change this lead.\n", status_code=403, media_type="text/plain")
         return RedirectResponse(leads_back(fields, "moved"), status_code=303)
 
+    CSV_HEADERS = {"Cache-Control": "no-store"}
+
+    async def full_export_gate(request: Request):
+        """What a download with customers' full phone numbers must clear (21 Dec 2026): a signed-in owner
+        (nobody else, whatever they send), the page's CSRF token and own origin, and the tick that they
+        understand. Returns (session, None) to go on, or (None, the Response to send instead)."""
+        session = await app_session(request)
+        if session is None:
+            return None, RedirectResponse("/login", status_code=303)
+        fields = await form(request)
+        if fields is None:
+            return None, forbidden()
+        if not session.can("owner"):
+            return None, Response("Only the workspace's owner can download full phone numbers.\n", status_code=403,
+                                  media_type="text/plain")
+        if fields.get("confirm") != "1":
+            return None, Response("Tick the box to confirm you want full phone numbers.\n", status_code=400,
+                                  media_type="text/plain")
+        return session, None
+
     @app.get("/leads.csv")
     async def leads_csv(request: Request) -> Response:
+        """The leads as a spreadsheet. Phone numbers are masked, for everyone, whatever the address says:
+        full numbers are /leads-full.csv's (the owner's confirmed, logged request)."""
         session = await app_session(request)
         if session is None:
             return RedirectResponse("/login", status_code=303)
@@ -1667,7 +1689,20 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                                         limit=10_000)
         day = datetime.now(context["tz"])
         return Response(leads.csv_text(listing, context["tz"]), media_type="text/csv; charset=utf-8",
-                        headers={"Content-Disposition": f'attachment; filename="leads-{day:%Y-%m-%d}.csv"'})
+                        headers={"Content-Disposition": f'attachment; filename="leads-{day:%Y-%m-%d}.csv"', **CSV_HEADERS})
+
+    @app.post("/leads-full.csv")
+    async def leads_full_csv(request: Request) -> Response:
+        session, refused = await full_export_gate(request)
+        if refused is not None:
+            return refused
+        context = await shell(request, session, "/leads")
+        listing = await leads.lead_list(db, session, leads.filters_of(request.query_params), tz=context["tz"],
+                                        limit=10_000)
+        await activity.record_full_export(db, session, "leads.exported_full", "Leads", len(listing["leads"]), client_ip(request))
+        day = datetime.now(context["tz"])
+        return Response(leads.csv_text(listing, context["tz"], True), media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="leads-{day:%Y-%m-%d}-full-numbers.csv"', **CSV_HEADERS})
 
     @app.get("/calendar")
     async def calendar_page(request: Request) -> Response:
@@ -1789,7 +1824,27 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         calls = await leads.calls_list(db, session, {k: state[k] for k in schedule.DAY_FILTERS}, between=span,
                                        limit=100_000)
         return Response(leads.calls_csv_text(calls, tz), media_type="text/csv; charset=utf-8",
-                        headers={"Content-Disposition": f'attachment; filename="calls-{on:%Y-%m-%d}.csv"'})
+                        headers={"Content-Disposition": f'attachment; filename="calls-{on:%Y-%m-%d}.csv"', **CSV_HEADERS})
+
+    @app.post("/calendar/day-full.csv")
+    async def calendar_day_full_csv(request: Request) -> Response:
+        """The same day's calls with full phone numbers: the owner's confirmed, logged request (the page's
+        filters travel in the address, as they do for the masked file)."""
+        session, refused = await full_export_gate(request)
+        if refused is not None:
+            return refused
+        context = await shell(request, session, "/calendar")
+        tz = context["tz"]
+        state = calendar_day_state(request, tz)
+        on = date.fromisoformat(state["d"])
+        first = datetime.combine(on, datetime.min.time(), tz)
+        span = ((first.replace(hour=state["hour"]), first.replace(hour=state["hour"]) + timedelta(hours=1))
+                if state["hour"] is not None else (first, first + timedelta(days=1)))
+        calls = await leads.calls_list(db, session, {k: state[k] for k in schedule.DAY_FILTERS}, between=span,
+                                       limit=100_000)
+        await activity.record_full_export(db, session, "calendar.exported_full", f"Calls on {on:%-d %b %Y}", len(calls), client_ip(request))
+        return Response(leads.calls_csv_text(calls, tz, True), media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="calls-{on:%Y-%m-%d}-full-numbers.csv"', **CSV_HEADERS})
 
     @app.get("/calendar/overdue")
     async def calendar_overdue_page(request: Request) -> Response:
@@ -1983,8 +2038,9 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         elif c["status"] == "draft" and (step not in campaigns.STEPS
                                          or (step in campaigns.NEEDS_LIST and not c["file_name"])):
             step = campaigns.first_step(c, found["script"]["script"].saved)
-        tab = request.query_params.get("tab", "leads")
-        tab = tab if tab in campaigns.RESULT_TABS else "leads"
+        tab = request.query_params.get("tab", "all")
+        tab = campaigns.TAB_ALIASES.get(tab, tab)
+        tab = tab if tab in campaigns.RESULT_TABS else "all"
         search = request.query_params.get("q", "")[:60]
         shown = campaigns.results_shown(found["results"], tab, search) if found["results"] else []
         employee = found["script"]["employee"]
@@ -1997,10 +2053,11 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         steps = campaigns.step_states(c, found["script"]["script"].saved, bool(practice["practised"]))
         return render(request, "campaign.html", {
             **context, **found, **practice, "step": step, "STEPS": campaigns.STEPS, "STAGES": campaigns.STAGES, "steps_done": steps,
-            "NEEDS_LIST": campaigns.NEEDS_LIST, "tab": tab, "RESULT_TABS": campaigns.RESULT_TABS, "search": search,
+            "NEEDS_LIST": campaigns.NEEDS_LIST, "tab": tab, "RESULT_TABS": campaigns.RESULT_TABS, "CATEGORIES": campaigns.CATEGORIES, "search": search,
             "shown_rows": shown, "PROMOTIONAL": campaigns.PROMOTIONAL,
             "ROLES": campaigns.ROLES, "ROLE_LABELS": campaigns.ROLE_LABELS,
-            "KINDS": campaigns.KINDS, "SOURCES": campaigns.SOURCES,
+            "KINDS": campaigns.KINDS, "SOURCES": campaigns.SOURCES, "SCRIPT_VARIABLES": campaign_scripts.VARIABLES,
+            "can_export_full": campaigns.can_export_full(session),
             "MAX_CONTACTS": campaigns.MAX_CONTACTS, "CONSENT_DAYS": campaigns.CONSENT_DAYS,
             "outbound_mode": settings.outbound, "when": leads.when, "OUTCOMES": leads.OUTCOMES,
             "campaign_calls_on": settings.campaign_calls_on,
@@ -2060,11 +2117,41 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if found is None or found["results"] is None:
             return Response("No such campaign, or it hasn't started.\n", status_code=404, media_type="text/plain")
         c = found["campaign"]
-        body = campaigns.export_csv(c, found["results"], found["script"]["script"].questions, context["tz"],
-                                    campaigns.can_edit(session))
+        # Always masked, whoever asks and whatever the address says (21 Dec 2026): full numbers have
+        # their own request below.
+        body = campaigns.export_csv(c, found["results"], found["script"]["script"].questions, context["tz"], False)
         slug = "".join(ch if ch.isalnum() else "-" for ch in c["name"].lower()).strip("-")[:40] or "campaign"
         return Response(body, media_type="text/csv; charset=utf-8",
-                        headers={"Content-Disposition": f'attachment; filename="{slug}-results.csv"'})
+                        headers={"Content-Disposition": f'attachment; filename="{slug}-results.csv"',
+                                 "Cache-Control": "no-store"})
+
+    @app.post("/calls-out/campaigns/{campaign_id}/export-full.csv")
+    async def campaign_export_full(campaign_id: str, request: Request) -> Response:
+        """The report with customers' full phone numbers (21 Dec 2026): for the owner only, only when
+        they ask for it and tick that they understand, never cached, and written to the Activity log
+        before it is handed over. Everyone else, and a request without the tick, gets nothing."""
+        session, other = await campaign_session(request)
+        if session is None:
+            return other
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        if not campaigns.can_export_full(session):
+            return Response("Only the workspace's owner can download full phone numbers.\n", status_code=403, media_type="text/plain")
+        if fields.get("confirm") != "1":
+            return Response("Tick the box to confirm you want full phone numbers.\n", status_code=400, media_type="text/plain")
+        context = await shell(request, session, "/calls-out")
+        found = await campaigns.page(db, session, campaign_id, datetime.now(context["tz"]).date(), False,
+                                     context["tz"], leads.OUTCOMES)
+        if found is None or found["results"] is None:
+            return Response("No such campaign, or it hasn't started.\n", status_code=404, media_type="text/plain")
+        c = found["campaign"]
+        await campaigns.log_full_export(db, session, c["name"], len(found["results"]["rows"]), client_ip(request))
+        body = campaigns.export_csv(c, found["results"], found["script"]["script"].questions, context["tz"], True)
+        slug = "".join(ch if ch.isalnum() else "-" for ch in c["name"].lower()).strip("-")[:40] or "campaign"
+        return Response(body, media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{slug}-full-numbers.csv"',
+                                 "Cache-Control": "no-store"})
 
     @app.post("/calls-out/campaigns/{campaign_id}/list/clear")
     async def campaign_list_clear(campaign_id: str, request: Request) -> Response:
@@ -2086,6 +2173,51 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if session is None:
             return other
         return await campaign_page_of(request, session, campaign_id)
+
+    @app.get("/calls-out/campaigns/{campaign_id}/contacts/{contact_id}")
+    async def campaign_contact(campaign_id: str, contact_id: str, request: Request) -> Response:
+        """One person on a campaign's list (21 Dec 2026): their profile, every call made to them and
+        the call chosen (?call=), with its recording, transcript, summary and answers. ?tab= and ?q=
+        are the results' tab and search it was opened from: Previous and Next follow that list."""
+        session, other = await campaign_session(request)
+        if session is None:
+            return other
+        context = await shell(request, session, "/calls-out")
+        found = await campaigns.contact_of(db, session, campaign_id, contact_id, context["tz"], leads.OUTCOMES,
+                                           request.query_params.get("tab", "all"), request.query_params.get("q", "")[:60])
+        if found is None:
+            return Response("No such contact in this campaign.\n", status_code=404, media_type="text/plain")
+        recorded = [a for a in found["attempts"] if a["recorded"]]
+        wanted = request.query_params.get("call", "")
+        chosen = next((a for a in recorded if a["call_id"] == wanted), None) \
+            or next((a for a in reversed(recorded) if a["call_id"] == str(found["row"]["result_call_id"] or "")), None) \
+            or (recorded[-1] if recorded else None)
+        convo, playable, wave, picked = None, False, [], []
+        if chosen is not None:
+            convo = await leads.conversation(db, session, chosen["call_id"])
+        if convo is not None:
+            recordings_dir = await asyncio.to_thread(fetched.root_for, convo["call"]["recording_path"])
+            files = recording.files(recordings_dir, convo["call"]["recording_path"])
+            playable = bool(files and all(p.exists() for p in files))
+            starts = leads.play_starts(convo["turns"], *recording.agent_spans(recordings_dir, convo["call"]["recording_path"]))
+            for turn, start in zip(convo["turns"], starts):
+                turn["start_s"] = start
+            picked = leads.highlight(convo["turns"], convo["lead"], convo["fields"])
+            wave = leads.wave(str(convo["call"]["id"]), 120)
+        answers = []
+        if convo is not None and convo["lead"]:
+            held = convo["lead"]["fields"] or {}
+            labelled = {f["key"] for f in convo["fields"]}
+            answers = [{"label": f["label"], "value": str(held[f["key"]]), "campaign": f["key"].startswith("campaign_q")}
+                       for f in convo["fields"] if held.get(f["key"]) not in (None, "")]
+            # An answer to a question the script no longer has: still the person's words, so still shown.
+            answers += [{"label": "Question " + key.removeprefix("campaign_q"), "value": str(value), "campaign": True}
+                        for key, value in held.items() if key.startswith("campaign_q") and key not in labelled and value not in (None, "")]
+            answers.sort(key=lambda a: not a["campaign"])
+        return render(request, "campaign_contact.html", {
+            **context, **found, "chosen": chosen, "convo": convo, "playable": playable, "wave": wave, "picked": picked,
+            "answers": answers, "can_edit": campaigns.can_edit(session), "kinds": leads.KINDS, "when": leads.when,
+            "ATTEMPT_TONES": campaigns.ATTEMPT_TONES, "OUTCOMES": leads.OUTCOMES, "CATEGORIES": campaigns.CATEGORIES})
 
     @app.post("/calls-out/campaigns/{campaign_id}/upload")
     async def campaign_upload(campaign_id: str, request: Request) -> Response:
@@ -2281,7 +2413,20 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                                        limit=10_000)
         day = datetime.now(context["tz"])
         return Response(leads.calls_csv_text(calls, context["tz"]), media_type="text/csv; charset=utf-8",
-                        headers={"Content-Disposition": f'attachment; filename="conversations-{day:%Y-%m-%d}.csv"'})
+                        headers={"Content-Disposition": f'attachment; filename="conversations-{day:%Y-%m-%d}.csv"', **CSV_HEADERS})
+
+    @app.post("/conversations-full.csv")
+    async def conversations_full_csv(request: Request) -> Response:
+        session, refused = await full_export_gate(request)
+        if refused is not None:
+            return refused
+        context = await shell(request, session, "/conversations")
+        calls = await leads.calls_list(db, session, leads.filters_of(request.query_params), tz=context["tz"],
+                                       limit=10_000)
+        await activity.record_full_export(db, session, "conversations.exported_full", "Conversations", len(calls), client_ip(request))
+        day = datetime.now(context["tz"])
+        return Response(leads.calls_csv_text(calls, context["tz"], True), media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="conversations-{day:%Y-%m-%d}-full-numbers.csv"', **CSV_HEADERS})
 
     @app.get("/conversations/{call_id}")
     async def conversation_page(request: Request, call_id: str) -> Response:

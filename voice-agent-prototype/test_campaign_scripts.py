@@ -157,6 +157,39 @@ def openings_and_notes() -> None:
           cs.books(s) and not cs.books(cs.playbook("payment")) and not cs.books(cs.playbook("feedback")))
 
 
+def variables() -> None:
+    """Insert variable (21 Dec 2026): the dashboard offers exactly the words the agent fills in, and only
+    where it fills them. This is the check that the two can't drift apart."""
+    print("\nInsert variable: only what the agent really fills in")
+    ravi = cs.Contact(name="Ravi")
+    base, _ = cs.from_form(FORM, "follow_up", ("en", "te"))
+
+    def filled(word: str) -> bool:
+        script = cs.Script(**{**base.__dict__, "opening": f"A {{{word}}} Z"})
+        return f"{{{word}}}" not in cs.opening(script, ravi, "Swathi", "Sunrise")
+
+    offered = [key for key, _, _ in campaign_scripts.VARIABLES]
+    candidates = ["name", "business", "offer", "offer_for", "phone", "company", "campaign_name", "campaign", "ai_employee_name",
+                  "agent", "employee", "email", "city", "date", "contact"]
+    check("the words the agent fills in the opening are exactly the ones offered: " + ", ".join(offered),
+          sorted(w for w in candidates if filled(w)) == sorted(offered), [w for w in candidates if filled(w)])
+    check("  the ones asked for but not supported (phone, company, campaign name, employee name) are said as they stand",
+          not any(filled(w) for w in ("phone", "company", "campaign_name", "ai_employee_name")))
+    double = cs.opening(cs.Script(**{**base.__dict__, "opening": "Hi {{name}}"}), ravi, "Swathi", "Sunrise")
+    check("  and double braces aren't a form of it: {{name}} would be said as {Ravi}, so it is never offered",
+          "{Ravi}" in double and "{{name}}" not in double, double)
+    spoken = cs.opening(cs.Script(**{**base.__dict__, "opening": "{name}|{business}|{offer}|{offer_for}"}), ravi, "Swathi", "Sunrise")
+    check("  each filled as described: the name, the business, the offer, ' for ' and the offer",
+          spoken.endswith("Ravi|Sunrise|rooftop solar for homes| for rooftop solar for homes"), spoken)
+    for key, text, where in campaign_scripts.VARIABLES:
+        check(f"  {{{key}}}: described, and offered for {' and '.join(where)}", bool(text.strip()) and set(where) <= {"opening", "offer"} and "opening" in where)
+    in_offer = cs.Script(**{**base.__dict__, "offer": "solar for {name} from {business}"})
+    note = cs.note(in_offer, ravi, "Sunrise", books=False)
+    check("  in the offer, {name} and {business} are filled in what the agent is told", "solar for Ravi from Sunrise" in note, note[-300:])
+    check("  and only the ones that make sense there ({offer} would hold itself) are offered for it",
+          [k for k, _, w in campaign_scripts.VARIABLES if "offer" in w] == ["name", "business"])
+
+
 def the_agent() -> None:
     print("\nthe agent's side")
     s, _ = cs.from_form(FORM, "follow_up", ("en",))
@@ -273,6 +306,25 @@ def pages() -> None:
                   " solar for homes." in page and "What Swathi is told on each call" in page
                   and "Start from the follow up enquiries template" in page and "This is the starting script" not in page)
             check("  only the employee's languages offered", '<option value="te"' in page and '<option value="hi"' not in page)
+            opening_menu = page[page.find('data-insert-variable="opening"'):][:2500]
+            offer_menu = page[page.find('data-insert-variable="offer"'):][:1500]
+            check("Insert variable: a button on the opening and on the offer, with the supported words and what each does",
+                  all(f'data-var="{{{k}}}"' in opening_menu for k in ("name", "business", "offer", "offer_for"))
+                  and "The person&#39;s name from your list" in opening_menu
+                  and 'data-var="{name}"' in offer_menu and 'data-var="{business}"' in offer_menu and 'data-var="{offer}"' not in offer_menu)
+            check("  nothing unsupported is offered", not any(w in page for w in ('data-var="{phone}"', 'data-var="{company}"',
+                                                                                 'data-var="{campaign_name}"', 'data-var="{ai_employee_name}"', "{{name}}")))
+            with_vars = {**form, "opening": "Hi {name}, this is {business} about {offer}{offer_for}. Is now a good time?",
+                         "offer": "rooftop solar, so {name} can cut the bill"}
+            r = post(client, f"/calls-out/campaigns/{cid}/script", with_vars)
+            reopened = client.get(f"/calls-out/campaigns/{cid}?step=script").text
+            stored = db(urls, "SELECT script->>'opening', script->>'offer' FROM campaigns WHERE id = %s", cid)[0]
+            check("saved with variables in it: kept exactly as typed, stored and shown again",
+                  r.status_code == 303 and stored == ("Hi {name}, this is {business} about {offer}{offer_for}. Is now a good time?",
+                                                      "rooftop solar, so {name} can cut the bill")
+                  and "Hi {name}, this is {business} about {offer}{offer_for}. Is now a good time?" in reopened
+                  and "rooftop solar, so {name} can cut the bill" in reopened)
+            post(client, f"/calls-out/campaigns/{cid}/script", form)
             r = post(client, f"/calls-out/campaigns/{cid}/script", {**form, "employee_id": str(other), "language": "te"})
             check("another employee who doesn't speak its language: refused", r.status_code == 400
                   and "a language your AI employee speaks" in r.text
@@ -311,6 +363,7 @@ def pages() -> None:
             post(off, f"/calls-out/campaigns/{cid}/script", form)
             db(urls, "UPDATE memberships SET role = 'viewer' WHERE workspace_id = %s", ws)
             page = off.get(f"/calls-out/campaigns/{cid}?step=script").text
+            check("a viewer: no Insert variable (nothing to insert into)", "data-insert-variable" not in page)
             check("a viewer: the script to read, no form", "rooftop solar for homes" in page
                   and 'id="campaign-script"' not in page and "Only the owner or a manager can change the script." in page)
             check("  and refused if they post", post(off, f"/calls-out/campaigns/{cid}/script", form).status_code == 403
@@ -334,6 +387,7 @@ def main() -> None:
     starting_scripts()
     the_form()
     openings_and_notes()
+    variables()
     the_agent()
     grounding()
     pages()

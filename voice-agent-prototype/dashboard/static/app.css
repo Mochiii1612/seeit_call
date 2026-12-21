@@ -5647,3 +5647,172 @@ html[data-theme="dark"] .ep-callout text { fill: #121633; }
 @media (max-width: 1000px) { .tc-grid > .tc-main, .tc-grid > .tc-side, .tc-grid > .tc-summary { grid-column: 1; grid-row: auto; } }
 .tc-summary .tc-sum-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 @media (max-width: 640px) { .tc-summary .tc-sum-grid { grid-template-columns: 1fr 1fr; } }
+
+/* Campaign Phase B (21 Dec 2026): the monitor (live activity, progress chart, next calls) and the
+   results (outcome doughnut, reach rate, lead conversion, the contacts' table). Every figure is
+   counted from the campaign's own calls; nothing is drawn that isn't in the data. */
+.cw-kpis { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+@media (max-width: 1100px) { .cw-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .cw-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.cw-mon-grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 16px; align-items: stretch; }
+.cw-mon-side { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+@media (max-width: 1000px) { .cw-mon-grid { grid-template-columns: minmax(0, 1fr); } }
+.cw-progress, .cw-queue, .cw-chart { padding: 20px 22px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.cw-progress-row { display: flex; align-items: center; gap: 22px; flex-wrap: wrap; }
+.cw-ring { width: 150px; height: 150px; }
+.cw-legend-tight { gap: 9px; font-size: 13.5px; min-width: 190px; }
+.cw-legend-tight strong { font-variant-numeric: tabular-nums; }
+.cw-chart-note { margin: 0; font-size: 12.5px; color: var(--v3-muted); }
+.cw-seg-reached, .cw-seg-lead { stroke: var(--v3-green); } .cw-seg-noans { stroke: #F59E0B; } .cw-seg-retry { stroke: #FBD38D; }
+.cw-seg-now { stroke: var(--v3-blue); } .cw-seg-wait { stroke: #C9CFE4; } .cw-seg-off { stroke: #E7E9F2; }
+.cw-seg-ni { stroke: #F59E0B; } .cw-seg-ans { stroke: var(--v3-blue); } .cw-seg-nr { stroke: #A78BFA; }
+.cw-key-reached, .cw-key-lead { background: var(--v3-green); } .cw-key-noans, .cw-key-ni { background: #F59E0B; } .cw-key-retry { background: #FBD38D; }
+.cw-key-now, .cw-key-ans { background: var(--v3-blue); } .cw-key-wait { background: #C9CFE4; } .cw-key-nr { background: #A78BFA; }
+.cw-queue-n { color: var(--v3-muted); font-size: 13px; }
+.cw-queue-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.cw-queue-list li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--v3-line); }
+.cw-queue-list li:last-child { border-bottom: 0; }
+.cw-queue-who, .cw-queue-when { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.cw-queue-when { align-items: flex-end; }
+.cw-queue-who small, .cw-queue-when small { color: var(--v3-muted); font-size: 12.5px; }
+.cw-queue-who strong { font-size: 14px; }
+.cw-charts { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: stretch; }
+@media (max-width: 1200px) { .cw-charts { grid-template-columns: minmax(0, 1fr); } }
+.cw-gauge { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.cw-gauge p { margin: 0; flex: 1 1 140px; font-size: 14px; color: var(--v3-muted); line-height: 1.45; }
+.cw-gauge p strong { color: var(--v3-ink); }
+.cw-funnel { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+.cw-funnel li { display: grid; grid-template-columns: 96px minmax(0, 1fr) 40px; align-items: center; gap: 10px; color: var(--v3-muted); }
+.cw-funnel strong { color: var(--v3-ink); text-align: right; font-variant-numeric: tabular-nums; }
+.cw-funnel-bar { width: 100%; height: 8px; appearance: none; border: 0; border-radius: 99px; background: #E9ECF7; overflow: hidden; }
+.cw-funnel-bar::-webkit-progress-bar { background: #E9ECF7; border-radius: 99px; }
+.cw-funnel-bar::-webkit-progress-value { background: var(--v3-blue); border-radius: 99px; }
+.cw-funnel-bar::-moz-progress-bar { background: var(--v3-blue); border-radius: 99px; }
+.cw-results-scroll { max-height: 560px; overflow: auto; }
+.cw-results-scroll thead th { position: sticky; top: 0; z-index: 2; box-shadow: inset 0 -1px 0 var(--v3-line); }
+.cw-results-table .cell-response { max-width: 340px; font-size: 13.5px; color: var(--v3-ink); }
+html[data-theme="dark"] .cw-funnel-bar, html[data-theme="dark"] .cw-funnel-bar::-webkit-progress-bar { background: #2A3150; }
+.cw-legend-pct { display: inline-block; min-width: 34px; margin-left: 4px; color: var(--v3-muted); font-weight: 500; font-size: 12px; text-align: right; }
+.cw-results-table { min-width: 960px; }
+.cw-results-table th, .cw-results-table td { white-space: nowrap; }
+.cw-results-table td.cell-response, .cw-results-table td.cell-answer, .cw-results-table th.col-question { white-space: normal; }
+.cw-results-table td.cell-response { min-width: 260px; }
+.cw-results-table th.col-question, .cw-results-table td.cell-answer { min-width: 150px; max-width: 220px; }
+
+/* A campaign contact's page (21 Dec 2026, Phase C): the profile and the call attempts on the left,
+   the chosen call (recording, summary, answers, transcript, follow-up) on the right. The tones are
+   the ones the campaign results use: green a lead, amber not interested, red do-not-call, violet
+   not reached, blue answered or under way. */
+.cd { display: flex; flex-direction: column; gap: 16px; max-width: 1280px; margin: 0 auto; width: 100%; }
+.cd-top { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.cd-nav { display: inline-flex; align-items: center; gap: 10px; }
+.cd-pos { font-size: 13px; color: var(--v3-muted); font-variant-numeric: tabular-nums; }
+.cd-nav-btn { display: inline-flex; align-items: center; gap: 4px; }
+.cd-nav-btn.is-off { opacity: .45; pointer-events: none; }
+.cd-head { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.cd-avatar { width: 56px; height: 56px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; flex: none;
+  background: var(--v3-blue-tint); color: var(--v3-blue); font: 700 20px var(--heading); }
+.cd-head-main { flex: 1 1 240px; min-width: 0; }
+.cd-name { margin: 0; font-size: 26px; line-height: 1.2; overflow-wrap: anywhere; }
+.cd-sub { margin: 2px 0 0; font-size: 14px; color: var(--v3-muted); }
+.cd-status { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; padding: 6px 14px; }
+.cd-grid { display: grid; grid-template-columns: 370px minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 1050px) { .cd-grid { grid-template-columns: minmax(0, 1fr); } }
+.cd-left, .cd-right { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.cd-card { padding: 20px 22px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.cd-card-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.cd-h { margin: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 16px; font-weight: 700; color: var(--v3-ink); }
+.cd-h .icon { color: var(--v3-blue); }
+.cd-count { color: var(--v3-muted); font-size: 12.5px; }
+.cd-kv { margin: 0; display: flex; flex-direction: column; }
+.cd-kv > div { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--v3-line); font-size: 14px; }
+.cd-kv > div:last-child { border-bottom: 0; }
+.cd-kv dt { color: var(--v3-muted); }
+.cd-kv dd { margin: 0; font-weight: 600; color: var(--v3-ink); overflow-wrap: anywhere; }
+.cd-emp { display: flex; align-items: center; gap: 8px; }
+.cd-emp-face { width: 22px; height: 22px; border-radius: 50%; }
+.cd-others summary { cursor: pointer; font-size: 13.5px; font-weight: 600; color: var(--v3-blue); }
+.cd-others[open] summary { margin-bottom: 6px; }
+.cd-empty { margin: 0; font-size: 14px; color: var(--v3-muted); line-height: 1.5; }
+.cd-note { margin: 0; font-size: 13px; color: var(--v3-muted); }
+/* the tones */
+.cd-tone-answered, .cd-tone-calling, .cd-tone-retry, .cd-tone-other { --tone-bg: #E8EDFF; --tone-fg: #2B55E6; --tone-line: #C9D5FB; }
+.cd-tone-lead { --tone-bg: #E6F6EC; --tone-fg: #17663B; --tone-line: #BFE6CF; }
+.cd-tone-not_interested, .cd-tone-busy { --tone-bg: #FFF4E0; --tone-fg: #8A4B00; --tone-line: #F6D9A8; }
+.cd-tone-dnc { --tone-bg: #FDECEC; --tone-fg: #B42318; --tone-line: #F7C9C9; }
+.cd-tone-no_answer { --tone-bg: #F0EBFE; --tone-fg: #5B3FD0; --tone-line: #DCD3FC; }
+.cd-tone-waiting, .cd-tone-stopped { --tone-bg: #EEF0F7; --tone-fg: #5A6282; --tone-line: #DCE0EE; }
+.chip[class*="cd-tone-"] { background: var(--tone-bg); color: var(--tone-fg); border: 1px solid var(--tone-line); }
+.cd-timeline { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; position: relative; }
+.cd-timeline::before { content: ""; position: absolute; left: 13px; top: 14px; bottom: 14px; width: 2px; background: var(--v3-line); }
+.cd-attempt { position: relative; display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 10px; align-items: start; }
+.cd-dot { position: relative; z-index: 1; width: 28px; height: 28px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+  background: var(--tone-bg); color: var(--tone-fg); border: 2px solid #FFFFFF; box-shadow: 0 0 0 1px var(--tone-line); }
+.cd-attempt-body { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--v3-line); border-radius: 12px; background: #FFFFFF; color: inherit; min-width: 0; }
+a.cd-attempt-body:hover { border-color: var(--v3-blue-line); background: #FAFBFF; }
+.cd-attempt.is-picked .cd-attempt-body { border-color: var(--v3-blue); background: var(--v3-blue-tint); box-shadow: 0 0 0 3px rgba(43, 85, 230, .12); }
+.cd-attempt-body:focus-visible { outline: 2px solid var(--v3-blue); outline-offset: 2px; }
+.cd-attempt-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 14px; }
+.cd-attempt-top .chip { font-size: 11.5px; padding: 2px 9px; }
+.cd-attempt-meta { font-size: 12.5px; color: var(--v3-muted); }
+.cd-attempt-sum { font-size: 13px; line-height: 1.45; color: var(--v3-ink); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.cd-next .cd-attempt-body { border-style: dashed; background: #FBFCFF; }
+.cd-call-head { flex-direction: row; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; }
+.cd-call-head .cd-sub { margin-top: 6px; }
+.cd-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.cd-actions .btn { display: inline-flex; align-items: center; gap: 6px; }
+.cd-norec { display: flex; align-items: center; gap: 10px; padding: 14px 18px; color: var(--v3-muted); font-size: 14px; }
+.cd-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: stretch; }
+@media (max-width: 760px) { .cd-two { grid-template-columns: minmax(0, 1fr); } }
+.cd-summary { margin: 0; font-size: 14.5px; line-height: 1.6; color: var(--v3-ink); }
+.cd-answers > div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.cd-answers dt { font-size: 12.5px; }
+.cd-transcript { max-height: 540px; overflow-y: auto; padding-right: 6px; scrollbar-width: thin; }
+.cd-blank { align-items: center; text-align: center; padding: 40px 24px; }
+.cd-blank-icon { width: 56px; height: 56px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--v3-blue-tint); color: var(--v3-blue); }
+.cd .cvp-card { background: #FFFFFF; }
+.cd .cvp-player-card { padding: 12px 16px; }
+
+/* Insert variable in a campaign's script (21 Dec 2026). */
+.cw-var-bar { display: flex; justify-content: flex-end; margin-bottom: -6px; }
+.cw-var { position: relative; }
+.cw-var > summary { list-style: none; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.cw-var > summary::-webkit-details-marker { display: none; }
+.cw-var[open] > summary { border-color: var(--v3-blue); color: var(--v3-blue); }
+.cw-var-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 20; width: min(380px, 86vw); padding: 8px; display: flex; flex-direction: column; gap: 2px;
+  background: #FFFFFF; border: 1px solid var(--v3-line); border-radius: 14px; box-shadow: 0 14px 34px -14px rgba(20, 30, 70, .35); }
+.cw-var-hint { margin: 2px 8px 6px; font-size: 12.5px; color: var(--v3-muted); }
+.cw-var-item { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 10px; align-items: baseline; text-align: left; width: 100%; padding: 8px 10px; border: 0;
+  border-radius: 10px; background: transparent; font: inherit; color: var(--v3-ink); cursor: pointer; }
+.cw-var-item code { font: 600 13px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--v3-blue); background: var(--v3-blue-tint); padding: 2px 7px; border-radius: 6px; justify-self: start; }
+.cw-var-item span { font-size: 12.5px; line-height: 1.4; color: var(--v3-muted); }
+.cw-var-item:hover, .cw-var-item:focus-visible { background: #F3F6FF; outline: none; }
+.cw-var-item:focus-visible { box-shadow: inset 0 0 0 2px var(--v3-blue); }
+.cw-var-note { margin: 4px 0 0; font-size: 12.5px; color: #B54708; text-align: right; }
+
+/* Phase D fixes (21 Dec 2026), found by opening every campaign page at desktop, tablet and phone
+   widths. The campaigns list's table (left overflowing so its row menus can open) spilled out of
+   the page on a tablet and a phone: its least needed columns go, the purpose moving under the name.
+   The popovers (Use template, Stop, Insert variable) opened off the left edge of a phone. */
+.cell-kind-narrow { display: none; }
+@media (max-width: 900px) {
+  .campaign-list .table th:nth-child(5), .campaign-list .table td:nth-child(5) { display: none; }
+}
+@media (max-width: 700px) {
+  .campaign-list .table th:nth-child(2), .campaign-list .table td:nth-child(2) { display: none; }
+  .cell-kind-narrow { display: block; }
+  .campaign-list .table th, .campaign-list .table td { padding-left: 12px; padding-right: 8px; }
+}
+@media (max-width: 640px) {
+  .cw-template-menu, .cw-stop-box, .cw-var-menu { position: fixed; left: 16px; right: 16px; top: auto; width: auto; max-height: 70vh; overflow-y: auto; }
+}
+
+/* The owner's request for a report with full phone numbers (21 Dec 2026): like Stop, a small box under its button. */
+.cw-fullx { position: relative; }
+.cw-fullx > summary { list-style: none; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.cw-fullx > summary::-webkit-details-marker { display: none; }
+.cw-fullx-box { position: absolute; right: 0; top: calc(100% + 6px); z-index: 20; width: 320px; background: #FFFFFF; border: 1px solid var(--v3-line); border-radius: 12px;
+  box-shadow: var(--v3-shadow); padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.cw-fullx-box .tool-check { display: flex; align-items: flex-start; gap: 8px; font-size: 13.5px; border: 0; padding: 0; background: none; height: auto; min-height: 0; }
+.cw-fullx-box .tool-check input { margin-top: 3px; }
+@media (max-width: 640px) { .cw-fullx-box { position: fixed; left: 16px; right: 16px; top: auto; width: auto; max-height: 70vh; overflow-y: auto; } }

@@ -275,7 +275,8 @@ def pages(urls, root: Path, ids: dict) -> None:
               r.headers["content-type"].startswith("text/csv") and "attachment" in r.headers["content-disposition"]
               and rows[0][:3] == ["When", "Phone", "Name"] and rows[0][-3:] == ["Outcome", "Summary", "Done"]
               and len(rows) == 4, rows[:2])
-        check("CSV: full phone numbers, for calling back", rows[1][1] == "+919800000567", rows[1])
+        check("CSV: phone numbers masked, for everyone (the owner's full-number request is tested in test_privacy_exports)",
+              rows[1][1] == "+91 98••• ••567" and "+919800000567" not in r.text, rows[1])
         check("CSV: a value that starts like a formula is made harmless",
               any(row[2] == "'=HYPERLINK(\"x\")" for row in rows), [row[2] for row in rows])
         check("CSV: a Check this column, naming the fields to check", rows[0][-4] == "Check this"

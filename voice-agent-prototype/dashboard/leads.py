@@ -58,6 +58,19 @@ def mask(phone: str) -> str:
     return phone[:-4] + "••••" if len(phone) > 6 else phone
 
 
+# An Indian mobile number as it turns up inside free text (a call's summary, a detail someone gave):
+# +91 98765 43210, 98765-43210, 9876543210. Not inside a longer run of digits.
+PHONE_IN_TEXT = re.compile(r"(?<!\d)(?:\+?91[\s-]?)?([6-9]\d{4})[\s-]?(\d{5})(?!\d)")
+
+
+def mask_in_text(text: object) -> str:
+    """The text with any mobile number in it masked like the lists mask them (+91 98••• ••210). A spreadsheet
+    shouldn't carry in a summary what the page masks in its Phone column (21 Dec 2026)."""
+    if text is None:
+        return ""
+    return PHONE_IN_TEXT.sub(lambda m: mask("+91" + m.group(1) + m.group(2)), str(text))
+
+
 def pretty(phone: str) -> str:
     if phone.startswith("+91") and len(phone) == 13:
         return f"+91 {phone[3:8]} {phone[8:]}"
@@ -602,32 +615,38 @@ def _cell(value: object) -> str:
     return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
 
 
-def csv_text(listing: dict, tz: ZoneInfo) -> str:
+def csv_text(listing: dict, tz: ZoneInfo, full_numbers: bool = False) -> str:
+    """The Leads download. Numbers are masked (the Phone column, and any number inside a detail or the
+    summary) unless `full_numbers`: the owner's explicit, confirmed, logged request (web.py /leads-full.csv)."""
     out = io.StringIO()
     writer = csv.writer(out)
     fields = listing["all_fields"]
+    shown = (lambda v: "" if v is None else str(v)) if full_numbers else mask_in_text
     writer.writerow(["When", "Phone"] + [f["label"] for f in fields] + ["Check this", "Outcome", "Summary", "Done"])
     for lead in listing["leads"]:
         at = (lead["started_at"] or lead["created_at"]).astimezone(tz)
         values = lead["fields"] or {}
         # The phone number is E.164 from the agent (+ and digits only), so it is written as it is.
-        writer.writerow([f"{at:%Y-%m-%d %H:%M}", lead["caller_number"]]
-                        + [_cell(values.get(f["key"], "")) for f in fields]
+        writer.writerow([f"{at:%Y-%m-%d %H:%M}", lead["caller_number"] if full_numbers else mask(lead["caller_number"] or "")]
+                        + [_cell(shown(values.get(f["key"], ""))) for f in fields]
                         + [", ".join(f["label"] for f in fields if check_note(lead, f["key"]))]
-                        + [outcome_label(lead["outcome"]) if lead["outcome"] else "", _cell(lead["summary"] or ""),
+                        + [outcome_label(lead["outcome"]) if lead["outcome"] else "", _cell(shown(lead["summary"] or "")),
                            "yes" if lead["done"] else "no"])
     return out.getvalue()
 
 
-def calls_csv_text(calls: list[dict], tz: ZoneInfo) -> str:
+def calls_csv_text(calls: list[dict], tz: ZoneInfo, full_numbers: bool = False) -> str:
+    """The Conversations (and a Calendar day's) download, masked the same way unless `full_numbers`."""
     out = io.StringIO()
     writer = csv.writer(out)
+    shown = (lambda v: "" if v is None else str(v)) if full_numbers else mask_in_text
     writer.writerow(["When", "Phone", "Name", "Employee", "Length (s)", "Language", "Outcome", "Summary", "Direction"])
     for c in calls:
-        writer.writerow([f"{c['started_at'].astimezone(tz):%Y-%m-%d %H:%M}", c["from_number"], _cell(c["name"] or ""),
-                         _cell(c["employee_name"] or ""), "" if c["duration_s"] is None else c["duration_s"],
+        writer.writerow([f"{c['started_at'].astimezone(tz):%Y-%m-%d %H:%M}", c["from_number"] if full_numbers else mask(c["from_number"] or ""),
+                         _cell(shown(c["name"] or "")), _cell(c["employee_name"] or ""),
+                         "" if c["duration_s"] is None else c["duration_s"],
                          language(c["language"]), outcome_label(c["outcome"]) if c["outcome"] else "",
-                         _cell(c["summary"] or ""),
+                         _cell(shown(c["summary"] or "")),
                          "Outgoing" if c.get("direction") == "outbound" else "Incoming"])
     return out.getvalue()
 

@@ -31,6 +31,17 @@ from voice_agent import campaign_script as cs
 from voice_agent import pricing
 from voice_agent.outbound import CAMPAIGN_GRACE_S
 
+# The words the owner may put in braces (21 Dec 2026): the ones voice_agent/campaign_script.py's _fill
+# really fills in for each contact (test_campaign_scripts checks this list against it, so it can't
+# drift), with where it fills them: the opening and the offer are filled, nothing else is. The offer
+# can't hold itself, so {offer} and {offer_for} are for the opening only.
+VARIABLES = (
+    ("name", "The person's name from your list; “you” if the list has none.", ("opening", "offer")),
+    ("business", "Your business's name, as your AI employee says it.", ("opening", "offer")),
+    ("offer", "What you offer, from Key benefits; “our services” if that is empty.", ("opening",)),
+    ("offer_for", "“ for ” and your offer, like “ for rooftop solar”; nothing if there is no offer.", ("opening",)),
+)
+
 MAX_FACTS = 40  # sent with an AI draft
 WORDS_CHARS = 600
 

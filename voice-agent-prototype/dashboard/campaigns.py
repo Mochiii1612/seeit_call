@@ -47,7 +47,7 @@ from zoneinfo import ZoneInfo
 from dashboard import activity, calls_out, campaign_scripts
 from dashboard.auth import Session
 from dashboard.db import Database
-from dashboard.leads import mask
+from dashboard.leads import NOT_LEADS, _cell, mask, mask_in_text
 from dashboard.phones import normalize_phone
 from voice_agent.pricing import rupees
 
@@ -116,6 +116,20 @@ class TableError(ValueError):
 
 def can_edit(session: Session) -> bool:
     return session.can("owner", "manager")
+
+
+def can_export_full(session: Session) -> bool:
+    """Who may download a report with customers' full phone numbers (21 Dec 2026): the owner only,
+    and only by asking for it and confirming (the report is masked for everyone otherwise)."""
+    return session.can("owner")
+
+
+async def log_full_export(db: Database, session: Session, campaign_name: str, people: int, ip: str | None,
+                          campaign_id: uuid.UUID | None = None) -> None:
+    """A full-numbers report is recorded before it is handed over: who, which campaign, how many."""
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        await activity.add(q, session, "campaign.exported_full", target=campaign_name,
+                           after=f"{people} full phone numbers", ip=ip)
 
 
 # ------------------------------------------------------------------ reading the file
@@ -924,8 +938,17 @@ async def hours_of(q) -> str:
 # How interested a person sounded, worked out from how the call ended (the owner's choice, 19 Dec:
 # by rules, nothing paid; works for calls made before it too).
 INTEREST = {"booked": "High", "call_back": "Medium", "just_asking": "Low"}
-RESULT_TABS = {"leads": "Leads", "calls": "Call records", "dnc": "Do-not-call"}
-ACTIVITY_SHOWN = 8
+# The results table's tabs (21 Dec 2026): everyone, then each kind of outcome. "calls" is the old
+# name of "all" (a link to ?tab=calls still works).
+RESULT_TABS = {"all": "All contacts", "leads": "Leads", "not_interested": "Not interested", "dnc": "Do-not-call",
+               "not_reached": "Not reached"}
+TAB_ALIASES = {"calls": "all"}
+ACTIVITY_SHOWN = 10
+QUEUE_SHOWN = 5
+KEY_RESPONSE_CHARS = 90
+# Where each person on the list stands, one of these and no other (the doughnut's slices, in this order).
+CATEGORIES = {"lead": "Leads", "not_interested": "Not interested", "dnc": "Do-not-call",
+              "answered": "Answered, no lead", "not_reached": "Not reached", "waiting": "Not called yet"}
 
 
 def interest_of(outcome: str | None, opted_out: bool = False) -> str:
@@ -966,13 +989,55 @@ def outcome_text(row: dict, outcomes: dict) -> str:
     return CALL_STATES[row["status"]]
 
 
+def category_of(row: dict) -> str:
+    """Where one person stands. Opting out comes first, then a real lead (a lead record whose outcome
+    isn't "not interested" or "wrong number": the Leads page's own rule), then not interested, then
+    anyone else who answered; anyone tried and not reached (given up, waiting for the next try, or
+    whose next try was cancelled when the campaign stopped); anyone not yet called, or not called
+    at all because the campaign was stopped."""
+    if row["opted_out"]:
+        return "dnc"
+    if row["status"] == "done":
+        if row["lead_id"] and (row["outcome"] or "") not in NOT_LEADS:
+            return "lead"
+        if (row["outcome"] or "") == "not_interested":
+            return "not_interested"
+        return "answered"
+    if row["status"] == "gave_up" or (row["status"] in ("queued", "cancelled") and row["attempts"]):
+        return "not_reached"
+    return "waiting"
+
+
+def key_response_of(row: dict) -> str:
+    """What the call came to, in the person's own terms where there is one: the call's summary, else
+    the dialer's note ("No answer after every try"); empty if neither exists."""
+    text = " ".join(((row["summary"] or "") if row["status"] == "done" else (row["result"] or "")).split())
+    if not text and row["status"] == "done":
+        text = " ".join((row["result"] or "").split())
+    return text if len(text) <= KEY_RESPONSE_CHARS else text[:KEY_RESPONSE_CHARS - 1].rstrip() + "…"
+
+
+def due_text(due_at: datetime, now: datetime, tz: ZoneInfo) -> str:
+    """When a waiting call is due: "Next in line" once its time has come (it goes out in calling
+    hours), else "From 3:40 pm" (with the day if it isn't today)."""
+    if due_at <= now:
+        return "Next in line"
+    at = due_at.astimezone(tz)
+    clock = f"{at.hour % 12 or 12}{f':{at.minute:02d}' if at.minute else ''} {'am' if at.hour < 12 else 'pm'}"
+    return f"From {clock}" if at.date() == now.astimezone(tz).date() else f"From {at.day} {at:%b}, {clock}"
+
+
+def try_text(attempts: int, tries: int) -> str:
+    return "First call" if not attempts else f"Try {attempts + 1} of {tries}"
+
+
 async def results_of(q, campaign: dict, tz: ZoneInfo, outcomes: dict) -> dict:
     """A started campaign's people: each one's call, outcome, interest and next step, newest call
     first; the counts for the cards and the tabs; and the latest calls for Live activity."""
     rows = await q.all(
-        "SELECT o.id, o.to_number, o.status, o.attempts, o.last_try_at, o.closed_at, o.result, o.result_call_id,"
-        " k.name, k.fields AS contact_fields, l.id AS lead_id, l.outcome, l.callback_at, l.done AS lead_done,"
-        " l.fields AS lead_fields, c.started_at AS call_at, c.duration_s,"
+        "SELECT o.id, o.contact_id, o.to_number, o.status, o.attempts, o.last_try_at, o.closed_at, o.result,"
+        " o.result_call_id, o.due_at, o.created_at, k.name, k.fields AS contact_fields, l.id AS lead_id, l.outcome, l.callback_at,"
+        " l.done AS lead_done, l.fields AS lead_fields, c.started_at AS call_at, c.duration_s, c.summary,"
         " EXISTS (SELECT 1 FROM do_not_call d WHERE d.workspace_id = o.workspace_id AND d.call_id = o.result_call_id"
         "   AND d.source = 'caller') AS opted_out"
         " FROM outbound_calls o"
@@ -990,12 +1055,16 @@ async def results_of(q, campaign: dict, tz: ZoneInfo, outcomes: dict) -> dict:
         r["interest"] = interest_of(r["outcome"], r["opted_out"]) if r["status"] == "done" else ""
         r["next_step"] = next_step_of(r, tz)
         r["tried"] = r["attempts"] > 0 or r["status"] in ("calling", "done", "gave_up")
+        r["category"] = category_of(r)
+        r["key_response"] = key_response_of(r)
     rows.sort(key=lambda r: (r["at"] is None, -(r["at"].timestamp() if r["at"] else 0), r["name"] or ""))
     made = [r for r in rows if r["tried"]]
     reached = sum(1 for r in rows if r["status"] == "done")
-    leads = sum(1 for r in rows if r["lead_id"])
-    not_reached = sum(1 for r in made if r["status"] in ("gave_up", "queued"))
-    opted = sum(1 for r in rows if r["opted_out"])
+    by_category = {key: sum(1 for r in rows if r["category"] == key) for key in CATEGORIES}
+    leads = by_category["lead"]
+    not_reached = by_category["not_reached"]
+    opted = by_category["dnc"]
+    not_interested = by_category["not_interested"]
     pct = lambda n, of: round(100 * n / of) if of else 0  # noqa: E731
     activity = []
     for r in [r for r in rows if r["last_try_at"] or r["call_at"]][:ACTIVITY_SHOWN]:
@@ -1011,21 +1080,37 @@ async def results_of(q, campaign: dict, tz: ZoneInfo, outcomes: dict) -> dict:
             text, tone = "Not answered · no more tries", "warn"
         activity.append({"at": r["at"], "who": r["name"], "shown": r["shown"], "text": text, "tone": tone,
                          "call_id": r["result_call_id"]})
-    return {"rows": rows, "activity": activity, "tries": tries,
+    # What the monitor's progress chart shows: every call on the list, by where it stands now.
+    on_call = sum(1 for r in rows if r["status"] == "calling")
+    progress = {"reached": reached, "not_answered": sum(1 for r in rows if r["status"] == "gave_up"),
+                "retrying": sum(1 for r in rows if r["status"] == "queued" and r["attempts"]),
+                "on_call": on_call,
+                "waiting": sum(1 for r in rows if r["status"] == "queued" and not r["attempts"]),
+                "not_called": sum(1 for r in rows if r["status"] == "cancelled")}
+    # The next calls, in the order the dialer takes them (campaigns.sql claim_due_callbacks: due, then made).
+    waiting = sorted((r for r in rows if r["status"] == "queued"), key=lambda r: (r["due_at"], r["created_at"]))
+    now = datetime.now(tz)
+    queue = [{"name": r["name"], "shown": r["shown"], "try": try_text(r["attempts"], tries),
+              "due": due_text(r["due_at"], now, tz), "retry": bool(r["attempts"])} for r in waiting[:QUEUE_SHOWN]]
+    return {"rows": rows, "activity": activity, "tries": tries, "progress": progress, "queue": queue,
+            "queued": len(waiting), "categories": by_category,
             "cards": {"total": len(rows), "made": len(made), "reached": reached, "reached_pct": pct(reached, len(made)),
                       "reached_of_all": pct(reached, len(rows)), "leads": leads, "leads_pct": pct(leads, reached),
+                      "leads_of_all": pct(leads, len(rows)), "not_interested": not_interested,
+                      "not_interested_pct": pct(not_interested, len(rows)),
                       "not_reached": not_reached, "not_reached_pct": pct(not_reached, len(made)),
                       "not_reached_of_all": pct(not_reached, len(rows)), "dnc": opted, "dnc_pct": pct(opted, len(rows))},
-            "tabs": {"leads": leads, "calls": len(rows), "dnc": opted}}
+            "tabs": {"all": len(rows), "leads": leads, "not_interested": not_interested, "dnc": opted,
+                     "not_reached": by_category["not_reached"]}}
 
 
 def results_shown(results: dict, tab: str, search: str) -> list[dict]:
     """The results table's rows for one tab, and a search by name or number."""
     rows = results["rows"]
-    if tab == "leads":
-        rows = [r for r in rows if r["lead_id"]]
-    elif tab == "dnc":
-        rows = [r for r in rows if r["opted_out"]]
+    tab = TAB_ALIASES.get(tab, tab)
+    if tab in ("leads", "not_interested", "dnc", "not_reached"):
+        key = {"leads": "lead"}.get(tab, tab)
+        rows = [r for r in rows if r["category"] == key]
     words = " ".join(search.split()).lower()
     if words:
         digits = re.sub(r"\D", "", words)
@@ -1033,16 +1118,169 @@ def results_shown(results: dict, tab: str, search: str) -> list[dict]:
     return rows
 
 
-def export_csv(campaign: dict, results: dict, questions: tuple[str, ...], tz: ZoneInfo, full_numbers: bool) -> str:
-    """The Results page's report: one line per person on the list, with what they answered."""
+def export_csv(campaign: dict, results: dict, questions: tuple[str, ...], tz: ZoneInfo, full_numbers: bool = False) -> str:
+    """The Results page's report: one line per person on the list, with what they answered. The
+    numbers are masked unless `full_numbers` (the owner's explicit, confirmed, logged request)."""
     out = io.StringIO()
     writer = csv.writer(out)
-    writer.writerow(["Name", "Phone", "Status", "Outcome", "Interest", "Next step", "Call time", "Call length (s)",
-                     *questions])
+    writer.writerow(["Name", "Phone", "Status", "Outcome", "Key response", "Interest", "Next step", "Call time",
+                     "Call length (s)", *questions])
     for r in results["rows"]:
-        answers = [((r["lead_fields"] or {}).get(f"campaign_q{i}") or "") for i in range(1, len(questions) + 1)]
-        writer.writerow([r["name"] or "", r["to_number"] if full_numbers else r["shown"], CALL_STATES[r["status"]],
-                         r["outcome_text"], r["interest"], r["next_step"],
+        # What a person typed or said (their name from the list, the call's summary, their answers) goes
+        # through _cell: a spreadsheet would run one that starts with = + - or @ as a formula.
+        shown = (lambda v: "" if v is None else str(v)) if full_numbers else mask_in_text  # a number said in words stays masked too
+        answers = [_cell(shown((r["lead_fields"] or {}).get(f"campaign_q{i}") or "")) for i in range(1, len(questions) + 1)]
+        writer.writerow([_cell(shown(r["name"] or "")), r["to_number"] if full_numbers else r["shown"], CALL_STATES[r["status"]],
+                         r["outcome_text"], _cell(shown(r["key_response"])), r["interest"], r["next_step"],
                          r["at"].astimezone(tz).strftime("%Y-%m-%d %H:%M") if r["at"] else "",
                          r["duration_s"] if r["duration_s"] is not None else "", *answers])
     return out.getvalue()
+
+
+# ------------------------------------------------------------------ one contact's page (21 Dec 2026)
+
+# How a call attempt is labelled on a contact's timeline: (the words, the tone the page colours it by).
+ATTEMPT_TONES = {"answered": "Answered", "lead": "Lead", "not_interested": "Not interested", "dnc": "Do-not-call",
+                 "no_answer": "No answer", "busy": "Busy", "retry": "Retry scheduled", "calling": "On a call now",
+                 "waiting": "First call scheduled", "stopped": "Not called", "other": "Call"}
+CONTACT_PROFILE_SKIP = ("company", "source")  # shown on their own lines, not among the other details
+
+
+def stamp(at: datetime | None, tz: ZoneInfo) -> str:
+    """21 Dec 2026, 3:24 pm."""
+    if at is None:
+        return ""
+    at = at.astimezone(tz)
+    return f"{at.day} {at:%b %Y}, {at.hour % 12 or 12}:{at.minute:02d} {'am' if at.hour < 12 else 'pm'}"
+
+
+def duration_text(seconds: int | None) -> str:
+    if seconds is None:
+        return ""
+    return f"{seconds // 60}m {seconds % 60:02d}s" if seconds >= 60 else f"{seconds}s"
+
+
+def email_of(fields: dict) -> str:
+    """The contact's email as the list gave it: the first value with an @ under a key that says mail."""
+    for key, value in fields.items():
+        if "mail" in key.lower() and "@" in str(value):
+            return str(value)
+    return ""
+
+
+def attempt_tone(call: dict) -> str:
+    """How one answered call ended, from its records: opting out, then what its lead says, then the
+    call's own outcome (no credit, closed line), else just answered. A call whose records say it was
+    busy is shown as busy (the dialer doesn't record that apart today, so it appears only if written)."""
+    said = f"{call.get('end_reason') or ''} {call.get('failure') or ''}".lower()
+    if call["opted_out"]:
+        return "dnc"
+    if call["lead_outcome"] in ("booked", "call_back", "just_asking"):
+        return "lead"
+    if call["lead_outcome"] == "not_interested":
+        return "not_interested"
+    if "busy" in said:
+        return "busy"
+    return "answered" if not call["outcome"] else "other"
+
+
+async def contact_of(db: Database, session: Session, campaign_id: str, contact_id: str, tz: ZoneInfo,
+                     outcomes: dict, tab: str = "all", search: str = "") -> dict | None:
+    """One person on a campaign's list: who they are, where they stand, every call made to them
+    (the records the agent wrote, then what the dialer knows of the other tries), and the people on
+    either side of them in the results' own order. None if there is no such campaign or contact here."""
+    cid, kid = _id(campaign_id), _id(contact_id)
+    if cid is None or kid is None:
+        return None
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        campaign = await q.one(
+            "SELECT c.*, e.name AS employee_name, e.id AS employee_uuid FROM campaigns c"
+            " LEFT JOIN employees e ON e.workspace_id = c.workspace_id AND e.id = c.employee_id"
+            " WHERE c.workspace_id = %(ws)s AND c.id = %(id)s", id=cid)
+        contact = await q.one("SELECT * FROM campaign_contacts WHERE workspace_id = %(ws)s AND campaign_id = %(c)s"
+                              " AND id = %(k)s", c=cid, k=kid) if campaign else None
+        if campaign is None or contact is None:
+            return None
+        results = await results_of(q, campaign, tz, outcomes) if campaign["status"] != "draft" else None
+        row = next((r for r in results["rows"] if r["contact_id"] == kid), None) if results else None
+        number = contact["number"]
+        records = []
+        if row is not None and number:
+            records = await q.all(
+                "SELECT c.id, c.started_at, c.duration_s, c.direction, c.end_reason, c.failure, c.summary, c.outcome,"
+                " c.recording_path, e.name AS employee_name, l.id AS lead_id, l.outcome AS lead_outcome, l.callback_at,"
+                " EXISTS (SELECT 1 FROM do_not_call d WHERE d.workspace_id = c.workspace_id AND d.call_id = c.id"
+                "   AND d.source = 'caller') AS opted_out"
+                " FROM calls c LEFT JOIN employees e ON e.workspace_id = c.workspace_id AND e.id = c.employee_id"
+                " LEFT JOIN leads l ON l.workspace_id = c.workspace_id AND l.call_id = c.id"
+                " WHERE c.workspace_id = %(ws)s AND c.direction = 'outbound' AND (c.id = %(res)s OR ("
+                "   (c.from_number = %(n)s OR c.to_number = %(n)s) AND c.started_at >= %(since)s"
+                "   AND NOT EXISTS (SELECT 1 FROM outbound_calls o2 WHERE o2.workspace_id = c.workspace_id"
+                "     AND o2.result_call_id = c.id AND o2.id <> %(oid)s)))"
+                " ORDER BY c.started_at", res=row["result_call_id"], n=number, oid=row["id"],
+                since=(campaign["started_at"] or campaign["created_at"]) - timedelta(minutes=5))
+    # The neighbours: the results' own order, for the tab and search the page was opened from.
+    tab = TAB_ALIASES.get(tab, tab)
+    tab = tab if tab in RESULT_TABS else "all"
+    shown = results_shown(results, tab, search) if results else []
+    ids = [r["contact_id"] for r in shown]
+    if kid not in ids:  # not in that tab any more: the whole list
+        tab, shown = "all", (results["rows"] if results else [])
+        ids = [r["contact_id"] for r in shown]
+    at = ids.index(kid) if kid in ids else None
+    near = lambda i: ({"id": str(shown[i]["contact_id"]), "name": shown[i]["name"] or "No name"}  # noqa: E731
+                      if i is not None and 0 <= i < len(shown) else None)
+    # The attempts, each from a record that exists.
+    attempts = []
+    for call in records:
+        tone = attempt_tone(call)
+        attempts.append({"call_id": str(call["id"]), "tone": tone, "label": ATTEMPT_TONES[tone],
+                         "when": stamp(call["started_at"], tz), "at": call["started_at"],
+                         "duration": duration_text(call["duration_s"]), "employee": call["employee_name"] or "",
+                         "summary": " ".join((call["summary"] or "").split()),
+                         "lead_outcome": outcomes.get(call["lead_outcome"] or "", ""), "recorded": True})
+    unrecorded = max(0, row["attempts"] - len(attempts) - (1 if row["status"] == "calling" else 0)) if row else 0
+    numbered = row is not None and unrecorded == 0
+    for n, a in enumerate(attempts, 1):
+        a["number"] = n if numbered else None
+    extra = []
+    if unrecorded:
+        later = row["last_try_at"] is not None and (not attempts or row["last_try_at"] > attempts[-1]["at"])
+        extra.append({"call_id": "", "tone": "no_answer", "label": ATTEMPT_TONES["no_answer"], "recorded": False, "number": None,
+                      "when": stamp(row["last_try_at"], tz) if later else "", "at": row["last_try_at"],
+                      "duration": "", "employee": campaign["employee_name"] or "", "lead_outcome": "",
+                      "summary": f"{unrecorded} {'try' if unrecorded == 1 else 'tries'} where nobody answered. "
+                                 "The dialer keeps how many, not the time of each.",
+                      "first": not later and bool(attempts)})
+    timeline = [a for a in extra if a["first"]] + attempts + [a for a in extra if not a["first"]] if extra else attempts
+    nxt = None
+    if row is not None:
+        if row["status"] == "calling":
+            nxt = {"tone": "calling", "label": ATTEMPT_TONES["calling"], "text": "A call to them is under way now."}
+        elif row["status"] == "queued":
+            tone = "retry" if row["attempts"] else "waiting"
+            nxt = {"tone": tone, "label": ATTEMPT_TONES[tone], "text":
+                   f"{try_text(row['attempts'], results['tries'])}. {due_text(row['due_at'], datetime.now(tz), tz)}."}
+        elif row["status"] == "gave_up":
+            nxt = {"tone": "no_answer", "label": "No more tries", "text": row["result"] or "No answer after every try."}
+        elif row["status"] == "cancelled":
+            nxt = {"tone": "stopped", "label": ATTEMPT_TONES["stopped"], "text": row["result"] or "The campaign was stopped."}
+    fields = contact["fields"] or {}
+    skipped = SKIPPED.get(contact["skipped"] or "", "")
+    if contact["skipped"] == "bad_number":
+        skipped = skip_reason("bad_number", contact["raw_number"])
+    return {"campaign": {"id": str(campaign["id"]), "name": campaign["name"], "status": campaign["status"],
+                         "kind_name": KINDS[campaign["kind"]][0], "employee_name": campaign["employee_name"] or "",
+                         "employee_id": campaign["employee_uuid"], "source_text": SOURCES[campaign["list_source"]]},
+            "contact": {"id": str(contact["id"]), "name": contact["name"] or "", "row_n": contact["row_n"],
+                        "shown": mask(number) if number else (contact["raw_number"] or "(no number)"),
+                        "email": email_of(fields), "company": fields.get("Company", ""), "source": fields.get("Source", ""),
+                        "related_on": contact["related_on"],
+                        "others": {k: v for k, v in fields.items() if k not in ("Company", "Source")
+                                   and not ("mail" in k.lower() and "@" in str(v))},
+                        "skipped": skipped},
+            "row": row, "attempts": timeline, "next": nxt, "records": len(attempts), "numbered": numbered,
+            "tries": results["tries"] if results else None,
+            "tab": tab, "search": search, "position": (at + 1) if at is not None else None, "of": len(shown),
+            "previous": near(at - 1) if at is not None else None, "following": near(at + 1) if at is not None else None,
+            "last_contacted": stamp(row["at"], tz) if row and row["tried"] else ""}

@@ -271,6 +271,16 @@
     {% if script_error %}<div class="alert alert-error" role="alert">{{ script_error }}</div>{% endif %}
     {% set sections = [("opening", "Opening & identity", "chat"), ("questions", "Main questions", "question"), ("benefits", "Key benefits", "spark"), ("concerns", "Handle concerns", "shield"), ("goal", "Goal & close", "trophy")] %}
     {% set live_edit = can_edit and script.editable %}
+    {% macro insert_variable(target, live) %}{% if live %}
+    <details class="cw-var" data-insert-variable="{{ target }}">
+      <summary class="btn btn-quiet btn-small" aria-haspopup="true">{{ icon("sliders", 14) }}Insert variable {{ icon("chevron", 13) }}</summary>
+      <div class="cw-var-menu" role="group" aria-label="Variables you can put in this text">
+        <p class="cw-var-hint">Filled in for each person when the call is made.</p>
+        {% for key, text, where in SCRIPT_VARIABLES if target in where %}
+        <button type="button" class="cw-var-item" data-var="{{ '{' ~ key ~ '}' }}"><code>{{ '{' ~ key ~ '}' }}</code><span>{{ text }}</span></button>
+        {% endfor %}
+      </div>
+    </details>{% endif %}{% endmacro %}
     <form{% if live_edit %} method="post" action="/calls-out/campaigns/{{ c.id }}/script" id="campaign-script"{% endif %} class="cw-script" data-cw-sections>
       {% if live_edit %}<input type="hidden" name="csrf" value="{{ csrf }}">
       <button class="sr-only" type="submit" name="action" value="save" tabindex="-1">Save</button>{% endif %}
@@ -284,10 +294,11 @@
         <fieldset class="cw-box cw-section" id="part-opening" data-cw-panel="opening"{% if not live_edit %} disabled{% endif %}>
           <legend class="cw-box-title">Opening &amp; identity</legend>
           <p class="cw-said"><span>Said first, always (you can't remove it):</span> “{{ script.opening }}”</p>
+          <div class="cw-var-bar">{{ insert_variable("opening", live_edit) }}</div>
           <label class="cw-label" for="script-opening">After it says who it is: why you're calling, and is now a good time
             <textarea id="script-opening" class="field" name="opening" rows="4" maxlength="{{ script.limits.text }}" required data-count>{{ typed_or("opening", sc.opening) }}</textarea>
             <span class="cw-count" data-count-for="script-opening">{{ (sc.opening or "") | count }} / {{ script.limits.text }}</span></label>
-          <p class="check-note">{name} is the person's name, {offer} what you offer (under Key benefits).</p>
+          <p class="check-note">{name} is the person's name, {offer} what you offer (under Key benefits), {business} your business.</p>
           <label class="cw-label cw-narrow" for="script-language">Language it starts in
             <select id="script-language" class="field" name="language">
               {% set lang = typed.get('language') if typed is defined else sc.language %}
@@ -305,6 +316,7 @@
         </fieldset>
         <fieldset class="cw-box cw-section" id="part-benefits" data-cw-panel="benefits"{% if not live_edit %} disabled{% endif %}>
           <legend class="cw-box-title">Key benefits</legend>
+          <div class="cw-var-bar">{{ insert_variable("offer", live_edit) }}</div>
           <label class="cw-label" for="script-offer">What the calls are about, and why it helps them
             <textarea id="script-offer" class="field" name="offer" rows="4" maxlength="{{ script.limits.offer }}" required data-count
                       placeholder="The product, service, offer, booking or payment, in a sentence or two">{{ typed_or("offer", sc.offer) }}</textarea>
@@ -600,12 +612,25 @@
 </div>
 
 {% else %}
-{# ============================================================ started: progress, then results #}
+{# ============================================================ started: the monitor while it runs, the results when it ends #}
 {% set r = results %}
 {% set k = r.cards %}
 {% set n = calls.counts %}
+{% set pg = r.progress %}
 {% set ended = c.status in ("finished", "stopped") %}
 {% set pct = (100 * n.finished / n.total) | round | int if n.total else 0 %}
+{% macro ring(parts, total, big, small, label, cls="") %}
+{# parts: [(css key, n)]: a ring of their shares of the total, the big figure and a small word in the middle. #}
+{% set ns = namespace(at=0) %}
+<svg class="cw-donut cw-ring {{ cls }}" viewBox="0 0 42 42" role="img" aria-label="{{ label }}">
+  <circle class="cw-donut-track" cx="21" cy="21" r="15.915"/>
+  {% for key, num in parts if num and total %}{% set share = 100 * num / total %}
+  <circle class="cw-seg cw-seg-{{ key }}" cx="21" cy="21" r="15.915" stroke-dasharray="{{ '%.2f' % share }} {{ '%.2f' % (100 - share) }}" stroke-dashoffset="{{ '%.2f' % (25 - ns.at) }}"/>
+  {% set ns.at = ns.at + share %}{% endfor %}
+  <text class="cw-donut-n" x="21" y="21.5" text-anchor="middle">{{ big }}</text>
+  <text class="cw-donut-label" x="21" y="27" text-anchor="middle">{{ small }}</text>
+</svg>
+{% endmacro %}
 <div class="cw cw-run">
   <a class="hp-back" href="/calls-out/campaigns">{{ icon("arrow", 15, "hp-back-icon") }}All campaigns</a>
   <header class="cw-run-head">
@@ -629,7 +654,18 @@
         </form>
       </details>
       {% endif %}
-      <a class="btn btn-quiet" href="/calls-out/campaigns/{{ c.id }}/export.csv">{{ icon("download", 15) }}Export report</a>
+      <a class="btn btn-quiet" href="/calls-out/campaigns/{{ c.id }}/export.csv" title="Phone numbers are masked in this report">{{ icon("download", 15) }}{{ "Download report" if ended else "Export report" }}</a>
+      {% if can_export_full %}
+      <details class="cw-fullx">
+        <summary class="btn btn-quiet btn-small" aria-haspopup="true">{{ icon("lock", 14) }}Full numbers…</summary>
+        <form method="post" action="/calls-out/campaigns/{{ c.id }}/export-full.csv" class="cw-fullx-box">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <p class="check-note"><strong>This file will contain your customers' full phone numbers.</strong> Keep it somewhere safe and share it only with people who need it. The download is recorded in Activity.</p>
+          <label class="tool-check"><input type="checkbox" name="confirm" value="1" required> <span>I understand. Download it.</span></label>
+          <button class="btn btn-danger btn-small" type="submit">{{ icon("download", 14) }}Download with full numbers</button>
+        </form>
+      </details>
+      {% endif %}
     </div>
   </header>
   <div class="cw-run-steps">{{ campaign_steps(STAGES, "", steps_done, c.id, c.file_name, NEEDS_LIST, c.status, can_edit) }}</div>
@@ -646,25 +682,32 @@
       <div class="cw-run-name">
         <h2>{{ c.name }} <span class="chip cw-state cw-state-{{ c.status }}">{% if c.status == "running" %}<i class="ep-dot" aria-hidden="true"></i>{% endif %}{{ c.status | capitalize }}</span></h2>
         <p>{{ c.kind_name }} · {{ c.employee_name or "No employee" }}{% if c.started_at %} · started {{ when(c.started_at, tz) }}{% endif %}{% if c.finished_at %} · {{ "completed" if c.status == "finished" else "stopped" }} {{ when(c.finished_at, tz) }}{% endif %}</p>
-        <p class="cw-run-why">{% if c.status == "paused" and c.paused_reason == "credit" %}Paused: out of credit. Add credit, then resume.{% elif c.status == "paused" and c.paused_reason == "optouts" %}Paused: {{ optouts.limit }} people asked not to be called.{% elif c.status == "paused" %}Paused: nobody is called until you resume.{% elif c.status == "running" %}{{ hours }}. Callbacks and reminders go first.{% endif %}</p>
+        <p class="cw-run-why">{% if c.status == "paused" and c.paused_reason == "credit" %}Paused: out of credit. Add credit, then resume.{% elif c.status == "paused" and c.paused_reason == "optouts" %}Paused: {{ optouts.limit }} people asked not to be called.{% elif c.status == "paused" %}Paused: nobody is called until you resume.{% elif c.status == "running" %}{{ hours }}. Callbacks and reminders go first.{% elif ended %}{{ hours }}.{% endif %}</p>
         {% if money and money.reserve and c.status in ("running", "paused") and money.count %}
         <p class="cw-run-why{% if not money.covers %} is-short{% endif %}">{% if not money.covers %}Your {{ money.balance | rupees }} of credit doesn't cover another call (up to {{ money.reserve | rupees }} each). Add credit, then resume.{% elif money.all %}Your {{ money.balance | rupees }} of credit covers the {{ money.count }} {{ "call" if money.count == 1 else "calls" }} left.{% else %}Your {{ money.balance | rupees }} of credit covers at least {{ money.covers }} of the {{ money.count }} calls left (up to {{ money.reserve | rupees }} each). The campaign pauses when it runs short.{% endif %}</p>
         {% endif %}
       </div>
       <div class="cw-run-progress">
-        <span><strong>{{ n.finished }} / {{ n.total }}</strong> {{ "calls" if not ended else "done" }} ({{ pct }}%)</span>
+        {% if ended %}
+        <span><strong>{{ k.made }} / {{ n.total }}</strong> calls made ({{ (100 * k.made / n.total) | round | int if n.total else 0 }}%)</span>
+        <progress class="cw-bar" max="{{ n.total or 1 }}" value="{{ k.made }}" aria-label="{{ k.made }} of {{ n.total }} called">{{ k.made }} of {{ n.total }}</progress>
+        {% else %}
+        <span><strong>{{ n.finished }} / {{ n.total }}</strong> calls ({{ pct }}%)</span>
         <progress class="cw-bar" max="{{ n.total or 1 }}" value="{{ n.finished }}" aria-label="{{ n.finished }} of {{ n.total }} done">{{ n.finished }} of {{ n.total }}</progress>
-        {% if ended and c.status == "finished" %}<small>All calls completed</small>{% elif n.calling %}<small>{{ n.calling }} on a call now</small>{% endif %}
+        {% endif %}
+        {% if ended and c.status == "finished" %}<small>All calls completed</small>{% elif ended %}<small>Stopped: {{ pg.not_called }} {{ "call" if pg.not_called == 1 else "calls" }} not made</small>{% elif n.calling %}<small>{{ n.calling }} on a call now</small>{% endif %}
       </div>
     </div>
     <div class="cw-kpis">
       {% if ended %}
-      <div class="cw-kpi"><span class="cw-kpi-n">{{ k.total }}</span><span class="cw-kpi-label">Total contacts</span></div>
+      <div class="cw-kpi"><span class="cw-kpi-icon" aria-hidden="true">{{ icon("users", 18) }}</span><span class="cw-kpi-n">{{ k.total }}</span><span class="cw-kpi-label">Total contacts</span></div>
       <div class="cw-kpi is-green"><span class="cw-kpi-icon" aria-hidden="true">{{ icon("check", 18) }}</span><span class="cw-kpi-n">{{ k.reached }}</span><span class="cw-kpi-label">Reached <small>({{ k.reached_of_all }}%)</small></span></div>
       <div class="cw-kpi is-blue"><span class="cw-kpi-icon" aria-hidden="true">{{ icon("leads", 18) }}</span><span class="cw-kpi-n">{{ k.leads }}</span><span class="cw-kpi-label">Leads <small>({{ k.leads_pct }}% of reached)</small></span></div>
-      <div class="cw-kpi is-amber"><span class="cw-kpi-icon" aria-hidden="true">{{ icon("missed", 18) }}</span><span class="cw-kpi-n">{{ k.not_reached }}</span><span class="cw-kpi-label">Not answered <small>({{ k.not_reached_of_all }}%)</small></span></div>
+      <div class="cw-kpi is-amber"><span class="cw-kpi-icon" aria-hidden="true">{{ icon("question", 18) }}</span><span class="cw-kpi-n">{{ k.not_interested }}</span><span class="cw-kpi-label">Not interested <small>({{ k.not_interested_pct }}%)</small></span></div>
       <div class="cw-kpi is-red"><span class="cw-kpi-icon" aria-hidden="true">{{ icon("x-circle", 18) }}</span><span class="cw-kpi-n">{{ k.dnc }}</span><span class="cw-kpi-label">Do-not-call <small>({{ k.dnc_pct }}%)</small></span></div>
+      <div class="cw-kpi is-pink"><span class="cw-kpi-icon" aria-hidden="true">{{ icon("missed", 18) }}</span><span class="cw-kpi-n">{{ k.not_reached }}</span><span class="cw-kpi-label">Not reached <small>({{ k.not_reached_of_all }}%)</small></span></div>
       {% else %}
+      <div class="cw-kpi"><span class="cw-kpi-icon" aria-hidden="true">{{ icon("users", 18) }}</span><span class="cw-kpi-n">{{ k.total }}</span><span class="cw-kpi-label">Total contacts <small>(on the call list)</small></span></div>
       <div class="cw-kpi is-blue"><span class="cw-kpi-icon" aria-hidden="true">{{ icon("phone", 18) }}</span><span class="cw-kpi-n">{{ k.made }}</span><span class="cw-kpi-label">Calls made</span></div>
       <div class="cw-kpi is-green"><span class="cw-kpi-icon" aria-hidden="true">{{ icon("check", 18) }}</span><span class="cw-kpi-n">{{ k.reached }}</span><span class="cw-kpi-label">Reached <small>({{ k.reached_pct }}%)</small></span></div>
       <div class="cw-kpi is-violet"><span class="cw-kpi-icon" aria-hidden="true">{{ icon("leads", 18) }}</span><span class="cw-kpi-n">{{ k.leads }}</span><span class="cw-kpi-label">Leads <small>({{ k.leads_pct }}% of reached)</small></span></div>
@@ -675,29 +718,101 @@
   </section>
 
   {% if not ended %}
-  <section class="v3-card cw-activity" aria-labelledby="activity-heading">
-    <div class="cw-box-head">
-      <h2 class="cw-box-title" id="activity-heading">Live activity</h2>
-      <a class="btn-link" href="?tab=calls#results">View all activity {{ icon("arrow", 14) }}</a>
+  {# ---- the monitor: live activity, the progress chart, the next calls #}
+  <div class="cw-mon-grid">
+    <section class="v3-card cw-activity" aria-labelledby="activity-heading">
+      <div class="cw-box-head">
+        <h2 class="cw-box-title" id="activity-heading">Live activity</h2>
+        <a class="btn-link" href="?tab=all#results">View all activity {{ icon("arrow", 14) }}</a>
+      </div>
+      {% if r.activity %}
+      <ul class="cw-feed">
+        {% for a in r.activity %}
+        <li><time>{{ a.at.astimezone(tz).strftime("%-I:%M %p") if a.at else "" }}</time>
+          <span class="cw-feed-icon" aria-hidden="true">{{ icon("phone", 15) }}</span>
+          <span class="cw-feed-text">Call placed to {{ a.shown }}{% if a.who %} ({{ a.who }}){% endif %}</span>
+          {% if a.call_id %}<a class="chip cw-tone cw-tone-{{ a.tone }}" href="/conversations/{{ a.call_id }}">{{ a.text }}</a>{% else %}<span class="chip cw-tone cw-tone-{{ a.tone }}">{{ a.text }}</span>{% endif %}</li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="ep-empty">No calls yet. The first goes out at the start of your calling hours{% if c.status == "paused" %}, once you resume{% endif %}.</p>
+      {% endif %}
+      {% if c.status == "paused" and can_edit %}<p class="check-note">While paused you can <a class="btn-link" href="/calls-out/campaigns/{{ c.id }}?step=script">change the script</a>.</p>{% endif %}
+    </section>
+    <div class="cw-mon-side">
+      <section class="v3-card cw-progress" aria-labelledby="progress-heading">
+        <h2 class="cw-box-title" id="progress-heading">Campaign progress</h2>
+        <div class="cw-progress-row">
+          {{ ring([("reached", pg.reached), ("noans", pg.not_answered), ("retry", pg.retrying), ("now", pg.on_call), ("wait", pg.waiting), ("off", pg.not_called)],
+                  n.total, pct ~ "%", "finished", n.finished ~ " of " ~ n.total ~ " calls finished") }}
+          <ul class="cw-legend cw-legend-tight">
+            <li><i class="cw-key cw-key-reached" aria-hidden="true"></i><span>Reached</span><strong>{{ pg.reached }}</strong></li>
+            <li><i class="cw-key cw-key-noans" aria-hidden="true"></i><span>No answer, no more tries</span><strong>{{ pg.not_answered }}</strong></li>
+            <li><i class="cw-key cw-key-retry" aria-hidden="true"></i><span>Will try again</span><strong>{{ pg.retrying }}</strong></li>
+            <li><i class="cw-key cw-key-now" aria-hidden="true"></i><span>On a call now</span><strong>{{ pg.on_call }}</strong></li>
+            <li><i class="cw-key cw-key-wait" aria-hidden="true"></i><span>Waiting to be called</span><strong>{{ pg.waiting }}</strong></li>
+          </ul>
+        </div>
+        <p class="cw-chart-note">{{ n.finished }} of {{ n.total }} on the call list are finished ({{ pct }}%).</p>
+      </section>
+      <section class="v3-card cw-queue" aria-labelledby="queue-heading">
+        <div class="cw-box-head"><h2 class="cw-box-title" id="queue-heading">Next calls</h2><small class="cw-queue-n">{{ r.queued }} waiting</small></div>
+        {% if r.queue %}
+        <ul class="cw-queue-list">
+          {% for q in r.queue %}
+          <li><span class="cw-queue-who"><strong>{{ q.name or "No name" }}</strong><small>{{ q.shown }}</small></span>
+            <span class="cw-queue-when"><span class="chip cw-tone cw-tone-{{ 'warn' if q.retry else 'now' }}">{{ q.try }}</span><small>{{ q.due }}</small></span></li>
+          {% endfor %}
+        </ul>
+        {% if r.queued > r.queue | count %}<p class="check-note">And {{ r.queued - r.queue | count }} more after these.</p>{% endif %}
+        <p class="check-note">{% if c.status == "paused" %}Nobody is called until you resume.{% else %}In the order they go out, one at a time, within calling hours.{% endif %}</p>
+        {% else %}
+        <p class="ep-empty">Nobody is waiting to be called.</p>
+        {% endif %}
+      </section>
     </div>
-    {% if r.activity %}
-    <ul class="cw-feed">
-      {% for a in r.activity %}
-      <li><time>{{ a.at.astimezone(tz).strftime("%-I:%M %p") if a.at else "" }}</time>
-        <span class="cw-feed-icon" aria-hidden="true">{{ icon("phone", 15) }}</span>
-        <span class="cw-feed-text">Call placed to {{ a.shown }}{% if a.who %} ({{ a.who }}){% endif %}</span>
-        {% if a.call_id %}<a class="chip cw-tone cw-tone-{{ a.tone }}" href="/conversations/{{ a.call_id }}">{{ a.text }}</a>{% else %}<span class="chip cw-tone cw-tone-{{ a.tone }}">{{ a.text }}</span>{% endif %}</li>
-      {% endfor %}
-    </ul>
-    {% else %}
-    <p class="ep-empty">No calls yet. The first goes out at the start of your calling hours{% if c.status == "paused" %}, once you resume{% endif %}.</p>
-    {% endif %}
-    {% if c.status == "paused" and can_edit %}<p class="check-note">While paused you can <a class="btn-link" href="/calls-out/campaigns/{{ c.id }}?step=script">change the script</a>.</p>{% endif %}
-  </section>
+  </div>
+  {% else %}
+  {# ---- the results: where everyone stands, the reach rate, the lead conversion #}
+  {% set cat = r.categories %}
+  <div class="cw-charts">
+    <section class="v3-card cw-chart" aria-labelledby="outcomes-heading">
+      <h2 class="cw-box-title" id="outcomes-heading">Outcome distribution</h2>
+      <div class="cw-progress-row">
+        {{ ring([("lead", cat.lead), ("ni", cat.not_interested), ("dnc", cat.dnc), ("ans", cat.answered), ("nr", cat.not_reached), ("wait", cat.waiting)],
+                k.total, k.total, "Total contacts", "Where the " ~ k.total ~ " people on the call list ended up") }}
+        <ul class="cw-legend cw-legend-tight">
+          {% for key, label in CATEGORIES.items() %}
+          <li><i class="cw-key cw-key-{{ {'lead': 'lead', 'not_interested': 'ni', 'dnc': 'dnc', 'answered': 'ans', 'not_reached': 'nr', 'waiting': 'wait'}[key] }}" aria-hidden="true"></i><span>{{ label if not (key == "waiting" and c.status == "stopped") else "Not called (stopped)" }}</span><strong>{{ cat[key] }} <small class="cw-legend-pct">{{ (100 * cat[key] / k.total) | round | int if k.total else 0 }}%</small></strong></li>
+          {% endfor %}
+        </ul>
+      </div>
+    </section>
+    <section class="v3-card cw-chart" aria-labelledby="reach-heading">
+      <h2 class="cw-box-title" id="reach-heading">Reach rate</h2>
+      <div class="cw-gauge">
+        {{ ring([("reached", k.reached)], k.made, k.reached_pct ~ "%", "reached", "Reach rate: " ~ k.reached ~ " of " ~ k.made ~ " people called picked up") }}
+        <p><strong>{{ k.reached }}</strong> of <strong>{{ k.made }}</strong> people called picked up and talked.</p>
+      </div>
+      <p class="cw-chart-note">Reached ÷ called. {{ k.not_reached }} {{ "was" if k.not_reached == 1 else "were" }} not reached after every try.</p>
+    </section>
+    <section class="v3-card cw-chart" aria-labelledby="conv-heading">
+      <h2 class="cw-box-title" id="conv-heading">Lead conversion</h2>
+      <div class="cw-gauge">
+        {{ ring([("lead", k.leads)], k.reached, k.leads_pct ~ "%", "of reached", "Lead conversion: " ~ k.leads ~ " of " ~ k.reached ~ " people reached became leads") }}
+        <p><strong>{{ k.leads }}</strong> of <strong>{{ k.reached }}</strong> people reached became leads.</p>
+      </div>
+      <ul class="cw-funnel" aria-label="From the list to leads">
+        {% for label, num in (("On the call list", k.total), ("Called", k.made), ("Reached", k.reached), ("Leads", k.leads)) %}
+        <li><span>{{ label }}</span><progress class="cw-funnel-bar" max="{{ k.total or 1 }}" value="{{ num }}" aria-label="{{ label }}: {{ num }} of {{ k.total }}">{{ num }}</progress><strong>{{ num }}</strong></li>
+        {% endfor %}
+      </ul>
+    </section>
+  </div>
   {% endif %}
 
   <section class="v3-card cw-results" id="results" aria-labelledby="results-heading">
-    <h2 class="sr-only" id="results-heading">The people called</h2>
+    <h2 class="cw-box-title" id="results-heading">{{ "Contacts and their calls" if ended else "The people called" }}</h2>
     <div class="cw-results-bar">
       <nav class="cw-tabs" aria-label="Results">
         {% for key, label in RESULT_TABS.items() %}
@@ -711,15 +826,15 @@
       </form>
     </div>
     {% if shown_rows %}
-    <div class="table-wrap"><table class="table cw-table cw-results-table">
-      <thead><tr><th scope="col">Name</th><th scope="col">Phone number</th><th scope="col">Outcome</th><th scope="col">Interest</th><th scope="col">Next step</th><th scope="col">Call time</th>{% for q in questions %}<th scope="col" class="col-question">{{ q }}</th>{% endfor %}</tr></thead>
+    <div class="table-wrap cw-results-scroll"><table class="table cw-table cw-results-table">
+      <thead><tr><th scope="col">Name</th><th scope="col">Phone number</th><th scope="col">Outcome</th><th scope="col">Key response</th><th scope="col">Next action</th><th scope="col">Call time</th>{% for q in questions %}<th scope="col" class="col-question">{{ q }}</th>{% endfor %}</tr></thead>
       <tbody>
       {% for row in shown_rows %}
       <tr>
-        <td class="cell-name">{% if row.result_call_id %}<a href="/conversations/{{ row.result_call_id }}">{{ row.name or "No name" }}</a>{% else %}{{ row.name or "No name" }}{% endif %}</td>
+        <td class="cell-name">{% if row.contact_id %}<a href="/calls-out/campaigns/{{ c.id }}/contacts/{{ row.contact_id }}?tab={{ tab }}{% if search %}&amp;q={{ search | urlencode }}{% endif %}">{{ row.name or "No name" }}</a>{% elif row.result_call_id %}<a href="/conversations/{{ row.result_call_id }}">{{ row.name or "No name" }}</a>{% else %}{{ row.name or "No name" }}{% endif %}</td>
         <td class="cell-phone">{{ row.shown }}</td>
-        <td><span class="chip cw-out{% if row.opted_out %} is-bad{% elif row.lead_id %} is-lead{% elif row.status in ('gave_up', 'queued') and row.attempts %} is-miss{% endif %}">{{ row.outcome_text }}</span></td>
-        <td>{% if row.interest %}<span class="cw-interest is-{{ row.interest | lower }}">{{ row.interest }}</span>{% else %}<span class="cell-muted">—</span>{% endif %}</td>
+        <td><span class="chip cw-out{% if row.opted_out %} is-bad{% elif row.category == 'lead' %} is-lead{% elif row.category == 'not_reached' %} is-miss{% endif %}">{{ row.outcome_text }}</span></td>
+        <td class="cell-response">{% if row.key_response %}{{ row.key_response }}{% else %}<span class="cell-muted">—</span>{% endif %}</td>
         <td>{{ row.next_step or "—" }}</td>
         <td class="cell-when">{{ when(row.at, tz) if row.at else "—" }}</td>
         {% for q in questions %}<td class="cell-answer">{{ (row.lead_fields or {}).get("campaign_q" ~ loop.index) or "" }}</td>{% endfor %}
@@ -728,7 +843,7 @@
       </tbody>
     </table></div>
     {% else %}
-    <p class="ep-empty">{% if search %}No one matches “{{ search }}”.{% elif tab == "leads" %}No leads yet. People who answer and talk show here.{% elif tab == "dnc" %}No one asked not to be called.{% else %}No calls yet.{% endif %}</p>
+    <p class="ep-empty">{% if search %}No one matches “{{ search }}”.{% elif tab == "leads" %}No leads yet. People who answer and want to go ahead show here.{% elif tab == "not_interested" %}No one said they weren't interested.{% elif tab == "dnc" %}No one asked not to be called.{% elif tab == "not_reached" %}No one is unreached.{% else %}No calls yet.{% endif %}</p>
     {% endif %}
   </section>
   {% if can_edit and ended %}
