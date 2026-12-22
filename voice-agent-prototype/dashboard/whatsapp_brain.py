@@ -80,7 +80,11 @@ CHAT_NOTE = (
 CHAT_STYLE = """# Style
 - Write like a helpful person from the business on WhatsApp: warm, plain and short. Usually 1 to 3 short
   sentences; a short list only when they ask for several things.
-- Reply in the language and script the customer writes in. If they mix languages, mix the same way.
+- Language: English is the default. When the customer writes in Telugu, Tamil or Hindi, whether in their own
+  script or in English letters (Tanglish, Hinglish and the like), reply in that language, in the same script
+  and the same mix they use, and keep to it until they change. If they go back to English, go back too. For
+  any other language, reply in English and say once that you can help in English, Telugu, Tamil or Hindi.
+- Keep names, numbers, prices, dates and times exactly as given, whatever the language.
 - Ask one question at a time, and only when you need the answer.
 - Plain text only: no headings, tables or links you were not given. *Bold* a key word at most.
 - No emojis unless the customer uses them, and then one at most.
@@ -196,6 +200,38 @@ def chat_prompt(system_prompt: str) -> str:
     return f"{CHAT_NOTE}\n\n{body}".strip()
 
 
+# The scripts a chat can be written in: (language, first and last character of its Unicode block).
+# Kannada and Malayalam are recognised but not answered in until they are added to ANSWERED.
+SCRIPTS = (("Telugu", 0x0C00, 0x0C7F), ("Tamil", 0x0B80, 0x0BFF), ("Hindi", 0x0900, 0x097F),
+           ("Kannada", 0x0C80, 0x0CFF), ("Malayalam", 0x0D00, 0x0D7F))
+ANSWERED = ("Telugu", "Tamil", "Hindi")
+
+
+def script_of(text: str) -> str:
+    """The language whose script most of the letters of the text are in, "" for English letters or none."""
+    counts: dict[str, int] = {}
+    for ch in text or "":
+        code = ord(ch)
+        for name, lo, hi in SCRIPTS:
+            if lo <= code <= hi:
+                counts[name] = counts.get(name, 0) + 1
+                break
+    return max(counts, key=counts.get) if counts else ""
+
+
+def language_note(question: str) -> str:
+    """A line for the model when the customer's last message is in a script we can tell apart; "" otherwise
+    (English letters: the Style rule decides, Tanglish and Hinglish included)."""
+    lang = script_of(question)
+    if not lang:
+        return ""
+    if lang in ANSWERED:
+        return (f"The customer's latest message is written in {lang} script. Reply in {lang}, in {lang} script. "
+                "Keep names, numbers, prices and times as given.")
+    return (f"The customer's latest message is in {lang}. Reply in English, kindly, and say once that for now "
+            "you can help in English, Telugu, Tamil or Hindi.")
+
+
 def as_line(m: dict) -> str:
     """A message as the model reads it."""
     body = (m.get("body") or "").strip()
@@ -247,6 +283,7 @@ def build_messages(version: dict, facts: list, rows: list[dict], now: datetime, 
     notes = [chat_prompt(version["system_prompt"]), store.prompt(store.given(question))]
     if booking:
         notes.append(booking)
+    notes.append(language_note(question))
     local = now.astimezone(IST)
     notes.append(f"Now: {local:%A %d %B %Y}, {local:%I:%M %p} India time.")
     return [{"role": "system", "content": "\n\n".join(n for n in notes if n)}, *history]

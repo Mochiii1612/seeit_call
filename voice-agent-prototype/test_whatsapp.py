@@ -110,6 +110,17 @@ def pure() -> None:
           and made.index("# Identity") < made.index("# Style") < made.index("# Task"), made)
     check("  a prompt with no Style gets the chat one", "# Style" in whatsapp_brain.chat_prompt("# Identity\nX\n"))
     check("  the chat note comes first", made.startswith(whatsapp_brain.CHAT_NOTE))
+    check("  English is the default, Telugu, Tamil and Hindi answered, in the customer's script",
+          all(w in whatsapp_brain.CHAT_STYLE for w in ("English is the default", "Telugu, Tamil or Hindi", "same script")))
+    check("the script of a message: Telugu, Tamil, Hindi, Kannada, Malayalam, English letters none",
+          [whatsapp_brain.script_of(t) for t in ("నాకు ధర చెప్పండి", "விலை என்ன", "कीमत क्या है", "ಬೆಲೆ ಏನು", "വില എത്ര",
+                                                 "price enti", "")] == ["Telugu", "Tamil", "Hindi", "Kannada", "Malayalam", "", ""])
+    check("  a Telugu message with an English word still counts as Telugu",
+          whatsapp_brain.script_of("నాకు solar panel కావాలి") == "Telugu")
+    check("  the note: answered scripts get their own, Kannada gets English, English letters get none",
+          "Telugu script" in whatsapp_brain.language_note("నాకు ధర చెప్పండి")
+          and "Reply in English" in whatsapp_brain.language_note("ಬೆಲೆ ಏನು")
+          and whatsapp_brain.language_note("price enti") == "")
     text, handoff = whatsapp_brain.clean_reply("Someone will reply here soon. [TEAM]")
     check("[TEAM] taken off, and the chat handed over", (text, handoff) == ("Someone will reply here soon.", True))
     check("  no headings, at most 1,500 characters", whatsapp_brain.clean_reply("## Prices\nRs 5")[0] == "Prices\nRs 5"
