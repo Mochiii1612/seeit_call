@@ -110,17 +110,30 @@ def pure() -> None:
           and made.index("# Identity") < made.index("# Style") < made.index("# Task"), made)
     check("  a prompt with no Style gets the chat one", "# Style" in whatsapp_brain.chat_prompt("# Identity\nX\n"))
     check("  the chat note comes first", made.startswith(whatsapp_brain.CHAT_NOTE))
-    check("  English is the default, Telugu, Tamil and Hindi answered, in the customer's script",
-          all(w in whatsapp_brain.CHAT_STYLE for w in ("English is the default", "Telugu, Tamil or Hindi", "same script")))
+    check("  English is the default, Telugu, Tamil and Hindi answered, written the customer's way",
+          all(w in whatsapp_brain.CHAT_STYLE for w in ("English is the default", "Telugu, Tamil or Hindi",
+                                                       "in English letters", "Never say which language")))
     check("the script of a message: Telugu, Tamil, Hindi, Kannada, Malayalam, English letters none",
           [whatsapp_brain.script_of(t) for t in ("నాకు ధర చెప్పండి", "விலை என்ன", "कीमत क्या है", "ಬೆಲೆ ಏನು", "വില എത്ര",
                                                  "price enti", "")] == ["Telugu", "Tamil", "Hindi", "Kannada", "Malayalam", "", ""])
     check("  a Telugu message with an English word still counts as Telugu",
           whatsapp_brain.script_of("నాకు solar panel కావాలి") == "Telugu")
-    check("  the note: answered scripts get their own, Kannada gets English, English letters get none",
-          "Telugu script" in whatsapp_brain.language_note("నాకు ధర చెప్పండి")
-          and "Reply in English" in whatsapp_brain.language_note("ಬೆಲೆ ಏನು")
-          and whatsapp_brain.language_note("price enti") == "")
+    lang = whatsapp_brain.message_language
+    check("a message's language: Telugu, Tamil and Hindi in English letters are not English (22 Dec chat)",
+          [lang(t) for t in ("dhini valla naku enti upayogam", "mee bussiness peru enti ?", "halo unnava?",
+                             "enna vilai sollunga", "kitna hai price batao")]
+          == [("Telugu", True)] * 3 + [("Tamil", True), ("Hindi", True)])
+    check("  an English sentence is English, a short ok or a number can't be told, script is script",
+          [lang(t) for t in ("what is the price of a 3kw system", "ok", "6pm", "👍", "నాకు ధర చెప్పండి")]
+          == [("English", True), ("", True), ("", True), ("", True), ("Telugu", False)])
+    note = whatsapp_brain.language_note
+    check("the note: Telugu in English letters is answered in English letters, and held through an ok",
+          "Telugu, written in English letters" in note(["dhini valla naku enti upayogam", "ok"])
+          and "Never say which language" in note(["ok"]))
+    check("  Telugu script answered in script; back to English when they write English; Kannada gets English",
+          "in Telugu script" in note(["నాకు ధర చెప్పండి"])
+          and note(["naku price enti", "what is the price of a 3kw system"]).startswith("The customer is writing in English")
+          and "Reply in English, kindly" in note(["ಬೆಲೆ ಏನು"]) and "English" in note([]))
     text, handoff = whatsapp_brain.clean_reply("Someone will reply here soon. [TEAM]")
     check("[TEAM] taken off, and the chat handed over", (text, handoff) == ("Someone will reply here soon.", True))
     check("  no headings, at most 1,500 characters", whatsapp_brain.clean_reply("## Prices\nRs 5")[0] == "Prices\nRs 5"

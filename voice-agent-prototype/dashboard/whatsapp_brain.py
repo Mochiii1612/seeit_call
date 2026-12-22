@@ -48,6 +48,7 @@ from dashboard.compose import SECTION
 from dashboard.db import Database
 from dashboard.whatsapp_api import MetaError, unseal
 from voice_agent import details as lead_details
+from voice_agent import language as speech_language
 from voice_agent.booking import read_diary
 from voice_agent.details import Detail
 from voice_agent.employee_db import fact_from_row
@@ -80,10 +81,12 @@ CHAT_NOTE = (
 CHAT_STYLE = """# Style
 - Write like a helpful person from the business on WhatsApp: warm, plain and short. Usually 1 to 3 short
   sentences; a short list only when they ask for several things.
-- Language: English is the default. When the customer writes in Telugu, Tamil or Hindi, whether in their own
-  script or in English letters (Tanglish, Hinglish and the like), reply in that language, in the same script
-  and the same mix they use, and keep to it until they change. If they go back to English, go back too. For
+- Language: English is the default. When the customer writes in Telugu, Tamil or Hindi, reply in that
+  language and write it the way they do: in its own script if they use it, in English letters if they use
+  those ("naku price enti" is Telugu, "enna vilai" is Tamil, "kitna hai" is Hindi, not English). Keep to
+  their language until they clearly write in another one; a short "ok" or a number does not change it. For
   any other language, reply in English and say once that you can help in English, Telugu, Tamil or Hindi.
+- Never say which language you are replying in, or why. Just reply.
 - Keep names, numbers, prices, dates and times exactly as given, whatever the language.
 - Ask one question at a time, and only when you need the answer.
 - Plain text only: no headings, tables or links you were not given. *Bold* a key word at most.
@@ -206,6 +209,30 @@ SCRIPTS = (("Telugu", 0x0C00, 0x0C7F), ("Tamil", 0x0B80, 0x0BFF), ("Hindi", 0x09
            ("Kannada", 0x0C80, 0x0CFF), ("Malayalam", 0x0D00, 0x0D7F))
 ANSWERED = ("Telugu", "Tamil", "Hindi")
 
+# Everyday words of each answered language as people type them in English letters on WhatsApp. None is an
+# English word. Telugu adds to the phone agent's list (voice_agent/language.py ROMANISED["te"]), which is
+# left as it is. NATIVE REVIEW NEEDED.
+ROMANISED = {
+    "Telugu": speech_language.ROMANISED["te"] | frozenset((
+        "unnava", "unnavu", "unnara", "unnaru", "matladagalava", "matladagalara", "matladagalathava",
+        "matladatava", "matladandi", "telugulo", "dhini", "deeni", "dheeni", "dani", "valla", "upayogam",
+        "peru", "emi", "emaina", "cheyali", "cheyyali", "kavala", "istara", "istaru", "ivvagalara", "ekkuva",
+        "takkuva", "dabbulu", "dhara", "dhanyavadalu", "namaskaram", "chudandi", "cheppagalara", "evaru")),
+    "Tamil": frozenset((
+        "enna", "epdi", "eppadi", "irukku", "irukka", "irukkinga", "venum", "vendum", "venam", "illa", "illai",
+        "aama", "aamaa", "naan", "enakku", "unga", "ungal", "ungalukku", "sollunga", "solunga", "sollu",
+        "theriyuma", "theriyum", "theriyadhu", "pannunga", "panna", "pannalama", "evlo", "evvalavu", "enga",
+        "inga", "anga", "nalla", "romba", "konjam", "seri", "vanakkam", "nandri", "tamil", "tamizh", "tamila",
+        "tamilla", "pesunga", "pesuveengala", "pesalama", "kitta", "vilai", "peyar", "eppo", "ippo", "naalai")),
+    "Hindi": frozenset((
+        "kya", "hai", "hain", "haan", "nahi", "nahin", "mujhe", "muje", "aap", "aapka", "aapki", "apka", "apki",
+        "kaise", "kaisa", "kitna", "kitne", "kitni", "kab", "kahan", "kyun", "kyu", "chahiye", "batao",
+        "bataiye", "bataye", "boliye", "bolo", "baat", "karo", "kijiye", "karna", "karenge", "mera", "meri",
+        "hum", "humko", "hamara", "theek", "thik", "accha", "acha", "achha", "ji", "abhi", "aaj", "sakte",
+        "sakta", "sakti", "hindi", "mein", "naam", "dhanyavad", "shukriya", "namaste", "kal", "wala", "wali")),
+}
+ROMANISED_SHARE = 0.25  # this share of a message's words in one list makes it that language
+
 
 def script_of(text: str) -> str:
     """The language whose script most of the letters of the text are in, "" for English letters or none."""
@@ -219,17 +246,50 @@ def script_of(text: str) -> str:
     return max(counts, key=counts.get) if counts else ""
 
 
-def language_note(question: str) -> str:
-    """A line for the model when the customer's last message is in a script we can tell apart; "" otherwise
-    (English letters: the Style rule decides, Tanglish and Hinglish included)."""
-    lang = script_of(question)
-    if not lang:
-        return ""
-    if lang in ANSWERED:
-        return (f"The customer's latest message is written in {lang} script. Reply in {lang}, in {lang} script. "
-                "Keep names, numbers, prices and times as given.")
-    return (f"The customer's latest message is in {lang}. Reply in English, kindly, and say once that for now "
-            "you can help in English, Telugu, Tamil or Hindi.")
+def message_language(text: str) -> tuple[str, bool]:
+    """(language, whether in English letters) for one customer message: ("Telugu", False) for Telugu script,
+    ("Telugu", True) for Telugu in English letters, ("English", True) for an English sentence, ("", True)
+    when it can't be told (a short "ok", a number, an emoji)."""
+    script = script_of(text)
+    if script:
+        return script, False
+    words = [w.strip(".,!?;:'\"()-").lower() for w in (text or "").split()]
+    words = [w for w in words if any(c.isalpha() for c in w)]
+    if not words:
+        return "", True
+    shares = {lang: sum(w in known for w in words) / len(words) for lang, known in ROMANISED.items()}
+    best = max(shares, key=shares.get)
+    if shares[best] >= ROMANISED_SHARE:
+        return best, True
+    return ("English", True) if len(words) >= 3 else ("", True)
+
+
+def chat_language(texts: list[str]) -> tuple[str, bool]:
+    """The language the chat is in: that of the customer's latest message that can be told, ("English", True)
+    when none can."""
+    for text in reversed(texts):
+        lang, latin = message_language(text)
+        if lang:
+            return lang, latin
+    return "English", True
+
+
+def language_note(texts: list[str]) -> str:
+    """A line for the model, from the customer's messages (oldest first), on which language and letters to
+    reply in."""
+    lang, latin = chat_language(texts)
+    tail = " Never say which language you are replying in, or why."
+    if lang == "English":
+        return "The customer is writing in English. Reply in English." + tail
+    if lang not in ANSWERED:
+        return (f"The customer is writing in {lang}. Reply in English, kindly, and say once that for now you can "
+                "help in English, Telugu, Tamil or Hindi." + tail)
+    if latin:
+        return (f"The customer is writing {lang} in English letters. Reply in {lang}, written in English letters "
+                f"the way they write it: not in {lang} script, and not in English. Keep names, numbers, prices "
+                "and times as given." + tail)
+    return (f"The customer is writing in {lang} script. Reply in {lang}, in {lang} script. Keep names, numbers, "
+            "prices and times as given." + tail)
 
 
 def as_line(m: dict) -> str:
@@ -283,7 +343,9 @@ def build_messages(version: dict, facts: list, rows: list[dict], now: datetime, 
     notes = [chat_prompt(version["system_prompt"]), store.prompt(store.given(question))]
     if booking:
         notes.append(booking)
-    notes.append(language_note(question))
+    said = [as_line(m) for m in rows if m.get("direction") == "in" and m.get("author") == "customer"
+            and m.get("kind") in ("text", "audio") and m.get("status") != "failed"]
+    notes.append(language_note(said[-10:]))
     local = now.astimezone(IST)
     notes.append(f"Now: {local:%A %d %B %Y}, {local:%I:%M %p} India time.")
     return [{"role": "system", "content": "\n\n".join(n for n in notes if n)}, *history]
