@@ -431,7 +431,7 @@ you are building for Phase 5b, the one reached through an SSH tunnel.
   - Two switches choose between them: `VOBIZ_INVENTORY` (mock or live) and `VOBIZ_API` (mock only
     for now).
 - **Pricing: `number_price` in `voice_agent/assets/pricing.json`.** It is either a flat price
-  (default ₹649 a month, ₹0 setup) or Vobiz's fee plus a margin. `dashboard/numbers.py` calculates
+  (default ₹749 a month, ₹0 setup) or Vobiz's fee plus a margin. `dashboard/numbers.py` calculates
   it with `quote()`.
 - **Admin listing in a terminal, until your area has a page:** `./deploy.sh vobiz-numbers [digits]`
   prints the numbers for sale exactly as the dashboard sees them, including Vobiz's fees and our

@@ -323,7 +323,7 @@ def reported(urls, ids) -> None:
         admin.execute("INSERT INTO usage_log (workspace_id, kind, model, characters, ok)"
                       " VALUES (%s, 'greeting', 'bulbul:v3', 1000, true)", (ws,))
         admin.execute("INSERT INTO credit_ledger (workspace_id, kind, amount_paise, rent_period, note, actor)"
-                      " SELECT %s, 'number_rent', -64900, date_trunc('month', now())::date, 'rent', 'rent'", (ws,))
+                      " SELECT %s, 'number_rent', -74900, date_trunc('month', now())::date, 'rent', 'rent'", (ws,))
         # Billing at cost: a ₹100 top-up and its ₹30 Callvilo fee (dashboard/add_credits.py).
         admin.execute("INSERT INTO credit_ledger (workspace_id, kind, amount_paise, note, actor) VALUES"
                       " (%s, 'topup', 10000, 'UPI', 'admin'), (%s, 'topup_fee', -3000, 'Callvilo fee', 'admin')", (ws, ws))
@@ -349,7 +349,7 @@ def reported(urls, ids) -> None:
     check("cost by provider adds up to the calls' cost",
           sum(m[f"cost_{p}"] for p in finance.PROVIDERS) == m["cost"])
     check("numbers: the month of rent is revenue; Vobiz's fee for the number is a cost (Rs 300 a month here)",
-          m["numbers_earned"] == 64900 and 0 < m["numbers_cost"] < Decimal(30000) * Decimal("1.18"), m["numbers_cost"])
+          m["numbers_earned"] == 74900 and 0 < m["numbers_cost"] < Decimal(30000) * Decimal("1.18"), m["numbers_cost"])
     check("the dashboard's greeting recording: Rs 3 + GST", m["ai_cost"] == Decimal("354"), m["ai_cost"])
     check("top-up fees (billing at cost) are our revenue: ₹30", m["fees"] == 3000, m["fees"])
     check("the margin: everything earned (calls, numbers, fees) less everything spent",

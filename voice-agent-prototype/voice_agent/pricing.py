@@ -18,7 +18,7 @@ pricing.json (all amounts in paise, 100 paise = ₹1):
                                 usually costs, for the pages
     premium_voice_backends      the TTS backends whose voices are premium (["cartesia"]); every other
                                 voice is standard
-    number_rent_per_month_paise ₹649 a month for a phone number, charged from credits on its rent date
+    number_rent_per_month_paise ₹749 a month for a phone number, charged from credits on its rent date
     trial_credit_paise          credit a new workspace starts with (0: none)
     low_credit_paise            the balances that warn the owner ([10000, 2500]: ₹100 and ₹25)
 

@@ -136,8 +136,8 @@ def charges() -> None:
           (call_charge(prices, 95, "sarvam"), call_charge(prices, 61, "cartesia")))
     check("a part second is a whole second; nothing for a call that never connected",
           call_charge(prices, 0.2, "sarvam") == 9 and call_charge(prices, 0, "sarvam") == 0)
-    check("rent ₹649 a month, no trial credit, warnings at ₹100 and ₹25",
-          prices.number_rent == 64900 and prices.trial_credit == 0 and prices.low_credit == (10000, 2500))
+    check("rent ₹749 a month, no trial credit, warnings at ₹100 and ₹25",
+          prices.number_rent == 74900 and prices.trial_credit == 0 and prices.low_credit == (10000, 2500))
     base = dict(provider="vobiz", provider_call_id="c1", direction="inbound", from_number="+919000000001",
                 to_number="+918000000000", started_at=1000.0, ended_at=1095.0, language="en", languages=("en",),
                 end_reason="", recording_path="", summary="", outcome="", turns=())

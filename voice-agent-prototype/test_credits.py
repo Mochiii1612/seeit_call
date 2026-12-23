@@ -150,12 +150,12 @@ async def routing_and_charges(urls, ids, settings_, trana) -> None:
           first == {"months_charged": 0, "numbers_due": 0}, first)
     with psycopg.connect(urls.admin, autocommit=True) as conn:
         conn.execute("UPDATE phone_numbers SET rent_paid_until = %s WHERE workspace_id = %s", (today, ws))
-    before = balance(urls.admin, ws)  # ₹500 - ₹7.92 - ₹7.12 = ₹484.96, under ₹649
+    before = balance(urls.admin, ws)  # ₹500 - ₹7.92 - ₹7.12 = ₹484.96, under ₹749
     due = await charge_rent(urls.agent)
     with psycopg.connect(urls.admin) as conn:
         number = conn.execute("SELECT status, rent_due_since, rent_paid_until FROM phone_numbers WHERE workspace_id = %s",
                               (ws,)).fetchone()
-    check("the balance can't cover ₹649: marked rent due, not charged, and NOT released",
+    check("the balance can't cover ₹749: marked rent due, not charged, and NOT released",
           due == {"months_charged": 0, "numbers_due": 1} and number == ("active", today, today)
           and balance(urls.admin, ws) == before, (due, number))
     picked = await router().pick(NUMBER)
@@ -165,7 +165,7 @@ async def routing_and_charges(urls, ids, settings_, trana) -> None:
         number = conn.execute("SELECT rent_due_since, rent_paid_until FROM phone_numbers WHERE workspace_id = %s",
                               (ws,)).fetchone()
     check("a top-up pays the rent that was due, at once", done["rent_months"] == 1 and number[0] is None
-          and number[1] > today and ledger(urls.admin, ws)[-1][:3] == ("number_rent", -64900, "rent"), (done, number))
+          and number[1] > today and ledger(urls.admin, ws)[-1][:3] == ("number_rent", -74900, "rent"), (done, number))
     again = await charge_rent(urls.agent)
     check("and the daily run charges nothing more this month", again == {"months_charged": 0, "numbers_due": 0}, again)
     check("the rent row says which number and which month", "Rent for +91 80000 00001, " in ledger(urls.admin, ws)[-1][3],
@@ -224,7 +224,7 @@ def pages(urls, ids) -> None:
               all(w in text for w in ("Top-up", "Call", "Number rent", "UPI ref 5678", "-₹7.92", "+₹1,000"))
               and text.index("Number rent") < text.index("UPI ref 1234"))
         check("a call charge links to its conversation", '<a href="/conversations/' in text)
-        check("the rates", "₹5 a minute" in text and "₹7 a minute" in text and "₹649 a month" in text)
+        check("the rates", "₹5 a minute" in text and "₹7 a minute" in text and "₹749 a month" in text)
         check("the number, with its next rent date", "+91 80000 00001" in text and "next rent" in text)
         only_rent = client.get("/billing", params={"kind": "number_rent"}).text
         check("filtered to rent: no top-ups", "Rent for" in only_rent and "UPI ref 1234" not in only_rent)

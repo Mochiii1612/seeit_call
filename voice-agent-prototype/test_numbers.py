@@ -117,7 +117,7 @@ def prices() -> None:
     price = numbers.parse_number_price(real)
     check("pricing.json: by series, Vobiz fees read as rupees, 18% GST in the safety rule",
           (price.mode, price.fee_unit, price.gst_percent) == ("series", "rupees", 18), price)
-    check("the agent's own reading of pricing.json is unchanged", pricing.parse(real).number_rent == 64900)
+    check("the agent's own reading of pricing.json is unchanged", pricing.parse(real).number_rent == 74900)
     q = numbers.quote(price, n("500", "100"))
     check("80 series (Karnataka), at Vobiz's ₹500 + ₹100 setup: ₹749 a month, ₹0 setup",
           (q.monthly, q.setup, q.name, q.vobiz_monthly, q.vobiz_setup) == (74900, 0, "Karnataka", 50000, 10000), q)
@@ -146,6 +146,11 @@ def prices() -> None:
     q = numbers.quote(flat, n("500", "0", e164="+912247090000"))
     check("flat: every series at one price", (q.monthly, q.setup) == (64900, 0), q)
     check("flat: the safety rule too ((₹100 + ₹500) + 18% = ₹708 > ₹649)", numbers.quote(flat, n("500", "100")) is None)
+    real_flat = numbers.parse_number_price({**json.loads(pricing.PRICING_FILE.read_text(encoding="utf-8")),
+                                            "number_price": {**json.loads(pricing.PRICING_FILE.read_text(encoding="utf-8"))["number_price"], "mode": "flat"}})
+    q = numbers.quote(real_flat, n("500", "100"))
+    check("pricing.json's flat price (₹749) covers Vobiz's ₹500 + ₹100 setup + 18% GST (₹708) in month 1",
+          q is not None and q.first_month == 74900 and q.monthly == 74900, q)
 
     margin = numbers.parse_number_price({"number_price": {
         "mode": "vobiz_plus_margin", "vobiz_plus_margin": {"monthly_margin_paise": 2000, "monthly_margin_percent": 30,

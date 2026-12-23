@@ -9,7 +9,7 @@
     "usual_per_minute_paise": {"standard": 310, "premium": 440}
   },
   "premium_voice_backends": ["cartesia"],
-  "number_rent_per_month_paise": 64900,
+  "number_rent_per_month_paise": 74900,
   "trial_credit_paise": 0,
   "min_topup_paise": 10000,
   "low_credit_paise": [10000, 2500],
@@ -21,7 +21,7 @@
       "79": {"name": "Gujarat", "type": "landline", "monthly_paise": 84900, "setup_paise": 0},
       "92": {"name": "Mobile", "type": "mobile", "hidden": true}
     },
-    "flat": {"monthly_paise": 64900, "setup_paise": 0},
+    "flat": {"monthly_paise": 74900, "setup_paise": 0},
     "vobiz_plus_margin": {"monthly_margin_paise": 0, "monthly_margin_percent": 30,
                           "setup_margin_paise": 0, "setup_margin_percent": 0},
     "vobiz_fee_unit": "rupees",
