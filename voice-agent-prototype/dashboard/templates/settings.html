@@ -26,6 +26,57 @@
   <p class="card-sub">Only the workspace's owner can rename it.</p>
   {% endif %}
 </section>
+<section class="card" aria-labelledby="no-ai-heading" id="no-ai">
+  <div>
+    <h2 id="no-ai-heading">Numbers the AI doesn't answer</h2>
+    <p class="card-sub">Family, friends, staff or regular customers you answer yourself. The AI answers everyone else, new numbers included.</p>
+  </div>
+  <ul class="card-sub">
+    <li><strong>WhatsApp:</strong> their messages still arrive here and in the WhatsApp Business app; the AI just doesn't reply.</li>
+    <li><strong>Calls:</strong> a call from them isn't answered; they hear a busy tone, and nothing is charged.</li>
+  </ul>
+  {% if skip_done == "added" %}<div class="alert alert-notice" role="status">{% if skip_added == "0" %}Those numbers were already on the list.{% elif skip_added == "1" %}Number added. The AI won't answer it.{% else %}{{ skip_added }} numbers added. The AI won't answer them.{% endif %}</div>{% endif %}
+  {% if skip_done == "removed" %}<div class="alert alert-notice" role="status">Number removed. The AI answers it again.</div>{% endif %}
+  {% if skip_can_edit %}
+  <form method="post" action="/settings/no-ai/add" class="skip-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label class="field-label" for="skip-numbers">Mobile numbers, one a line
+      <textarea id="skip-numbers" name="numbers" class="field" rows="3" maxlength="4000" required inputmode="tel"
+                placeholder="98765 43210&#10;+91 90000 11111"{% if skip_error %} aria-invalid="true" aria-describedby="skip-error"{% endif %}>{{ skip_input or '' }}</textarea>
+    </label>
+    <label class="field-label" for="skip-note">Who they are (optional, shown only here)
+      <input id="skip-note" name="note" class="field" maxlength="60" autocomplete="off" placeholder="Family" value="{{ skip_note or '' }}">
+    </label>
+    <button class="btn btn-primary" type="submit">Add to the list</button>
+  </form>
+  {% if skip_error %}<span class="field-error" id="skip-error" role="alert">{{ skip_error }}</span>{% endif %}
+  {% endif %}
+  {% if skip_rows %}
+  <div class="table-wrap">
+  <table class="table">
+    <thead><tr><th scope="col">Number</th><th scope="col">Who</th><th scope="col">Added</th>{% if skip_can_edit %}<th scope="col"><span class="sr-only">Remove</span></th>{% endif %}</tr></thead>
+    <tbody>
+    {% for r in skip_rows %}
+    <tr>
+      <td class="cell-phone">{{ r.shown }}</td>
+      <td>{{ r.note or "—" }}</td>
+      <td class="cell-when">{{ r.added_text }}</td>
+      {% if skip_can_edit %}<td>
+        <form method="post" action="/settings/no-ai/remove">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="number" value="{{ r.number }}">
+          <button class="btn-link" type="submit">Remove<span class="sr-only"> {{ r.shown }}</span></button>
+        </form></td>{% endif %}
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="empty-note">No numbers yet. The AI answers everyone.</p>
+  {% endif %}
+  {% if not skip_can_edit %}<p class="card-sub">Only the workspace's owner or a manager can change this list.</p>{% endif %}
+</section>
 {% if calendar_on %}
 <section class="card" aria-labelledby="calendar-heading" id="calendar">
   <div>

@@ -61,6 +61,7 @@ from voice_agent.call_records import CallWriter, prune_forever, record_from
 from voice_agent import recording_store
 from voice_agent.credits import rent_forever
 from voice_agent.routing import Router
+from voice_agent import skip_list
 from voice_agent.employee import (GREETING_CLIP, GREETING_TEXT, NUDGE_CLIP, NUDGE_TEXT, EmployeeConfig,
                                   active_store, load_employee)
 from voice_agent.exit_intent import detect_exit_intent
@@ -3241,6 +3242,8 @@ def build_app(mode: str = "loopback") -> FastAPI:
             background.append(asyncio.create_task(state["router"].listen(), name="routing changes"))
             if pg.credits:
                 background.append(asyncio.create_task(rent_forever(pg.url), name="rent"))
+        # Callers on a business's "numbers the AI doesn't answer" list hear busy (voice_agent/skip_list.py).
+        state["skips"] = skip_list.SkipList(pg.url) if mode == "agent" and pg.routing else None
         log.info("postgres: calls written %s; routing %s", "on (CALLS_TO_PG=1)" if state["records"] else "off",
                  f"by the dialled number, {employee.id} as the fallback (ROUTING=db)" if state["router"]
                  else f"off: {employee.id} answers every call")
@@ -3263,6 +3266,7 @@ def build_app(mode: str = "loopback") -> FastAPI:
             task.cancel()
 
     app = FastAPI(lifespan=lifespan)
+    app.state.agent = state  # the tests reach the per-app state (the skip list) here
     # The internal dashboard: /ops (not reachable from the internet, see README). It shows and
     # edits the answering employee's facts.
     mount_ops(app, store=active_store())
@@ -3382,6 +3386,11 @@ def build_app(mode: str = "loopback") -> FastAPI:
         except vobiz.VobizProtocolError as exc:
             log.warning("Vobiz answer webhook from %s refused: %s", who, exc)
             return Response(status_code=400, content="no CallUUID\n")
+        skips = state.get("skips")
+        if skips is not None and call.direction != "outbound" and await skips.skips(call.to_number, call.from_number):
+            log.info("Vobiz answer webhook: call %s from %s to %s refused, busy: the caller is on the business's "
+                     "list the AI doesn't answer", call.call_uuid, skip_list.masked(call.from_number), call.to_number)
+            return Response(content=vobiz.busy_xml(), media_type="application/xml")
         state["vobiz_pending"].add(call)
         host = request.headers.get("host", "")
         log.info("Vobiz answer webhook from %s: %s call %s from %s to %s -> wss://%s%s/<secret>?call=%s",

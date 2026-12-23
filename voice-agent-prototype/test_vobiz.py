@@ -41,7 +41,8 @@ os.environ.update({
 
 import numpy as np  # noqa: E402
 
-import exotel_app  # noqa: E402
+import exotel_app
+from voice_agent import skip_list  # noqa: E402
 from voice_agent import exotel, telephony, vobiz  # noqa: E402
 from voice_agent.config import load_settings  # noqa: E402
 from voice_agent.employee import default_employee  # noqa: E402
@@ -543,6 +544,30 @@ def app() -> None:
         check("GET with the fields in the query string works too",
               client.get(f"/vobiz/answer/{SECRET}", params={"CallUUID": "CALL-21", "To": "1"}).status_code == 200)
 
+        print("\nthe numbers the AI doesn't answer (voice_agent/skip_list.py)")
+        asked: list[str] = []
+
+        async def listed(dialled: str) -> frozenset[str]:
+            asked.append(dialled)
+            return frozenset({"+919000000009"})
+
+        client.app.state.agent["skips"] = skip_list.SkipList("", fetch=listed)
+        try:
+            r = client.post(f"/vobiz/answer/{SECRET}", data={**form, "CallUUID": "CALL-30", "From": "09000000009"})
+            hangup = ET.fromstring(r.text).find("Hangup")
+            check("a listed caller: refused before answering, busy, no stream",
+                  r.status_code == 200 and hangup is not None and hangup.get("reason") == "busy"
+                  and ET.fromstring(r.text).find("Stream") is None, r.text)
+            check("  the list asked for the dialled number, as +E.164", asked == ["+918000000002"], asked)
+            r = client.post(f"/vobiz/answer/{SECRET}", data={**form, "CallUUID": "CALL-31"})
+            check("  anyone else: the stream, as before", ET.fromstring(r.text).find("Stream") is not None)
+            r = client.post(f"/vobiz/answer/{SECRET}", data={**form, "CallUUID": "CALL-32", "From": "919000000009",
+                                                            "Direction": "outbound"})
+            check("  a call we placed to a listed number is not refused here",
+                  ET.fromstring(r.text).find("Stream") is not None)
+        finally:
+            client.app.state.agent["skips"] = None
+
         rejected = False
         try:
             with client.websocket_connect("/vobiz/stream/wrong-secret"):
@@ -614,8 +639,42 @@ def app() -> None:
             exotel_app.ROOT = root
 
 
+def skip_lists() -> None:
+    print("\nthe skip list's cache and failures")
+    now = [100.0]
+    calls: list[str] = []
+    fail = [False]
+
+    async def fetch(dialled: str) -> frozenset[str]:
+        calls.append(dialled)
+        if fail[0]:
+            raise OSError("postgres down")
+        return frozenset({"+919000000009"})
+
+    skips = skip_list.SkipList("", clock=lambda: now[0], fetch=fetch)
+
+    async def run() -> list:
+        out = [await skips.skips("918000000002", "9000000009"), await skips.skips("+918000000002", "+919000000001")]
+        now[0] += skip_list.CACHE_S + 1
+        fail[0] = True
+        out.append(await skips.skips("+918000000002", "+919000000009"))  # the last answer stands in
+        out.append(await skips.skips("+918000000003", "+919000000009"))  # never known: answered
+        out.append(await skips.skips("+918000000002", ""))
+        return out
+
+    got = asyncio.run(run())
+    check("listed / not listed; numbers in any shape", got[:2] == [True, False], got)
+    check("  one look-up while cached, another once it runs out",
+          calls == ["+918000000002", "+918000000002", "+918000000003"], calls)
+    check("  Postgres down: the last list stands in; a number never read is answered", got[2:4] == [True, False], got)
+    check("  no caller number: answered", got[4] is False)
+    check("busy XML: Hangup first, reason busy", ET.fromstring(vobiz.busy_xml()).find("Hangup").get("reason") == "busy")
+    check("the log shows only the last 3 digits", skip_list.masked("+919000000009") == "…009")
+
+
 def main() -> None:
     protocol()
+    skip_lists()
     interface()
     # Recordings go to a temp folder, never next to real callers' (the log prints them
     # relative to ROOT, so ROOT moves with them for this part only).

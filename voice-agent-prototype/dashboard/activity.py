@@ -70,6 +70,8 @@ ACTIONS = {
     "campaign.stopped": "Stopped a campaign's calls", "campaign.tested": "Made test calls for a campaign", "campaign.tests": "Turned test calls",
     "dnc.added": "Put a number on the do-not-call list",
     "dnc.removed": "Took a number off the do-not-call list",
+    "ai_skip.added": "Added to the numbers the AI doesn't answer",
+    "ai_skip.removed": "Let the AI answer a number again",
     "whatsapp.connected": "Connected a WhatsApp number",
     "whatsapp.disconnected": "Disconnected a WhatsApp number",
     "whatsapp.number": "Changed who answers on WhatsApp",

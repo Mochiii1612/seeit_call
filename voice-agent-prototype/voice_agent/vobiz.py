@@ -122,6 +122,12 @@ def answer_xml(stream_url: str, fmt: StreamFormat = MULAW_8K) -> str:
             "</Response>\n")
 
 
+def busy_xml() -> str:
+    """The reply to the answer webhook that refuses an inbound call before it is answered: the caller hears
+    busy, and Vobiz bills nothing (vobiz.ai/docs/xml/hangup: Hangup first, reason="busy")."""
+    return '<?xml version="1.0" encoding="UTF-8"?>\n<Response>\n    <Hangup reason="busy"/>\n</Response>\n'
+
+
 def stream_url(host: str, path: str, secret: str, call_uuid: str) -> str:
     return f"wss://{host}{path}/{secret}?call={quote(call_uuid, safe='')}"
 

@@ -7,6 +7,8 @@
 A chat is due a reply REPLY_WAIT_S after the customer's last message (dashboard/whatsapp.py); the worker
 claims it (whatsapp_claim, migrations/0038) and, unless one of these holds, answers it:
   - the number is disconnected, or its AI replies are off, or no live employee is on it;
+  - the customer's number is on the list the AI doesn't answer (Settings; dashboard/ai_skip.py), which
+    also keeps the chat from becoming a lead;
   - the chat is paused: the team took it, replied from the dashboard or the WhatsApp Business app, or the
     AI handed it over (ai_paused_until);
   - it is past WhatsApp's 24 hours since the customer's last message;
@@ -43,7 +45,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from dashboard import whatsapp
+from dashboard import ai_skip, whatsapp
 from dashboard.compose import SECTION
 from dashboard.db import Database
 from dashboard.whatsapp_api import MetaError, unseal
@@ -442,6 +444,7 @@ async def reply_chat(db: Database, graph, brain, secret: bytes, ws, chat_id, due
             "SELECT * FROM (SELECT * FROM whatsapp_messages WHERE workspace_id = %(ws)s AND chat_id = %(id)s"
             " ORDER BY at DESC, created_at DESC LIMIT %(n)s) t ORDER BY at, created_at", id=chat_id, n=HISTORY_MESSAGES)
         version, facts = await _live_version(q, number["employee_id"]) if number else (None, [])
+        skipped = await ai_skip.skips(q, chat["phone"]) if chat else False
         sent_hour = (await q.one("SELECT count(*) AS n FROM whatsapp_messages WHERE workspace_id = %(ws)s AND chat_id = %(id)s"
                                  " AND author = 'ai' AND at > %(since)s", id=chat_id, since=now - timedelta(hours=1)))["n"]
         sent_today = (await q.one("SELECT count(*) AS n FROM whatsapp_messages WHERE workspace_id = %(ws)s AND author = 'ai'"
@@ -472,6 +475,8 @@ async def reply_chat(db: Database, graph, brain, secret: bytes, ws, chat_id, due
         return "opted out: not replied"
     if not number["ai_on"]:
         return "AI replies off: left for the team"
+    if skipped:
+        return "on the list the AI doesn't answer: left for the team"
     if whatsapp.paused(chat, now):
         return f"paused ({chat['paused_why'] or 'team'}): left for the team"
     if not whatsapp.window_open(chat, now):
@@ -571,8 +576,11 @@ async def note_lead(db: Database, brain, ws, chat_id, now: datetime) -> str:
         rows = await q.all("SELECT * FROM whatsapp_messages WHERE workspace_id = %(ws)s AND chat_id = %(id)s"
                            " AND NOT history ORDER BY at, created_at", id=chat_id)
         lead = await q.one("SELECT id, done FROM leads WHERE workspace_id = %(ws)s AND wa_chat_id = %(id)s", id=chat_id)
+        skipped = await ai_skip.skips(q, chat["phone"])
     if version is None:
         return "no live employee: no lead"
+    if skipped:
+        return "on the list the AI doesn't answer: no lead"
     if lead is not None and lead["done"]:
         return "its lead is done: left alone"
     asked = [Detail(d["key"], d["label"], d["ask"]) for d in version["settings"].get("details") or []]

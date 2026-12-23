@@ -76,6 +76,7 @@ def make_workspace(conn, name: str, phone: str) -> dict:
                     ws, ids["call"], ids["employee"])
     conn.execute("INSERT INTO callout_settings (workspace_id) VALUES (%s)", (ws,))
     conn.execute("INSERT INTO do_not_call (workspace_id, number, source) VALUES (%s, %s, 'team')", (ws, "+9198" + phone[-8:]))
+    conn.execute("INSERT INTO ai_skip_numbers (workspace_id, number) VALUES (%s, %s)", (ws, "+9195" + phone[-8:]))
     conn.execute("INSERT INTO outbound_calls (workspace_id, lead_id, to_number, due_at, consent_call_id, consent_at)"
                  " VALUES (%s, %s, %s, now(), %s, now())", (ws, ids["lead"], "+9197" + phone[-8:], ids["call"]))
     ids["campaign"] = q("INSERT INTO campaigns (workspace_id, name, kind, employee_id, list_source, declared_at)"

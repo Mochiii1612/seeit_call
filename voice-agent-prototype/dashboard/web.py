@@ -54,7 +54,7 @@ from email.policy import HTTP
 from markupsafe import Markup, escape
 
 from dashboard import whatsapp, whatsapp_api, whatsapp_brain, whatsapp_web
-from dashboard import activity, auth, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
+from dashboard import activity, ai_skip, auth, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, backend_of, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -1136,7 +1136,11 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         return {"calendar": await gcal.connection(db, session) if session and settings.google_enabled else None,
                 "calendar_on": settings.google_enabled,
                 "can_connect": bool(session and session.can(*gcal.CAN_CONNECT)),
-                "calendar_done": request.query_params.get("calendar", "")}
+                "calendar_done": request.query_params.get("calendar", ""),
+                "skip_rows": await ai_skip.listed(db, session, ZoneInfo("Asia/Kolkata")) if session else [],
+                "skip_can_edit": bool(session and ai_skip.can_edit(session)),
+                "skip_done": request.query_params.get("skip", ""),
+                "skip_added": request.query_params.get("added", "")}
 
     @app.get("/settings")
     async def settings_page(request: Request) -> Response:
@@ -1202,6 +1206,34 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         except gcal.CalendarError as exc:
             return refused(str(exc))
         return RedirectResponse("/settings?calendar=disconnected#calendar", status_code=303)
+
+    @app.post("/settings/no-ai/add")
+    async def no_ai_add(request: Request) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        added, error = await ai_skip.add(db, session, fields.get("numbers", ""), fields.get("note", ""),
+                                         client_ip(request))
+        if error:
+            return await page(request, "/settings", "settings.html",
+                              {"skip_error": error, "skip_input": fields.get("numbers", "")[:4000],
+                               "skip_note": fields.get("note", "")[:ai_skip.NOTE_CHARS],
+                               **await settings_extra(request, session)}, 400)
+        return RedirectResponse(f"/settings?skip=added&added={added}#no-ai", status_code=303)
+
+    @app.post("/settings/no-ai/remove")
+    async def no_ai_remove(request: Request) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        await ai_skip.remove(db, session, fields.get("number", ""), client_ip(request))
+        return RedirectResponse("/settings?skip=removed#no-ai", status_code=303)
 
     @app.post("/settings/workspace")
     async def rename_workspace(request: Request) -> Response:

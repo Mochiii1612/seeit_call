@@ -571,6 +571,71 @@ def coexistence_and_signup(w: World, sender) -> None:
     check("connections logged", db(urls, "SELECT count(*) FROM activity_log WHERE action = 'whatsapp.connected'")[0][0] == 2)
 
 
+def skip_list(w: World, sender, ws) -> None:
+    """Settings > "Numbers the AI doesn't answer" (dashboard/ai_skip.py, migrations/0047)."""
+    urls, client = w.urls, w.client
+    print("\nnumbers the AI doesn't answer")
+    db(urls, "UPDATE whatsapp_numbers SET status = 'connected', ai_on = true")
+    check("the Settings section, empty", "Numbers the AI doesn't answer" in html.unescape(client.get("/settings").text)
+          and "The AI answers everyone." in client.get("/settings").text)
+    r = post(client, "/settings/no-ai/add", {"numbers": "98000 00888\n+91 98000 00444, 098000 00888", "note": "  Family  "})
+    check("two numbers added from a paste (one typed twice), with their note, and logged", r.status_code == 303
+          and "added=2" in r.headers["location"]
+          and sorted(db(urls, "SELECT number, note FROM ai_skip_numbers WHERE workspace_id = %s", ws))
+          == [("+919800000444", "Family"), ("+919800000888", "Family")]
+          and db(urls, "SELECT target FROM activity_log WHERE action = 'ai_skip.added'") == [("2 numbers",)])
+    text = html.unescape(client.get("/settings").text)
+    check("  shown masked, with the note", '<td class="cell-phone">+91 98••• ••888</td>' in text and "Family" in text)
+    r = post(client, "/settings/no-ai/add", {"numbers": "98000 00555\n12345"})
+    check("a line that isn't a number: nothing added, said which", r.status_code == 400
+          and "“12345” isn't a 10-digit mobile number" in html.unescape(r.text)
+          and len(db(urls, "SELECT 1 FROM ai_skip_numbers")) == 2)
+
+    print("\nWhatsApp: a listed customer gets no AI reply")
+    n = len(w.graph.texts())
+    w.say("hi da, call me", user="IN.888", name="Amma", wa_id="919800000888", wamid="wamid.SKIP1")
+    done = w.replies()
+    check("no reply, left for the team", len(w.graph.texts()) == n and any("doesn't answer" in d for d in done), done)
+    check("  the message is still kept", w.thread("IN.888") == [("customer", "hi da, call me", "received")])
+    check("  and no lead made from the chat", any("no lead" in d for d in w.leads())
+          and not db(urls, "SELECT 1 FROM leads l JOIN whatsapp_chats c ON c.id = l.wa_chat_id WHERE c.user_id = 'IN.888'"))
+    w.say("what are your timings?", user="IN.889", name="New", wa_id="919800000889", wamid="wamid.SKIP2")
+    w.replies()
+    check("a new number: answered as before", len(w.texts_to("+919800000889")) == 1)
+
+    print("\ncalls: the agent's look-up")
+    db(urls, "INSERT INTO phone_numbers (workspace_id, e164, provider, status) VALUES (%s, '+918000000777', 'vobiz', 'active')", ws)
+    with psycopg.connect(urls.agent) as conn:
+        listed = sorted(r[0] for r in conn.execute("SELECT * FROM ai_skip_list('+918000000777')").fetchall())
+        other = conn.execute("SELECT * FROM ai_skip_list('+918000000999')").fetchall()
+    check("the dialled number's list, for the agent; a number nobody has: none",
+          listed == ["+919800000444", "+919800000888"] and other == [], listed)
+    with psycopg.connect(urls.agent) as conn:
+        try:
+            conn.execute("SELECT * FROM ai_skip_numbers").fetchall()
+            read = True
+        except psycopg.Error:
+            read = False
+    check("  the agent can't read the table itself", not read)
+    with psycopg.connect(urls.dashboard) as conn:
+        conn.execute("SELECT set_config('app.workspace_id', gen_random_uuid()::text, false)")
+        seen = conn.execute("SELECT count(*) FROM ai_skip_numbers").fetchone()[0]
+    check("another workspace sees none of it", seen == 0)
+
+    r = post(client, "/settings/no-ai/remove", {"number": "+919800000888"})
+    check("removed: the AI answers them again, and logged", r.status_code == 303
+          and len(db(urls, "SELECT 1 FROM ai_skip_numbers")) == 1
+          and db(urls, "SELECT count(*) FROM activity_log WHERE action = 'ai_skip.removed'")[0][0] == 1)
+    db(urls, "UPDATE memberships SET role = 'viewer' WHERE workspace_id = %s", ws)
+    text = client.get("/settings").text
+    check("a viewer sees the list, no forms", 'action="/settings/no-ai/add"' not in text
+          and "Only the workspace's owner or a manager can change this list." in html.unescape(text))
+    check("  and adds nothing if they post", post(client, "/settings/no-ai/add", {"numbers": "9800000666"}).status_code == 400
+          and len(db(urls, "SELECT 1 FROM ai_skip_numbers")) == 1)
+    db(urls, "UPDATE memberships SET role = 'owner' WHERE workspace_id = %s", ws)
+    check("no CSRF token: refused", post(client, "/settings/no-ai/add", {"numbers": "9800000666"}, csrf=False).status_code == 403)
+
+
 def main() -> None:
     pure()
     config()
@@ -594,6 +659,7 @@ def main() -> None:
             webhook_and_replies(w, ws, number_id)
             leads_and_pages(w, sender, ws)
             coexistence_and_signup(w, sender)
+            skip_list(w, sender, ws)
 
         print("\nWHATSAPP=off")
         off = create_app(settings(urls.dashboard, WHATSAPP="off", **extra), sender=sender, watch_notices=False)

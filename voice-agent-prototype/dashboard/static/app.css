@@ -254,6 +254,9 @@ h1, h2, h3 { font-family: var(--display); font-weight: 600; margin: 0; }
 .inline-form { display: flex; gap: 10px; align-items: flex-end; }
 .inline-form .field-label { flex: 1; min-width: 0; }
 .inline-form .btn { flex: none; padding: 13px 18px; }
+.skip-form { display: grid; gap: 10px; max-width: 520px; }
+.skip-form textarea { resize: vertical; }
+.skip-form .btn { justify-self: start; }
 .field-error { font-size: 13px; font-weight: 500; color: var(--danger); }
 .field[aria-invalid="true"] { border-color: var(--danger); }
 .read-only { margin: 0; font-size: 16px; font-weight: 500; }
