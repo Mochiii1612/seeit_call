@@ -87,6 +87,27 @@ including the Limited Use requirements.</p>
 </section>
 
 <section>
+<h2>WhatsApp</h2>
+<p>A business can connect its WhatsApp Business number to Callvilo through Meta's WhatsApp Business
+Platform, so that its AI employee and its team answer WhatsApp messages from the dashboard. When someone
+messages that business on WhatsApp, Meta passes us:</p>
+<ul>
+  <li>their messages, with any photos, documents or voice notes they send, and their WhatsApp profile name
+    and phone number;</li>
+  <li>whether the business's replies were delivered and read;</li>
+  <li>if the business keeps using the WhatsApp Business app on the same number and agrees in the app, the
+    chats of the last 6 months and the names of its saved contacts, once.</li>
+</ul>
+<p>We use these only to show the chats to that business, to let its AI employee write replies (voice notes
+are turned into text for this), and to note the customer's enquiry as a lead for that business. Each
+business sees only its own chats. A customer who sends STOP gets no further AI replies. The business can
+disconnect its number from Callvilo at any time, from the dashboard or from its Meta business settings.</p>
+<p>Callvilo's use of information received through Meta's platforms follows Meta's
+<a href="https://developers.facebook.com/terms/">Platform Terms</a> and
+<a href="https://www.whatsapp.com/legal/business-policy/">WhatsApp Business Policy</a>.</p>
+</section>
+
+<section>
 <h2>How we use it</h2>
 <ul>
   <li>To answer calls, show businesses their calls and leads, and book call-backs.</li>
@@ -106,6 +127,8 @@ including the Limited Use requirements.</p>
   <li><strong>Sarvam AI</strong>: turning callers’ speech into text, the AI employee’s replies, and its voice.</li>
   <li><strong>Cartesia</strong>: the voice of AI employees with a premium voice (the text of their replies).</li>
   <li><strong>Google</strong>: “Continue with Google” sign-in and, if connected, Google Calendar.</li>
+  <li><strong>Meta (WhatsApp)</strong>: carrying WhatsApp messages between a business and its customers, if the
+    business connects WhatsApp.</li>
   <li><strong>Razorpay</strong>: online payments for credits. You pay in Razorpay’s own window; we get the amount and
     whether it was paid, never your card or bank details.</li>
   <li>An email delivery company, for the emails above.</li>
@@ -118,6 +141,8 @@ including the Limited Use requirements.</p>
 <ul>
   <li>Call recordings, transcripts, notes, summaries and leads: deleted 90 days after the call.</li>
   <li>Test call transcripts: deleted after 7 days.</li>
+  <li>WhatsApp chats: kept while the business uses Callvilo, so its team can read back a conversation, and
+    deleted when the business's account is closed or when the person they're about asks us to delete them.</li>
   <li>A campaign’s list of people to call: kept until the business deletes the campaign.</li>
   <li>A number on a business’s do-not-call list: kept until the business takes it off, so the request
     is still honoured after the call itself is deleted.</li>
@@ -134,10 +159,18 @@ business’s team can’t see another’s. Access to our servers is limited to t
 system is perfectly safe; if a breach affects you, we will tell you as the law requires.</p>
 </section>
 
-<section>
+<section id="delete">
 <h2>What you can ask of us</h2>
 <p>You can ask to see the personal data we hold about you, to correct it, or to delete it, and you can
 withdraw consent you gave us. Write to us{% if legal.contact %} at <a href="mailto:{{ legal.contact }}">{{ legal.contact }}</a>{% endif %}.
+</p>
+<p><strong>Deleting your data.</strong> To have your data deleted, write to us{% if legal.contact %} at
+<a href="mailto:{{ legal.contact }}">{{ legal.contact }}</a>{% endif %} from the email or phone number it is about,
+saying what to delete: your Callvilo account, or the calls and WhatsApp chats with a business, naming the
+business. We confirm when it is done, within 30 days. A business that asks us to close its account has its calls, chats,
+leads and recordings deleted. Callers and WhatsApp customers can ask the business directly, too.
+</p>
+<p>
 If you called a business that uses Callvilo, we will pass your request to that business, since it decides
 about its callers’ data. If you’re not satisfied with our answer, you can write to our grievance officer,
 and you may complain to the Data Protection Board of India.</p>
