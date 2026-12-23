@@ -90,6 +90,15 @@
         if (response && response.authResponse && response.authResponse.code) {
           code = response.authResponse.code;
           finish();
+          // "Continue as ..." with previous settings skips Meta's WhatsApp steps: a code comes back but no
+          // number (23 Dec 2026). Say so instead of waiting for ever.
+          setTimeout(function () {
+            if (!session && !sent) {
+              code = null; busy(false);
+              say("Meta closed without choosing a WhatsApp number. Click the button again and, in Meta's " +
+                  "window, choose \u201cEdit settings\u201d (not \u201cContinue as \u2026\u201d) to pick your number.", "error");
+            }
+          }, 8000);
         } else {
           busy(false);
           if (!session) say("Connecting was stopped before the end. You can start again whenever you're ready.");
