@@ -848,13 +848,26 @@ case "${1:-status}" in
       echo "  not saved: $why; nothing changed" >&2; exit 1
     fi
     # GET /v1/orders?count=1: free, changes nothing. The keys go to curl on stdin (-K -), not its command line.
-    code="$(printf 'user = "%s:%s"\n' "$rzp_id" "$rzp_secret" \
-      | curl -sS -o /dev/null -w '%{http_code}' --max-time 15 -K - 'https://api.razorpay.com/v1/orders?count=1' 2>/dev/null)" \
-      || code=000
+    # Live keys are checked from the server (over SSH, still on stdin): a live key's IP whitelist should hold
+    # only the server, and Razorpay answers "Access Denied" (400) to a call from anywhere else, e.g. this laptop.
+    # Razorpay's answer is kept only to show its own error description (never the keys) when it says no.
+    rzp_check="curl -sS -w '\n%{http_code}' --max-time 15 -K - 'https://api.razorpay.com/v1/orders?count=1'"
+    if [ $mode = live ]; then
+      rzp_out="$(printf 'user = "%s:%s"\n' "$rzp_id" "$rzp_secret" | ssh "$HOST" "$rzp_check" 2>/dev/null)" || true
+    else
+      rzp_out="$(printf 'user = "%s:%s"\n' "$rzp_id" "$rzp_secret" | bash -c "$rzp_check" 2>/dev/null)" || true
+    fi
+    code="${rzp_out##*$'\n'}"; [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
+    rzp_said="$(printf '%s' "${rzp_out%$'\n'*}" | python3 -c 'import json,sys
+try: print(str(json.load(sys.stdin).get("error", {}).get("description", ""))[:200])
+except Exception: pass' 2>/dev/null)"
+    unset rzp_out
     case "$code" in
       200) echo "  Razorpay accepted the keys" ;;
-      401) unset rzp_secret; echo "  Razorpay refused these keys (the secret doesn't go with that key id?); nothing changed" >&2; exit 1 ;;
-      *)   unset rzp_secret; echo "  couldn't check the keys with Razorpay (HTTP $code); nothing changed" >&2; exit 1 ;;
+      401) unset rzp_secret; echo "  Razorpay refused these keys (the secret doesn't go with that key id?)${rzp_said:+: Razorpay says \"$rzp_said\"}; nothing changed" >&2; exit 1 ;;
+      *)   unset rzp_secret; echo "  couldn't check the keys with Razorpay (HTTP $code)${rzp_said:+: Razorpay says \"$rzp_said\"}; nothing changed" >&2
+           [ "$rzp_said" = "Access Denied" ] && echo "  (Razorpay > API keys: the key's IP whitelist must include $([ $mode = live ] && echo "the server, 200.97.176.183" || echo "this machine's public IP"))" >&2
+           exit 1 ;;
     esac
     # Only whether a webhook secret is there is read (grep -q); a new one is made only when there is none, or asked for.
     if { [ $mode = live ] && ssh "$HOST" "grep -q '^RAZORPAY_WEBHOOK_SECRET=.' $DASHBOARD_ENV"; } \
