@@ -54,7 +54,7 @@ from email.policy import HTTP
 from markupsafe import Markup, escape
 
 from dashboard import whatsapp, whatsapp_api, whatsapp_brain, whatsapp_web
-from dashboard import activity, ai_skip, auth, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
+from dashboard import activity, ai_skip, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, backend_of, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -108,7 +108,7 @@ OWNER_ONLY = {"/activity"}
 LATER: dict[str, tuple[str, str]] = {}
 ALERT_EVERY_S = 600  # how often the low-credit emails are looked for (dashboard/credits.py)
 LOSS_WATCH_S = 60  # how often the loss guard looks for charged calls that lost money (migrations/0018)
-LEGAL_UPDATED = "23 December 2026"  # /privacy and /terms: change it with their words
+LEGAL_UPDATED = "24 December 2026"  # /privacy and /terms: change it with their words
 NOTICES_EVERY_S = 300  # rent reminders, unpaid numbers stopped at 6 PM, the daily summary (dashboard/rent_notices.py)
 WALLET_WATCH_S = 3600  # how often our provider wallets are checked (dashboard/wallets.py); each level alerted once a day
 LOSS_ALERTS_AT_ONCE = 20
@@ -301,7 +301,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                calendar_api: gcal.GoogleCalendarApi | None = None, sync_calendars: bool = True,
                vobiz: Vobiz | None = None, watch_numbers: bool = True,
                watch_losses: bool = True, watch_wallets: bool | None = None,
-               watch_notices: bool = True, calls=None, watch_dialer: bool = True, test_calls_dialer=None,
+               watch_notices: bool = True, watch_releases: bool = True, calls=None, watch_dialer: bool = True, test_calls_dialer=None,
                graph=None, brain=None, watch_whatsapp: bool = True,
                razorpay: payments.Razorpay | None = None) -> FastAPI:
     db = db or Database(settings.database_url)
@@ -544,11 +544,12 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             try:
                 current = prices()
                 if settings.credits_on and current is not None:
-                    sent = await rent_notices.remind(db, mailer, current, settings.dashboard_url)
+                    releasing = settings.auto_release != "off"
+                    sent = await rent_notices.remind(db, mailer, current, settings.dashboard_url, auto_release=releasing)
                     if sent:
                         log.info("rent: %d reminder(s) emailed", sent)
                     stopped = await rent_notices.stop_unpaid(db, mailer, current, settings.dashboard_url,
-                                                             alert=number_alert)
+                                                             alert=number_alert, skip_cycled=releasing)
                     if stopped:
                         log.warning("rent: %d number(s) stopped answering, rent unpaid", len(stopped))
                 await daily_summary.send_if_due(db, mailer, settings.alert_email)
@@ -562,6 +563,30 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             except Exception as exc:  # noqa: BLE001 - try again next time
                 log.warning("notices: not checked this time: %s: %s", type(exc).__name__, str(exc)[:200])
             await asyncio.sleep(NOTICES_EVERY_S)
+    async def releases_forever() -> None:
+        """Every auto_release.EVERY_S: a customer's unpaid number, timed from its Vobiz renewal: the rent-due
+        email, then the release 6 h before the renewal (AUTO_RELEASE=live; alert: a "would release" alert
+        only), then its 24 h (paid: taken back; not: gone). Vobiz's renewal times are read every hour."""
+        refreshed = 0.0
+        while True:
+            try:
+                current = prices()
+                if current is not None:
+                    if vobiz.inventory_mode == "live" and time.monotonic() - refreshed >= auto_release.REFRESH_EVERY_S:
+                        changed = await auto_release.refresh(db, vobiz.reader)
+                        if changed:
+                            log.info("auto-release: %d renewal time(s) read from Vobiz", changed)
+                        refreshed = time.monotonic()
+                    done = await auto_release.run(db, vobiz, current, settings.auto_release, mailer,
+                                                  settings.dashboard_url, number_alert)
+                    for what, numbers_ in done.items():
+                        if what not in ("due", "waiting"):
+                            log.warning("auto-release: %s: %s", what, ", ".join(numbers_))
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - try again next time
+                log.warning("auto-release: not checked this time: %s: %s", type(exc).__name__, str(exc)[:200])
+            await asyncio.sleep(auto_release.EVERY_S)
     sender = sender or make_sender(settings)
     if settings.google_enabled and google_exchange is None:
         google_exchange = google.HttpTokenExchange(settings)
@@ -622,6 +647,12 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                  else "rent reminders and stops off (credits off)",
                  f"emailed from 9 AM when something waits (EMAIL_SENDER={mailer.name})" if mailer.enabled and settings.alert_email
                  else "off (needs EMAIL_SENDER and ALERT_EMAIL)")
+        releasing = (asyncio.create_task(releases_forever(), name="auto-release")
+                     if watch_releases and settings.credits_on and settings.auto_release != "off" else None)
+        log.info("auto-release: %s", {"off": "off (AUTO_RELEASE=off): unpaid numbers stop at 6 PM, released by hand",
+                                      "alert": "DRY RUN (AUTO_RELEASE=alert): countdown and emails, 'would release' alerts,"
+                                               " nothing sent to Vobiz",
+                                      "live": "LIVE: unpaid numbers released 6 h before Vobiz renews them"}[settings.auto_release])
         chatting = (asyncio.create_task(whatsapp_forever(), name="whatsapp")
                     if watch_whatsapp and settings.whatsapp != "off" else None)
         log.info("whatsapp: %s", {"off": "off (WHATSAPP=off)",
@@ -634,7 +665,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         log.info("recordings: %s", f"this machine's, then Supabase's (bucket {store.bucket}); Supabase's deleted after "
                  f"{recording_store.KEEP_DAYS} days" if store else "this machine's only")
         yield
-        for task in (expiring, alerts, syncing, watching, resuming, guarding, checking, noticing, dialing, chatting, *buying):
+        for task in (expiring, alerts, syncing, watching, resuming, guarding, checking, noticing, releasing, dialing, chatting,
+                     *buying):
             if task is not None:
                 task.cancel()
         for task in list(reading):
@@ -877,15 +909,21 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                           and (link[0] != "/whatsapp" or settings.whatsapp != "off")))
             for group, links in NAV) if shown)
         money = credits.can_see_money(session)
-        rent_warning = None
-        if money and settings.credits_on:
+        rent_warning = release_timer = None
+        releasing = settings.auto_release != "off"
+        if settings.credits_on and (money or releasing):
             async with db.workspace(session.workspace_id, session.user_id) as q:
                 rented = await q.all(
-                    "SELECT e164, monthly_rent_paise, rent_paid_until, rent_stopped_at FROM phone_numbers"
+                    "SELECT e164, monthly_rent_paise, rent_paid_until, rent_stopped_at, rent_cycle_days, vobiz_renews_at,"
+                    " release_sent_at FROM phone_numbers"
                     " WHERE workspace_id = %(ws)s AND status = 'active' AND rent_paid_until IS NOT NULL"
-                    "   AND (rent_stopped_at IS NOT NULL OR rent_paid_until <= %(soon)s)",
-                    soon=now.date() + timedelta(days=max(rent_notices.STAGES)))
-            rent_warning = rent_notices.warning(rented, int(balance["paise"]), prices(), now.date())
+                    "   AND (rent_stopped_at IS NOT NULL OR release_sent_at IS NOT NULL OR rent_paid_until <= %(soon)s"
+                    "        OR vobiz_renews_at <= %(due)s)",
+                    soon=now.date() + timedelta(days=max(rent_notices.STAGES)), due=now + auto_release.DUE_BEFORE)
+            if money:
+                rent_warning = rent_notices.warning(rented, int(balance["paise"]), prices(), now.date(), releasing)
+            # The red countdown in the menu: everyone in the workspace sees it (user, 24 Dec 2026).
+            release_timer = auto_release.countdown(rented, int(balance["paise"]), prices(), now, settings.auto_release)
         # The menu's credit card: about how many minutes the balance buys, at the Starter voice's price.
         rates = prices()
         minute = (rates.per_minute if rates and rates.billing == "per_minute" else
@@ -898,7 +936,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                 # Only while calls are charged (CREDITS=1): off, nobody hears the busy line.
                 "credit_warning": credits.warning(int(balance["paise"]), prices())
                 if money and settings.credits_on else None,
-                "rent_warning": rent_warning,
+                "rent_warning": rent_warning, "release_timer": release_timer,
                 "today": f"{now:%A}, {now.day} {now:%B}",
                 "theme": request.cookies.get(THEME_COOKIE) if request.cookies.get(THEME_COOKIE) in THEMES else "light"}
 

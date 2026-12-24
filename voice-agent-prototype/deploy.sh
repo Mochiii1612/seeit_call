@@ -119,6 +119,9 @@
 #   ./deploy.sh outbound live|off  the dialer (Phase 9c): live places the queued callbacks through Vobiz,
 #                        to real people (asks first; needs outbound-url, the Vobiz keys and credits on);
 #                        off leaves them waiting. Dashboard only
+#   ./deploy.sh auto-release off|alert|live  a customer's unpaid number (dashboard/auto_release.py): alert is a dry run
+#                             (countdown, emails, "would release" alerts, nothing sent to Vobiz); live releases it 6 h
+#                             before Vobiz renews it (cancelled if paid within 24 h). Needs CREDITS=1; live needs VOBIZ_API=live
 #   ./deploy.sh outbound-test  ONE real test callback, to a number you type (your own phone), from one of
 #                        our numbers: asks first; needs outbound-url and the Vobiz keys, not OUTBOUND or
 #                        credits. Follows the call and says how it ended (dashboard/outbound_test.py)
@@ -212,7 +215,7 @@ LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashbo
              test_dashboard_calendar test_numbers test_number_buy test_finance test_wallets
              test_grounding test_hire_v2 test_hire_doc test_employee_page test_test_calls test_number_requests test_rent_notices test_legal_pages test_calls_out test_outbound test_reminders
              test_campaigns test_campaign_scripts test_campaign_calls test_campaign_results test_campaign_contact test_privacy_exports test_whatsapp test_supabase test_recording_store
-             test_payments)
+             test_payments test_auto_release)
 DRAIN_MAX_S=900   # how long push and env wait for live calls to end
 
 # What push copies: the files git tracks in this directory, as they are on disk (the files
@@ -231,7 +234,7 @@ FORCE=0
 case "${1:-}" in
   owners|fingerprints) ;;  # take paths, for the tests
   # Take an argument of their own (on|off, a number, an employee id); each checks it itself.
-  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|max-call|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|calls-out|campaigns|campaign-calls|campaign-tests|outbound|vobiz-numbers|numbers-admin|email|whatsapp|razorpay-keys)
+  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|max-call|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|calls-out|campaigns|campaign-calls|campaign-tests|outbound|auto-release|vobiz-numbers|numbers-admin|email|whatsapp|razorpay-keys)
      [ -z "${3:-}" ] || { echo "unexpected ${3}: ./deploy.sh $1 takes one argument" >&2; exit 1; } ;;
   # Take two of their own (wallets floor 50, finance losses 7).
   wallets|finance)
@@ -1119,6 +1122,26 @@ case "${1:-status}" in
       || { echo "  could not change $DASHBOARD_ENV; nothing changed" >&2; exit 1; }
     restart_dashboard
     echo "  OUTBOUND=$2 $([ "$result" = SAME ] && echo "(it already was)" || echo "saved"); the dashboard restarted (the agent did not)"
+    ;;
+  auto-release)
+    # A customer's unpaid number (dashboard/auto_release.py, docs/NUMBER_RELEASE.md). alert: a dry run (the
+    # countdown, the emails, "would release" alerts; nothing goes to Vobiz). live: really released.
+    case "${2:-}" in off|alert|live) ;; *) echo "  usage: ./deploy.sh auto-release off|alert|live" >&2; exit 1 ;; esac
+    if [ "$2" != off ]; then
+      ssh "$HOST" "grep -q '^CREDITS=1' $DASHBOARD_ENV" \
+        || { echo "  needs CREDITS=1 in $DASHBOARD_ENV (calls charged) first; nothing changed" >&2; exit 1; }
+    fi
+    if [ "$2" = live ]; then
+      ssh "$HOST" "grep -q '^VOBIZ_API=live' $DASHBOARD_ENV" \
+        || { echo "  needs ./deploy.sh vobiz-api live first; nothing changed" >&2; exit 1; }
+      read -r -p "  Live: a customer's number unpaid 6 h before Vobiz renews it is RELEASED (Vobiz fee ₹700; refunded if they pay within 24 h). Switch on? [y/N] " sure
+      [[ "$sure" =~ ^[Yy]$ ]] || { echo "  nothing changed"; exit 0; }
+    fi
+    result="$(printf '%s\n' "$2" | set_dashboard_env AUTO_RELEASE)" \
+      || { echo "  could not change $DASHBOARD_ENV; nothing changed" >&2; exit 1; }
+    restart_dashboard
+    ssh "$HOST" "journalctl -u callvilo-dashboard --since '-10s' -o cat | grep -E 'auto-release: ' | tail -1"
+    echo "  AUTO_RELEASE=$2 $([ "$result" = SAME ] && echo "(it already was)" || echo "saved"); the dashboard restarted (the agent did not)"
     ;;
   email)
     [ "${2:-}" = off ] || { echo "  usage: ./deploy.sh email off   (./deploy.sh email-setup turns it on)" >&2; exit 1; }

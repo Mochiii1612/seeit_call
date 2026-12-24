@@ -39,7 +39,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 from decimal import Decimal, InvalidOperation
 from urllib.parse import quote
@@ -109,6 +109,7 @@ class OwnedNumber:
     monthly_fee: Decimal | None
     currency: str
     release_fee: Decimal | None = None  # what Vobiz charges to give it back (₹700 on new numbers, 12 Dec)
+    next_billing_at: datetime | None = None  # the renewal's exact time (UTC; auto-release times from it)
 
 
 @dataclass(frozen=True)
@@ -176,6 +177,19 @@ def _day(value) -> date | None:
         return None
 
 
+def _moment(value) -> datetime | None:
+    """A Vobiz timestamp as an aware time (a time without a zone is UTC, as Vobiz's are); None for a bare
+    date or anything unreadable: a release is never timed from a guess."""
+    text = str(value or "").strip()
+    if len(text) <= 10:
+        return None
+    try:
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=timezone.utc)
+
+
 def parse_owned(body: object) -> list[OwnedNumber]:
     if not isinstance(body, dict) or not isinstance(body.get("items"), list):
         raise VobizError("Vobiz answered without a list of our numbers")
@@ -187,7 +201,8 @@ def parse_owned(body: object) -> list[OwnedNumber]:
                                    next_billing=_day(raw.get("next_billing_date")),
                                    monthly_fee=_fee(raw.get("monthly_fee")),
                                    currency=str(raw.get("currency") or "").upper()[:3],
-                                   release_fee=_fee(raw.get("release_fee"))))
+                                   release_fee=_fee(raw.get("release_fee")),
+                                   next_billing_at=_moment(raw.get("next_billing_date"))))
     return out
 
 
@@ -265,7 +280,8 @@ class MockVobiz:
         self.calls.append(("owned",))
         self._maybe_fail("owned")
         return [OwnedNumber(e164=k, status=v["status"], application_id=v["app_id"], next_billing=v["next_billing"],
-                            monthly_fee=v["fee"], currency="INR", release_fee=Decimal("700"))
+                            monthly_fee=v["fee"], currency="INR", release_fee=Decimal("700"),
+                            next_billing_at=v.get("renews_at"))
                 for k, v in self.owned.items()]
 
     async def owned_one(self, e164: str) -> OwnedNumber | None:
@@ -300,6 +316,14 @@ class MockVobiz:
             raise VobizError("Vobiz says the number is not in our account")
         self.owned[e164]["status"] = "pending_release"
         return {"status": "pending_release", "release_fee": None}
+
+    async def cancel_release(self, e164: str) -> None:
+        self.calls.append(("cancel_release", e164))
+        self._maybe_fail("cancel_release")
+        if self.owned.get(e164, {}).get("status") != "pending_release":
+            raise VobizError("Vobiz says the number is not pending release")
+        self.owned[e164]["status"] = "active"
+        self.owned[e164]["app_id"] = ""
 
 
 # ---------------------------------------------------------------------- live
@@ -455,6 +479,19 @@ class LiveWriter(_Http):
             return {"status": str(body.get("status") or "pending_release"), "release_fee": body.get("release_fee")}
         if status == 403:
             raise VobizError("Vobiz says our account does not own this number")
+        raise self._plain_error(status)
+
+    async def cancel_release(self, e164: str) -> None:
+        """Takes back a standard release within its 24 h (Vobiz refunds the release fee). The number then
+        needs attaching to our Application again."""
+        if not E164_RE.fullmatch(e164):
+            raise VobizError("not a phone number")
+        status, _ = await self._request("POST", f"/numbers/{quote(e164, safe='')}/cancel-release", what="cancel release",
+                                        timeout=WRITE_TIMEOUT_S)
+        if status in (200, 204):
+            return
+        if status in (400, 404, 409):
+            raise VobizError(f"Vobiz would not cancel the release (HTTP {status}): too late, or not pending")
         raise self._plain_error(status)
 
 

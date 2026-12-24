@@ -80,7 +80,7 @@
         </div>
         <div class="number-side">
           <span class="chip chip-rent-{{ n.tone }}">{{ n.label }}</span>
-          <span class="number-rent">{{ n.rent | rupees }} a month · {% if n.next %}next rent {{ n.next.day }} {{ n.next.strftime("%b %Y") }}{% elif n.renews %}renews {{ n.renews.day }} {{ n.renews.strftime("%b %Y") }}{% else %}rent date not set{% endif %}</span>
+          <span class="number-rent">{{ n.rent | rupees }} {{ "every 30 days" if n.rent_cycle_days else "a month" }} · {% if n.next %}next rent {{ n.next.day }} {{ n.next.strftime("%b %Y") }}{% elif n.renews %}renews {{ n.renews.day }} {{ n.renews.strftime("%b %Y") }}{% else %}rent date not set{% endif %}</span>
         </div>
       </li>
       {% endfor %}
@@ -104,7 +104,7 @@
       <div><dt>A minute, Starter voice</dt><dd>usually about {{ prices.usual_per_minute.standard | rupees }}</dd></div>
       <div><dt>A minute, Premium voice</dt><dd>usually about {{ prices.usual_per_minute.premium | rupees }}</dd></div>
       <div><dt>Callvilo fee</dt><dd>{{ prices.fee_percent }}% of each top-up</dd></div>
-      <div><dt>Phone number</dt><dd>{{ prices.number_rent | rupees }} a month</dd></div>
+      <div><dt>Phone number</dt><dd>{{ prices.number_rent | rupees }} every 30 days</dd></div>
     </dl>
     <p class="panel-note">Each top-up keeps {{ prices.fee_percent }}% as Callvilo's fee: ₹100 paid gives ₹{{ 100 - prices.fee_percent }} of credit.
       A call then takes what it cost from your credit, and each call's page shows how much it took. Credit never expires.
@@ -112,7 +112,7 @@
     {% elif prices and prices.one_rate %}
     <dl class="rates" id="rates-one">
       <div><dt>Calls, any voice</dt><dd>{{ prices.one_rate | rupees }} a minute</dd></div>
-      <div><dt>Phone number</dt><dd>{{ prices.number_rent | rupees }} a month</dd></div>
+      <div><dt>Phone number</dt><dd>{{ prices.number_rent | rupees }} every 30 days</dd></div>
     </dl>
     <p class="panel-note">Every voice costs the same. Calls are billed by the second, from when your employee answers to when the call ends.
       {% if prices.low_credit %}We warn you when your balance falls under {% for t in prices.low_credit %}{{ t | rupees }}{{ " and " if not loop.last else "" }}{% endfor %}.{% endif %}</p>
@@ -120,7 +120,7 @@
     <dl class="rates">
       <div><dt>Calls, Starter voice</dt><dd>{{ prices.per_minute.standard | rupees }} a minute</dd></div>
       <div><dt>Calls, Premium voice</dt><dd>{{ prices.per_minute.premium | rupees }} a minute</dd></div>
-      <div><dt>Phone number</dt><dd>{{ prices.number_rent | rupees }} a month</dd></div>
+      <div><dt>Phone number</dt><dd>{{ prices.number_rent | rupees }} every 30 days</dd></div>
     </dl>
     <p class="panel-note">Calls are billed by the second, from when your employee answers to when the call ends.
       {% if prices.low_credit %}We warn you when your balance falls under {% for t in prices.low_credit %}{{ t | rupees }}{{ " and " if not loop.last else "" }}{% endfor %}.{% endif %}</p>
@@ -186,7 +186,7 @@
           <span class="number-who">{{ x.region or "India" }} · landline</span>
         </div>
         <div class="number-side">
-          <span class="number-rent">{{ x.quote.monthly | rupees }} a month{% if x.quote.setup %} · {{ x.quote.setup | rupees }} to set up{% endif %}</span>
+          <span class="number-rent">{{ x.quote.monthly | rupees }} every 30 days{% if x.quote.setup %} · {{ x.quote.setup | rupees }} to set up{% endif %}</span>
           <button class="btn btn-small {{ 'btn-quiet' if chosen else 'btn-primary' }}" type="submit" name="number" value="{{ x.e164 }}"
                   data-number="{{ x.e164 }}" data-label="{{ x.e164 | pretty_phone }}" data-first="{{ x.quote.first_month }}"
                   data-monthly="{{ x.quote.monthly }}"{% if chosen %} aria-pressed="true"{% endif %}>{{ "In cart" if chosen else "Add to cart" }}</button>
@@ -205,7 +205,7 @@
       <div><dt id="sum-min">{{ "{:,}".format(cart.minutes) }} minutes</dt><dd id="sum-min-price">{{ (cart.minutes * cart.per_minute) | rupees }}</dd></div>
       <div id="sum-number"{% if not cart.number %} hidden{% endif %}>
         <dt><span id="sum-number-label">{{ cart.number.e164 | pretty_phone if cart.number else "" }}</span>
-          <small>first month{% if cart.number and cart.number.quote.setup %} + setup{% endif %}, then <span id="sum-number-monthly">{{ cart.number.quote.monthly | rupees if cart.number else "" }}</span> a month</small>
+          <small>first 30 days{% if cart.number and cart.number.quote.setup %} + setup{% endif %}, then <span id="sum-number-monthly">{{ cart.number.quote.monthly | rupees if cart.number else "" }}</span> every 30 days</small>
           <button class="btn-link" type="submit" name="number" value="" data-remove-number>Remove</button></dt>
         <dd id="sum-number-price">{{ cart.number.quote.first_month | rupees if cart.number else "" }}</dd>
       </div>

@@ -123,7 +123,7 @@ async def overview(db: Database, session: Session, filters: dict, tz: ZoneInfo, 
             start=start, end=end, kind=filters["kind"], limit=limit + 1)
         numbers = await q.all(
             "SELECT p.e164, p.status, p.monthly_rent_paise, p.rent_paid_until, p.rent_due_since, p.rented_from,"
-            " p.rent_stopped_at,"
+            " p.rent_stopped_at, p.rent_cycle_days, p.vobiz_renews_at, p.release_sent_at,"
             " e.name AS employee_name, e.id AS employee_id"
             " FROM phone_numbers p LEFT JOIN employees e ON e.workspace_id = p.workspace_id AND e.id = p.employee_id"
             " WHERE p.workspace_id = %(ws)s AND p.status <> 'released' ORDER BY p.created_at")
@@ -152,6 +152,10 @@ def number_state(number: dict, prices: Pricing | None, today: date) -> dict:
     rent = number["monthly_rent_paise"] or (prices.number_rent if prices else 0)
     if number["status"] == "paused":
         return {"label": "Paused", "tone": "quiet", "rent": rent, "next": number["rent_paid_until"]}
+    if number.get("release_sent_at") is not None:
+        from dashboard import auto_release  # a released number in its 24 h (dashboard/auto_release.py)
+        return {"label": f"Stopped: pay by {auto_release.when(number['release_sent_at'] + auto_release.WINDOW)}"
+                         " to keep it", "tone": "stopped", "rent": rent, "next": number["rent_paid_until"]}
     if number.get("rent_stopped_at") is not None:
         return {"label": "Not answering: rent unpaid", "tone": "stopped", "rent": rent,
                 "next": number["rent_due_since"] or number["rent_paid_until"]}

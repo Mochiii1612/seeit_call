@@ -2,6 +2,18 @@
 
 Short notes for whoever works on the other part. Newest first.
 
+
+## 24 Dec 2026: auto-release of unpaid customer numbers
+
+- **Bought numbers now pay rent every 30 days**, lined up with Vobiz's renewals (`phone_numbers.rent_cycle_days`,
+  `vobiz_renews_at`, `release_sent_at`; migrations/0048). Unpaid 6 h before Vobiz renews it, a number is released;
+  paid within 24 h, it is taken back. Details: docs/NUMBER_RELEASE.md, "As built".
+- **If your code resets `rent_paid_until`** on a bought number, keep it on the 30-day cycle, or the release times
+  go wrong. A top-up must still call `charge_number_rent` (it already does in add_credits and Razorpay): that is
+  how a released number gets paid and taken back.
+- `AUTO_RELEASE` (off | alert | live) in dashboard.env; `./deploy.sh auto-release`. The red countdown in the menu
+  (`release_timer` in the shell context, app.html) shows only when it isn't off.
+
 ## 15 Dec 2026 (night): WhatsApp AI chat (W2) → anything that reads leads, the nav or dashboard.env
 
 - **What:** customers message a business's WhatsApp number; the AI answers as one of its employees; the

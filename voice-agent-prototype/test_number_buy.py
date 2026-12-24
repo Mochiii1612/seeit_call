@@ -146,9 +146,12 @@ def pages(world: World) -> None:
                             " WHERE workspace_id = %s AND kind = 'number_purchase'", (w["ws"],)).fetchall()
         today = number_buy.today()
         with world.admin() as a:
-            month_on = a.execute("SELECT (%s::date + interval '1 month')::date", (today,)).fetchone()[0]
-        check("the number is on the employee, active, at ₹749 a month, rent next due a month from today",
-              p is not None and (p[0], p[1], p[2], p[3]) == (w["employee"], "active", 74900, month_on), p)
+            cycle = a.execute("SELECT rent_cycle_days, vobiz_renews_at BETWEEN now() + interval '29 days' AND now() + interval '30 days'"
+                              " FROM phone_numbers WHERE e164 = %s", (FIRST,)).fetchone()
+        check("the number is on the employee, active, at ₹749 every 30 days, rent next due in 28 days (2 days before Vobiz renews)",
+              p is not None and (p[0], p[1], p[2], p[3]) == (w["employee"], "active", 74900, today + timedelta(days=28)), p)
+        check("  rent every 30 days, timed from Vobiz's renewal (purchase + 30 days until Vobiz's own time is read)",
+              cycle == (30, True), cycle)
         check("the Application recorded on it", p is not None and p[4] == "mock-app" and p[5] == today, p)
         check("credits: ₹749 taken once, linked to the number", led == [("number_purchase", -74900, True, "number")]
               and world.balance(w["ws"]) == 100000 - 74900, led)

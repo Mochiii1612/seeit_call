@@ -15,17 +15,17 @@
 <section class="panel buy-panel" aria-labelledby="cost-title">
   <h2 class="panel-title" id="cost-title">What it costs</h2>
   <dl class="rates">
-    <div><dt>Every month</dt><dd>{{ quote.monthly | rupees }}</dd></div>
+    <div><dt>Every 30 days</dt><dd>{{ quote.monthly | rupees }}</dd></div>
     <div><dt>Setup</dt><dd>{% if quote.setup %}{{ quote.setup | rupees }}{% else %}None{% endif %}</dd></div>
     <div><dt>Taken from your credits now</dt><dd id="pay-now">{{ quote.first_month | rupees }}</dd></div>
     <div><dt>Your balance</dt><dd>{{ view.balance | rupees }}</dd></div>
   </dl>
-  <p class="panel-note">Final prices: no GST is added on top. The monthly rent is then taken from your credits each month.</p>
+  <p class="panel-note">Final prices: no GST is added on top. The rent is then taken from your credits every 30 days, two days before the number renews. If it can't be taken, the number stops answering 6 hours before it renews; pay within 24 hours and you get it back for the rent alone, after that it's gone for good.</p>
 
   {% if short %}
   <div class="credit-banner" role="status">
     <strong>Add {{ short | rupees }} of credits first</strong>
-    <span>Your balance doesn’t cover the first month yet.</span>
+    <span>Your balance doesn’t cover the first 30 days yet.</span>
   </div>
   {% else %}
   <form method="post" action="/numbers/buy" class="buy-form">

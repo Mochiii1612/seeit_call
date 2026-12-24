@@ -85,7 +85,7 @@
       </div>
       <div class="number-offer">
         <div class="number-side">
-          <span class="number-price"><strong>{{ n.quote.monthly | rupees }}</strong> a month</span>
+          <span class="number-price"><strong>{{ n.quote.monthly | rupees }}</strong> every 30 days</span>
           <span class="number-rent">{% if n.quote.setup %}{{ n.quote.setup | rupees }} to set up{% else %}No setup fee{% endif %}</span>
         </div>
         {% if not cant_buy %}<a class="btn btn-primary btn-small" href="/numbers/buy?e164={{ n.e164 | urlencode }}{{ for_q }}" aria-label="Buy {{ n.e164 | pretty_phone }}">Buy</a>{% endif %}

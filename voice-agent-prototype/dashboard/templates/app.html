@@ -33,6 +33,42 @@
       {% endfor %}
     </div>
     <div class="sidebar-foot">
+    {% if release_timer %}{% set rt = release_timer %}
+    {#- A bought number whose rent is unpaid (dashboard/auto_release.py): a red countdown to its release, or,
+        once released, to the end of its 24 h. Everyone in the workspace sees it; app.js ticks the clock. -#}
+    <details class="release-timer is-{{ rt.stage }}" data-release-timer>
+      <summary title="{{ rt.title }}: {{ rt.number }}">
+        <span class="rt-icon" aria-hidden="true">{{ icon("clock", 18) }}</span>
+        <span class="rt-text">
+          <span class="rt-title">{{ rt.title }}</span>
+          <span class="rt-lead">{{ rt.lead }}</span>
+          <span class="rt-clock" data-deadline="{{ rt.deadline_iso }}"
+                data-done="{{ 'Time is up' if rt.stage == 'stopped' else 'Being released now' }}">{{ "Being released now" if rt.stage == "late" else "until " ~ rt.deadline_text }}</span>
+        </span>
+      </summary>
+      <div class="rt-pop">
+        {% if rt.stage == "stopped" %}
+        <h2 class="rt-pop-title">{{ rt.number }} has stopped</h2>
+        <p>Its rent of {{ rt.rent | rupees }} wasn’t paid, so the number was released on {{ rt.released_text }} and isn’t answering calls.</p>
+        <p><strong>Pay by {{ rt.deadline_text }}</strong> and it comes back within a few minutes, for the rent alone: there’s no penalty.</p>
+        <p class="rt-lose">After that it’s gone for good. Customers who have this number, and anywhere it’s printed or advertised, can’t reach you on it again, and a new number means paying its setup and first 30 days again.</p>
+        {% else %}
+        <h2 class="rt-pop-title">Rent unpaid for {{ rt.number }}</h2>
+        <dl class="rt-times">
+          <div><dt>Rent due</dt><dd>{{ rt.due_text }}</dd></div>
+          <div><dt>Number renews</dt><dd>{{ rt.renews_text }}</dd></div>
+          <div><dt>Released if unpaid</dt><dd>{{ rt.deadline_text }}</dd></div>
+          <div><dt>Needed</dt><dd>{{ rt.short | rupees }} more ({{ rt.rent | rupees }} rent)</dd></div>
+        </dl>
+        <p>The number keeps answering until then. If the rent still isn’t paid, it’s released: it stops answering and callers can’t reach you on it.</p>
+        <p class="rt-lose">You’d then have 24 hours to pay and get it back, for the rent alone. After that it’s gone for good: customers who know the number can’t reach you, and a new number means paying its setup and first 30 days again.</p>
+        {% endif %}
+        {% if money %}<a class="btn btn-small rt-pay" href="/billing#add-credits">Add credits now</a>
+        {% else %}<p class="rt-ask">Ask your workspace owner to add credits.</p>{% endif %}
+        <p class="rt-zone">Times are India time.</p>
+      </div>
+    </details>
+    {% endif %}
     {% if money %}
     <div class="credits{% if credits_on and balance_paise <= 0 %} is-empty{% elif credit_warning %} is-low{% elif not credits_on %} is-free{% endif %}">
       <div class="credits-top">

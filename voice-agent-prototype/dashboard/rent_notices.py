@@ -56,11 +56,27 @@ def when(days_left: int) -> str:
     return "today" if days_left <= 0 else "tomorrow" if days_left == 1 else f"in {days_left} days"
 
 
+def release_text(renews_at) -> tuple[str, str]:
+    """A bought number's (due, release) times as text, India time (dashboard/auto_release.py)."""
+    from dashboard import auto_release  # here: auto_release imports this module
+    return (auto_release.when(renews_at - auto_release.DUE_BEFORE),
+            auto_release.when(renews_at - auto_release.RELEASE_BEFORE))
+
+
 def reminder_email(row: dict, url: str) -> tuple[str, str]:
     rent, balance = int(row["rent_paise"]), int(row["balance_paise"])
     short = max(0, rent - balance)
     who = f" ({row['employee']}'s number)" if row.get("employee") else ""
     subject = f"{row['workspace']}: rent for {pretty(row['e164'])} is due {when(int(row['days_left']))}"
+    if row.get("rent_cycle_days") and row.get("vobiz_renews_at") and row.get("auto_release"):
+        due, release = release_text(row["vobiz_renews_at"])
+        body = (f"Hi {first_name(row)},\n\n"
+                f"The rent of {rupees(rent)} for {pretty(row['e164'])}{who} (every 30 days) is due on {due} (India time). "
+                f"Your Callvilo credit is {rupees(balance)}, so {rupees(short)} more is needed.\n\n"
+                f"If it isn't paid by {release}, the number is released: it stops answering, and you then have 24 "
+                f"hours to pay and get it back. After that it is gone for good.\n\n"
+                f"Top up from Numbers & credits: {url}/billing\n\n— Callvilo\n")
+        return subject, body
     body = (f"Hi {first_name(row)},\n\n"
             f"The monthly rent of {rupees(rent)} for {pretty(row['e164'])}{who} is due on "
             f"{row['rent_date']:%d %B}. Your Callvilo credit is {rupees(balance)}, so {rupees(short)} more is needed.\n\n"
@@ -101,8 +117,10 @@ async def _send_once(db: Database, mailer, key: str, to: str | None, subject: st
         return False
 
 
-async def remind(db: Database, mailer, prices: Pricing, url: str, now: datetime | None = None) -> int:
-    """Emails the reminders due now; returns how many were sent. Nothing while email is off."""
+async def remind(db: Database, mailer, prices: Pricing, url: str, now: datetime | None = None,
+                 auto_release: bool = False) -> int:
+    """Emails the reminders due now; returns how many were sent. Nothing while email is off. With
+    auto_release, a bought number's reminder gives its release time instead of the 6 PM stop."""
     if not mailer.enabled:
         return 0
     today = (now or datetime.now(INDIA)).astimezone(INDIA).date()
@@ -114,7 +132,7 @@ async def remind(db: Database, mailer, prices: Pricing, url: str, now: datetime 
         stage = stage_of(int(row["days_left"]))
         if stage is None:
             continue
-        subject, body = reminder_email(row, url)
+        subject, body = reminder_email({**row, "auto_release": auto_release}, url)
         if await _send_once(db, mailer, f"rent-soon:{row['number_id']}:{row['rent_date']}:{stage}",
                             row["owner_email"], subject, body):
             sent += 1
@@ -122,12 +140,14 @@ async def remind(db: Database, mailer, prices: Pricing, url: str, now: datetime 
 
 
 async def stop_unpaid(db: Database, mailer, prices: Pricing, url: str, now: datetime | None = None,
-                      alert=None) -> list[dict]:
+                      alert=None, skip_cycled: bool = False) -> list[dict]:
     """Stops the numbers unpaid past 6 PM on their rent date; returns them. Each is written to its
-    workspace's Activity, emailed to its owner (when email is on) and alerted to us."""
+    workspace's Activity, emailed to its owner (when email is on) and alerted to us. With skip_cycled
+    (auto-release on), a bought number is left to dashboard/auto_release.py: it answers until released."""
     now = now or datetime.now(INDIA)
     async with db.identity() as q:
-        rows = await q.all("SELECT * FROM stop_unpaid_numbers(%(now)s, %(rent)s)", now=now, rent=prices.number_rent)
+        rows = await q.all("SELECT * FROM stop_unpaid_numbers(%(now)s, %(rent)s, '18:00', %(skip)s)",
+                           now=now, rent=prices.number_rent, skip=skip_cycled)
     for row in rows:
         async with db.workspace(row["workspace_id"], None) as q:
             await q.execute("INSERT INTO activity_log (workspace_id, actor, action, target, after)"
@@ -145,10 +165,20 @@ async def stop_unpaid(db: Database, mailer, prices: Pricing, url: str, now: date
     return rows
 
 
-def warning(numbers: list[dict], balance_paise: int, prices: Pricing | None, today) -> dict | None:
+def warning(numbers: list[dict], balance_paise: int, prices: Pricing | None, today,
+            auto_release: bool = False) -> dict | None:
     """The banner on Home and Numbers & credits about rent, or None: a stopped number first, then the
-    nearest rent date in the next 7 days that the balance doesn't cover."""
+    nearest rent date in the next 7 days that the balance doesn't cover. With auto_release, a bought
+    number's banner gives its release time instead of the 6 PM stop."""
     default = prices.number_rent if prices else 0
+    if auto_release:
+        released = [n for n in numbers if n.get("release_sent_at")]
+        if released:
+            n = released[0]
+            from dashboard import auto_release as ar
+            return {"tone": "empty", "title": f"{pretty(n['e164'])} has stopped: rent unpaid",
+                    "text": f"Pay its rent of {rupees(n['monthly_rent_paise'] or default)} by "
+                            f"{ar.when(n['release_sent_at'] + ar.WINDOW)} and it comes back; after that it's gone for good."}
     stopped = [n for n in numbers if n.get("rent_stopped_at")]
     if stopped:
         n = stopped[0]
@@ -159,6 +189,12 @@ def warning(numbers: list[dict], balance_paise: int, prices: Pricing | None, tod
     for n in sorted(numbers, key=lambda n: n["rent_paid_until"]):
         rent = n["monthly_rent_paise"] or default
         days = (n["rent_paid_until"] - today).days
+        if 0 <= days <= max(STAGES) and balance_paise < rent and auto_release and n.get("rent_cycle_days") \
+                and n.get("vobiz_renews_at"):
+            due, release = release_text(n["vobiz_renews_at"])
+            return {"tone": "low", "title": f"Rent of {rupees(rent)} for {pretty(n['e164'])} is due {due}",
+                    "text": f"Your balance doesn't cover it. If it isn't paid by {release}, the number is released "
+                            "and stops answering."}
         if 0 <= days <= max(STAGES) and balance_paise < rent:
             return {"tone": "low", "title": f"Rent of {rupees(rent)} for {pretty(n['e164'])} is due {when(days)}",
                     "text": f"Your balance doesn't cover it. If it isn't paid by 6 PM on {n['rent_paid_until']:%d %b}, "

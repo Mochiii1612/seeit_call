@@ -98,6 +98,10 @@ dev/run_dashboard.sh sets them.
                      default), mock (laptop only: nobody is dialled, every try comes back "no answer") or
                      live (Vobiz calls people: needs the Vobiz keys, OUTBOUND_ANSWER_URL and CREDITS=1;
                      ./deploy.sh outbound live|off).
+    AUTO_RELEASE    a customer's number left unpaid (dashboard/auto_release.py, docs/NUMBER_RELEASE.md): off (the
+                     default: the 6 PM rent stop, as before), alert (a dry run: the countdown, the emails and
+                     "would release" alerts, nothing sent to Vobiz) or live (released 6 h before Vobiz renews it,
+                     cancelled if paid within 24 h; needs CREDITS=1 and VOBIZ_API=live). ./deploy.sh auto-release.
     OUTBOUND_ANSWER_URL  the agent's Vobiz answer URL, secret and all (https://.../vobiz/answer/<secret>):
                      where Vobiz asks what to do when the person answers. ./deploy.sh outbound-url sets it
                      from the agent's own .env.
@@ -182,6 +186,7 @@ CLIP_MAKERS = ("off", "fake", "sarvam")
 VOBIZ_INVENTORIES = ("mock", "live")
 VOBIZ_APIS = ("mock", "live")
 OUTBOUND_MODES = ("off", "mock", "live")
+AUTO_RELEASE_MODES = ("off", "alert", "live")
 WHATSAPP_MODES = ("off", "mock", "live")
 WHATSAPP_AIS = ("fake", "sarvam")
 # The wallet check's settings: env name -> (default, lowest, highest).
@@ -243,6 +248,7 @@ class DashboardSettings:
     campaigns_on: bool = False  # CAMPAIGNS: the Campaigns tab of Calls out (Phase 10a)
     campaign_calls_on: bool = False  # CAMPAIGN_CALLS: a campaign can be started, its calls queued (Phase 10c)
     outbound: str = "off"  # OUTBOUND: off, mock or live
+    auto_release: str = "off"  # AUTO_RELEASE: off, alert (dry run) or live
     outbound_answer_url: str = field(default="", repr=False)  # has the agent's Vobiz secret in it
     outbound_max_live: int = 2
     vobiz_inventory: str = "mock"
@@ -461,6 +467,13 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
                    if not ok]
         if missing:
             raise ConfigError("OUTBOUND=live needs " + ", ".join(missing))
+    auto_release = (e.get("AUTO_RELEASE") or "off").strip()
+    if auto_release not in AUTO_RELEASE_MODES:
+        raise ConfigError(f"AUTO_RELEASE must be one of {AUTO_RELEASE_MODES}")
+    if auto_release != "off" and (e.get("CREDITS") or "").strip() != "1":
+        raise ConfigError(f"AUTO_RELEASE={auto_release} needs CREDITS=1: without charging no rent is ever unpaid")
+    if auto_release == "live" and vobiz_api != "live" and production:
+        raise ConfigError("AUTO_RELEASE=live needs VOBIZ_API=live: releases go to Vobiz")
     wallet = {}
     for name, (default, low, high) in WALLET_SETTINGS.items():
         value = (e.get(name) or str(default)).strip()
@@ -526,7 +539,7 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
                              test_calls_on=test_calls == "1", test_call_socket=socket,
                              number_requests_on=number_requests == "1",
                              calls_out_on=calls_out == "1", campaigns_on=campaigns_flag == "1",
-                             campaign_calls_on=campaigns_flag == "1" and campaign_calls == "1", outbound=outbound, outbound_answer_url=answer_url,
+                             campaign_calls_on=campaigns_flag == "1" and campaign_calls == "1", outbound=outbound, auto_release=auto_release, outbound_answer_url=answer_url,
                              outbound_max_live=int(max_live), vobiz_inventory=inventory, vobiz_api=vobiz_api,
                              vobiz_auth_id=auth_id, vobiz_auth_token=auth_token, vobiz_app_id=app_id,
                              cartesia_admin_key=cartesia_admin_key,

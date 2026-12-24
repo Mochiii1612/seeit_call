@@ -1,8 +1,10 @@
 # Number renewal and release: design notes
 
-Status: design only, nothing built. Today a number whose rent goes unpaid stops answering
-(6 PM India time on its rent date; see HANDOFF.md, 13 Dec "Phase 8"). It is never released by
-itself: a release is an admin decision (`./deploy.sh numbers-admin release`).
+Status: **built 24 Dec 2026** (`dashboard/auto_release.py`, `migrations/0048_auto_release.sql`,
+`test_auto_release.py`), switched by `AUTO_RELEASE` (`./deploy.sh auto-release off|alert|live`):
+`off` keeps the 6 PM stop below, `alert` is a dry run (countdown, emails, "would release" alerts, nothing
+sent to Vobiz), `live` releases. See "As built" at the end. Numbers set up by hand (ours) still stop at
+6 PM on their rent date and are never released by themselves.
 
 ## What Vobiz has told us (support's written answers, 15 Dec 2026)
 
@@ -67,3 +69,30 @@ stops every call on every number. Still nothing to build yet.
   stop as it does today? Not decided.
 - Our own wallet must never reach zero: at zero every inbound call fails too. The wallet alert's
   urgent floor (₹50) and the 5 days of renewals are what stand in the way today.
+
+## As built (24 Dec 2026)
+
+Decided with the user on 24 Dec: rent every 30 days for bought numbers; the number keeps answering between
+payment due and the release; a red countdown box at the foot of the menu (everyone in the workspace sees
+it), counting down to the release, then to the end of the 24 h; no penalty; dry run first.
+
+- **Rent every 30 days.** `complete_number_order` gives a bought number `rent_cycle_days = 30`, its first
+  rent date 28 days after purchase and `vobiz_renews_at` = now + 30 days. `charge_number_rent` moves such a
+  number's `rent_paid_until` on by 30 days. The dashboard reads Vobiz's own `next_billing_date` (to the
+  second) every hour and keeps `vobiz_renews_at` to it.
+- **Unpaid** means `rent_paid_until <= ` the India date of `vobiz_renews_at`. Every 5 minutes
+  `release_unpaid()` first takes any rent the balance covers, then lists the unpaid ones past renewal - 48 h.
+- **Renewal - 48 h:** the owner is emailed once and Activity gets a line; the red box shows.
+- **Renewal - 6 h:** Vobiz's view is checked first (`owned_one`): not ours or not active, we are alerted
+  and nothing is sent; a later renewal time than ours (our estimate) is saved and the release waits. Then
+  the standard release (never `immediate`); `release_sent_at` and `rent_stopped_at` are set. An unclear
+  answer is checked again and retried every 5 minutes; a refusal is alerted hourly.
+- **Within 24 h, paid:** `cancel-release`, then the number is attached to our Application again
+  (`release_cancelled()`). If the cancel worked but the attach didn't, the next look only attaches.
+- **After 24 h:** `release_finished()` marks it released, takes it off its employee and gives back any
+  rent paid for that renewal (too late).
+- The 6 PM stop skips bought numbers while `AUTO_RELEASE` is not `off` (`stop_unpaid_numbers(..., p_skip_cycled)`).
+- Reminders 7, 3 and 1 days before give the release time (`rent_notices.reminder_email`).
+- **Not verified against Vobiz yet:** `POST /numbers/{e164}/cancel-release` is taken from Vobiz's docs
+  (13 Dec research); no release or cancel has been sent for real.
+

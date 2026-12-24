@@ -1512,3 +1512,29 @@ for (const menu of document.querySelectorAll("details[data-insert-variable]")) {
   const thread = document.querySelector(".wa-fit .wa-thread");
   if (thread) thread.scrollTop = thread.scrollHeight;
 })();
+
+// The menu's red rent countdown (app.html, dashboard/auto_release.py): ticks every second down to its
+// deadline. Without script it shows the deadline's time instead.
+(() => {
+  const box = document.querySelector("[data-release-timer]");
+  if (box) {  // its panel closes on a click outside it, or Escape
+    document.addEventListener("click", (event) => { if (box.open && !box.contains(event.target)) box.open = false; });
+    document.addEventListener("keydown", (event) => { if (event.key === "Escape" && box.open) box.open = false; });
+  }
+  const clock = document.querySelector("[data-release-timer] .rt-clock[data-deadline]");
+  if (!clock) return;
+  const deadline = Date.parse(clock.dataset.deadline);
+  if (Number.isNaN(deadline)) return;
+  const two = (n) => String(n).padStart(2, "0");
+  const tick = () => {
+    const left = Math.max(0, Math.floor((deadline - Date.now()) / 1000));
+    if (left === 0) { clock.textContent = clock.dataset.done || "Time is up"; return false; }
+    const h = Math.floor(left / 3600), m = Math.floor((left % 3600) / 60), s = left % 60;
+    clock.textContent = `${two(h)}:${two(m)}:${two(s)}`;
+    clock.setAttribute("aria-label", `${h} hours ${m} minutes left`);
+    return true;
+  };
+  if (tick()) {
+    const timer = setInterval(() => { if (!tick()) clearInterval(timer); }, 1000);
+  }
+})();

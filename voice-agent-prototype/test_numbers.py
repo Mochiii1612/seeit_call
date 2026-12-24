@@ -458,7 +458,7 @@ def pages(urls) -> None:
         check("Landline: Vobiz is asked to leave the 92 series out", sample.calls[asked - 1][-1] == ("9192",),
               sample.calls[asked - 1])
         check("the numbers, with the series' name and our price", "+91 80470 90000" in text and "Karnataka" in text
-              and "<strong>₹749</strong> a month" in text and "No setup fee" in text and "<strong>₹849</strong>" in text)
+              and "<strong>₹749</strong> every 30 days" in text and "No setup fee" in text and "<strong>₹849</strong>" in text)
         check("says no GST is added", "no GST is added" in text)
         check("25 a page, and a way to the next", text.count('class="number-row"') == 25 and "page=2" in text
               and "Page 1 of 2" in text and "type=landline" in text)
