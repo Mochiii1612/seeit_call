@@ -3,7 +3,7 @@ caddy:2.11.9, the server's version) twice: once with deploy/Caddyfile as git has
 with the working copy's. A stand-in for the agent records every request that reaches it.
 For each request below, what the caller gets back (status, headers, body) and what the agent
 received (method, path, headers, body) must be identical under both, except the landing page's
-own (GET or HEAD of / and /site/* on callvilo.tech), which the new one serves from site/.
+own (GET or HEAD of /, /site/* and /help/* on callvilo.tech), which the new one serves from site/.
 
 No network beyond this machine; nothing reaches the real agent (on the server or on :8080 here).
 
@@ -130,7 +130,9 @@ SAME = [  # (host, method, path, body, headers): must be answered exactly as bef
     ("www.callvilo.tech", "GET", "/vobiz/answer/x", "", {}),
 ]
 LANDING = [("GET", "/"), ("HEAD", "/"), ("GET", "/site/landing.css"), ("GET", "/site/fonts/inter-latin.woff2"),
-           ("GET", "/site/favicon.svg"), ("GET", "/site/voices/priya.wav"), ("GET", "/site/og.png")]
+           ("GET", "/site/favicon.svg"), ("GET", "/site/voices/priya.wav"), ("GET", "/site/og.png"),
+           ("GET", "/help/"), ("GET", "/help/manual.html"), ("GET", "/help/features.html"), ("GET", "/help/help.css"),
+           ("GET", "/help/callvilo-user-manual.pdf"), ("GET", "/help/img/home.png"), ("GET", "/help/fonts/instrument-serif-latin.woff2")]
 
 
 def main() -> None:

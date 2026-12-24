@@ -45,11 +45,12 @@ callvilo.tech {
 	handle /ops* {
 		respond "not available here; see the README" 404
 	}
-	# The landing page: GET or HEAD of / exactly, and its own files under /site/. Every other
-	# request (/vobiz/, /exotel/, /health, POST /, ...) goes to the agent as before.
+	# The landing page: GET or HEAD of / exactly, its own files under /site/, and the help pages
+	# (the feature guide and user manual) under /help. Every other request (/vobiz/, /exotel/,
+	# /health, POST /, ...) goes to the agent as before.
 	@landing {
 		method GET HEAD
-		path / /site/*
+		path / /site/* /help /help/*
 	}
 	handle @landing {
 		import landing
