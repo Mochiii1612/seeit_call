@@ -244,8 +244,8 @@
       </div>
       <ul class="job-types" aria-label="Job types">
         <li class="job-type is-on">{{ icon("phone", 16) }}<span><strong>Answers your calls</strong><small>Ready today</small></span></li>
-        <li class="job-type">{{ icon("arrow", 16) }}<span><strong>Calls new leads in seconds</strong><small>Coming soon</small></span></li>
-        <li class="job-type">{{ icon("list", 16) }}<span><strong>Works through a list</strong><small>Coming soon</small></span></li>
+        <li class="job-type{% if calls_out_ready %} is-on{% endif %}">{{ icon("arrow", 16) }}<span><strong>Calls new leads in seconds</strong><small>{{ "Ready today" if calls_out_ready else "Coming soon" }}</small></span></li>
+        <li class="job-type{% if lists_ready %} is-on{% endif %}">{{ icon("list", 16) }}<span><strong>Works through a list</strong><small>{{ "Ready today" if lists_ready else "Coming soon" }}</small></span></li>
       </ul>
       <label class="sr-only" for="describe-words">The job, in your own words</label>
       <textarea id="describe-words" name="words" class="field describe-words" rows="2" maxlength="1000"

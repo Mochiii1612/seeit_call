@@ -1161,6 +1161,9 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             "examples": EXAMPLES, "example": EXAMPLES.get(request.query_params.get("example", "")),
             "example_form": GUIDED.get(request.query_params.get("example", "")),
             "hire_languages": HIRE_LANGUAGES, "hire_asks": HIRE_ASKS,
+            # The job types' "Ready today" / "Coming soon" follow the switches that make them work.
+            "calls_out_ready": settings.calls_out_on,
+            "lists_ready": settings.campaigns_on and settings.campaign_calls_on,
             "ai_left": await ai_left(session, clips=False), **(extra or {})}, status)
 
     def later(path: str, title: str, phase: str):

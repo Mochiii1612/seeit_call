@@ -511,8 +511,8 @@ def flow(urls, clips_dir: Path) -> None:
               (Path(__file__).resolve().parent / "dashboard/static/templates" / f"{i.key}.jpg").is_file()
               and f"| {i.key}.jpg |" in (Path(__file__).resolve().parent / "dashboard/static/templates/CREDITS.md").read_text()
               for i in catalogue.INDUSTRIES))
-        check("the three kinds of job, calling out shown as coming soon",
-              text.count("Coming soon") == 2 and "Answers your calls" in text)
+        check("the three kinds of job, calling out ready (its switches are on in development)",
+              text.count("Ready today") == 3 and "Coming soon" not in text and "Answers your calls" in text)
         check("Home before anyone is hired: the hiring steps, no call lists, no counts, no big prompt",
               "Pick your kind of business" in text and "<h2 class=\"section-title\">Callback queue</h2>" not in text and "Calls today" not in text
               and "composer" not in text and "What should your AI employee do?" not in text)
@@ -1012,6 +1012,13 @@ def flow(urls, clips_dir: Path) -> None:
         text = client.get("/hire").text
         check("production never shows the stand-in assistant note",
               "Describe your own job" in text and "stand-in" not in text.lower(), text[:0])
+    no_outbound = dataclasses.replace(settings(urls.dashboard, ASSISTANT="fake", CLIPS_DIR=str(clips_dir), HIRE_V2="0"),
+                                      calls_out_on=False, campaigns_on=False, campaign_calls_on=False)
+    with TestClient(create_app(no_outbound, sender=sender, fetch=fixture_fetch), follow_redirects=False,
+                    cookies=owner) as client:
+        text = client.get("/hire").text
+        check("outbound switches off: calling out shown as coming soon",
+              text.count("Coming soon") == 2 and "Answers your calls" in text)
     used = usage(urls)
     with TestClient(app(limit=used, unpaid=used), follow_redirects=False, cookies=owner) as client:
         print(f"\nthe daily limit reached ({used} requests)")
