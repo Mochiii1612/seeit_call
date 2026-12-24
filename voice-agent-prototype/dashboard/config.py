@@ -155,6 +155,9 @@ dev/run_dashboard.sh sets them.
                      (rzp_test_…) take test payments only, so they are refused in production. The key id
                      is shown to the page; the secret never leaves the server: a laptop's dev/.env or
                      /opt/callvilo/dashboard.env, never a tracked file
+    PAY_TEST_WORKSPACES
+                     workspace ids (comma-separated) whose owners may pay from ₹1, Razorpay's least, to try
+                     Pay with real money; everyone else pays at least pricing.json's min_topup. Ours only
     RAZORPAY_WEBHOOK_SECRET
                      the secret typed into Razorpay's webhook (Account & Settings > Webhooks, URL
                      DASHBOARD_URL/razorpay/webhook, events payment.captured and order.paid): Razorpay signs
@@ -279,6 +282,7 @@ class DashboardSettings:
     razorpay_key_id: str = ""
     razorpay_key_secret: str = field(default="", repr=False)
     razorpay_webhook_secret: str = field(default="", repr=False)
+    pay_test_workspaces: frozenset = frozenset()  # PAY_TEST_WORKSPACES: may pay from ₹1 (trying Pay)
 
     @property
     def production(self) -> bool:
@@ -522,6 +526,10 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
         raise ConfigError("RAZORPAY_WEBHOOK_SECRET needs RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET")
     if razorpay_hook and not RAZORPAY_WEBHOOK_SECRET_RE.fullmatch(razorpay_hook):
         raise ConfigError("RAZORPAY_WEBHOOK_SECRET must be 12 to 200 printable characters, no spaces")
+    pay_tests = frozenset(x.strip().lower() for x in (e.get("PAY_TEST_WORKSPACES") or "").split(",") if x.strip())
+    for x in pay_tests:
+        if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", x):
+            raise ConfigError(f"PAY_TEST_WORKSPACES: {x!r} is not a workspace id")
     return DashboardSettings(env=env, database_url=database_url, secret=secret.encode(),
                              otp_sender=sender, cookie_secure=secure, dashboard_url=url,
                              google_client_id=google_id, google_client_secret=google_secret,
@@ -547,4 +555,4 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
                              whatsapp=whatsapp, whatsapp_ai=whatsapp_ai, **meta,
                              alert_email=alert_email, legal=legal, **smtp,
                              razorpay_key_id=razorpay_id, razorpay_key_secret=razorpay_secret,
-                             razorpay_webhook_secret=razorpay_hook)
+                             razorpay_webhook_secret=razorpay_hook, pay_test_workspaces=pay_tests)

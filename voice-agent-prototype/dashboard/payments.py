@@ -125,29 +125,51 @@ class Razorpay:
         return hmac.compare_digest(expected, signature)
 
 
-def amount_of(prices: pricing.Pricing | None, minutes_text: str, number_paise: int = 0) -> tuple[int, int]:
-    """(minutes, paise) for the cart, or PayRefused. Minutes at one price a minute, plus a number's first month."""
+def least_credit(prices: pricing.Pricing, testing: bool = False) -> int:
+    """The least credit (paise) one payment may buy: pricing.json's min_topup, or ₹1 (Razorpay's least) for a
+    workspace in PAY_TEST_WORKSPACES, trying Pay with real money."""
+    return LEAST_PAISE if testing else max(LEAST_PAISE, prices.min_topup)
+
+
+def amount_of(prices: pricing.Pricing | None, minutes_text: str, number_paise: int = 0, amount_text: str = "",
+              testing: bool = False) -> tuple[int, int]:
+    """(minutes, paise) for the cart, or PayRefused: a pack's minutes at one price a minute, or the owner's own
+    amount in whole rupees (amount_text; minutes is then the whole minutes it covers, for the record), plus a
+    number's first month. testing: PAY_TEST_WORKSPACES, from ₹1."""
     if prices is None or not prices.one_rate:
         raise PayRefused("Paying online isn’t available for your rates yet. Contact us to add credits.", 409)
     rate = prices.one_rate
-    least = max(1, -(-prices.min_topup // rate))
-    text = (minutes_text or "").strip()
-    if not text.isdigit() or not least <= int(text) <= MOST_MINUTES:
-        raise PayRefused(f"Pick at least {least:,} minutes ({rupees(least * rate)}).")
-    minutes = int(text)
-    paise = minutes * rate + max(0, number_paise)
-    if paise < max(LEAST_PAISE, prices.min_topup):
-        raise PayRefused(f"The least you can pay is {rupees(max(LEAST_PAISE, prices.min_topup))}.")
+    least_paise = least_credit(prices, testing)
+    amount = (amount_text or "").strip().removeprefix("₹").replace(",", "").strip()
+    if amount and not (minutes_text or "").strip():  # a pack's minutes, when sent, win over the amount box
+        if not amount.isdigit() or not least_paise <= int(amount) * 100 <= MOST_MINUTES * rate:
+            raise PayRefused(f"Type an amount of at least {rupees(least_paise)}, in whole rupees.")
+        credit = int(amount) * 100
+        minutes = credit // rate
+    else:
+        least = max(1, -(-least_paise // rate))
+        text = (minutes_text or "").strip()
+        if not text.isdigit() or not least <= int(text) <= MOST_MINUTES:
+            raise PayRefused(f"Pick at least {least:,} minutes ({rupees(least * rate)}).")
+        minutes = int(text)
+        credit = minutes * rate
+    paise = credit + max(0, number_paise)
+    if paise < least_paise:
+        raise PayRefused(f"The least you can pay is {rupees(least_paise)}.")
     if paise > MAX_PAISE:
         raise PayRefused(f"One payment can be at most {rupees(MAX_PAISE)}. Pick fewer minutes.")
     return minutes, paise
 
 
 async def start(db: Database, razorpay: Razorpay, session: Session, prices: pricing.Pricing | None,
-                minutes_text: str, number: tuple[str, int] | None = None) -> dict:
+                minutes_text: str, number: tuple[str, int] | None = None, amount_text: str = "",
+                testing: bool = False) -> dict:
     """Makes the Razorpay order for the cart and keeps it. number: (e164, its first month in paise), priced
-    by the caller from Vobiz. Returns what the page's checkout needs, the key id but never the secret."""
-    minutes, paise = amount_of(prices, minutes_text, number[1] if number else 0)
+    by the caller from Vobiz. amount_text: the owner's own amount in rupees, in place of minutes. testing:
+    the workspace is in PAY_TEST_WORKSPACES (from ₹1). Returns what the page's checkout needs, the key id
+    but never the secret."""
+    minutes, paise = amount_of(prices, minutes_text, number[1] if number else 0, amount_text, testing)
+    credit_paise = paise - (number[1] if number else 0)
     _, fee = pricing.topup_split(prices, paise)
     receipt = f"cv_{secrets.token_hex(8)}"  # Razorpay allows 40 characters
     notes = {"workspace": str(session.workspace_id), "minutes": str(minutes)}
@@ -173,7 +195,9 @@ async def start(db: Database, razorpay: Razorpay, session: Session, prices: pric
     log.info("payments: order %s made, %s for %d minutes%s", order_id, rupees(paise), minutes,
              f" and {number[0]}" if number else "")
     return {"key": razorpay.key_id, "order_id": order_id, "amount": paise, "currency": "INR",
-            "description": f"{minutes:,} minutes of calls" + (" and a phone number" if number else "")}
+            "description": (f"{rupees(credit_paise)} of call credit" if minutes * prices.one_rate != credit_paise
+                            or not (minutes_text or "").strip()
+                            else f"{minutes:,} minutes of calls") + (" and a phone number" if number else "")}
 
 
 async def confirm(db: Database, razorpay: Razorpay, session: Session, prices: pricing.Pricing | None,

@@ -109,6 +109,14 @@ def config() -> None:
     check("both keys: Pay is on", on.pay_on and on.razorpay_key_id == KEY_ID)
     check("the secret is not in the settings' repr", KEY_SECRET not in repr(on))
     check("neither: Pay is off", not load_dashboard_settings(base).pay_on)
+    ws_id = "0b5e7c1a-2f4d-4e8a-9c3b-1d2e3f4a5b6c"
+    check("PAY_TEST_WORKSPACES: workspace ids, from ₹1",
+          load_dashboard_settings({**base, "PAY_TEST_WORKSPACES": f" {ws_id.upper()} ,"}).pay_test_workspaces == {ws_id})
+    try:
+        load_dashboard_settings({**base, "PAY_TEST_WORKSPACES": "my-workspace"})
+        check("PAY_TEST_WORKSPACES refuses what isn't a workspace id", False)
+    except ConfigError:
+        check("PAY_TEST_WORKSPACES refuses what isn't a workspace id", True)
     for label, extra in (("only the key id", {"RAZORPAY_KEY_ID": KEY_ID}),
                          ("only the secret", {"RAZORPAY_KEY_SECRET": KEY_SECRET}),
                          ("a key id that isn't one", {**KEYS, "RAZORPAY_KEY_ID": "key_123456789"}),
@@ -134,6 +142,20 @@ def config() -> None:
     prices = pricing.load_pricing()
     check("minutes at one price a minute", payments.amount_of(prices, "250") == (250, 250 * prices.one_rate))
     check("plus a number's first month", payments.amount_of(prices, "100", 74900) == (100, 100 * prices.one_rate + 74900))
+    check("your own amount in rupees: ₹150 is ₹150 of credit, 30 whole minutes on the order",
+          payments.amount_of(prices, "", 0, "150") == (150 // 5 if prices.one_rate == 500 else 15000 // prices.one_rate, 15000))
+    check("  ₹153: ₹153 exactly, not rounded to minutes", payments.amount_of(prices, "", 0, "153")[1] == 15300)
+    check("  with a number's first month", payments.amount_of(prices, "", 74900, "200")[1] == 20000 + 74900)
+    check("  a pack's minutes win over the amount box", payments.amount_of(prices, "250", 0, "150")[1] == 250 * prices.one_rate)
+    check("  a test workspace (PAY_TEST_WORKSPACES) may pay ₹1", payments.amount_of(prices, "", 0, "1", testing=True) == (0, 100))
+    for label, text, testing in (("under ₹100 for a customer", "99", False), ("₹0 even for a test workspace", "0", True),
+                                 ("not whole rupees", "150.50", False), ("not a number", "abc", False),
+                                 ("negative", "-5", False), ("over one payment's most", "50000001", False)):
+        try:
+            payments.amount_of(prices, "", 0, text, testing=testing)
+            check(f"refused: own amount {label}", False)
+        except payments.PayRefused as exc:
+            check(f"refused: own amount {label}", exc.status == 400 and "whole rupees" in str(exc))
     for label, text in (("under the least top-up", "19"), ("not a number", "abc"), ("negative", "-5"),
                         ("over one payment's most", "100001"), ("nothing", "")):
         try:
@@ -232,6 +254,23 @@ def pages(world: World) -> None:
         kept = world.rows("SELECT amount_paise, minutes, status, number_e164 FROM payment_orders WHERE razorpay_order_id = %s",
                           order["order_id"])
         check("the order is kept: 'created'", kept == [(125000, 250, "created", "")], kept)
+        r = post(client, "/billing/pay", {"minutes": "", "amount": "153"})
+        check("your own amount: an order for ₹153 exactly, 30 whole minutes kept on it, described as credit",
+              r.status_code == 200 and r.json()["amount"] == 15300 and r.json()["description"] == "₹153 of call credit"
+              and world.rows("SELECT minutes FROM payment_orders WHERE razorpay_order_id = %s", r.json()["order_id"]) == [(30,)],
+              r.text)
+        r = post(client, "/billing/pay", {"minutes": "", "amount": "1"})
+        check("₹1 refused for a workspace that isn't a test one", r.status_code == 400 and "₹100" in r.json()["error"], r.text)
+        page = client.get("/billing?amount=153").text
+        check("the cart keeps your amount: ₹153, about 30 min, total ₹153",
+              'name="amount"' in page and 'value="153"' in page and "about 30 min" in page
+              and '<dd id="sum-total">₹153</dd>' in page, page[-300:])
+        testing = create_app(settings(world.urls.dashboard, **KEYS, PAY_TEST_WORKSPACES=str(w["ws"])), sender=sender,
+                             razorpay=fake.client())
+        with TestClient(testing, follow_redirects=False, cookies=dict(client.cookies)) as tester:
+            r = post(tester, "/billing/pay", {"minutes": "", "amount": "1"})
+            check("a test workspace (PAY_TEST_WORKSPACES): a ₹1 order", r.status_code == 200 and r.json()["amount"] == 100, r.text)
+            check("  its page says from ₹1", "any amount from ₹1." in tester.get("/billing").text)
 
         e164 = MockVobiz().numbers[0].e164
         mock = MockVobiz()

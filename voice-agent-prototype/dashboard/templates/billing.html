@@ -141,29 +141,32 @@
 {# The cart (18 Dec 2026): minutes at one price, and a number from those for sale. It works as a plain form
    (GET /billing); app.js keeps its total up to date without a reload. Pay (with RAZORPAY_KEY_ID set) opens Razorpay's checkout: dashboard/payments.py. #}
 <form class="cart panel" id="add-credits" method="get" action="/billing#add-credits" data-cart data-rate="{{ cart.per_minute }}"
-      data-least="{{ cart.least }}" data-most="{{ cart.most }}" aria-labelledby="cart-title">
+      data-least="{{ cart.least_rupees }}" data-most="{{ cart.most_rupees }}" aria-labelledby="cart-title">
   <div class="cart-pick">
     <div class="panel-head"><h2 class="panel-title" id="cart-title">Add credits</h2>
       <span class="cart-rate">{{ cart.per_minute | rupees }} a minute, any voice</span></div>
     <fieldset class="packs">
       <legend class="sr-only">Minutes</legend>
       {% for pk in cart.packs %}
-      <label class="pack{% if cart.minutes == pk.minutes %} is-on{% endif %}">
-        <input type="radio" name="minutes" value="{{ pk.minutes }}"{% if cart.minutes == pk.minutes %} checked{% endif %}>
+      {% set on = cart.own is none and cart.minutes == pk.minutes %}
+      <label class="pack{% if on %} is-on{% endif %}">
+        <input type="radio" name="minutes" value="{{ pk.minutes }}"{% if on %} checked{% endif %}>
         <span class="pack-min">{{ "{:,}".format(pk.minutes) }} min</span>
         <span class="pack-price">{{ pk.paise | rupees }}</span>
       </label>
       {% endfor %}
-      {% set own = cart.minutes not in (cart.packs | map(attribute="minutes") | list) %}
+      {% set own = cart.own is not none %}
       <label class="pack pack-own{% if own %} is-on{% endif %}">
-        <input type="radio" name="minutes" value="{{ cart.minutes if own else '' }}" data-own{% if own %} checked{% endif %}>
-        <span class="pack-min">Other</span>
-        <span class="pack-price"><input class="field" type="number" name="own" inputmode="numeric"
-          min="{{ cart.least }}" max="{{ cart.most }}" step="1" value="{{ cart.minutes if own else '' }}"
-          placeholder="{{ cart.least }}+" aria-label="Minutes, at least {{ cart.least }}"> min</span>
+        <input type="radio" name="minutes" value="" data-own{% if own %} checked{% endif %}>
+        <span class="pack-min">Amount</span>
+        <span class="pack-price pack-amount">₹ <input class="field" type="number" name="amount" inputmode="numeric"
+          min="{{ cart.least_rupees }}" max="{{ cart.most_rupees }}" step="1" value="{{ cart.own if own else '' }}"
+          placeholder="{{ cart.least_rupees }}+" aria-label="Amount in rupees, at least ₹{{ cart.least_rupees }}"
+          aria-describedby="own-minutes"></span>
+        <span class="pack-about" id="own-minutes">{% if own %}about {{ "{:,}".format(cart.minutes) }} min{% else %}any amount{% endif %}</span>
       </label>
     </fieldset>
-    <p class="panel-note">At least {{ cart.least }} minutes ({{ cart.min_topup | rupees }}). Credit never expires.</p>
+    <p class="panel-note">Pick minutes, or type any amount from {{ cart.min_topup | rupees }}. Credit never expires.</p>
 
     <div class="panel-head cart-numbers-head"><h3 class="panel-title" id="for-sale-title">Numbers for sale</h3>
       {% if numbers_on %}<a class="btn-link" href="/numbers">See all</a>{% endif %}</div>
@@ -203,7 +206,7 @@
   <aside class="cart-sum" aria-labelledby="sum-title">
     <h3 class="panel-title" id="sum-title">Your cart</h3>
     <dl class="sum-lines">
-      <div><dt id="sum-min">{{ "{:,}".format(cart.minutes) }} minutes</dt><dd id="sum-min-price">{{ (cart.minutes * cart.per_minute) | rupees }}</dd></div>
+      <div><dt id="sum-min">{% if cart.own is not none %}Call credit (about {{ "{:,}".format(cart.minutes) }} min){% else %}{{ "{:,}".format(cart.minutes) }} minutes{% endif %}</dt><dd id="sum-min-price">{{ cart.credit | rupees }}</dd></div>
       <div id="sum-number"{% if not cart.number %} hidden{% endif %}>
         <dt><span id="sum-number-label">{{ cart.number.e164 | pretty_phone if cart.number else "" }}</span>
           <small>first 30 days{% if cart.number and cart.number.quote.setup %} + setup{% endif %}, then <span id="sum-number-monthly">{{ cart.number.quote.monthly | rupees if cart.number else "" }}</span> every 30 days</small>

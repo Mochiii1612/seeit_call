@@ -155,18 +155,29 @@ def with_sources(policy: str, extra: dict[str, tuple[str, ...]]) -> str:
     return "; ".join(parts)
 
 
-def cart_of(prices: pricing.Pricing | None, query) -> dict | None:
-    """The Numbers & credits cart (18 Dec 2026): minutes at one price a minute, and a number from those for sale.
-    Its Pay button pays for it online when Razorpay's keys are set (dashboard/payments.py). None without one price a
-    minute (two tiers, or billing at cost: credit, not minutes, is what is bought then)."""
+def cart_of(prices: pricing.Pricing | None, query, testing: bool = False) -> dict | None:
+    """The Numbers & credits cart (18 Dec 2026): a pack of minutes at one price a minute, or the owner's own amount
+    in rupees (?amount=), and a number from those for sale. Its Pay button pays for it online when Razorpay's keys
+    are set (dashboard/payments.py). testing: PAY_TEST_WORKSPACES, from ₹1. None without one price a minute (two
+    tiers, or billing at cost: credit, not minutes, is what is bought then)."""
     if prices is None or not prices.one_rate:
         return None
     rate = prices.one_rate
-    least = max(1, math.ceil(prices.min_topup / rate))
-    raw = str(query.get("minutes", "") or query.get("own", "") or "")
-    minutes = int(raw) if raw.isdigit() and least <= int(raw) <= CART_MOST_MINUTES else CART_DEFAULT
+    least_paise = payments.least_credit(prices, testing)
+    least_rupees = least_paise // 100
+    most_rupees = CART_MOST_MINUTES * rate // 100
+    amount = str(query.get("amount", "") or "").strip()
+    raw = str(query.get("minutes", "") or "")
+    if not raw and amount.isdigit() and least_rupees <= int(amount) <= most_rupees:  # a pack wins over the box
+        own, credit = int(amount), int(amount) * 100
+        minutes = credit // rate
+    else:
+        own = None
+        minutes = int(raw) if raw in {str(m) for m in CART_PACKS} else CART_DEFAULT
+        credit = minutes * rate
     return {"per_minute": rate, "packs": [{"minutes": m, "paise": m * rate} for m in CART_PACKS],
-            "minutes": minutes, "least": least, "most": CART_MOST_MINUTES, "min_topup": prices.min_topup}
+            "minutes": minutes, "own": own, "credit": credit, "least_rupees": least_rupees,
+            "most_rupees": most_rupees, "min_topup": least_paise}
 
 
 def initials(name: str) -> str:
@@ -1310,12 +1321,11 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         renewals, for_sale = await asyncio.gather(vobiz_renewals(numbers), billing_for_sale(search))
         for n in numbers:
             n["renews"] = renewals.get(n["e164"])
-        cart = cart_of(current, request.query_params)
+        cart = cart_of(current, request.query_params, str(session.workspace_id) in settings.pay_test_workspaces)
         if cart is not None:
             wanted = request.query_params.get("number", "")
             cart["number"] = next((x for x in for_sale["numbers"] if x["e164"] == wanted), None)
-            cart["total"] = cart["minutes"] * cart["per_minute"] + (cart["number"]["quote"].first_month
-                                                                    if cart["number"] else 0)
+            cart["total"] = cart["credit"] + (cart["number"]["quote"].first_month if cart["number"] else 0)
         response = render(request, "billing.html", {
             **context, **overview, "numbers": numbers, "filters": filters, "prices": current,
             "numbers_on": settings.numbers_on, "for_sale": for_sale, "search": search,
@@ -1362,7 +1372,9 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                                     status_code=504)
             number = (e164, quote.first_month)
         try:
-            order = await payments.start(db, razorpay, session, prices(), fields.get("minutes", ""), number)
+            order = await payments.start(db, razorpay, session, prices(), fields.get("minutes", ""), number,
+                                         fields.get("amount", ""),
+                                         str(session.workspace_id) in settings.pay_test_workspaces)
         except payments.PayRefused as exc:
             return JSONResponse({"error": str(exc)}, status_code=exc.status)
         return JSONResponse(order)

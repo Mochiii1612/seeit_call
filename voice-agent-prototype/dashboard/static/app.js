@@ -1000,38 +1000,49 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
   const cart = document.querySelector("[data-cart]");
   if (!cart) return;
   const rate = Number(cart.dataset.rate);
-  const least = Number(cart.dataset.least);
-  const most = Number(cart.dataset.most);
+  const least = Number(cart.dataset.least);  // rupees: the least credit one payment buys
+  const most = Number(cart.dataset.most);    // rupees
   const $ = (id) => document.getElementById(id);
   const rupees = (paise) => {  // as voice_agent/pricing.py rupees(): Indian grouping, paise only when there are any
     const whole = Math.floor(paise / 100), part = paise % 100;
     return "₹" + whole.toLocaleString("en-IN") + (part ? "." + String(part).padStart(2, "0") : "");
   };
   const ownRadio = cart.querySelector("[data-own]");
-  const ownInput = cart.querySelector('input[name="own"]');
+  const ownInput = cart.querySelector('input[name="amount"]');
+  const ownAbout = $("own-minutes");
   const numberField = cart.querySelector("[data-number-field]");
   let number = null;  // {e164, label, first, monthly}
   const chosenButton = cart.querySelector("[data-number][aria-pressed='true']");
   if (chosenButton) number = { ...chosenButton.dataset };
 
-  function minutes() {
+  // What the cart buys: {minutes} for a pack, or {amount} (whole rupees) typed in "Your amount"; null when
+  // the amount is missing or out of range.
+  function choice() {
     const on = cart.querySelector('input[name="minutes"]:checked');
-    if (!on) return 0;
+    if (!on) return null;
     if (on === ownRadio) {
-      const n = Math.floor(Number(ownInput.value));
-      return n >= least && n <= most ? n : 0;
+      const text = ownInput.value.trim();
+      const n = Number(text);
+      return /^[0-9]+$/.test(text) && n >= least && n <= most ? { amount: n } : null;
     }
-    return Number(on.value);
+    return { minutes: Number(on.value) };
   }
+  const creditOf = (c) => (c ? (c.amount !== undefined ? c.amount * 100 : c.minutes * rate) : 0);
+  const aboutMin = (paise) => Math.floor(paise / rate).toLocaleString("en-IN");
 
   function update() {
-    const m = minutes();
+    const c = choice();
+    const credit = creditOf(c);
     for (const label of cart.querySelectorAll(".pack")) {
       label.classList.toggle("is-on", label.querySelector('input[type="radio"]').checked);
     }
-    if (ownRadio) ownRadio.value = ownRadio.checked && m ? String(m) : "";
-    $("sum-min").textContent = m ? `${m.toLocaleString("en-IN")} minutes` : `Minutes (at least ${least})`;
-    $("sum-min-price").textContent = m ? rupees(m * rate) : "—";
+    if (ownAbout) {
+      ownAbout.textContent = c && c.amount !== undefined ? `about ${aboutMin(credit)} min`
+        : ownRadio.checked && ownInput.value.trim() ? `at least ₹${least.toLocaleString("en-IN")}` : "any amount";
+    }
+    $("sum-min").textContent = !c ? (ownRadio.checked ? `Amount (at least ₹${least.toLocaleString("en-IN")})` : "Minutes")
+      : c.amount !== undefined ? `Call credit (about ${aboutMin(credit)} min)` : `${c.minutes.toLocaleString("en-IN")} minutes`;
+    $("sum-min-price").textContent = c ? rupees(credit) : "—";
     const row = $("sum-number");
     row.hidden = !number;
     if ($("one-number")) $("one-number").hidden = !number;
@@ -1050,11 +1061,14 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
       b.setAttribute("aria-pressed", String(Boolean(on)));
       b.closest(".number-row").classList.toggle("is-chosen", Boolean(on));
     }
-    const total = m * rate + (number ? Number(number.first) : 0);
-    $("sum-total").textContent = m || number ? rupees(total) : "—";
-    $("pay-total").textContent = m || number ? rupees(total) : "";
+    const total = credit + (number ? Number(number.first) : 0);
+    $("sum-total").textContent = c || number ? rupees(total) : "—";
+    $("pay-total").textContent = c || number ? rupees(total) : "";
     const url = new URL(window.location.href);
-    if (m) url.searchParams.set("minutes", String(m)); else url.searchParams.delete("minutes");
+    url.searchParams.delete("minutes");
+    url.searchParams.delete("amount");
+    if (c && c.amount !== undefined) url.searchParams.set("amount", String(c.amount));
+    else if (c) url.searchParams.set("minutes", String(c.minutes));
     if (number) url.searchParams.set("number", number.number); else url.searchParams.delete("number");
     history.replaceState(null, "", url.pathname + url.search + url.hash);
   }
@@ -1099,8 +1113,8 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
   };
   pay.addEventListener("click", async () => {
     say("");
-    const m = minutes();
-    if (!m) { say(`Pick at least ${least.toLocaleString("en-IN")} minutes.`); return; }
+    const c = choice();
+    if (!c) { say(`Pick minutes, or type an amount of at least ₹${least.toLocaleString("en-IN")} in whole rupees.`); return; }
     if (typeof window.Razorpay !== "function") {
       say("The payment window couldn’t load. Check your connection, reload the page and try again.");
       return;
@@ -1109,7 +1123,8 @@ for (const form of document.querySelectorAll("[data-hire-chat]")) {
     pay.setAttribute("aria-busy", "true");
     let order;
     try {
-      order = await post("/billing/pay", { minutes: String(m), number: number ? number.number : "" });
+      order = await post("/billing/pay", { ...(c.amount !== undefined ? { amount: String(c.amount) } : { minutes: String(c.minutes) }),
+                                           number: number ? number.number : "" });
     } catch (err) {
       say(err.message);
       ready();
