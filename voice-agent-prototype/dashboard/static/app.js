@@ -1506,3 +1506,9 @@ for (const menu of document.querySelectorAll("details[data-insert-variable]")) {
   });
   document.addEventListener("click", (event) => { if (menu.open && !menu.contains(event.target)) close(false); });
 }
+
+// One WhatsApp chat: open with the newest message in view (the messages scroll in their own box).
+(() => {
+  const thread = document.querySelector(".wa-fit .wa-thread");
+  if (thread) thread.scrollTop = thread.scrollHeight;
+})();

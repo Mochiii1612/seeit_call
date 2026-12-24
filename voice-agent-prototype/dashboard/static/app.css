@@ -2853,6 +2853,19 @@ h1, h2, h3, .page-head h1, .head-main h1, .section-title, .card > h2, .empty h2,
 @media (max-width: 1100px) {
   .wa-layout, .wa-layout.is-empty, .wa-chat-grid { grid-template-columns: minmax(0, 1fr); }
 }
+/* One chat fits the window like Leads (24 Dec 2026): the back link and the name card stay where they are;
+   the chat card and the side column take the rest of the height. Only the messages scroll, the
+   AI-replying note on top and the reply box at the card's foot stay put; the side column scrolls
+   on its own if it is taller. On a phone or a short window the page scrolls as before. */
+@media (min-width: 1101px) and (min-height: 620px) {
+  .wa-fit > * { flex: none; }
+  .wa-fit .wa-chat-grid { flex: 1 1 auto; min-height: 0; grid-template-rows: minmax(0, 1fr); align-items: stretch; }
+  .wa-fit .wa-thread-card { min-height: 0; gap: 0; }
+  .wa-fit .wa-thread-card > * { flex: none; }
+  .wa-fit .wa-thread-card > .card-sub { padding-top: 14px; }
+  .wa-fit .wa-thread { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-width: thin; padding-top: 14px; padding-bottom: 14px; }
+  .wa-fit .wa-side { min-height: 0; max-height: 100%; overflow-y: auto; scrollbar-width: thin; align-self: start; }
+}
 @media (max-width: 760px) {
   .wa-msg { max-width: 88%; }
   .wa-thread { padding: 6px 12px 10px; }
