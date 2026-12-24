@@ -130,7 +130,8 @@
     {% if not cart %}
     <div class="add-credits">
       <strong>Adding credits</strong>
-      <span>Online payment is coming soon. Until then the Callvilo team adds your credits: contact us, and it shows here as a top-up.</span>
+      {% if pay_on %}<span>Pay online by UPI, card, net banking or wallet through Razorpay. Your credits show here as soon as the payment is done.</span>
+      {% else %}<span>Online payment is coming soon. Until then the Callvilo team adds your credits: contact us, and it shows here as a top-up.</span>{% endif %}
     </div>
     {% endif %}
   </section>
