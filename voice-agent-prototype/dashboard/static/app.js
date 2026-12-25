@@ -1553,3 +1553,41 @@ for (const menu of document.querySelectorAll("details[data-insert-variable]")) {
     const timer = setInterval(() => { if (!tick()) clearInterval(timer); }, 1000);
   }
 })();
+
+// Receipts (billing.html's Credit history, receipt.html): a Receipt link opens the receipt in a window over the
+// page (GET with X-Part: receipt); without script it opens the receipt's own page. "Print or save as PDF" prints
+// the receipt alone (app.css @media print, body.print-receipt).
+(() => {
+  for (const button of document.querySelectorAll("[data-print]")) {
+    button.addEventListener("click", () => {
+      document.body.classList.add("print-receipt");
+      window.print();
+    });
+  }
+  window.addEventListener("afterprint", () => document.body.classList.remove("print-receipt"));
+  const dialog = document.getElementById("receipt-dialog");
+  const body = document.getElementById("receipt-body");
+  if (!dialog || !body || typeof dialog.showModal !== "function") return;
+  document.body.appendChild(dialog);  // straight under body, so printing can hide the rest of the page
+  dialog.querySelector("[data-receipt-close]").addEventListener("click", () => dialog.close());
+  dialog.addEventListener("click", (e) => { if (e.target === dialog) dialog.close(); });  // the dimmed edge
+  let opener = null;
+  dialog.addEventListener("close", () => { body.replaceChildren(); if (opener) opener.focus(); });
+  document.addEventListener("click", async (e) => {
+    const link = e.target.closest("a[data-receipt]");
+    if (!link || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+    e.preventDefault();
+    opener = link;
+    try {
+      const r = await fetch(link.href, { credentials: "same-origin", headers: { "X-Part": "receipt" } });
+      if (!r.ok) throw new Error(String(r.status));
+      // The dashboard's own rendered receipt (same origin, escaped by its templates).
+      body.innerHTML = await r.text();
+    } catch {
+      window.location.href = link.href;  // the receipt's own page says what went wrong
+      return;
+    }
+    dialog.showModal();
+    dialog.querySelector("[data-print]").focus();
+  });
+})();

@@ -280,6 +280,47 @@ async def _captured(razorpay: Razorpay, order: dict, payment_id: str) -> None:
         raise PayRefused("The payment didn’t go through, so no credits were added. Please try again.")
 
 
+# ---------------------------------------------------------------------- receipts
+
+METHODS = {"upi": "UPI", "card": "Card", "netbanking": "Net banking", "wallet": "Wallet", "emi": "EMI",
+           "paylater": "Pay later", "cardless_emi": "Cardless EMI", "bank_transfer": "Bank transfer"}
+
+
+async def receipt(db: Database, session: Session, payment_id: str) -> dict | None:
+    """A paid order of the session's workspace, by its Razorpay payment id, for its receipt (Credit history's
+    Receipt link): the order, the workspace's name and city, and who started the payment. None when there is none."""
+    payment_id = (payment_id or "").strip()
+    if not PAYMENT_ID_RE.fullmatch(payment_id):
+        return None
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        return await q.one(
+            "SELECT o.*, w.name AS workspace_name, w.city, u.name AS by_name, u.email AS by_email"
+            " FROM payment_orders o JOIN workspaces w ON w.id = o.workspace_id"
+            " LEFT JOIN users u ON u.id = o.created_by"
+            " WHERE o.workspace_id = %(ws)s AND o.razorpay_payment_id = %(p)s AND o.status = 'paid'", p=payment_id)
+
+
+def receipt_number(order: dict) -> str:
+    """The receipt's number: the day it was paid and the start of the order's own id, e.g. CV-20261225-4F2A9C."""
+    return f"CV-{order['paid_at']:%Y%m%d}-{str(order['id']).replace('-', '')[:6].upper()}"
+
+
+def method_label(paid: dict) -> str:
+    """How Razorpay says it was paid, for the receipt: "UPI", "Card ending 4242", "Net banking (HDFC)"; "" unknown.
+    Never the UPI id or a full card number."""
+    method = str(paid.get("method") or "")
+    label = METHODS.get(method, "")
+    card = paid.get("card") if isinstance(paid.get("card"), dict) else {}
+    last4 = str(card.get("last4") or "")
+    if method == "card" and re.fullmatch(r"[0-9]{4}", last4):
+        network = str(card.get("network") or "").strip()
+        return f"{network + ' card' if re.fullmatch(r'[A-Za-z ]{2,30}', network) else 'Card'} ending {last4}"
+    extra = str(paid.get("bank") or paid.get("wallet") or "")
+    if method in ("netbanking", "wallet") and re.fullmatch(r"[A-Za-z0-9_]{2,20}", extra):
+        return f"{label} ({extra.upper() if method == 'netbanking' else extra.title()})"
+    return label
+
+
 # ---------------------------------------------------------------------- the webhook
 
 def webhook_signed(secret: str, body: bytes, header: str | None) -> bool:

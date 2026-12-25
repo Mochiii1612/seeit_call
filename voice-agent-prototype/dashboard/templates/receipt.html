@@ -1,0 +1,24 @@
+{% extends "app.html" %}
+{% block title %}Callvilo · {% if order %}Receipt {{ number }}{% else %}Receipt not found{% endif %}{% endblock %}
+{% block main %}
+<div class="page-head page-head-row receipt-page-head">
+  <div class="head-main">
+    <span class="head-icon">{{ icon("file", 22) }}</span>
+    <div>
+      <span class="eyebrow"><a href="/billing#ledger-title">Numbers &amp; credits</a></span>
+      <h1>{% if order %}Receipt {{ number }}{% else %}Receipt not found{% endif %}</h1>
+      {% if order %}<p class="page-sub">{{ order.amount_paise | rupees }} paid on {{ paid }}</p>{% endif %}
+    </div>
+  </div>
+  {% if order %}<div class="head-actions"><button class="btn btn-primary" type="button" data-print>{{ icon("download", 16) }}Print or save as PDF</button></div>{% endif %}
+</div>
+{% if order %}
+<div class="receipt-page">{% include "_receipt.html" %}</div>
+{% else %}
+<section class="empty empty-center">
+  <span class="empty-icon">{{ icon("file", 22) }}</span>
+  <h2>No receipt here</h2>
+  <p>This workspace has no paid order with that payment ID. Your receipts are in <a href="/billing#ledger-title">Credit history</a>.</p>
+</section>
+{% endif %}
+{% endblock %}

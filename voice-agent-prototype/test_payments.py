@@ -330,6 +330,29 @@ def pages(world: World) -> None:
                                                         " WHERE razorpay_order_id = %s", oid) == [("paid", pid)])
         act = world.rows("SELECT actor, target, after FROM activity_log WHERE workspace_id = %s AND action = 'credits.added'", ws)
         check("Activity: Credits added, by who paid", act == [("Asha Rao", "+₹1,250", "Paid online (Razorpay)")], act)
+
+        print("\nthe receipt")
+        page = client.get("/billing").text
+        check("Credit history: the top-up has a Receipt link", f'href="/billing/receipts/{pid}" data-receipt' in page
+              and 'id="receipt-dialog"' in page, page[-600:])
+        fake.payments[pid].update(method="card", card={"last4": "4242", "network": "Visa"}, vpa="asha@okbank")
+        r = client.get(f"/billing/receipts/{pid}")
+        number = world.rows("SELECT 'CV-' || to_char(paid_at, 'YYYYMMDD') || '-' || upper(left(replace(id::text, '-', ''), 6))"
+                            " FROM payment_orders WHERE razorpay_payment_id = %s", pid)[0][0]
+        check("its page: Paid, the receipt number, ₹1,250, 250 minutes, who paid, how, the payment id",
+              r.status_code == 200 and "Payment receipt" in r.text and number in r.text and "₹1,250" in r.text
+              and "250 minutes of calls" in r.text and "Asha Rao" in r.text and "Visa card ending 4242, through Razorpay" in r.text
+              and pid in r.text and "not a tax invoice" in r.text and "data-print" in r.text, r.text[-1500:])
+        check("  never the UPI id or the key secret", "asha@okbank" not in r.text and KEY_SECRET not in r.text)
+        part = client.get(f"/billing/receipts/{pid}", headers={"X-Part": "receipt"})
+        check("X-Part: receipt gives the receipt alone, for the window over the page", part.status_code == 200
+              and part.text.lstrip().startswith(("{#", "<article")) is not None and '<article class="receipt"' in part.text
+              and "<html" not in part.text and "sidebar" not in part.text, part.text[:300])
+        before = len(fake.calls)
+        client.get(f"/billing/receipts/{pid}")
+        check("  Razorpay is asked how it was paid once, then it is remembered", len(fake.calls) == before)
+        check("an unknown payment id: 404", client.get("/billing/receipts/pay_UNKNOWN12345").status_code == 404)
+        check("not a payment id: 404", client.get("/billing/receipts/order_ABC123456").status_code == 404)
         r = post(client, "/billing/pay/verify", good)
         check("confirmed again: credited once", r.status_code == 200 and not r.json()["credited"]
               and world.balance(ws) == start + 125000, r.text)
@@ -351,6 +374,7 @@ def pages(world: World) -> None:
     with TestClient(app(), follow_redirects=False) as client:
         sign_in(client, sender, viewer)
         check("a viewer: 403", post(client, "/billing/pay", {"minutes": "250"}).status_code == 403)
+        check("  nor its receipts (403)", client.get(f"/billing/receipts/{pid}").status_code == 403)
     with TestClient(app(), follow_redirects=False) as client:
         sign_in(client, sender, w2["phone"])
         spid = fake.pay(with_number)
@@ -358,6 +382,7 @@ def pages(world: World) -> None:
                                                   "razorpay_signature": sign(with_number, spid)})
         check("another workspace's order: 404, nothing credited to either", r.status_code == 404
               and world.balance(w2["ws"]) == 0, r.text)
+        check("another workspace's receipt: 404", client.get(f"/billing/receipts/{pid}").status_code == 404)
 
 
 def hook_body(event: str, order_id: str, payment_id: str, amount: int, *, status: str = "captured") -> bytes:

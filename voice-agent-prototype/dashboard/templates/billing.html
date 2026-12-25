@@ -254,7 +254,9 @@
         <tr>
           <td class="cell-muted">{{ when(r.created_at, tz) }}</td>
           <td><span class="chip chip-ledger-{{ r.kind }}">{{ r.what }}</span></td>
-          <td class="ledger-detail">{% if r.call_id %}<a href="/conversations/{{ r.call_id }}">{{ r.detail }}</a>{% else %}{{ r.detail or "—" }}{% endif %}</td>
+          <td class="ledger-detail">{% if r.call_id %}<a href="/conversations/{{ r.call_id }}">{{ r.detail }}</a>{% else %}{{ r.detail or "—" }}{% endif %}
+            {%- if r.kind == "topup" and r.actor == "razorpay" and r.payment_ref %}
+            <a class="receipt-link" href="/billing/receipts/{{ r.payment_ref }}" data-receipt>{{ icon("file", 14) }}Receipt</a>{% endif %}</td>
           <td class="num amount {{ 'is-credit' if r.amount_paise > 0 else 'is-debit' }}">{{ "+" if r.amount_paise > 0 else "" }}{{ r.amount_paise | rupees }}</td>
           <td class="num">{{ r.balance_after | rupees }}</td>
         </tr>
@@ -263,6 +265,13 @@
     </table>
   </div>
   {% if limited %}<p class="showing">Showing the latest {{ rows | count }}. Download the CSV for all of them.</p>{% endif %}
+  <dialog class="receipt-dialog" id="receipt-dialog" aria-label="Payment receipt">
+    <div class="receipt-dialog-bar">
+      <button class="btn btn-primary btn-small" type="button" data-print>{{ icon("download", 15) }}Print or save as PDF</button>
+      <button class="btn btn-quiet btn-small" type="button" data-receipt-close aria-label="Close the receipt">{{ icon("close", 15) }}Close</button>
+    </div>
+    <div class="receipt-dialog-body" id="receipt-body"></div>
+  </dialog>
   {% else %}
   <div class="empty empty-center">
     <span class="empty-icon">{{ icon("rupee", 22) }}</span>

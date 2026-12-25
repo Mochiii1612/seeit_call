@@ -471,6 +471,31 @@ html[data-theme="dark"] .sum-lines dt { color: var(--ink); }
 html[data-theme="dark"] .sum-lines dt small { color: var(--muted); }
 html[data-theme="dark"] .ledger-detail a { color: inherit; }
 html[data-theme="dark"] .ledger-detail a:hover { color: var(--teal-dark); }
+html[data-theme="dark"] .ledger-detail a.receipt-link { border: 1px solid var(--teal-line); color: var(--teal-dark); }
+html[data-theme="dark"] .ledger-detail a.receipt-link:hover { background: var(--teal-tint); color: var(--teal-dark); }
+html[data-theme="dark"] .receipt { border: 1px solid var(--card-line); background: var(--panel); color: var(--ink); box-shadow: var(--shadow-sm); }
+html[data-theme="dark"] .receipt .brand-mark { background: transparent; }
+html[data-theme="dark"] .receipt .brand-mark svg { stroke: var(--teal); }
+html[data-theme="dark"] .receipt .brand-name { color: var(--ink); }
+html[data-theme="dark"] .receipt-from p { color: var(--muted); }
+html[data-theme="dark"] .receipt-paid { background: var(--v3-green-tint); color: var(--v3-green); }
+html[data-theme="dark"] .receipt-facts dt { color: var(--muted); }
+html[data-theme="dark"] .receipt-lines th, html[data-theme="dark"] .receipt-lines td { border-bottom: 1px solid var(--line); }
+html[data-theme="dark"] .receipt-lines thead th { color: var(--muted); }
+html[data-theme="dark"] .receipt-lines td small { color: var(--muted); }
+html[data-theme="dark"] .receipt-lines tfoot th, html[data-theme="dark"] .receipt-lines tfoot td { border-bottom: 0; }
+html[data-theme="dark"] .receipt-credit { background: var(--teal-tint); }
+html[data-theme="dark"] .receipt-note { color: var(--muted); }
+html[data-theme="dark"] .receipt-dialog { border: 0; background: transparent; }
+html[data-theme="dark"] .receipt-dialog::backdrop { background: rgba(15, 23, 42, 0.45); }
+html[data-theme="dark"] .receipt-dialog .receipt { box-shadow: var(--shadow-md); }
+@media print {
+  html[data-theme="dark"]:has(body.print-receipt), html[data-theme="dark"]:has(.receipt-page), html[data-theme="dark"] body.print-receipt, html[data-theme="dark"] body:has(.receipt-page) { background: #141414 !important; }
+  html[data-theme="dark"] body.print-receipt .receipt, html[data-theme="dark"] body:has(.receipt-page) .receipt-page .receipt { border: 0; box-shadow: none; background: #141414; color: #EDEDED; }
+  html[data-theme="dark"] .receipt-dialog::backdrop { background: transparent; }
+  html[data-theme="dark"] .receipt-from p, html[data-theme="dark"] .receipt-facts dt, html[data-theme="dark"] .receipt-note, html[data-theme="dark"] .receipt-lines td small, html[data-theme="dark"] .receipt-lines thead th { color: #C8C8C8; }
+  html[data-theme="dark"] .receipt-credit { background: #151B21; }
+}
 html[data-theme="dark"] .amount.is-credit { color: #2548E4; }
 html[data-theme="dark"] .amount.is-debit { color: var(--ink); }
 html[data-theme="dark"] .chip-ledger-topup { background: var(--teal-tint); color: var(--teal-dark); }

@@ -1,0 +1,42 @@
+{# A payment's receipt (GET /billing/receipts/<payment id>): on its own page (receipt.html), or alone with
+   X-Part: receipt, which billing.html's window shows over Credit history (app.js). Printed alone (app.css). #}
+{% set o = order %}
+<article class="receipt" aria-labelledby="receipt-title">
+  <div class="receipt-top">
+    <div class="receipt-from">
+      {% include "_brand.html" %}
+      <p>{% if legal.name %}{{ legal.name }}<br>{% endif %}{% if legal.address %}{{ legal.address }}<br>{% endif %}support@callvilo.tech · +91 81255 86960</p>
+    </div>
+    <span class="receipt-paid">{{ icon("check", 14) }}Paid</span>
+  </div>
+
+  <h2 class="receipt-title" id="receipt-title">Payment receipt</h2>
+  <dl class="receipt-facts">
+    <div><dt>Receipt no.</dt><dd>{{ number }}</dd></div>
+    <div><dt>Paid on</dt><dd>{{ paid }}</dd></div>
+    <div><dt>Billed to</dt><dd>{{ o.workspace_name }}{% if o.city %}, {{ o.city }}{% endif %}</dd></div>
+    {% if o.by_name or o.by_email %}<div><dt>Paid by</dt><dd>{{ o.by_name or o.by_email }}</dd></div>{% endif %}
+    <div><dt>Paid with</dt><dd>{% if method %}{{ method }}, through Razorpay{% else %}Razorpay{% endif %}</dd></div>
+    <div><dt>Payment ID</dt><dd class="receipt-id">{{ o.razorpay_payment_id }}</dd></div>
+  </dl>
+
+  <table class="receipt-lines">
+    <thead><tr><th scope="col">Description</th><th scope="col" class="num">Amount</th></tr></thead>
+    <tbody>
+      <tr>
+        <td>Callvilo call credits
+          <small>{% if o.number_e164 %}Includes the first 30 days of {{ o.number_e164 | pretty_phone }}, taken from these credits
+          {%- elif pack %}{{ "{:,}".format(o.minutes) }} minutes of calls
+          {%- elif o.minutes %}About {{ "{:,}".format(o.minutes) }} minutes of calls
+          {%- else %}Credit for calls{% endif %}</small></td>
+        <td class="num">{{ o.amount_paise | rupees }}</td>
+      </tr>
+    </tbody>
+    <tfoot>
+      <tr><th scope="row">Total paid</th><td class="num">{{ o.amount_paise | rupees }}</td></tr>
+    </tfoot>
+  </table>
+  <p class="receipt-credit">Added to your credits: <strong>{{ credit | rupees }}</strong>{% if o.fee_paise %} ({{ o.fee_paise | rupees }} kept as Callvilo’s fee){% endif %}</p>
+
+  <p class="receipt-note">A receipt for a payment to Callvilo, received through Razorpay (order {{ o.razorpay_order_id }}). It is not a tax invoice. Questions about it: support@callvilo.tech, with the receipt number.</p>
+</article>

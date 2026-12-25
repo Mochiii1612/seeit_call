@@ -1452,6 +1452,47 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             found = {"numbers": [], "error": "Our provider couldn’t be reached.", "total": 0, "source": ""}
         return {**found, "numbers": found["numbers"][:FOR_SALE_SHOWN]}
 
+    paid_with: dict[str, str] = {}  # payment id -> how it was paid ("UPI", "Card ending 4242"), read once from Razorpay
+
+    async def payment_method(payment_id: str) -> str:
+        """How a payment was paid, for its receipt: asked of Razorpay once (3 s at most), then remembered. "" when
+        Razorpay isn't set up or doesn't answer in time: the receipt then just says Razorpay."""
+        if payment_id in paid_with or razorpay is None:
+            return paid_with.get(payment_id, "")
+        try:
+            label = payments.method_label(await asyncio.wait_for(razorpay.payment(payment_id), 3.0))
+        except (payments.GatewayError, asyncio.TimeoutError, httpx.HTTPError) as exc:
+            log.warning("payments: receipt: how %s was paid not read: %s", payment_id, exc)
+            return ""
+        if label:
+            paid_with[payment_id] = label
+        return label
+
+    @app.get("/billing/receipts/{payment_id}")
+    async def billing_receipt(request: Request, payment_id: str) -> Response:
+        """A payment's receipt (Credit history's Receipt link): the whole page, or with X-Part: receipt only the
+        receipt itself, which the billing page shows in a window over itself (app.js)."""
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        context = await shell(request, session, "/billing")
+        if not credits.can_see_money(session):
+            return render(request, "billing.html", {**context, "hidden": True}, 403)
+        order = await payments.receipt(db, session, payment_id)
+        if order is None:
+            return render(request, "receipt.html", {**context, "order": None}, 404)
+        tz = context["tz"]
+        rate = prices().one_rate if prices() is not None else 0
+        receipt = {"order": order, "number": payments.receipt_number(order),
+                   "paid": order["paid_at"].astimezone(tz).strftime("%-d %b %Y, %-I:%M %p"),
+                   "method": await payment_method(order["razorpay_payment_id"]),
+                   "credit": order["amount_paise"] - order["fee_paise"],
+                   "pack": bool(rate) and order["minutes"] * rate == order["amount_paise"] and not order["number_e164"],
+                   "legal": settings.legal}
+        if request.headers.get("x-part") == "receipt":
+            return render(request, "_receipt.html", {**context, **receipt})
+        return render(request, "receipt.html", {**context, **receipt})
+
     @app.get("/billing.csv")
     async def billing_csv(request: Request) -> Response:
         session = await app_session(request)

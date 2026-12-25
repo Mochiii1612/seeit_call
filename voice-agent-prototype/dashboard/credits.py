@@ -108,7 +108,7 @@ async def overview(db: Database, session: Session, filters: dict, tz: ZoneInfo, 
             " max(created_at) FILTER (WHERE kind = 'topup') AS last_topup_at"
             " FROM credit_ledger WHERE workspace_id = %(ws)s", month=month)
         rows = await q.all(
-            "SELECT * FROM (SELECT l.id, l.kind, l.amount_paise, l.note, l.created_at, l.call_id, l.actor,"
+            "SELECT * FROM (SELECT l.id, l.kind, l.amount_paise, l.note, l.created_at, l.call_id, l.actor, l.payment_ref,"
             "   sum(l.amount_paise) OVER (ORDER BY l.created_at, l.id) AS balance_after,"
             "   c.from_number, c.duration_s, e.name AS employee_name, p.e164"
             " FROM credit_ledger l"
