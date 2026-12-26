@@ -1181,15 +1181,19 @@ async def _composed(q, eid, *, ready_checks: bool = False, require_test_call: bo
     employee = await _employee(q, eid, lock=True)
     if employee is None:
         raise Refused("No such employee in this workspace.")
-    workspace = await q.one("SELECT name, city FROM workspaces WHERE id = %(ws)s")
+    workspace = await q.one("SELECT name, city, pipeline FROM workspaces WHERE id = %(ws)s")
     fields = await q.all("SELECT key, label, ask, required FROM employee_fields WHERE workspace_id = %(ws)s"
                          " AND employee_id = %(id)s ORDER BY position, key", id=eid)
+    # The Pipeline's batches (25 Dec 2026) are the workspace's, spoken of by each of its employees.
+    batches = (await q.all("SELECT course, starts_on, timing, mode, seats_total, seats_left, note FROM pipeline_batches"
+                           " WHERE workspace_id = %(ws)s ORDER BY starts_on, course") if workspace["pipeline"] else [])
     facts = await q.all("SELECT id, topic, text FROM facts WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
                         " AND enabled ORDER BY position, created_at", id=eid)
     topics, tested = (await _readiness(q, eid, employee, facts, require_test_call) if ready_checks
                       else (None, None))
     try:
-        settings, prompt = compose.compose(employee, fields, workspace, len(facts), topics=topics, tested=tested)
+        settings, prompt = compose.compose(employee, fields, workspace, len(facts), topics=topics, tested=tested,
+                                           batches=batches)
     except compose.NotReady as exc:
         raise Refused(str(exc)) from None
     return employee, {"settings": settings, "prompt": prompt}, facts
@@ -1201,7 +1205,7 @@ SNAPSHOT_SQL = (
     "SELECT (SELECT jsonb_build_object('name', e.name, 'business_name', e.business_name, 'opening_line', e.opening_line,"
     "   'languages', to_jsonb(e.languages), 'voice', e.voice, 'steps', e.steps, 'never_say', to_jsonb(e.never_say),"
     "   'script_strictness', e.script_strictness, 'script_style', e.script_style, 'unknown_action', e.unknown_action,"
-    "   'service_areas', to_jsonb(e.service_areas))"
+    "   'service_areas', to_jsonb(e.service_areas), 'instructions', e.instructions)"
     "  FROM employees e WHERE e.workspace_id = %(ws)s AND e.id = %(id)s) AS employee,"
     " (SELECT coalesce(jsonb_agg(to_jsonb(f) ORDER BY f.position, f.key), '[]'::jsonb) FROM employee_fields f"
     "  WHERE f.workspace_id = %(ws)s AND f.employee_id = %(id)s) AS fields,"
@@ -1230,7 +1234,7 @@ async def discard(db: Database, session: Session, employee_id: str, ip: str | No
             "UPDATE employees e SET name = r.name, business_name = r.business_name, opening_line = r.opening_line,"
             " languages = r.languages, voice = r.voice, steps = r.steps, never_say = r.never_say,"
             " script_strictness = r.script_strictness, script_style = r.script_style, unknown_action = r.unknown_action,"
-            " service_areas = r.service_areas, proposed_steps = NULL, proposal_note = '', draft_clean_at = clock_timestamp()"
+            " service_areas = r.service_areas, instructions = coalesce(r.instructions, e.instructions), proposed_steps = NULL, proposal_note = '', draft_clean_at = clock_timestamp()"
             " FROM jsonb_populate_record(NULL::employees, %(emp)s::jsonb) r WHERE e.workspace_id = %(ws)s AND e.id = %(id)s",
             id=eid, emp=json.dumps(snap["employee"]))
         await q.execute("DELETE FROM employee_fields WHERE workspace_id = %(ws)s AND employee_id = %(id)s", id=eid)

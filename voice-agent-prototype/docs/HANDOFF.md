@@ -3,6 +3,19 @@
 Short notes for whoever works on the other part. Newest first.
 
 
+## 26 Dec 2026: the Pipeline, part 1 (MayInKrish pilot): Train the AI → anything that composes prompts or reads employees
+
+- **What:** a per-workspace Pipeline section (`workspaces.pipeline`, off; `./deploy.sh pipeline on|off`). Part 1 is
+  Train the AI (`/pipeline/train`, `dashboard/pipeline_train.py`): the owner's own instructions in one large box
+  (`employees.instructions`, at most 15,000 characters; each save in `employee_instructions`) and the workspace's
+  courses and batches (`pipeline_batches`). Migration 0049.
+- **The prompt:** `compose.compose(..., batches=)` adds `# Business` (the owner's words, after a lead line) and
+  `# Batches` right after `# Identity`, only when there are any: every other employee's prompt is unchanged. Their
+  words can't open a section (a leading `#` is dropped). Campaign calls swap only `# Task`, so both stay.
+- **A new job:** `education_placement` ("Placement training calls", template `placement_inbound`): students and
+  college HODs, never a fee, never a promised job. It is not the education industry's enquiry job (coaching is).
+- **Discard** puts `instructions` back too (the version snapshot carries it; older snapshots leave it as it is).
+
 ## 24 Dec 2026: auto-release of unpaid customer numbers
 
 - **Bought numbers now pay rent every 30 days**, lined up with Vobiz's renewals (`phone_numbers.rent_cycle_days`,

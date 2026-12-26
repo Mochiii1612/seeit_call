@@ -1,0 +1,22 @@
+{# One batch's fields, for adding or changing it (pipeline_train.html); `v` holds its values. #}
+<label class="field-label">Course
+  <input name="course" class="field" maxlength="80" required value="{{ v.course or '' }}" placeholder="Full Stack Java">
+</label>
+<label class="field-label">Starts on
+  <input name="starts_on" class="field" type="date" required value="{{ v.starts_on or '' }}">
+</label>
+<label class="field-label">Days and timing
+  <input name="timing" class="field" maxlength="80" value="{{ v.timing or '' }}" placeholder="Monday to Saturday, 10 am to 1 pm">
+</label>
+<label class="field-label">Mode
+  <select name="mode" class="field">{% for key, label in modes %}<option value="{{ key }}"{% if (v.mode or 'offline') == key %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+</label>
+<label class="field-label">Seats in the batch
+  <input name="seats_total" class="field" type="number" min="0" max="10000" value="{{ v.seats_total or 0 }}">
+</label>
+<label class="field-label">Seats left
+  <input name="seats_left" class="field" type="number" min="0" max="10000" value="{{ v.seats_left or 0 }}">
+</label>
+<label class="field-label">Note (optional)
+  <input name="note" class="field" maxlength="200" value="{{ v.note or '' }}" placeholder="Includes aptitude and interview training">
+</label>

@@ -110,6 +110,8 @@
 #                        on its campaigns' pages, real calls to the first 5 on a list, paid by us, not charged
 #   ./deploy.sh campaign-tests call  the same calls now, from here, at any hour (asks the campaign's page
 #                        address, then asks first): only for testers who agreed to be called now
+#   ./deploy.sh pipeline on|off  for one workspace (asks the owner's email): its Pipeline section (Train the AI:
+#                        the owner's own instructions and the batches the AI offers); dashboard only
 #   ./deploy.sh campaign-calls on|off  a campaign can be started, and its calls queued for the dialer
 #                        (Phase 10c-e; needs campaigns on; asks first). With outbound live they go to
 #                        real people; dashboard only
@@ -215,7 +217,7 @@ LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashbo
              test_dashboard_calendar test_numbers test_number_buy test_finance test_wallets
              test_grounding test_hire_v2 test_hire_doc test_employee_page test_test_calls test_number_requests test_rent_notices test_legal_pages test_calls_out test_outbound test_reminders
              test_campaigns test_campaign_scripts test_campaign_calls test_campaign_results test_campaign_contact test_privacy_exports test_whatsapp test_supabase test_recording_store
-             test_payments test_auto_release)
+             test_payments test_auto_release test_pipeline)
 DRAIN_MAX_S=900   # how long push and env wait for live calls to end
 
 # What push copies: the files git tracks in this directory, as they are on disk (the files
@@ -234,7 +236,7 @@ FORCE=0
 case "${1:-}" in
   owners|fingerprints) ;;  # take paths, for the tests
   # Take an argument of their own (on|off, a number, an employee id); each checks it itself.
-  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|max-call|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|calls-out|campaigns|campaign-calls|campaign-tests|outbound|auto-release|vobiz-numbers|numbers-admin|email|whatsapp|razorpay-keys)
+  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|max-call|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|calls-out|campaigns|campaign-calls|campaign-tests|pipeline|outbound|auto-release|vobiz-numbers|numbers-admin|email|whatsapp|razorpay-keys)
      [ -z "${3:-}" ] || { echo "unexpected ${3}: ./deploy.sh $1 takes one argument" >&2; exit 1; } ;;
   # Take two of their own (wallets floor 50, finance losses 7).
   wallets|finance)
@@ -1259,6 +1261,19 @@ except Exception: pass' 2>/dev/null)"
     [[ "$number" =~ ^[+0-9\ -]{8,20}$ ]] || { echo "  not a phone number; nothing changed" >&2; exit 1; }
     printf '%s\n%s\n%s\n' "$owner_email" "$employee" "$number" | ssh "$HOST" "cd $APP && sudo -u postgres env \
       PYTHONDONTWRITEBYTECODE=1 venv/bin/python -m dashboard.assign_number assign"
+    ;;
+  pipeline)
+    # One workspace's Pipeline section (dashboard/pipeline_train.py). Typed here, sent over SSH on stdin.
+    case "${2:-}" in on|off) ;; *) echo "  usage: ./deploy.sh pipeline on|off" >&2; exit 1 ;; esac
+    dashboard_ready || { echo "  set the dashboard up first (./deploy.sh setup-dashboard)" >&2; exit 1; }
+    read -r -p "  Workspace owner's email: " owner_email
+    [[ "$owner_email" =~ ^[^@[:space:]]+@[^@[:space:]]+$ ]] || { echo "  not an email address; nothing changed" >&2; exit 1; }
+    echo "  Their workspaces:"
+    printf '%s\n' "$owner_email" | ssh "$HOST" "cd $APP && sudo -u postgres env PYTHONDONTWRITEBYTECODE=1 \
+      venv/bin/python -m dashboard.add_credits list" || exit 1
+    read -r -p "  Which workspace (its name; Enter if there is only one): " workspace
+    printf '%s\n%s\n%s\n' "$owner_email" "${workspace:--}" "$2" | ssh "$HOST" "cd $APP && sudo -u postgres env \
+      PYTHONDONTWRITEBYTECODE=1 venv/bin/python -m dashboard.pipeline_train"
     ;;
   campaign-tests)
     # One workspace's test-call button (dashboard/campaign_tests.py). Typed here, sent over SSH on stdin.

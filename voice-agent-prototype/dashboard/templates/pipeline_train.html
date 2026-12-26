@@ -1,0 +1,156 @@
+{% extends "app.html" %}
+{% block title %}Callvilo · Train the AI{% endblock %}
+{% block inner_class %} train-page{% endblock %}
+{% block main %}
+<div class="page-head">
+  <h1>Train the AI</h1>
+  <p class="card-sub">Everything your AI says about the business: your own words, and the courses and batches it can offer. Changes reach callers when you publish the employee.</p>
+</div>
+{% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+
+{% if not employee %}
+<section class="card">
+  <p class="empty-note">Hire an AI employee first, then train it here.</p>
+  <a class="btn btn-primary" href="/hire">Hire AI employee</a>
+</section>
+{% else %}
+
+<section class="card" aria-labelledby="who-heading">
+  <div>
+    <h2 id="who-heading">{{ employee.name }}</h2>
+    <p class="card-sub">
+      {% if placement %}Runs the placement script: talks to students and college HODs, never says a fee, never promises a job.
+      {% else %}Not on the placement script yet: it answers as a general enquiry line.{% endif %}
+      {% if live %} Live: version {{ live.n }}.{% else %} Not live yet.{% endif %}
+    </p>
+  </div>
+  {% if employees | count > 1 %}
+  <p class="card-sub">Train another employee:
+    {% for e in employees if e.id != employee.id %}<a href="/pipeline/train?employee={{ e.id }}">{{ e.name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}
+  </p>
+  {% endif %}
+  {% if done == "script" %}<div class="alert alert-notice" role="status">{{ employee.name }} now runs the placement script. Publish to make it live.</div>{% endif %}
+  <div class="inline-form">
+    {% if can_edit and not placement %}
+    <form method="post" action="/pipeline/train/script">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="employee" value="{{ employee.id }}">
+      <button class="btn btn-primary" type="submit">Use the placement script</button>
+    </form>
+    {% endif %}
+    <a class="btn btn-quiet" href="/employees/{{ employee.id }}">Open {{ employee.name }} to publish</a>
+  </div>
+</section>
+
+<section class="card" aria-labelledby="instructions-heading" id="instructions">
+  <div>
+    <h2 id="instructions-heading">Your instructions</h2>
+    <p class="card-sub">Paste or write everything the AI should know and say: about the business, the courses, the placement promise, how to answer students and HODs. It follows these within Callvilo's safety rules: it never says a fee amount and never promises a job.</p>
+  </div>
+  {% if done == "saved" %}<div class="alert alert-notice" role="status">Saved. Publish {{ employee.name }} to make it live.</div>{% endif %}
+  {% if done == "same" %}<div class="alert alert-notice" role="status">Nothing had changed.</div>{% endif %}
+  {% if done == "restored" %}<div class="alert alert-notice" role="status">The earlier version is back in the box. Publish to make it live.</div>{% endif %}
+  {% if not instructions and not typed %}
+  <div class="alert alert-notice" role="status">A starting text from your website is in the box. Read it, fix every line marked [CONFIRM], then Save.</div>
+  {% endif %}
+  {% if instructions and not in_live %}<p class="card-sub"><strong>Not live yet:</strong> these words differ from what callers hear now. Publish {{ employee.name }} to use them.</p>{% endif %}
+  {% if can_edit %}
+  <form method="post" action="/pipeline/train/instructions">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="employee" value="{{ employee.id }}">
+    <label class="field-label" for="train-text">Instructions
+      <textarea id="train-text" name="instructions" class="field train-box" rows="22" maxlength="{{ max_chars }}" data-count
+                {% if error and typed is defined %}aria-invalid="true"{% endif %}>{{ typed if typed else (instructions or starter) }}</textarea>
+      <span class="cw-count" data-count-for="train-text">{{ (typed if typed else (instructions or starter)) | count }} / {{ max_chars }}</span>
+    </label>
+    <p class="card-sub">Keep it to what callers need: a long text makes every reply slower.</p>
+    <button class="btn btn-primary" type="submit">Save</button>
+  </form>
+  {% else %}
+  <pre class="read-only train-read">{{ instructions or "Nothing written yet." }}</pre>
+  <p class="card-sub">Only the workspace's owner or a manager can change these.</p>
+  {% endif %}
+  {% if history %}
+  <details class="train-history">
+    <summary>Earlier saves ({{ history | count }})</summary>
+    <ul class="plain-list">
+      {% for h in history %}
+      <li>
+        {{ h.saved_at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }}{% if h.who %} by {{ h.who }}{% endif %}, {{ "{:,}".format(h.chars) }} characters
+        {% if can_edit and not loop.first %}
+        <form method="post" action="/pipeline/train/restore" class="inline-form">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="employee" value="{{ employee.id }}">
+          <input type="hidden" name="saved" value="{{ h.id }}">
+          <button class="btn-link" type="submit">Put this back</button>
+        </form>
+        {% elif loop.first %}(now){% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  </details>
+  {% endif %}
+</section>
+
+<section class="card" aria-labelledby="batches-heading" id="batches">
+  <div>
+    <h2 id="batches-heading">Courses and batches</h2>
+    <p class="card-sub">The AI offers these, with the seats left. Once a batch's start date has passed it says it is closed and offers the next one.</p>
+  </div>
+  {% if done == "batch" %}<div class="alert alert-notice" role="status">Batches updated. Publish {{ employee.name }} to make the change live.</div>{% endif %}
+  {% if batch_error %}<div class="alert alert-error" role="alert">{{ batch_error }}</div>{% endif %}
+  {% if sample_count %}<p class="card-sub"><strong>{{ sample_count }} sample batch{{ "" if sample_count == 1 else "es" }}:</strong> made up for the pilot. Change them to your real batches, or delete them, before real students call.</p>{% endif %}
+  {% if batches %}
+  <div class="table-wrap">
+  <table class="table">
+    <thead><tr><th scope="col">Course</th><th scope="col">Starts</th><th scope="col">Timing</th><th scope="col">Mode</th><th scope="col">Seats left</th>{% if can_edit %}<th scope="col"><span class="sr-only">Change</span></th>{% endif %}</tr></thead>
+    <tbody>
+    {% for b in batches %}
+    <tr>
+      <td>{{ b.course }}{% if b.sample %} <span class="chip chip-paused">Sample</span>{% endif %}{% if b.closed %} <span class="chip">Closed</span>{% endif %}{% if b.note %}<br><span class="card-sub">{{ b.note }}</span>{% endif %}</td>
+      <td class="cell-when">{{ b.starts_text }}</td>
+      <td>{{ b.timing or "—" }}</td>
+      <td>{{ b.mode_text }}</td>
+      <td>{% if b.seats_total %}{{ b.seats_left }} of {{ b.seats_total }}{% else %}—{% endif %}</td>
+      {% if can_edit %}<td>
+        <details class="batch-edit">
+          <summary class="btn-link">Change<span class="sr-only"> {{ b.course }}</span></summary>
+          <form method="post" action="/pipeline/batches" class="batch-form">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="employee" value="{{ employee.id }}">
+            <input type="hidden" name="batch" value="{{ b.id }}">
+            {% with v = b %}{% include "_batch_fields.html" %}{% endwith %}
+            <button class="btn btn-primary" type="submit">Save batch</button>
+            <button class="btn btn-quiet" type="submit" name="what" value="delete">Delete</button>
+          </form>
+        </details>
+      </td>{% endif %}
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="empty-note">No batches yet.</p>
+  {% endif %}
+  {% if can_edit %}
+  <details class="batch-edit"{% if batch_error and not batch_input.batch %} open{% endif %}>
+    <summary class="btn btn-quiet">Add a batch</summary>
+    <form method="post" action="/pipeline/batches" class="batch-form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="employee" value="{{ employee.id }}">
+      {% with v = batch_input if (batch_error and not batch_input.batch) else {} %}{% include "_batch_fields.html" %}{% endwith %}
+      <button class="btn btn-primary" type="submit">Add batch</button>
+    </form>
+  </details>
+  {% if not batches %}
+  <form method="post" action="/pipeline/batches" class="inline-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="employee" value="{{ employee.id }}">
+    <button class="btn btn-quiet" type="submit" name="what" value="samples">Add sample batches for the pilot</button>
+  </form>
+  {% endif %}
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

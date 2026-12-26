@@ -54,7 +54,7 @@ from email.policy import HTTP
 from markupsafe import Markup, escape
 
 from dashboard import whatsapp, whatsapp_api, whatsapp_brain, whatsapp_web
-from dashboard import activity, ai_skip, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
+from dashboard import activity, ai_skip, pipeline_train, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, backend_of, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -81,6 +81,8 @@ NAV = (
     ("AI workforce", (("/employees", "AI employees", "employees"), ("/hire", "Hire AI employee", "hire"))),
     ("Customers & calls", (("/leads", "Leads", "leads"), ("/calendar", "Calendar", "calendar"),
                            ("/conversations", "Conversations", "conversations"), ("/whatsapp", "WhatsApp", "whatsapp"))),
+    # The Pipeline (25 Dec 2026): only for a workspace we switch on (workspaces.pipeline, ./deploy.sh pipeline).
+    ("Pipeline", (("/pipeline", "Pipeline", "funnel"),)),
     ("Outreach", (("/calls-out", "Outbound calls", "callout"),)),
     ("Insights", (("/performance", "Performance", "performance"),)),
     ("Workspace", (("/settings", "Settings", "settings"), ("/billing", "Numbers & credits", "billing"),
@@ -881,7 +883,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     async def shell(request: Request, session: auth.Session, path: str) -> dict:
         """What every page inside the app needs: the workspace, its balance, the sidebar."""
         async with db.workspace(session.workspace_id, session.user_id) as q:
-            workspace = await q.one("SELECT name, city, timezone FROM workspaces WHERE id = %(ws)s")
+            workspace = await q.one("SELECT name, city, timezone, pipeline FROM workspaces WHERE id = %(ws)s")
             balance = await q.one("SELECT coalesce(sum(amount_paise), 0) AS paise FROM credit_ledger "
                                   "WHERE workspace_id = %(ws)s")
             now = datetime.now(ZoneInfo(workspace["timezone"]))
@@ -917,7 +919,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                           for link in links
                           if (link[0] not in OWNER_ONLY or session.can("owner"))
                           and (link[0] != "/calls-out" or settings.calls_out_on or settings.campaigns_on)
-                          and (link[0] != "/whatsapp" or settings.whatsapp != "off")))
+                          and (link[0] != "/whatsapp" or settings.whatsapp != "off")
+                          and (link[0] != "/pipeline" or workspace["pipeline"])))
             for group, links in NAV) if shown)
         money = credits.can_see_money(session)
         rent_warning = release_timer = None
@@ -1258,6 +1261,103 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         except gcal.CalendarError as exc:
             return refused(str(exc))
         return RedirectResponse("/settings?calendar=disconnected#calendar", status_code=303)
+
+    # ------------------------------------------------------------------ the Pipeline: Train the AI (25 Dec 2026)
+
+    TRAIN_FORM_BYTES = 400_000  # the large box: 15,000 characters of Telugu, form-encoded
+
+    def train_back(employee_id: str, done: str = "", anchor: str = "") -> Response:
+        query = urlencode({k: v for k, v in (("employee", employee_id), ("done", done)) if v})
+        return RedirectResponse(f"/pipeline/train?{query}{'#' + anchor if anchor else ''}", status_code=303)
+
+    async def train_page(request: Request, session: auth.Session, employee_id: str | None, extra: dict | None = None,
+                         status: int = 200) -> Response:
+        tz = ZoneInfo("Asia/Kolkata")
+        view = await pipeline_train.page(db, session, employee_id, datetime.now(tz).date())
+        if view is None:
+            return RedirectResponse("/", status_code=303)
+        return await page(request, "/pipeline", "pipeline_train.html",
+                          {**view, "done": request.query_params.get("done", ""), **(extra or {})}, status)
+
+    @app.get("/pipeline")
+    async def pipeline_home(request: Request) -> Response:
+        if await app_session(request) is None:
+            return RedirectResponse("/login", status_code=303)
+        return RedirectResponse("/pipeline/train", status_code=303)
+
+    @app.get("/pipeline/train")
+    async def pipeline_train_get(request: Request) -> Response:
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        return await train_page(request, session, request.query_params.get("employee"))
+
+    @app.post("/pipeline/train/instructions")
+    async def pipeline_train_save(request: Request) -> Response:
+        fields = await form(request, TRAIN_FORM_BYTES)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        employee_id = fields.get("employee", "")
+        try:
+            changed = await pipeline_train.save_instructions(db, session, employee_id, fields.get("instructions", ""),
+                                                              client_ip(request))
+        except pipeline_train.Refused as exc:
+            return await train_page(request, session, employee_id, {"error": str(exc),
+                                                                    "typed": fields.get("instructions", "")[:20000]}, 400)
+        return train_back(employee_id, "saved" if changed else "same", "instructions")
+
+    @app.post("/pipeline/train/restore")
+    async def pipeline_train_restore(request: Request) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        try:
+            await pipeline_train.restore(db, session, fields.get("employee", ""), fields.get("saved", ""),
+                                         client_ip(request))
+        except pipeline_train.Refused as exc:
+            return await train_page(request, session, fields.get("employee"), {"error": str(exc)}, 400)
+        return train_back(fields.get("employee", ""), "restored", "instructions")
+
+    @app.post("/pipeline/train/script")
+    async def pipeline_train_script(request: Request) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        try:
+            await pipeline_train.use_placement_script(db, session, fields.get("employee", ""), client_ip(request))
+        except pipeline_train.Refused as exc:
+            return await train_page(request, session, fields.get("employee"), {"error": str(exc)}, 400)
+        return train_back(fields.get("employee", ""), "script")
+
+    @app.post("/pipeline/batches")
+    async def pipeline_batch_add(request: Request) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        try:
+            if fields.get("what") == "samples":
+                await pipeline_train.add_samples(db, session, datetime.now(ZoneInfo("Asia/Kolkata")).date(),
+                                                 client_ip(request))
+            elif fields.get("what") == "delete":
+                await pipeline_train.delete_batch(db, session, fields.get("batch", ""), client_ip(request))
+            else:
+                await pipeline_train.save_batch(db, session, fields, client_ip(request), batch_id=fields.get("batch") or None)
+        except pipeline_train.Refused as exc:
+            return await train_page(request, session, fields.get("employee"),
+                                    {"batch_error": str(exc), "batch_input": fields}, 400)
+        return train_back(fields.get("employee", ""), "batch", "batches")
 
     @app.post("/settings/no-ai/add")
     async def no_ai_add(request: Request) -> Response:

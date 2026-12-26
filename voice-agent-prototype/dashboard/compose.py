@@ -204,11 +204,61 @@ def checklist(employee: dict, fields: list[dict], workspace: dict, facts: int, t
     return [{"label": label, "ok": bool(ok)} for label, ok in items]
 
 
+# The owner's own words (Train the AI): as many lines as they wrote, but none may start a section of its own or
+# be a heading, and nothing but plain text and line breaks gets through.
+INSTRUCTIONS_MAX = 15000
+BUSINESS_LEAD = ("What the business has told you about itself and how to talk to callers. Follow it, within your "
+                 "Guardrails, and take it as part of what you know:")
+BATCHES_LEAD = ("The courses and batches you may speak of. Today's date is in your time note: a batch whose start date "
+                "has passed is closed, so say so and offer the next batch of that course. Say the seats left only as "
+                "given here, and never promise a seat.")
+MODES = {"offline": "in class", "online": "online", "both": "in class or online"}
+
+
+def instructions_block(text: str, limit: int = INSTRUCTIONS_MAX) -> str:
+    """The owner's instructions as the prompt's Business section: line breaks kept (at most one empty line in a
+    row), each line tidied, no control characters, no heading marks at a line's start, at most `limit` characters."""
+    text = unicodedata.normalize("NFKC", text or "").replace("\r\n", "\n").replace("\r", "\n")
+    lines: list[str] = []
+    for raw in text.split("\n"):
+        line = "".join(ch for ch in raw if unicodedata.category(ch)[0] != "C" or ch == "\t").replace("\t", " ")
+        line = re.sub(r" {2,}", " ", line).strip()
+        line = re.sub(r"^#+\s*", "", line)  # "# Task" in their words would start a section of its own
+        if line or (lines and lines[-1]):
+            lines.append(line)
+    return "\n".join(lines).strip()[:limit].strip()
+
+
+def date_words(d) -> str:
+    return f"{d.day} {d.strftime('%B')} {d.year}"
+
+
+def batches_block(batches: list[dict]) -> str:
+    """The workspace's batches as the prompt's Batches section, earliest first; "" when there are none."""
+    lines = []
+    for b in sorted(batches, key=lambda b: (b["starts_on"], b.get("course", ""))):
+        course = clean_line(b.get("course", ""), 80)
+        if not course:
+            continue
+        parts = [f"starts {date_words(b['starts_on'])}"]
+        if clean_line(b.get("timing", ""), 80):
+            parts.append(clean_line(b["timing"], 80))
+        parts.append(MODES.get(b.get("mode", ""), "in class"))
+        if b.get("seats_total"):
+            parts.append(f"{int(b.get('seats_left') or 0)} of {int(b['seats_total'])} seats left")
+        if clean_line(b.get("note", ""), 200):
+            parts.append(clean_line(b["note"], 200))
+        lines.append(f"- {course}: " + ", ".join(parts) + ".")
+    return "\n".join([BATCHES_LEAD, *lines]) if lines else ""
+
+
 def compose(employee: dict, fields: list[dict], workspace: dict, facts: int = 1, *, topics: set[str] | None = None,
-            tested: bool | None = None) -> tuple[dict, str]:
+            tested: bool | None = None, batches: list[dict] | None = None) -> tuple[dict, str]:
     """(settings, system_prompt) for `employee` (an employees row as a dict), its `fields`
     (employee_fields rows, in order) in `workspace` ({"name", "city"}). NotReady if it lacks
-    something; ValueError if its template is broken."""
+    something; ValueError if its template is broken. The owner's own instructions
+    (employees.instructions) and the workspace's `batches` (pipeline_batches rows), if any, are its
+    "# Business" and "# Batches" sections (the Pipeline's Train the AI page, 25 Dec 2026)."""
     missing = check(employee, fields, workspace, facts, topics=topics, tested=tested)
     if missing:
         raise NotReady("Before it can go live, it needs " + ", ".join(missing) + ".")
@@ -226,8 +276,12 @@ def compose(employee: dict, fields: list[dict], workspace: dict, facts: int = 1,
     if rules:
         guardrails += "\n" + "\n".join(f"- The business asks you never to do this: {r[0].lower() + r[1:]}." for r in rules)
     identity = job.identity.format(name=name, business=business, city=city)
+    business_text = instructions_block(employee.get("instructions") or "")
+    batches_text = batches_block(batches or [])
     prompt = "\n\n".join([
         f"# Identity\n{identity}",
+        *([f"# Business\n{BUSINESS_LEAD}\n{business_text}"] if business_text else []),
+        *([f"# Batches\n{batches_text}"] if batches_text else []),
         f"# Style\n{style(parts['Style'], employee.get('script_style') or 'professional')}",
         f"# Task\n{task(employee.get('steps') or [], fields, employee.get('script_strictness', 'balanced'), employee.get('unknown_action') or 'confirm')}",
         # What to do when the caller puts a question off, corrects a check, ... (10 Dec 2026)

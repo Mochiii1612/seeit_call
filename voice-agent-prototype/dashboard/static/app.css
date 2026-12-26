@@ -5933,3 +5933,11 @@ a.cd-attempt-body:hover { border-color: var(--v3-blue-line); background: #FAFBFF
   .is-rail .release-timer .rt-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .is-rail .rt-pop { left: 92px; }
 }
+
+/* Train the AI (the Pipeline, 25 Dec 2026): full-width cards, the large box, its earlier saves, a batch's fields. */
+.train-page .card { max-width: none; }
+.train-box { width: 100%; min-height: 24rem; font-family: inherit; line-height: 1.5; resize: vertical; }
+.train-read { white-space: pre-wrap; max-height: 30rem; overflow: auto; }
+.train-history summary, .batch-edit summary { cursor: pointer; }
+.train-history .inline-form { display: inline-flex; margin-left: .5rem; }
+.batch-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .75rem; align-items: end; margin-top: .75rem; }

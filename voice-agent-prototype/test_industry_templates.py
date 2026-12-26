@@ -32,6 +32,8 @@ INDUSTRY_TEMPLATES = {
     "realestate_inbound": (("real_estate",), ("loans and documents", "what is available", "returns on investment")),
     "coaching_inbound": (("education",), ("marks or ranks",)),
     "local_inbound": (("local", "food"), ("confirm the time", "delivery time")),
+    # Not an industry's enquiry job: the education industry's placement job (test_pipeline.py hires it).
+    "placement_inbound": ((), ("never say a fee", "never promise anyone a job", "start date has passed")),
 }
 
 

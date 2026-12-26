@@ -106,6 +106,9 @@ def make_workspace(conn, name: str, phone: str) -> dict:
                        ws, ids["wa_number"], f"IN.{phone[-8:]}")
     conn.execute("INSERT INTO whatsapp_messages (workspace_id, chat_id, wamid, direction, author, body, status)"
                  " VALUES (%s, %s, %s, 'in', 'customer', 'hi', 'received')", (ws, ids["wa_chat"], f"wamid.{name}"))
+    conn.execute("INSERT INTO pipeline_batches (workspace_id, course, starts_on) VALUES (%s, 'Java', current_date)", (ws,))
+    conn.execute("INSERT INTO employee_instructions (workspace_id, employee_id, text) VALUES (%s, %s, 'words')",
+                 (ws, ids["employee"]))
     return ids
 
 
