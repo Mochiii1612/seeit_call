@@ -3,6 +3,22 @@
 Short notes for whoever works on the other part. Newest first.
 
 
+## 26 Dec 2026: the Pipeline, part 5 (MayInKrish pilot): the lists in a Google Sheet → anything touching Google sign-in or the OAuth client
+
+- **What:** `dashboard/pipeline_sheet.py`: the owner (or a manager) connects a Google account on the Pipeline's Overview;
+  Callvilo makes one spreadsheet in its Drive (tabs Interested, Waiting for reply, Call again, No, HODs, To-do, All
+  calls) and `pipeline_forever` rewrites it every minute when the lists changed (`pipeline_sheets.rows_hash`), RAW
+  (no formulas). Nothing is read back. Migration 0053.
+- **Google:** scope `drive.file` only (+ openid email), same OAuth client as sign-in and Calendar, redirect
+  `DASHBOARD_URL/pipeline/sheet/callback`: **add it to the client's redirect URIs, enable the Google Sheets API in the
+  project, and add the drive.file scope to the consent screen** before anyone connects. While the app is in Testing a
+  connection lasts 7 days (then 'broken', "connect again").
+- **Phone numbers:** masked (also inside summaries) unless "show full phone numbers" was ticked when connecting
+  (`full_numbers_by`, `full_numbers_at`, activity log). The refresh token is sealed like the calendar's (own label).
+- **Broken:** token refused or the sheet deleted → `status = 'broken'` with why; not retried until connected again (a
+  new sheet if the old one is gone; the same sheet for the same account otherwise).
+
+
 ## 26 Dec 2026: the Pipeline, part 4 (MayInKrish pilot): automatic follow-up calls → anything touching the dialer, outbound_answered or call_records
 
 - **What:** `dashboard/pipeline_calls.py`, run by `pipeline_forever` when OUTBOUND is not off: seven rules make the

@@ -5971,6 +5971,7 @@ a.cd-attempt-body:hover { border-color: var(--v3-blue-line); background: #FAFBFF
 .pl-sum { max-width: 34rem; font-size: 0.9rem; }
 .pl-search, .pl-add { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: end; margin-bottom: 0.9rem; }
 .pl-add label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.88rem; }
+.pl-add label.pl-check { flex-direction: row; align-items: center; gap: 0.5rem; flex-basis: 100%; }
 .pl-actions { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; margin-bottom: 0.8rem; }
 .pl-details { display: grid; grid-template-columns: max-content 1fr; gap: 0.3rem 1rem; margin: 0.6rem 0 0; }
 .pl-details dt { color: #5b6170; }

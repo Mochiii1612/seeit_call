@@ -29,6 +29,46 @@
   </div>
 </section>
 
+{% if google %}
+<section class="card" id="sheet" aria-labelledby="sheet-heading">
+  <div>
+    <h2 id="sheet-heading">Google Sheet</h2>
+    <p class="card-sub">The lists, the to-dos and the calls in a Google Sheet in your Drive, kept up to date every minute. It's a copy: what you type into it is replaced at the next update.</p>
+  </div>
+  {% if sheet_error %}<div class="alert alert-error" role="alert">{{ sheet_error }}</div>{% endif %}
+  {% if done == "sheet" %}<div class="alert alert-notice" role="status">Connected: the sheet is ready.</div>{% endif %}
+  {% if done == "sheet_off" %}<div class="alert alert-notice" role="status">Disconnected. The sheet stays in your Drive, no longer updated.</div>{% endif %}
+  {% if sheet %}
+  <dl class="pl-details">
+    <dt>Account</dt><dd>{{ sheet.google_email }}</dd>
+    <dt>Phone numbers</dt><dd>{{ "Full numbers" if sheet.full_numbers else "masked (+91 98••• ••567)" }}</dd>
+    <dt>Updated</dt><dd>{{ sheet.synced_at.astimezone(tz).strftime("%-d %b, %-I:%M %p") if sheet.synced_at else "Not yet" }}</dd>
+  </dl>
+  {% if sheet.status == "broken" %}<div class="alert alert-error" role="alert">{{ sheet.problem }}</div>
+  {% elif sheet.problem %}<p class="pl-muted">Last try: {{ sheet.problem }}</p>{% endif %}
+  <div class="pl-actions">
+    {% if sheet.url and sheet.status != "broken" %}<a class="btn btn-primary" href="{{ sheet.url }}" target="_blank" rel="noopener">Open the sheet</a>{% endif %}
+    {% if can_connect %}
+    {% if sheet.status == "broken" %}
+    <form method="post" action="/pipeline/sheet/connect"><input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="full_numbers" value="{{ '1' if sheet.full_numbers else '' }}">
+      <button class="btn btn-primary" type="submit">Connect again</button></form>
+    {% endif %}
+    <form method="post" action="/pipeline/sheet/disconnect"><input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="btn btn-quiet" type="submit">Disconnect</button></form>
+    {% endif %}
+  </div>
+  {% elif can_connect %}
+  <form method="post" action="/pipeline/sheet/connect" class="pl-add">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label class="pl-check"><input type="checkbox" name="full_numbers" value="1"> Show full phone numbers in the sheet (anyone you share it with sees them; masked if not ticked)</label>
+    <button class="btn btn-primary" type="submit">Connect Google Sheet</button>
+    <p class="pl-muted">Google asks you to let Callvilo make one sheet in your Drive. Callvilo can open only the files it makes, never the rest of your Drive.</p>
+  </form>
+  {% else %}<p class="empty-note">Only the workspace's owner or a manager can connect a Google Sheet.</p>{% endif %}
+</section>
+{% endif %}
+
 <section class="card" aria-labelledby="team-heading">
   <div>
     <h2 id="team-heading">Your to-do today</h2>
@@ -48,7 +88,7 @@
 <section class="card" aria-labelledby="ai-heading">
   <div>
     <h2 id="ai-heading">Planned for the AI</h2>
-    <p class="card-sub">Brochures and messages to send and calls to make. WhatsApp and the automatic calls come in the next parts of the pilot: until then these wait here.</p>
+    <p class="card-sub">Brochures and reminders the AI sends on WhatsApp, and the calls it makes by rule (see Calls).</p>
   </div>
   {% if ai_tasks %}
   <ul class="pl-tasks">

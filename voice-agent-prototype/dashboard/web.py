@@ -54,7 +54,7 @@ from email.policy import HTTP
 from markupsafe import Markup, escape
 
 from dashboard import whatsapp, whatsapp_api, whatsapp_brain, whatsapp_web
-from dashboard import activity, ai_skip, pipeline, pipeline_calls, pipeline_train, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
+from dashboard import activity, ai_skip, pipeline, pipeline_calls, pipeline_sheet, pipeline_train, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, backend_of, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -316,7 +316,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                watch_losses: bool = True, watch_wallets: bool | None = None,
                watch_notices: bool = True, watch_releases: bool = True, calls=None, watch_dialer: bool = True, test_calls_dialer=None,
                graph=None, brain=None, watch_whatsapp: bool = True, watch_pipeline: bool = True,
-               razorpay: payments.Razorpay | None = None) -> FastAPI:
+               razorpay: payments.Razorpay | None = None, sheet_api: pipeline_sheet.SheetsApi | None = None) -> FastAPI:
     db = db or Database(settings.database_url)
     if razorpay is None and settings.pay_on:
         razorpay = payments.Razorpay(settings.razorpay_key_id, settings.razorpay_key_secret)
@@ -363,6 +363,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                 log.warning("low-credit emails: not checked this time: %s: %s", type(exc).__name__, str(exc)[:200])
             await asyncio.sleep(ALERT_EVERY_S)
     calendar_api = calendar_api or gcal.GoogleCalendarApi(settings)
+    sheet_api = sheet_api or pipeline_sheet.SheetsApi(settings)
 
     async def calendars_forever() -> None:
         """Google Calendar (dashboard/gcal.py), every gcal.SYNC_EVERY_S while Google is set up."""
@@ -467,11 +468,12 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
 
     async def pipeline_forever() -> None:
         """The Pipeline (dashboard/pipeline.py): every SORT_EVERY_S the calls not sorted yet, the WhatsApp to-dos
-        and replies, the automatic calls' rules and queue (pipeline_calls); every few minutes the owners' 9 AM
-        summaries due."""
+        and replies, the automatic calls' rules and queue (pipeline_calls); every minute the Google Sheets
+        (pipeline_sheet); every few minutes the owners' 9 AM summaries due."""
         mail_at = checked_at = 0.0
         messaging = settings.whatsapp != "off"  # Meta faked (mock) or real (live); off: nothing is sent
         calling = settings.outbound != "off"  # the AI's follow-up calls (pipeline_calls): queued for the dialer
+        sheets, sheet_at = settings.google_enabled, 0.0  # the lists in Google Sheets (pipeline_sheet)
         while True:
             try:
                 for line in await pipeline.sort_once(db):
@@ -487,6 +489,10 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                             log.info("pipeline %s", line)
                 if calling:
                     for line in await pipeline_calls.calls_once(db):
+                        log.info("pipeline %s", line)
+                if sheets and time.monotonic() >= sheet_at:
+                    sheet_at = time.monotonic() + pipeline_sheet.SYNC_EVERY_S
+                    for line in await pipeline_sheet.sync_all(db, settings, sheet_api):
                         log.info("pipeline %s", line)
                 if time.monotonic() >= mail_at:
                     mail_at = time.monotonic() + 300
@@ -639,6 +645,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     prefix = "__Host-" if settings.cookie_secure else ""
     SESSION, CSRF, LOGIN = f"{prefix}cv_session", f"{prefix}cv_csrf", f"{prefix}cv_login"
     GOOGLE = f"{prefix}cv_google"  # the Google sign-in under way: state, nonce, PKCE verifier
+    SHEET = f"{prefix}cv_sheet"  # connecting the Pipeline's Google Sheet: the flow, and the numbers choice
     CALENDAR = f"{prefix}cv_calendar"  # connecting Google Calendar: the same, and who started it where
 
     @asynccontextmanager
@@ -1408,15 +1415,87 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     async def pipeline_on(session: auth.Session) -> bool:
         return await pipeline.enabled(db, session)
 
+    async def pipeline_home_page(request: Request, session: auth.Session, extra: dict | None = None,
+                                 status: int = 200) -> Response:
+        if not await pipeline_on(session):
+            return RedirectResponse("/", status_code=303)
+        sheet = {"google": settings.google_enabled, "can_connect": session.can(*pipeline_sheet.CAN_CONNECT),
+                 "sheet": await pipeline_sheet.connection(db, session) if settings.google_enabled else None}
+        return await pipeline_view(request, session, "pipeline_home.html",
+                                   await pipeline.home(db, session, datetime.now(pipeline_tz())),
+                                   {**sheet, **(extra or {})}, status)
+
     @app.get("/pipeline")
     async def pipeline_home(request: Request) -> Response:
         session = await app_session(request)
         if session is None:
             return RedirectResponse("/login", status_code=303)
+        return await pipeline_home_page(request, session)
+
+    @app.post("/pipeline/sheet/connect")
+    async def pipeline_sheet_connect(request: Request) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        if not settings.google_enabled:
+            return Response("Not found\n", status_code=404, media_type="text/plain")
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        if not session.can(*pipeline_sheet.CAN_CONNECT):
+            return refused("Only the workspace's owner or a manager can connect Google Sheets.")
         if not await pipeline_on(session):
             return RedirectResponse("/", status_code=303)
-        return await pipeline_view(request, session, "pipeline_home.html",
-                                   await pipeline.home(db, session, datetime.now(pipeline_tz())))
+        url, flow = pipeline_sheet.start(settings, session, fields.get("full_numbers") == "1")
+        response = RedirectResponse(url, status_code=303)
+        cookie(response, SHEET, flow, google.FLOW_TTL_S, samesite="lax")  # Lax: back with Google's redirect
+        return response
+
+    @app.get("/pipeline/sheet/callback")
+    async def pipeline_sheet_callback(request: Request) -> Response:
+        if not settings.google_enabled:
+            return Response("Not found\n", status_code=404, media_type="text/plain")
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+
+        async def failed(message: str) -> Response:
+            response = await pipeline_home_page(request, session, {"sheet_error": message}, 400)
+            drop_cookie(response, SHEET)
+            return response
+
+        params = request.query_params
+        if params.get("error"):
+            return await failed("Connecting Google Sheets was cancelled." if params.get("error") == "access_denied"
+                                else pipeline_sheet.FAILED)
+        flow = pipeline_sheet.read_flow(settings.secret, request.cookies.get(SHEET))
+        if flow is None or not hmac.compare_digest(params.get("state", "").encode(), flow.state.encode()):
+            return await failed("That connection has expired or was started elsewhere. Please try again.")
+        try:
+            await pipeline_sheet.connect(db, settings, sheet_api, session, flow, params.get("code", ""),
+                                         client_ip(request))
+        except (pipeline_sheet.SheetError, pipeline.Refused) as exc:
+            return await failed(str(exc))
+        try:  # the lists now, so the sheet isn't empty when they open it
+            await pipeline_sheet.sync_one(db, settings, sheet_api, session.workspace_id, force=True)
+        except Exception as exc:  # noqa: BLE001 - the worker tries again
+            log.warning("sheet: first sync failed: %s: %s", type(exc).__name__, str(exc)[:200])
+        response = RedirectResponse("/pipeline?done=sheet#sheet", status_code=303)
+        drop_cookie(response, SHEET)
+        return response
+
+    @app.post("/pipeline/sheet/disconnect")
+    async def pipeline_sheet_disconnect(request: Request) -> Response:
+        if await form(request) is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        try:
+            await pipeline_sheet.disconnect(db, sheet_api, settings, session, client_ip(request))
+        except pipeline_sheet.SheetError as exc:
+            return refused(str(exc))
+        return RedirectResponse("/pipeline?done=sheet_off#sheet", status_code=303)
 
     @app.post("/pipeline/pilot")
     async def pipeline_pilot(request: Request) -> Response:
