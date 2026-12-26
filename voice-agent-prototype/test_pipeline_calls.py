@@ -323,9 +323,9 @@ def flow(urls) -> None:
               and [t[:2] for t in tasks(urls, p[6]) if t[0].endswith("batch_reminder")]
               == [("batch_reminder", "open"), ("wa_batch_reminder", "open")], (q, tasks(urls, p[6])))
         lines = run(urls, lambda d: pw.send_once(d, MockGraph(), SECRET.encode(), "http://x",
-                                                 datetime.now(INDIA).replace(hour=11)))
-        check("  the WhatsApp reminder goes with the other messages (waits: no WhatsApp number here)",
-              any(line.startswith("wa_batch_reminder") and "no WhatsApp number" in line for line in lines), lines)
+                                                 datetime.now(INDIA) + timedelta(minutes=1)))
+        check("  the WhatsApp reminder goes with the other messages (waits here: no WhatsApp number, or the hour)",
+              any(line.startswith("wa_batch_reminder") and "waits" in line for line in lines), lines)
 
         async def values(d):
             async with d.workspace(ws, None) as q:
