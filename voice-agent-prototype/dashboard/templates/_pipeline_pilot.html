@@ -1,0 +1,24 @@
+{# The pilot checklist (part 6): what is ready, what is still to do. Open while anything is to do. #}
+{% if pilot_items %}
+{% set left = pilot_items | selectattr("state", "equalto", "todo") | list %}
+<section class="card" id="checklist" aria-labelledby="checklist-heading">
+  <details class="pl-checklist"{% if left %} open{% endif %}>
+    <summary>
+      <h2 id="checklist-heading">Pilot checklist</h2>
+      <span class="card-sub">{% if left %}{{ left | count }} thing{{ "" if left | count == 1 else "s" }} still to do before the test calls{% else %}Ready for the test calls{% endif %}</span>
+    </summary>
+    <ul class="pl-check-list">
+      {% for item in pilot_items %}
+      <li class="pl-check-{{ item.state }}">
+        <span class="pl-check-mark" aria-hidden="true">{{ "✓" if item.state == "ok" else "!" if item.state == "todo" else "i" }}</span>
+        <span class="pl-check-text"><strong>{{ item.label }}</strong>
+          <span class="sr-only">{{ {"ok": "ready", "todo": "to do", "note": "note"}[item.state] }}:</span>
+          {{ item.detail }}</span>
+        {% if item.href and item.state != "ok" %}<a class="pl-check-go" href="{{ item.href }}">Fix</a>
+        {% elif item.href %}<a class="pl-check-go pl-muted" href="{{ item.href }}">Open</a>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  </details>
+</section>
+{% endif %}

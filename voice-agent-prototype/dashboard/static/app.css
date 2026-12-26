@@ -5982,3 +5982,19 @@ a.cd-attempt-body:hover { border-color: var(--v3-blue-line); background: #FAFBFF
 .pl-buttons { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.6rem; white-space: normal; }
 .pl-buttons span { padding: 0.25rem 0.7rem; border-radius: 999px; background: #fff; color: #1f6fb2; font-size: 0.85rem; border: 1px solid #d5e3d8; }
 .pl-brochure { margin-bottom: 1rem; }
+
+/* The pilot checklist on the Pipeline Overview (part 6) */
+.pl-checklist > summary { cursor: pointer; list-style: none; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.75rem; }
+.pl-checklist > summary::-webkit-details-marker { display: none; }
+.pl-checklist > summary::after { content: "▾"; margin-left: auto; color: var(--muted, #6b7280); }
+.pl-checklist[open] > summary::after { content: "▴"; }
+.pl-checklist > summary h2 { margin: 0; }
+.pl-check-list { list-style: none; margin: 0.75rem 0 0; padding: 0; display: grid; gap: 0.5rem; }
+.pl-check-list li { display: flex; align-items: flex-start; gap: 0.6rem; padding: 0.55rem 0.7rem; border-radius: 10px; background: rgba(127, 127, 127, 0.06); }
+.pl-check-mark { flex: 0 0 1.4rem; height: 1.4rem; border-radius: 50%; display: grid; place-items: center; font-size: 0.8rem; font-weight: 700; color: #fff; }
+.pl-check-ok .pl-check-mark { background: #16a34a; }
+.pl-check-todo .pl-check-mark { background: #dc2626; }
+.pl-check-note .pl-check-mark { background: #6b7280; }
+.pl-check-text { flex: 1; }
+.pl-check-text strong { display: block; }
+.pl-check-go { align-self: center; white-space: nowrap; }

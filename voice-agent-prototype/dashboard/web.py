@@ -54,7 +54,7 @@ from email.policy import HTTP
 from markupsafe import Markup, escape
 
 from dashboard import whatsapp, whatsapp_api, whatsapp_brain, whatsapp_web
-from dashboard import activity, ai_skip, pipeline, pipeline_calls, pipeline_sheet, pipeline_train, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
+from dashboard import activity, ai_skip, pipeline, pipeline_calls, pipeline_pilot as pilot_checklist, pipeline_sheet, pipeline_train, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, backend_of, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -1421,6 +1421,9 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return RedirectResponse("/", status_code=303)
         sheet = {"google": settings.google_enabled, "can_connect": session.can(*pipeline_sheet.CAN_CONNECT),
                  "sheet": await pipeline_sheet.connection(db, session) if settings.google_enabled else None}
+        flags = pilot_checklist.Flags(credits_on=settings.credits_on, whatsapp_on=settings.whatsapp != "off",
+                                     outbound_on=settings.outbound != "off", google_on=settings.google_enabled)
+        sheet["pilot_items"] = await pilot_checklist.checklist(db, session, flags)
         return await pipeline_view(request, session, "pipeline_home.html",
                                    await pipeline.home(db, session, datetime.now(pipeline_tz())),
                                    {**sheet, **(extra or {})}, status)

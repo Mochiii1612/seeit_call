@@ -9,6 +9,7 @@
 {% set tab = "home" %}{% include "_pipeline_tabs.html" %}
 {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
 {% if done == "pilot" %}<div class="alert alert-notice" role="status">Test numbers saved{% if bad %}; not numbers: {{ bad }}{% endif %}.</div>{% endif %}
+{% include "_pipeline_pilot.html" %}
 
 <section class="card" aria-labelledby="lists-heading">
   <div>
