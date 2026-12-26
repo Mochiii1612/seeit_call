@@ -1,0 +1,37 @@
+{% extends "app.html" %}
+{% block title %}Callvilo · Pipeline to-do{% endblock %}
+{% block inner_class %} pl-page{% endblock %}
+{% block main %}
+<div class="page-head">
+  <h1>To-do</h1>
+  <p class="card-sub">The team's to-dos, and what is planned for the AI.</p>
+</div>
+{% set tab = "todo" %}{% include "_pipeline_tabs.html" %}
+{% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+<nav class="pl-lists" aria-label="To-dos">
+  <a href="/pipeline/todo"{% if show == "open" %} class="is-on" aria-current="page"{% endif %}>The team's <span>{{ counts.open }}</span></a>
+  <a href="/pipeline/todo?show=ai"{% if show == "ai" %} class="is-on" aria-current="page"{% endif %}>Planned for the AI <span>{{ counts.ai }}</span></a>
+  <a href="/pipeline/todo?show=done"{% if show == "done" %} class="is-on" aria-current="page"{% endif %}>Done</a>
+</nav>
+<section class="card">
+  {% if rows %}
+  <ul class="pl-tasks">
+    {% for t in rows %}
+    <li class="pl-task is-{{ t.status }}">
+      <a href="/pipeline/people/{{ t.person_id }}"><strong>{{ t.name or (t.phone | mask) }}</strong></a>: {{ t.title }}
+      {% if t.status == "open" and t.due_at %}<span class="pl-due{% if t.due_at < now %} is-late{% endif %}">{{ t.due_at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }}</span>{% endif %}
+      {% if t.status != "open" %}<span class="pl-muted">{{ "Done" if t.status == "done" else "Dropped" }}{% if t.result %}: {{ t.result }}{% endif %}{% if t.done_at %}, {{ t.done_at.astimezone(tz).strftime("%-d %b") }}{% endif %}</span>{% endif %}
+      {% if can_edit and t.status == "open" and t.owner == "team" %}
+      <form method="post" action="/pipeline/todo/{{ t.id }}" class="inline-form">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <label class="sr-only" for="note-{{ t.id }}">What came of it</label>
+        <input id="note-{{ t.id }}" name="note" maxlength="400" placeholder="What came of it (optional)">
+        <button class="btn btn-quiet" type="submit" name="what" value="done">Done</button>
+      </form>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}<p class="empty-note">Nothing here.</p>{% endif %}
+</section>
+{% endblock %}

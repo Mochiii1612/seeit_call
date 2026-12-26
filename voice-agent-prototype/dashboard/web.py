@@ -54,7 +54,7 @@ from email.policy import HTTP
 from markupsafe import Markup, escape
 
 from dashboard import whatsapp, whatsapp_api, whatsapp_brain, whatsapp_web
-from dashboard import activity, ai_skip, pipeline_train, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
+from dashboard import activity, ai_skip, pipeline, pipeline_train, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, backend_of, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -315,7 +315,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                vobiz: Vobiz | None = None, watch_numbers: bool = True,
                watch_losses: bool = True, watch_wallets: bool | None = None,
                watch_notices: bool = True, watch_releases: bool = True, calls=None, watch_dialer: bool = True, test_calls_dialer=None,
-               graph=None, brain=None, watch_whatsapp: bool = True,
+               graph=None, brain=None, watch_whatsapp: bool = True, watch_pipeline: bool = True,
                razorpay: payments.Razorpay | None = None) -> FastAPI:
     db = db or Database(settings.database_url)
     if razorpay is None and settings.pay_on:
@@ -464,6 +464,24 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             except Exception as exc:  # noqa: BLE001 - try again next time
                 log.warning("whatsapp: not looked at this time: %s: %s", type(exc).__name__, str(exc)[:200])
             await asyncio.sleep(whatsapp_brain.REPLY_EVERY_S)
+
+    async def pipeline_forever() -> None:
+        """The Pipeline (dashboard/pipeline.py): every SORT_EVERY_S the calls not sorted yet; every few minutes the
+        owners' 9 AM summaries due."""
+        mail_at = 0.0
+        while True:
+            try:
+                for line in await pipeline.sort_once(db):
+                    log.info("pipeline %s", line)
+                if time.monotonic() >= mail_at:
+                    mail_at = time.monotonic() + 300
+                    if sent := await pipeline.daily_once(db, mailer):
+                        log.info("pipeline: %d daily summar%s emailed", sent, "y" if sent == 1 else "ies")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - try again next time
+                log.warning("pipeline: not sorted this time: %s: %s", type(exc).__name__, str(exc)[:200])
+            await asyncio.sleep(pipeline.SORT_EVERY_S)
 
     async def losses_watch_forever() -> None:
         """The loss guard: every LOSS_WATCH_S, charged calls that cost us more than they were charged
@@ -673,12 +691,16 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                                   "live": f"LIVE through Meta's Cloud API ({whatsapp_api.VERSION}); replies by the "
                                           f"{settings.whatsapp_ai} model; Embedded Signup "
                                           f"{'on' if settings.meta_config_id else 'off (no META_CONFIG_ID)'}"}[settings.whatsapp])
+        sorting = asyncio.create_task(pipeline_forever(), name="pipeline") if watch_pipeline else None
+        log.info("pipeline: %s", f"calls sorted every {pipeline.SORT_EVERY_S} s in workspaces with it on; owners'"
+                 f" summaries from 9 AM{'' if mailer.enabled else ' (not emailed: no EMAIL_SENDER)'}"
+                 if watch_pipeline else "off here")
         store = settings.recording_store
         expiring = asyncio.create_task(recording_store.prune_forever(store), name="recordings retention") if store else None
         log.info("recordings: %s", f"this machine's, then Supabase's (bucket {store.bucket}); Supabase's deleted after "
                  f"{recording_store.KEEP_DAYS} days" if store else "this machine's only")
         yield
-        for task in (expiring, alerts, syncing, watching, resuming, guarding, checking, noticing, releasing, dialing, chatting,
+        for task in (expiring, alerts, syncing, watching, resuming, guarding, checking, noticing, releasing, dialing, chatting, sorting,
                      *buying):
             if task is not None:
                 task.cancel()
@@ -1279,12 +1301,6 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         return await page(request, "/pipeline", "pipeline_train.html",
                           {**view, "done": request.query_params.get("done", ""), **(extra or {})}, status)
 
-    @app.get("/pipeline")
-    async def pipeline_home(request: Request) -> Response:
-        if await app_session(request) is None:
-            return RedirectResponse("/login", status_code=303)
-        return RedirectResponse("/pipeline/train", status_code=303)
-
     @app.get("/pipeline/train")
     async def pipeline_train_get(request: Request) -> Response:
         session = await app_session(request)
@@ -1358,6 +1374,158 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return await train_page(request, session, fields.get("employee"),
                                     {"batch_error": str(exc), "batch_input": fields}, 400)
         return train_back(fields.get("employee", ""), "batch", "batches")
+
+    # ------------------------------------------------------------------ the Pipeline: lists, people, to-dos (26 Dec 2026)
+
+    def pipeline_tz() -> ZoneInfo:
+        return ZoneInfo("Asia/Kolkata")
+
+    async def pipeline_view(request: Request, session: auth.Session, name: str, view: dict | None,
+                            extra: dict | None = None, status: int = 200) -> Response:
+        if view is None:
+            return RedirectResponse("/", status_code=303)
+        return await page(request, "/pipeline", name, {**view, "tz": pipeline_tz(), "now": datetime.now(pipeline_tz()),
+                                                       "done": request.query_params.get("done", ""),
+                                                       "bad": request.query_params.get("bad", ""), **(extra or {})},
+                          status)
+
+    async def pipeline_on(session: auth.Session) -> bool:
+        return await pipeline.enabled(db, session)
+
+    @app.get("/pipeline")
+    async def pipeline_home(request: Request) -> Response:
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        if not await pipeline_on(session):
+            return RedirectResponse("/", status_code=303)
+        return await pipeline_view(request, session, "pipeline_home.html",
+                                   await pipeline.home(db, session, datetime.now(pipeline_tz())))
+
+    @app.post("/pipeline/pilot")
+    async def pipeline_pilot(request: Request) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        try:
+            _, bad = await pipeline.set_pilot_numbers(db, session, fields.get("numbers", ""), client_ip(request))
+        except pipeline.Refused as exc:
+            if not await pipeline_on(session):
+                return RedirectResponse("/", status_code=303)
+            return await pipeline_view(request, session, "pipeline_home.html",
+                                       await pipeline.home(db, session, datetime.now(pipeline_tz())), {"error": str(exc)}, 400)
+        query = urlencode({"done": "pilot", **({"bad": ", ".join(bad)[:200]} if bad else {})})
+        return RedirectResponse(f"/pipeline?{query}#pilot", status_code=303)
+
+    async def people_page(request: Request, session: auth.Session, extra: dict | None = None, status: int = 200) -> Response:
+        if not await pipeline_on(session):
+            return RedirectResponse("/", status_code=303)
+        qp = request.query_params
+        try:
+            number = max(1, int(qp.get("page", "1")))
+        except ValueError:
+            number = 1
+        view = await pipeline.people(db, session, qp.get("list", ""), qp.get("q", ""), number)
+        return await pipeline_view(request, session, "pipeline_people.html", view, {"typed": {}, **(extra or {})}, status)
+
+    @app.get("/pipeline/people")
+    async def pipeline_people(request: Request) -> Response:
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        return await people_page(request, session)
+
+    @app.post("/pipeline/people")
+    async def pipeline_add(request: Request) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        try:
+            person_id = await pipeline.add_person(db, session, fields, client_ip(request))
+        except pipeline.Refused as exc:
+            return await people_page(request, session, {"error": str(exc), "typed": fields}, 400)
+        return RedirectResponse(f"/pipeline/people/{person_id}?done=added", status_code=303)
+
+    async def person_page(request: Request, session: auth.Session, person_id: str, extra: dict | None = None,
+                          status: int = 200) -> Response:
+        if not await pipeline_on(session):
+            return RedirectResponse("/", status_code=303)
+        view = await pipeline.person(db, session, person_id)
+        if view is None:
+            return RedirectResponse("/pipeline/people", status_code=303)
+        return await pipeline_view(request, session, "pipeline_person.html", view, extra, status)
+
+    @app.get("/pipeline/people/{person_id}")
+    async def pipeline_person(request: Request, person_id: str) -> Response:
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        return await person_page(request, session, person_id)
+
+    @app.post("/pipeline/people/{person_id}")
+    async def pipeline_person_act(request: Request, person_id: str) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        try:
+            await pipeline.act(db, session, person_id, fields.get("what", ""), fields, client_ip(request))
+        except pipeline.Refused as exc:
+            return await person_page(request, session, person_id, {"error": str(exc)}, 400)
+        return RedirectResponse(f"/pipeline/people/{person_id}?done={fields.get('what', '')[:12]}", status_code=303)
+
+    @app.post("/pipeline/people/{person_id}/task")
+    async def pipeline_person_task(request: Request, person_id: str) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        try:
+            await pipeline.add_task(db, session, person_id, fields.get("title", ""), fields.get("due", ""),
+                                    client_ip(request))
+        except pipeline.Refused as exc:
+            return await person_page(request, session, person_id, {"error": str(exc)}, 400)
+        return RedirectResponse(f"/pipeline/people/{person_id}?done=task", status_code=303)
+
+    @app.get("/pipeline/todo")
+    async def pipeline_todo(request: Request) -> Response:
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        if not await pipeline_on(session):
+            return RedirectResponse("/", status_code=303)
+        return await pipeline_view(request, session, "pipeline_todo.html",
+                                   await pipeline.todo(db, session, request.query_params.get("show", "")))
+
+    @app.post("/pipeline/todo/{task_id}")
+    async def pipeline_todo_done(request: Request, task_id: str) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        try:
+            person_id = await pipeline.finish_task(db, session, task_id, fields.get("note", ""), client_ip(request),
+                                                   cancel=fields.get("what") == "drop")
+        except pipeline.Refused as exc:
+            if not await pipeline_on(session):
+                return RedirectResponse("/", status_code=303)
+            return await pipeline_view(request, session, "pipeline_todo.html", await pipeline.todo(db, session, "open"),
+                                       {"error": str(exc)}, 400)
+        if fields.get("back") == "person":
+            return RedirectResponse(f"/pipeline/people/{person_id}?done=task", status_code=303)
+        return RedirectResponse("/pipeline/todo", status_code=303)
 
     @app.post("/settings/no-ai/add")
     async def no_ai_add(request: Request) -> Response:

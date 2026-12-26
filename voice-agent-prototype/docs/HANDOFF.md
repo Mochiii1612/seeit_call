@@ -3,6 +3,24 @@
 Short notes for whoever works on the other part. Newest first.
 
 
+## 26 Dec 2026: the Pipeline, part 2 (MayInKrish pilot): every call sorted → anything that writes calls, leads or do_not_call
+
+- **What:** in a workspace with the Pipeline on, the dashboard's `pipeline_forever` worker (every 10 s,
+  `dashboard/pipeline.py`) sorts each new call (`pipeline_due_calls()`, calls since `workspaces.pipeline_since`)
+  into one person per number (`pipeline_people`): a list (segment), a timeline (`pipeline_events`, one per call: so
+  a call is sorted once) and to-dos (`pipeline_tasks`, the team's or the AI's, at most one open of a kind). Pages
+  `/pipeline` (Overview), `/pipeline/people`, `/pipeline/people/<id>`, `/pipeline/todo`; the owner's 9 AM email
+  (`daily_once`, claimed in notices_sent). Migration 0050.
+- **The rule** (`decide`, pure): under 30 s or a closed/no-credit call → Call again + one AI call back next morning
+  (No response if short again after that call back was done); a wrong number; opted out (do_not_call from the call)
+  → No + no contact; HOD → HOD yes / Meeting booked / HOD no; student yes → Interested (+ ask resume), unclear →
+  Waiting for reply (+ brochure YES/NO), no → No (AI to-dos cancelled); a fee word → a team to-do; no WhatsApp →
+  team phone follow-up. Resume received / Enrolled / Meeting booked are never moved back by an unclear or short call.
+- **The AI's to-dos only wait** until part 3 (WhatsApp) and part 4 (automatic calls) carry them out.
+- **Test numbers** (`workspaces.pilot_numbers`, ≤50, Overview): while there are any, only these can be added by hand
+  (and, in later parts, messaged or called). The overall summary is put together from the fields (no paid request).
+- `./deploy.sh pipeline on` now sets `pipeline_since` when it switches on: calls from before are never sorted.
+
 ## 26 Dec 2026: the Pipeline, part 1 (MayInKrish pilot): Train the AI → anything that composes prompts or reads employees
 
 - **What:** a per-workspace Pipeline section (`workspaces.pipeline`, off; `./deploy.sh pipeline on|off`). Part 1 is

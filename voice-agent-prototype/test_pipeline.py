@@ -158,8 +158,8 @@ def flow(urls, clips_dir: Path) -> None:
 
         print("\nswitched on")
         db(urls, "UPDATE workspaces SET pipeline = true WHERE id = %s", ws)
-        check("Pipeline in the menu, opening Train the AI", 'href="/pipeline"' in client.get("/").text
-              and client.get("/pipeline").headers["location"] == "/pipeline/train")
+        check("Pipeline in the menu, its Overview opening, with Train the AI a tab", 'href="/pipeline"' in client.get("/").text
+              and client.get("/pipeline").status_code == 200 and 'href="/pipeline/train"' in client.get("/pipeline").text)
         text = client.get("/pipeline/train").text
         check("the page: the employee, a starting text from the website with [CONFIRM] lines, no batches",
               "Swathi" in text and "[CONFIRM]" in text and "600+ students placed" in text and "No batches yet." in text

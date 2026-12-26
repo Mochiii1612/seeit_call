@@ -6,6 +6,7 @@
   <h1>Train the AI</h1>
   <p class="card-sub">Everything your AI says about the business: your own words, and the courses and batches it can offer. Changes reach callers when you publish the employee.</p>
 </div>
+{% set tab = "train" %}{% include "_pipeline_tabs.html" %}
 {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
 
 {% if not employee %}

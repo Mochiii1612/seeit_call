@@ -289,7 +289,9 @@ def switch(admin_url: str, email: str, workspace_ref: str, on: bool) -> str:
     with psycopg.connect(admin_url, row_factory=dict_row) as conn:
         workspace = pick(owned(conn, email), workspace_ref)
         conn.execute("SELECT set_config('app.workspace_id', %s, true)", (str(workspace["id"]),))
-        conn.execute("UPDATE workspaces SET pipeline = %s WHERE id = %s", (on, workspace["id"]))
+        # Calls are sorted from when it is switched on (dashboard/pipeline.py): none from while it was off.
+        conn.execute("UPDATE workspaces SET pipeline_since = CASE WHEN %s AND NOT pipeline THEN now()"
+                     " ELSE pipeline_since END, pipeline = %s WHERE id = %s", (on, on, workspace["id"]))
         conn.execute("INSERT INTO activity_log (workspace_id, actor, action, target, after)"
                      " VALUES (%s, 'Callvilo', 'pipeline.switched', 'Pipeline', %s)",
                      (workspace["id"], "on" if on else "off"))

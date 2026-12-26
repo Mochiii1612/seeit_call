@@ -2455,3 +2455,18 @@ html[data-theme="dark"] .rt-lose { background: #280F0F; color: #EB9397; }
 html[data-theme="dark"] .rt-pay { background: #C9252B; color: #FFFFFF; border-color: transparent; }
 html[data-theme="dark"] .rt-pay:hover { background: #A81C21; color: #FFFFFF; }
 html[data-theme="dark"] .rt-ask, html[data-theme="dark"] .rt-zone { color: #AEB3B1; }
+html[data-theme="dark"] .pl-tabs a, html[data-theme="dark"] .pl-lists a { border: 1px solid var(--line, #313136); color: inherit; }
+html[data-theme="dark"] .pl-tabs a.is-on, html[data-theme="dark"] .pl-lists a.is-on { background: var(--ink, #1d1d24); color: var(--white, #fff); border-color: transparent; }
+html[data-theme="dark"] .pl-count { border: 1px solid var(--line, #313136); color: inherit; }
+html[data-theme="dark"] .pl-count:hover { border-color: currentColor; }
+html[data-theme="dark"] .pl-chip { background: #1A1C22; color: #C3C8D4; }
+html[data-theme="dark"] .pl-seg-interested, html[data-theme="dark"] .pl-seg-hod_yes, html[data-theme="dark"] .pl-seg-resume_received { background: #1A2A21; color: #A8E7C2; }
+html[data-theme="dark"] .pl-seg-enrolled, html[data-theme="dark"] .pl-seg-hod_meeting { background: #101B2E; color: #84A7E8; }
+html[data-theme="dark"] .pl-seg-waiting_reply, html[data-theme="dark"] .pl-seg-call_again { background: #322611; color: #FFD88F; }
+html[data-theme="dark"] .pl-seg-no, html[data-theme="dark"] .pl-seg-hod_no, html[data-theme="dark"] .pl-seg-no_response, html[data-theme="dark"] .pl-seg-wrong_number { background: #291818; color: #E09595; }
+html[data-theme="dark"] .pl-count.pl-seg-interested, html[data-theme="dark"] .pl-count.pl-seg-enrolled, html[data-theme="dark"] .pl-count.pl-seg-waiting_reply, html[data-theme="dark"] .pl-count.pl-seg-call_again, html[data-theme="dark"] .pl-count.pl-seg-no, html[data-theme="dark"] .pl-count.pl-seg-no_response, html[data-theme="dark"] .pl-count.pl-seg-resume_received, html[data-theme="dark"] .pl-count.pl-seg-hod_yes, html[data-theme="dark"] .pl-count.pl-seg-hod_meeting, html[data-theme="dark"] .pl-count.pl-seg-hod_no, html[data-theme="dark"] .pl-count.pl-seg-wrong_number { border-color: transparent; }
+html[data-theme="dark"] .pl-due { color: #AEB2BD; }
+html[data-theme="dark"] .pl-due.is-late { color: var(--danger, #EE847D); }
+html[data-theme="dark"] .pl-when { color: #AEB2BD; }
+html[data-theme="dark"] .pl-muted { color: #AEB2BD; }
+html[data-theme="dark"] .pl-details dt { color: #AEB2BD; }

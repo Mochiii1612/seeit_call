@@ -217,7 +217,7 @@ LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashbo
              test_dashboard_calendar test_numbers test_number_buy test_finance test_wallets
              test_grounding test_hire_v2 test_hire_doc test_employee_page test_test_calls test_number_requests test_rent_notices test_legal_pages test_calls_out test_outbound test_reminders
              test_campaigns test_campaign_scripts test_campaign_calls test_campaign_results test_campaign_contact test_privacy_exports test_whatsapp test_supabase test_recording_store
-             test_payments test_auto_release test_pipeline)
+             test_payments test_auto_release test_pipeline test_pipeline_people)
 DRAIN_MAX_S=900   # how long push and env wait for live calls to end
 
 # What push copies: the files git tracks in this directory, as they are on disk (the files

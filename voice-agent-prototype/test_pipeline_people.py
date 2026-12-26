@@ -1,0 +1,384 @@
+"""The Pipeline, part 2 (26 Dec 2026, the MayInKrish pilot): every call sorted into a list, each person's timeline,
+the to-dos and the 9 AM summary.
+
+Offline first: the sorting rule on its own (under 30 seconds, a student yes / unclear / no, a college HOD, a fee
+question, no WhatsApp, a wrong number, asked not to be called, someone further along kept where they are).
+
+Then against a throwaway database: calls written as the phone agent writes them are sorted by the worker, each once
+(a call with no number noted and skipped, calls from before the Pipeline was on and other workspaces' left alone);
+the pages show the lists, a person's summary, timeline and to-dos; the team marks enrolled (with a batch), marks no,
+stops all contact (onto the do-not-call list), adds notes and to-dos and ticks them off; people are added by hand
+only from the test numbers while there are any; the owner's 9 AM email goes once; another workspace sees nothing.
+
+No network, no API key, no paid request. Needs the laptop's Postgres (dev/compose.yaml).
+
+    python test_pipeline_people.py
+"""
+
+import asyncio
+import json
+import sys
+import uuid
+import warnings
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+import psycopg
+
+warnings.filterwarnings("ignore", message="Using `httpx` with `starlette.testclient`")
+from fastapi.testclient import TestClient  # noqa: E402
+
+from dashboard import pipeline  # noqa: E402
+from dashboard.db import Database  # noqa: E402
+from dashboard.otp import FakeSender  # noqa: E402
+from dashboard.testdb import throwaway_database  # noqa: E402
+from dashboard.web import create_app  # noqa: E402
+from test_dashboard_auth import post, settings, sign_in  # noqa: E402
+
+failures = 0
+INDIA = ZoneInfo("Asia/Kolkata")
+NOW = datetime(2026, 12, 26, 11, 0, tzinfo=INDIA)
+
+
+def check(label: str, ok: bool, detail: object = "") -> None:
+    global failures
+    failures += not ok
+    print(f"  {'ok  ' if ok else 'FAIL'} {label}" + (f"  {str(detail)[:300]}" if detail != "" and not ok else ""))
+
+
+def facts(duration=45, outcome="", fields=None, said="", opted=False, callback_at=None) -> pipeline.CallFacts:
+    return pipeline.CallFacts("inbound", duration, outcome, "A call.", fields or {}, said, opted, callback_at, NOW)
+
+
+def kinds(d: pipeline.Decision) -> list[tuple[str, str]]:
+    return [(t.kind, t.owner) for t in d.tasks]
+
+
+def offline() -> None:
+    print("the sorting rule")
+    decide = pipeline.decide
+    d = decide(facts(12), None, NOW, INDIA, False)
+    check("under 30 seconds: Call again, the AI calls back once, tomorrow at 10 am",
+          d.segment == "call_again" and kinds(d) == [("short_callback", "ai")]
+          and d.tasks[0].due_at == datetime(2026, 12, 27, 10, 0, tzinfo=INDIA), (d.segment, kinds(d)))
+    d = decide(facts(9), {"segment": "call_again", "kind": "student"}, NOW, INDIA, True)
+    check("  short again after the call back: No response, nothing more", d.segment == "no_response" and not d.tasks)
+    d = decide(facts(9), {"segment": "call_again", "kind": "student"}, NOW, INDIA, False)
+    check("  short again before the call back: still Call again (one call back, not two)",
+          d.segment == "call_again" and kinds(d) == [("short_callback", "ai")])
+    d = decide(facts(8), {"segment": "interested", "kind": "student"}, NOW, INDIA, False)
+    check("  someone Interested who calls briefly stays Interested, no call back", d.segment == "interested" and not d.tasks)
+    d = decide(facts(200, "closed"), None, NOW, INDIA, False)
+    check("  the line closed (they never talked to the AI): Call again too", d.segment == "call_again")
+
+    d = decide(facts(60, "call_back", {"caller_type": "College student", "interest": "Java course",
+                                       "whatsapp_ok": "yes"}, "What is the fee for this?", callback_at=NOW), None,
+               NOW, INDIA, False)
+    check("a student who wants a course: Interested; brochure + resume by the AI; the fee and the call back for the team",
+          d.segment == "interested" and d.kind == "student"
+          and kinds(d) == [("price_callback", "team"), ("call_back", "team"), ("ask_resume", "ai")], kinds(d))
+    d = decide(facts(60, "just_asking"), None, NOW, INDIA, False)
+    check("a student who didn't say yes or no: Waiting for reply, the brochure with YES / NO",
+          d.segment == "waiting_reply" and kinds(d) == [("send_brochure", "ai")], kinds(d))
+    d = decide(facts(60, "just_asking", {"whatsapp_ok": "No, I don't use WhatsApp"}), None, NOW, INDIA, False)
+    check("  no WhatsApp: the team follows up by phone instead", kinds(d) == [("follow_up_phone", "team")], kinds(d))
+    d = decide(facts(60, "just_asking"), {"segment": "resume_received", "kind": "student"}, NOW, INDIA, False)
+    check("  someone who sent their resume is never moved back", d.segment == "resume_received" and not d.tasks)
+    d = decide(facts(50, "not_interested"), {"segment": "waiting_reply", "kind": "student"}, NOW, INDIA, False)
+    check("a student who said no: No, the AI's plans cancelled", d.segment == "no" and d.cancel_ai and not d.tasks)
+    d = decide(facts(50, "", {"interest": "వద్దు"}), None, NOW, INDIA, False)
+    check("  'వద్దు' (don't want) is a no too", d.segment == "no")
+    check("a fee question in Telugu (ఫీజులు has ఫీజు)", pipeline.asked_price("ఫీజులు ఎంత?")
+          and not pipeline.asked_price("ఎంత మంది students ఉన్నారు?") and not pipeline.asked_price("coffee"))
+
+    d = decide(facts(70, "booked", {"caller_type": "HOD, ECE department", "college": "RISE"}, callback_at=NOW),
+               None, NOW, INDIA, False)
+    check("an HOD who agreed a meeting: Meeting booked; the team confirms, the AI sends the college brochure",
+          d.kind == "hod" and d.segment == "hod_meeting"
+          and kinds(d) == [("confirm_meeting", "team"), ("send_college_brochure", "ai")], kinds(d))
+    d = decide(facts(70, "just_asking", {"caller_type": "Placement officer"}), None, NOW, INDIA, False)
+    check("  interested, no meeting yet: HOD yes; the team fixes one", d.segment == "hod_yes"
+          and kinds(d) == [("fix_meeting", "team"), ("send_college_brochure", "ai")], kinds(d))
+    d = decide(facts(70, "not_interested", {"caller_type": "HOD"}), None, NOW, INDIA, False)
+    check("  said no: HOD no", d.segment == "hod_no" and d.cancel_ai)
+    check("'a college student' is a student, not an HOD",
+          pipeline.kind_of({"caller_type": "college student"}, "") == "student")
+
+    d = decide(facts(40, "wrong_number"), None, NOW, INDIA, False)
+    check("a wrong number: Wrong number", d.segment == "wrong_number" and not d.tasks)
+    d = decide(facts(40, "call_back", {"interest": "Java"}, opted=True), None, NOW, INDIA, False)
+    check("asked not to be called: No and no contact, whatever else they said", d.segment == "no" and d.no_contact
+          and not d.tasks)
+    d = decide(facts(15), {"segment": "new", "kind": "student", "no_contact": True}, NOW, INDIA, False)
+    check("no contact: no call back planned", d.segment == "call_again" and not d.tasks)
+
+    s = pipeline.overall_summary({"kind": "student", "name": "Ravi", "college": "QIS", "branch": "ECE",
+                                  "year_of_passing": "2026", "interest": "Java course", "segment": "interested",
+                                  "no_contact": False}, "Incoming call, 45 s: wants Java.", "Send the brochure")
+    check("the overall summary: who, what they want, where they are, the latest and the next step",
+          s == "Student: Ravi, QIS, ECE, passing 2026. Wants: Java course. Now: Interested. Latest: Incoming call, "
+               "45 s: wants Java. Next: Send the brochure.", s)
+
+
+# ------------------------------------------------------------------ against a database
+
+
+class Mail:
+    enabled = True
+    name = "test"
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, str, str]] = []
+
+    async def send(self, to: str, subject: str, body: str) -> None:
+        self.sent.append((to, subject, body))
+
+
+def admin(urls, sql: str, *args):
+    with psycopg.connect(urls.admin, autocommit=True) as conn:
+        cur = conn.execute(sql, args)
+        return cur.fetchall() if cur.description else []
+
+
+def call(urls, ws, number: str, seconds: int, outcome: str = "", *, fields=None, said=(), opted=False,
+         direction="inbound", callback_at=None, summary="They asked about training.", at=None) -> uuid.UUID:
+    """A call as the phone agent writes it (voice_agent/call_records.py): the call, its turns, the opt-out, the lead."""
+    started = at or datetime.now(timezone.utc) - timedelta(seconds=seconds + 5)
+    ours = "+918000000000"
+    cid = admin(urls, "INSERT INTO calls (workspace_id, provider, provider_call_id, direction, from_number, to_number,"
+                      " started_at, ended_at, duration_s, summary, outcome) VALUES (%s, 'vobiz', %s, %s, %s, %s, %s, %s,"
+                      " %s, %s, %s) RETURNING id",
+                ws, uuid.uuid4().hex, direction, number if direction == "inbound" else ours,
+                ours if direction == "inbound" else number, started, started + timedelta(seconds=seconds), seconds,
+                summary, outcome)[0][0]
+    for n, text in enumerate(said):
+        admin(urls, "INSERT INTO transcript_turns (workspace_id, call_id, n, speaker, text) VALUES (%s, %s, %s,"
+                    " 'caller', %s)", ws, cid, n, text)
+    if opted:
+        admin(urls, "INSERT INTO do_not_call (workspace_id, number, source, call_id) VALUES (%s, %s, 'caller', %s)",
+              ws, number, cid)
+    if fields is not None:
+        admin(urls, "INSERT INTO leads (workspace_id, call_id, caller_number, fields, outcome, callback_at)"
+                    " VALUES (%s, %s, %s, %s, %s, %s)", ws, cid, number, json.dumps(fields), outcome, callback_at)
+    return cid
+
+
+def sort(urls) -> list[str]:
+    async def run():
+        db = Database(urls.dashboard)
+        await db.open()
+        try:
+            return await pipeline.sort_once(db, datetime.now(INDIA))
+        finally:
+            await db.close()
+    return asyncio.run(run())
+
+
+def daily(urls, mail, now) -> int:
+    async def run():
+        db = Database(urls.dashboard)
+        await db.open()
+        try:
+            return await pipeline.daily_once(db, mail, now)
+        finally:
+            await db.close()
+    return asyncio.run(run())
+
+
+def person(urls, number: str):
+    rows = admin(urls, "SELECT id, segment, kind, name, college, no_contact, summary FROM pipeline_people"
+                       " WHERE phone = %s", number)
+    return rows[0] if rows else None
+
+
+def tasks(urls, pid) -> list[tuple[str, str, str]]:
+    return admin(urls, "SELECT kind, owner, status FROM pipeline_tasks WHERE person_id = %s ORDER BY created_at, kind", pid)
+
+
+def flow(urls) -> None:
+    sender = FakeSender()
+    app = create_app(settings(urls.dashboard, NUMBERS="0"), sender=sender, watch_pipeline=False)
+    with TestClient(app, follow_redirects=False) as client:
+        sign_in(client, sender, "9800000081")
+        ws, uid = admin(urls, "SELECT m.workspace_id, m.user_id FROM memberships m JOIN users u ON u.id = m.user_id"
+                              " WHERE u.phone = '+919800000081'")[0]
+        admin(urls, "UPDATE users SET email = 'owner@example.com' WHERE id = %s", uid)
+        admin(urls, "UPDATE workspaces SET name = 'Example Placements' WHERE id = %s", ws)
+
+        print("\nbefore the Pipeline is on")
+        early = call(urls, ws, "+919800000199", 50, "just_asking", fields={})
+        check("its pages: back to Overview", client.get("/pipeline").headers.get("location") == "/"
+              and client.get("/pipeline/people").headers.get("location") == "/")
+        check("no call sorted", sort(urls) == [] and person(urls, "+919800000199") is None)
+        admin(urls, "UPDATE workspaces SET pipeline = true, pipeline_since = now() WHERE id = %s", ws)
+        check("switched on: a call from before stays unsorted", sort(urls) == [])
+
+        other = admin(urls, "INSERT INTO workspaces (name) VALUES ('Another') RETURNING id")[0][0]
+        call(urls, other, "+919800000188", 50, "just_asking", fields={})
+
+        print("\ncalls sorted")
+        ravi = call(urls, ws, "+919800000101", 45, "call_back", said=("Hello", "What is the fee for Java?"),
+                    fields={"name": "Ravi", "caller_type": "Student", "college": "QIS College", "branch": "ECE",
+                            "year_of_passing": "2026", "interest": "Full Stack Java", "whatsapp_ok": "yes"},
+                    callback_at=datetime.now(timezone.utc) + timedelta(days=1),
+                    summary="Ravi, an ECE student, wants Full Stack Java and asked the fee.")
+        call(urls, ws, "+919800000102", 12, summary="")
+        call(urls, ws, "+919800000103", 70, "booked", fields={"name": "Dr. Rao", "caller_type": "HOD, ECE",
+                                                              "college": "RISE", "students_count": "120"},
+             callback_at=datetime.now(timezone.utc) + timedelta(days=2), summary="The ECE HOD booked a meeting.")
+        call(urls, ws, "+919800000104", 50, "just_asking", fields={"name": "Sita"}, summary="Sita asked about courses.")
+        call(urls, ws, "+919800000105", 40, "call_back", fields={"name": "Kiran", "interest": "CAD"}, opted=True)
+        call(urls, ws, "+919800000106", 35, "wrong_number")
+        blank = call(urls, ws, "", 60, "just_asking")
+        lines = sort(urls)
+        check("seven calls sorted, the other workspace's and the early one left alone", len(lines) == 7
+              and person(urls, "+919800000188") is None and person(urls, "+919800000199") is None, lines)
+        check("  each once: nothing more to sort", sort(urls) == [])
+        check("  the call with no number: noted as skipped", admin(
+              urls, "SELECT kind FROM pipeline_events WHERE call_id = %s", blank) == [("skipped",)])
+
+        p = person(urls, "+919800000101")
+        check("Ravi: Interested, a student, his details kept", p[1:5] == ("interested", "student", "Ravi", "QIS College"), p)
+        check("  the AI asks for his resume; the team calls about the fee and calls back",
+              sorted(tasks(urls, p[0])) == [("ask_resume", "ai", "open"), ("call_back", "team", "open"),
+                                            ("price_callback", "team", "open")], tasks(urls, p[0]))
+        check("  his summary", p[6].startswith("Student: Ravi, QIS College, ECE, passing 2026. Wants: Full Stack Java."
+                                               " Now: Interested. Latest: Incoming call, 45 s:"), p[6])
+        short = person(urls, "+919800000102")
+        check("the 12-second call: Call again, the AI's call back planned", short[1] == "call_again"
+              and tasks(urls, short[0]) == [("short_callback", "ai", "open")])
+        hod = person(urls, "+919800000103")
+        check("the HOD: Meeting booked; the team confirms, the AI sends the college brochure", hod[1:3] ==
+              ("hod_meeting", "hod") and sorted(tasks(urls, hod[0])) == [("confirm_meeting", "team", "open"),
+                                                                         ("send_college_brochure", "ai", "open")])
+        sita = person(urls, "+919800000104")
+        check("Sita, neither yes nor no: Waiting for reply, the brochure planned", sita[1] == "waiting_reply"
+              and tasks(urls, sita[0]) == [("send_brochure", "ai", "open")])
+        kiran = person(urls, "+919800000105")
+        check("Kiran asked not to be called: No, no contact, nothing planned", kiran[1] == "no" and kiran[5]
+              and tasks(urls, kiran[0]) == [])
+        check("the wrong number: Wrong number", person(urls, "+919800000106")[1] == "wrong_number")
+
+        print("\nlater calls")
+        call(urls, ws, "+919800000104", 55, "not_interested", fields={"name": "Sita"}, summary="Sita said no.")
+        call(urls, ws, "+919800000102", 8)
+        sort(urls)
+        check("Sita says no: No, her brochure cancelled", person(urls, "+919800000104")[1] == "no"
+              and tasks(urls, sita[0]) == [("send_brochure", "ai", "cancelled")])
+        check("a second short call before the call back: still one call back, still Call again",
+              person(urls, "+919800000102")[1] == "call_again"
+              and tasks(urls, short[0]) == [("short_callback", "ai", "open")])
+        admin(urls, "UPDATE pipeline_tasks SET status = 'done', done_at = now() WHERE person_id = %s", short[0])
+        call(urls, ws, "+919800000102", 6)
+        sort(urls)
+        check("  short again after the call back: No response", person(urls, "+919800000102")[1] == "no_response")
+        call(urls, ws, "+919800000107", 10)
+        sort(urls)
+        call(urls, ws, "+919800000107", 90, "just_asking", fields={"name": "Anil"}, direction="outbound")
+        sort(urls)
+        anil = person(urls, "+919800000107")
+        check("a long call after a short one (an outgoing one): the call back cancelled, Waiting for reply",
+              anil[1] == "waiting_reply" and sorted(tasks(urls, anil[0])) == [("send_brochure", "ai", "open"),
+                                                                           ("short_callback", "ai", "cancelled")],
+              tasks(urls, anil[0]))
+
+        print("\nthe pages")
+        text = client.get("/pipeline").text
+        check("the Overview: the lists with their counts, the team's to-dos, the AI's plans, the latest",
+              "Pipeline" in text and "Interested" in text and "Meeting booked" in text
+              and "Asked about the fee" in text and "Send the college brochure" in text
+              and "Sita said no." in text, text[:0])
+        check("  the Pipeline's tabs", all(t in text for t in ("Overview", "People", "To-do", "Train the AI")))
+        text = client.get("/pipeline/people?list=interested").text
+        check("People, Interested: Ravi only, his number masked", "Ravi" in text and "Sita" not in text
+              and "+919800000101" not in text, text[:0])
+        text = client.get("/pipeline/people?q=RISE").text
+        check("  search by college finds the HOD", "Dr. Rao" in text and "Ravi" not in text)
+        text = client.get(f"/pipeline/people/{p[0]}").text
+        check("Ravi's page: summary, to-dos, timeline with the call", "Wants: Full Stack Java" in text
+              and "Asked about the fee" in text and f"/conversations/{ravi}" in text, text[:0])
+        check("  someone else's person: back to People",
+              client.get(f"/pipeline/people/{uuid.uuid4()}").headers.get("location") == "/pipeline/people")
+
+        print("\nthe team")
+        batch = admin(urls, "INSERT INTO pipeline_batches (workspace_id, course, starts_on, mode) VALUES (%s,"
+                            " 'Full Stack Java', %s, 'offline') RETURNING id", ws, date.today() + timedelta(days=10))[0][0]
+        r = post(client, f"/pipeline/people/{p[0]}", {"what": "enrolled", "batch": str(batch)})
+        check("Mark enrolled, in a batch: Enrolled, the resume ask cancelled", r.status_code == 303
+              and admin(urls, "SELECT segment, batch_id FROM pipeline_people WHERE id = %s", p[0]) == [("enrolled", batch)]
+              and ("ask_resume", "ai", "cancelled") in tasks(urls, p[0]), r.status_code)
+        r = post(client, f"/pipeline/people/{p[0]}", {"what": "note", "note": "Joining on Monday."})
+        check("  a note on the timeline, by the team", admin(
+              urls, "SELECT count(*) FROM pipeline_events WHERE person_id = %s AND kind = 'team' AND summary ="
+                    " 'Note: Joining on Monday.'", p[0])[0][0] == 1)
+        fee = admin(urls, "SELECT id FROM pipeline_tasks WHERE person_id = %s AND kind = 'price_callback'", p[0])[0][0]
+        r = post(client, f"/pipeline/todo/{fee}", {"note": "Told him: pay after placement", "back": "person"})
+        check("  a to-do done, with what came of it, back to his page", r.status_code == 303
+              and r.headers["location"].startswith(f"/pipeline/people/{p[0]}")
+              and admin(urls, "SELECT status, result FROM pipeline_tasks WHERE id = %s", fee)
+              == [("done", "Told him: pay after placement")])
+        r = post(client, f"/pipeline/todo/{fee}", {"note": ""})
+        check("  not twice", r.status_code == 400 and "done already" in r.text)
+        r = post(client, f"/pipeline/people/{p[0]}/task", {"title": "Send the joining kit", "due": "2027-01-04T10:00"})
+        check("  a to-do of their own", r.status_code == 303 and admin(
+              urls, "SELECT owner, due_at FROM pipeline_tasks WHERE title = 'Send the joining kit'")
+              == [("team", datetime(2027, 1, 4, 10, 0, tzinfo=INDIA))])
+        r = post(client, f"/pipeline/people/{hod[0]}", {"what": "stop"})
+        check("Stop all contact: no contact, on the do-not-call list (by the team), the AI's plans cancelled",
+              person(urls, "+919800000103")[5] and admin(urls, "SELECT source FROM do_not_call WHERE number ="
+                                                                " '+919800000103'") == [("team",)]
+              and ("send_college_brochure", "ai", "cancelled") in tasks(urls, hod[0]))
+        r = post(client, f"/pipeline/people/{sita[0]}", {"what": "reopen"})
+        check("Open again: Sita back on Interested", person(urls, "+919800000104")[1] == "interested")
+        check("  each change in the activity log", admin(
+              urls, "SELECT count(*) FROM activity_log WHERE action LIKE 'pipeline.%%'")[0][0] >= 5)
+
+        print("\nadding people, and the test numbers")
+        r = post(client, "/pipeline/pilot", {"numbers": "98000 00201\n+91 98000 00202\nnot a number"})
+        check("test numbers saved; what wasn't a number said", r.status_code == 303 and "bad=not+a+number" in
+              r.headers["location"] and admin(urls, "SELECT pilot_numbers FROM workspaces WHERE id = %s", ws)
+              == [(["+919800000201", "+919800000202"],)], r.headers.get("location"))
+        r = post(client, "/pipeline/people", {"phone": "9800000301", "name": "Not a tester", "kind": "student"})
+        check("adding a number not on the test list: refused", r.status_code == 400 and "test numbers" in r.text
+              and person(urls, "+919800000301") is None)
+        r = post(client, "/pipeline/people", {"phone": "9800000201", "name": "Principal Reddy", "kind": "hod",
+                                              "college": "VR College"})
+        added = person(urls, "+919800000201")
+        check("a test number added (an HOD): New, the AI's first call planned", r.status_code == 303 and added
+              and added[1:3] == ("new", "hod") and tasks(urls, added[0]) == [("first_call", "ai", "open")], added)
+        r = post(client, "/pipeline/people", {"phone": "9800000201", "name": "Again"})
+        check("  not twice", r.status_code == 400 and "on the list already" in r.text)
+        admin(urls, "UPDATE workspaces SET pilot_numbers = '{}' WHERE id = %s", ws)
+        r = post(client, "/pipeline/people", {"phone": "9800000103", "name": "Rao"})
+        check("  a number that asked not to be called: refused", r.status_code == 400 and "asked not to be called"
+              in r.text)
+
+        print("\nthe 9 AM summary")
+        mail = Mail()
+        check("before 9 AM: not sent", daily(urls, mail, NOW.replace(hour=8, minute=30) + timedelta(days=1)) == 0)
+        tomorrow = datetime.now(INDIA).replace(hour=9, minute=30) + timedelta(days=1)
+        check("from 9 AM: sent to the owner, once", daily(urls, mail, tomorrow) == 1 and daily(urls, mail, tomorrow) == 0
+              and mail.sent[0][0] == "owner@example.com", mail.sent)
+        subject, body = mail.sent[0][1:]
+        check("  yesterday's calls, the lists, the team's to-dos", subject.startswith("Example Placements daily: ")
+              and "Students: Interested 1" in body and "HODs: HOD yes 0, Meeting booked 1" in body
+              and "Your to-do list" in body and "Send the joining kit" in body, body)
+
+        print("\nanother workspace")
+        with psycopg.connect(urls.dashboard, autocommit=False) as conn:
+            conn.execute("SELECT set_config('app.workspace_id', %s, true)", (str(other),))
+            seen = conn.execute("SELECT (SELECT count(*) FROM pipeline_people), (SELECT count(*) FROM pipeline_events),"
+                                " (SELECT count(*) FROM pipeline_tasks)").fetchone()
+        check("sees no people, no timeline, no to-dos", seen == (0, 0, 0), seen)
+
+
+def main() -> None:
+    offline()
+    with throwaway_database() as urls:
+        flow(urls)
+    print(f"\n{'all passed' if not failures else f'{failures} FAILED'}")
+    sys.exit(1 if failures else 0)
+
+
+if __name__ == "__main__":
+    main()

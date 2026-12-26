@@ -1,0 +1,741 @@
+"""The Pipeline, part 2 (26 Dec 2026, the MayInKrish pilot; migrations/0050): every call sorted into a list, each
+person's timeline, the to-dos, and the 9 AM summary.
+
+    lines = await sort_once(db, now)               # the dashboard's worker: the calls not sorted yet
+    decision = decide(call, person, now, tz, had_short_callback)   # the rule, on its own (no database)
+    view = await home(db, session, tz)             # the Pipeline's pages: home, people, a person, to-dos
+    sent = await daily_once(db, mailer, now)       # the owner's 9 AM summary, once a day
+
+How a call is sorted (the user's decisions, 25 Dec 2026):
+  - a wrong number: on Wrong number, nothing more;
+  - they asked not to be called (do_not_call from the call): No, and no contact from then on;
+  - under SHORT_S seconds: Call again, and the AI calls back once, the next morning; a second short call after
+    that call back: No response. Someone further along (interested, resume in, enrolled, a meeting) keeps their list;
+  - a college HOD: a meeting agreed on the call is Meeting booked (the team confirms it); otherwise HOD yes (the AI
+    sends the college brochure, the team fixes a meeting), or HOD no when they said no;
+  - a student who said no: No, and the AI's plans for them are cancelled ("no means no");
+  - a student who wants a course or a job: Interested (the AI sends the brochure and asks for the resume);
+  - a student who neither said yes nor no: Waiting for reply (the AI sends the brochure and asks YES or NO);
+  - asked about the fee: a to-do for the team to call back with it (the AI never says a fee).
+They said no to WhatsApp: no brochure; the team follows up by phone instead. The AI's to-dos are carried out by the
+next parts (WhatsApp, automatic calls); until then they show as planned.
+
+A person's overall summary is put together from what is known, the latest step and the next one: no paid request.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, time, timedelta
+from zoneinfo import ZoneInfo
+
+import psycopg
+
+from dashboard import activity, ai_skip
+from dashboard.auth import Session
+from dashboard.db import Database
+from dashboard.leads import mask
+from dashboard.phones import normalize_phone
+
+log = logging.getLogger(__name__)
+
+SHORT_S = 30
+SORT_EVERY_S = 10
+SORT_AT_ONCE = 20
+INDIA = ZoneInfo("Asia/Kolkata")
+CALL_AGAIN_AT = time(10, 0)  # the short call's call back: the next morning
+DAILY_FROM = time(9, 0)
+PAGE_SIZE = 25
+
+# The lists: label, who they are for, and what it means.
+SEGMENTS = {
+    "new": ("New", "student", "Added, not called yet"),
+    "interested": ("Interested", "student", "Wants a course or a job"),
+    "waiting_reply": ("Waiting for reply", "student", "Brochure sent or to send; asked YES or NO"),
+    "resume_received": ("Resume received", "student", "Sent their resume"),
+    "enrolled": ("Enrolled", "student", "Joined a batch"),
+    "call_again": ("Call again", "student", "The call was under 30 seconds"),
+    "no_response": ("No response", "student", "Didn't pick up or talk, even after the call back"),
+    "no": ("No", "student", "Said no: no more contact"),
+    "hod_yes": ("HOD yes", "hod", "Interested in campus training"),
+    "hod_meeting": ("Meeting booked", "hod", "A meeting with the team is agreed"),
+    "hod_no": ("HOD no", "hod", "Said no"),
+    "wrong_number": ("Wrong number", "student", "Meant to call someone else"),
+}
+STUDENT_LISTS = ("interested", "waiting_reply", "resume_received", "enrolled", "call_again", "no_response", "no", "new")
+HOD_LISTS = ("hod_yes", "hod_meeting", "hod_no")
+EARLY = {"new", "call_again", "no_response"}  # a short call moves only these
+FURTHER = {"interested", "resume_received", "enrolled", "hod_meeting"}  # an unclear call never moves these back
+
+PRICE_WORDS = ("fee", "fees", "price", "cost", "how much", "charges", "emi", "ఫీజు", "ఫీ", "ధర", "ఖర్చు", "फीस", "कीमत",
+               "खर्च", "கட்டணம்", "விலை")
+HOD_WORDS = ("hod", "head of", "placement officer", "principal", "tpo", "faculty", "department", "lecturer", "professor",
+             "college", "staff")
+STUDENT_WORDS = ("student", "graduate", "fresher", "b.tech", "btech", "degree", "diploma", "job seeker", "passed out")
+NO_WORDS = ("not interested", "no interest", "not now", "don't want", "do not want", "వద్దు", "ఇష్టం లేదు", "नहीं",
+            "வேண்டாம்")
+YES_OK = ("yes", "ok", "okay", "sure", "send", "fine", "haa", "avunu", "అవును", "సరే", "हाँ", "हां", "ஆமா", "சரி")
+NOT_TALKED = ("closed", "no_credit")  # the line was closed, or out of credit: they never talked to the AI
+
+
+@dataclass
+class CallFacts:
+    direction: str
+    duration_s: int
+    outcome: str
+    summary: str
+    fields: dict
+    caller_text: str
+    opted_out: bool
+    callback_at: datetime | None
+    started_at: datetime
+
+
+@dataclass
+class TaskPlan:
+    kind: str
+    title: str
+    owner: str  # 'ai' or 'team'
+    due_at: datetime | None = None
+
+
+@dataclass
+class Decision:
+    segment: str
+    kind: str
+    tasks: list[TaskPlan] = field(default_factory=list)
+    cancel_ai: bool = False  # their plans for the AI are off: they said no, or asked not to be called
+    cancel: tuple[str, ...] = ()  # open to-dos of these kinds are done with (a long call after a short one)
+    no_contact: bool = False
+    note: str = ""
+
+
+def _text(value) -> str:
+    return " ".join(str(value or "").split())
+
+
+def _words(text: str, words: tuple[str, ...]) -> bool:
+    """Any of these words in the text: whole words for English, anywhere for Indian scripts (ఫీజులు has ఫీజు)."""
+    text = (text or "").lower()
+    return any((w in text) if not w.isascii() else re.search(r"(?<![a-z0-9])" + re.escape(w) + r"(?![a-z0-9])", text)
+               for w in words)
+
+
+def kind_of(fields: dict, summary: str, current: str = "student") -> str:
+    """'hod' or 'student', from what the call noted ("Student or college"), else its summary, else as before."""
+    said = _text(fields.get("caller_type")).lower()
+    if said:  # "a college student" is a student: the student words first
+        return "student" if _words(said, STUDENT_WORDS) else "hod" if _words(said, HOD_WORDS) else current
+    if _words(summary, ("hod", "head of department", "placement officer", "principal", "tpo", "campus training")):
+        return "hod"
+    return current
+
+
+def interest_of(fields: dict, outcome: str) -> str:
+    """'yes', 'no' or 'unclear'."""
+    if outcome == "not_interested":
+        return "no"
+    said = _text(fields.get("interest")).lower()
+    if said and (_words(said, NO_WORDS) or said in ("no", "none", "nothing", "nil")):
+        return "no"
+    if outcome in ("booked", "call_back") or said:
+        return "yes"
+    return "unclear"
+
+
+def whatsapp_of(fields: dict) -> bool | None:
+    said = _text(fields.get("whatsapp_ok")).lower()
+    if not said:
+        return None
+    if said.startswith(("no", "not", "don't", "do not")) or "no whatsapp" in said:
+        return False
+    return True if _words(said, YES_OK) or said.startswith("y") else None
+
+
+def asked_price(caller_text: str) -> bool:
+    return _words(caller_text, PRICE_WORDS)
+
+
+def next_morning(now: datetime, tz: ZoneInfo) -> datetime:
+    local = now.astimezone(tz)
+    return datetime.combine(local.date() + timedelta(days=1), CALL_AGAIN_AT, tzinfo=tz)
+
+
+def decide(call: CallFacts, person: dict | None, now: datetime, tz: ZoneInfo, had_short_callback: bool) -> Decision:
+    """Where this call puts its person, and what is to be done next."""
+    current = (person or {}).get("segment") or "new"
+    kind = kind_of(call.fields, call.summary, (person or {}).get("kind") or "student")
+    no_contact = bool((person or {}).get("no_contact"))
+    if call.outcome == "wrong_number":
+        return Decision("wrong_number", kind, cancel_ai=True, note="Wrong number")
+    if call.opted_out:
+        return Decision("hod_no" if kind == "hod" else "no", kind, cancel_ai=True, no_contact=True,
+                        note="Asked not to be called again")
+    tasks: list[TaskPlan] = []
+    if asked_price(call.caller_text):
+        tasks.append(TaskPlan("price_callback", "Asked about the fee: call back with the fee details", "team", now))
+    if call.duration_s < SHORT_S or call.outcome in NOT_TALKED:
+        if current not in EARLY:
+            return Decision(current, kind, tasks, note="A short call; their list stays as it was")
+        if had_short_callback and current in ("call_again", "no_response"):
+            return Decision("no_response", kind, tasks, note="Short again after the call back")
+        if not no_contact:
+            tasks.append(TaskPlan("short_callback", "Call again: the last call was under 30 seconds", "ai",
+                                  next_morning(now, tz)))
+        return Decision("call_again", kind, tasks, note="Under 30 seconds" if call.outcome not in NOT_TALKED
+                        else "They didn't get to talk to the AI")
+    interest = interest_of(call.fields, call.outcome)
+    whatsapp = whatsapp_of(call.fields)
+    cancel = ("short_callback",)
+    if kind == "hod":
+        if interest == "no":
+            return Decision("hod_no", kind, tasks, cancel_ai=True, cancel=cancel, note="The HOD said no")
+        if call.outcome == "booked":
+            tasks.append(TaskPlan("confirm_meeting", "Confirm the meeting with the HOD", "team", call.callback_at or now))
+            segment = "hod_meeting"
+        else:
+            segment = current if current == "hod_meeting" else "hod_yes"
+            if segment == "hod_yes":
+                tasks.append(TaskPlan("fix_meeting", "Call the HOD to fix a meeting", "team", now))
+        if whatsapp is False:
+            tasks.append(TaskPlan("follow_up_phone", "No WhatsApp: send the campus training details another way",
+                                  "team", now))
+        elif not no_contact:
+            tasks.append(TaskPlan("send_college_brochure", "Send the college brochure on WhatsApp", "ai", now))
+        return Decision(segment, kind, tasks, cancel=cancel, note="HOD interested" if segment == "hod_yes"
+                        else "Meeting booked")
+    if interest == "no":
+        return Decision("no", kind, tasks, cancel_ai=True, cancel=cancel, note="Said no")
+    if interest == "yes":
+        segment = current if current in ("resume_received", "enrolled") else "interested"
+        if call.outcome == "call_back" and call.callback_at:
+            tasks.append(TaskPlan("call_back", "Call back as agreed on the call", "team", call.callback_at))
+        if segment == "interested":
+            if whatsapp is False:
+                tasks.append(TaskPlan("follow_up_phone", "No WhatsApp: ask for the resume by phone", "team", now))
+            elif not no_contact:
+                tasks.append(TaskPlan("ask_resume", "Send the brochure on WhatsApp and ask for their resume", "ai", now))
+        return Decision(segment, kind, tasks, cancel=cancel, note="Interested")
+    segment = current if current in FURTHER or current == "waiting_reply" else "waiting_reply"
+    if segment == "waiting_reply":
+        if whatsapp is False:
+            tasks.append(TaskPlan("follow_up_phone", "No WhatsApp: call to ask whether they're interested", "team",
+                                  now + timedelta(days=1)))
+        elif not no_contact:
+            tasks.append(TaskPlan("send_brochure", "Send the brochure on WhatsApp and ask: interested? YES or NO",
+                                  "ai", now))
+    return Decision(segment, kind, tasks, cancel=cancel, note="Didn't say yes or no")
+
+
+def duration_text(seconds: int) -> str:
+    seconds = max(0, int(seconds or 0))
+    return f"{seconds} s" if seconds < 60 else f"{seconds // 60} min" + (f" {seconds % 60} s" if seconds % 60 else "")
+
+
+def overall_summary(person: dict, last_event: str, next_task: str) -> str:
+    """Who they are, what they want, where they are, the latest step and the next one."""
+    who = "College HOD" if person["kind"] == "hod" else "Student"
+    bits = [b for b in (person.get("name"), person.get("college"), person.get("branch"),
+                        f"passing {person['year_of_passing']}" if person.get("year_of_passing") else "") if b]
+    parts = [f"{who}{': ' + ', '.join(bits) if bits else ''}."]
+    if person.get("interest"):
+        parts.append(f"Wants: {person['interest']}.")
+    parts.append(f"Now: {SEGMENTS.get(person['segment'], (person['segment'],))[0]}.")
+    if last_event:
+        parts.append(f"Latest: {last_event[:300]}")
+    if next_task:
+        parts.append(f"Next: {next_task}.")
+    if person.get("no_contact"):
+        parts.append("No contact: asked not to be called.")
+    return " ".join(parts)[:1200]
+
+
+# ------------------------------------------------------------------ the worker
+
+
+async def _facts(q, call_id) -> tuple[dict | None, CallFacts | None]:
+    call = await q.one("SELECT id, direction, from_number, to_number, duration_s, outcome, summary, started_at"
+                       " FROM calls WHERE workspace_id = %(ws)s AND id = %(id)s", id=call_id)
+    if call is None:
+        return None, None
+    lead = await q.one("SELECT fields, callback_at FROM leads WHERE workspace_id = %(ws)s AND call_id = %(id)s",
+                       id=call_id)
+    turns = await q.all("SELECT text FROM transcript_turns WHERE workspace_id = %(ws)s AND call_id = %(id)s"
+                        " AND speaker = 'caller' ORDER BY n", id=call_id)
+    opted = await q.one("SELECT 1 AS yes FROM do_not_call WHERE workspace_id = %(ws)s AND call_id = %(id)s"
+                        " AND source = 'caller'", id=call_id)
+    return call, CallFacts(direction=call["direction"], duration_s=int(call["duration_s"] or 0),
+                           outcome=call["outcome"] or "", summary=call["summary"] or "",
+                           fields=(lead or {}).get("fields") or {}, caller_text=" ".join(t["text"] for t in turns),
+                           opted_out=opted is not None, callback_at=(lead or {}).get("callback_at"),
+                           started_at=call["started_at"])
+
+
+def _detail(fields: dict, key: str, limit: int) -> str:
+    return _text(fields.get(key))[:limit]
+
+
+async def refresh_summary(q, person_id) -> None:
+    person = await q.one("SELECT * FROM pipeline_people WHERE workspace_id = %(ws)s AND id = %(id)s", id=person_id)
+    if person is None:
+        return
+    last = await q.one("SELECT summary FROM pipeline_events WHERE workspace_id = %(ws)s AND person_id = %(id)s"
+                       " ORDER BY at DESC LIMIT 1", id=person_id)
+    nxt = await q.one("SELECT title FROM pipeline_tasks WHERE workspace_id = %(ws)s AND person_id = %(id)s"
+                      " AND status = 'open' ORDER BY due_at NULLS LAST, created_at LIMIT 1", id=person_id)
+    await q.execute("UPDATE pipeline_people SET summary = %(s)s WHERE workspace_id = %(ws)s AND id = %(id)s",
+                    id=person_id, s=overall_summary(person, last["summary"] if last else "", nxt["title"] if nxt else ""))
+
+
+async def _open_task(q, person_id, plan: TaskPlan) -> None:
+    await q.execute("INSERT INTO pipeline_tasks (workspace_id, person_id, kind, title, owner, due_at)"
+                    " VALUES (%(ws)s, %(p)s, %(k)s, %(t)s, %(o)s, %(d)s)"
+                    " ON CONFLICT (person_id, kind) WHERE status = 'open' DO NOTHING",
+                    p=person_id, k=plan.kind, t=plan.title[:200], o=plan.owner, d=plan.due_at)
+
+
+async def _cancel(q, person_id, why: str, *, ai_only: bool = False, kinds: tuple[str, ...] = ()) -> None:
+    sql = ("UPDATE pipeline_tasks SET status = 'cancelled', result = %(why)s, done_at = now()"
+           " WHERE workspace_id = %(ws)s AND person_id = %(p)s AND status = 'open'")
+    if ai_only:
+        sql += " AND owner = 'ai'"
+    if kinds:
+        sql += " AND kind = ANY(%(kinds)s)"
+    await q.execute(sql, p=person_id, why=why[:400], kinds=list(kinds))
+
+
+async def sort_call(q, call_id, now: datetime) -> str:
+    """Sorts one call (in its workspace's transaction): its person, list, timeline entry and to-dos."""
+    call, facts = await _facts(q, call_id)
+    if call is None:
+        return f"call {str(call_id)[:8]}: gone"
+    phone = call["from_number"] if call["direction"] == "inbound" else call["to_number"]
+    if not re.fullmatch(r"\+[1-9][0-9]{7,14}", phone or ""):
+        await q.execute("INSERT INTO pipeline_events (workspace_id, kind, summary, call_id) VALUES (%(ws)s, 'skipped',"
+                        " 'No number to file it under', %(c)s)", c=call_id)
+        return f"call {str(call_id)[:8]}: no number, skipped"
+    place = await q.one("SELECT timezone FROM workspaces WHERE id = %(ws)s")
+    tz = ZoneInfo(place["timezone"] if place and place["timezone"] else "Asia/Kolkata")
+    person = await q.one("SELECT * FROM pipeline_people WHERE workspace_id = %(ws)s AND phone = %(p)s FOR UPDATE",
+                         p=phone)
+    had = bool(person) and (await q.one("SELECT count(*) AS n FROM pipeline_tasks WHERE workspace_id = %(ws)s"
+                                        " AND person_id = %(p)s AND kind = 'short_callback' AND status = 'done'",
+                                        p=person["id"]))["n"] > 0
+    d = decide(facts, person, now, tz, had)
+    f = facts.fields
+    if person is None:
+        person = await q.one("INSERT INTO pipeline_people (workspace_id, phone, kind, segment) VALUES (%(ws)s, %(p)s,"
+                             " %(k)s, %(s)s) RETURNING *", p=phone, k=d.kind, s=d.segment)
+    keep = {k: _detail(f, k, n) for k, n in (("name", 120), ("college", 160), ("branch", 120),
+                                             ("year_of_passing", 20), ("interest", 160))}
+    whatsapp = whatsapp_of(f)
+    await q.execute(
+        "UPDATE pipeline_people SET kind = %(kind)s, segment = %(seg)s, no_contact = no_contact OR %(nc)s,"
+        " name = CASE WHEN %(name)s <> '' THEN %(name)s ELSE name END,"
+        " college = CASE WHEN %(college)s <> '' THEN %(college)s ELSE college END,"
+        " branch = CASE WHEN %(branch)s <> '' THEN %(branch)s ELSE branch END,"
+        " year_of_passing = CASE WHEN %(year)s <> '' THEN %(year)s ELSE year_of_passing END,"
+        " interest = CASE WHEN %(interest)s <> '' THEN %(interest)s ELSE interest END,"
+        " whatsapp_ok = coalesce(%(wa)s, whatsapp_ok), fields = fields || %(fields)s::jsonb,"
+        " last_call_at = greatest(coalesce(last_call_at, %(at)s), %(at)s), updated_at = now()"
+        " WHERE workspace_id = %(ws)s AND id = %(id)s",
+        id=person["id"], kind=d.kind, seg=d.segment, nc=d.no_contact, name=keep["name"], college=keep["college"],
+        branch=keep["branch"], year=keep["year_of_passing"], interest=keep["interest"], wa=whatsapp,
+        fields=_fields_json(f), at=facts.started_at)
+    if d.cancel_ai:
+        await _cancel(q, person["id"], d.note, ai_only=True)
+    if d.cancel:
+        await _cancel(q, person["id"], "They talked on a later call", kinds=d.cancel)
+    for plan in d.tasks:
+        await _open_task(q, person["id"], plan)
+    way = "Incoming" if facts.direction == "inbound" else "Outgoing"
+    label = SEGMENTS[d.segment][0]
+    said = facts.summary.strip().rstrip(".") + "." if facts.summary.strip() else "No summary."
+    line = f"{way} call, {duration_text(facts.duration_s)}: {said} Sorted: {label}" \
+           + (f" ({d.note})." if d.note and d.note.lower() != label.lower() else ".")
+    await q.execute("INSERT INTO pipeline_events (workspace_id, person_id, kind, summary, call_id, at)"
+                    " VALUES (%(ws)s, %(p)s, 'call', %(s)s, %(c)s, %(at)s)", p=person["id"], s=line[:600], c=call_id,
+                    at=facts.started_at)
+    await refresh_summary(q, person["id"])
+    return f"call {str(call_id)[:8]} ({mask(phone)}): {SEGMENTS[d.segment][0]}, {len(d.tasks)} to-do(s)"
+
+
+def _fields_json(fields: dict) -> str:
+    import json
+    return json.dumps({k: _text(v)[:200] for k, v in (fields or {}).items() if _text(v)}, ensure_ascii=False)
+
+
+async def sort_once(db: Database, now: datetime | None = None, limit: int = SORT_AT_ONCE) -> list[str]:
+    """The calls not sorted yet, each in its own workspace transaction; a log line each."""
+    now = now or datetime.now(INDIA)
+    async with db.identity() as q:
+        due = await q.all("SELECT * FROM pipeline_due_calls(%(n)s)", n=limit)
+    lines = []
+    for row in due:
+        try:
+            async with db.workspace(row["workspace_id"], None) as q:
+                lines.append(await sort_call(q, row["call_id"], now))
+        except psycopg.errors.UniqueViolation:
+            continue  # sorted meanwhile
+        except Exception as exc:  # noqa: BLE001 - the next call still gets sorted; this one is tried again
+            log.warning("pipeline: call %s not sorted: %s: %s", str(row["call_id"])[:8], type(exc).__name__,
+                        str(exc)[:200])
+    return lines
+
+
+# ------------------------------------------------------------------ the team's actions
+
+
+class Refused(ValueError):
+    """Why an action was refused, in words for the team."""
+
+
+def can_edit(session: Session) -> bool:
+    return session.can("owner", "manager")
+
+
+def _uuid(raw) -> uuid.UUID | None:
+    try:
+        return uuid.UUID(str(raw))
+    except (TypeError, ValueError):
+        return None
+
+
+async def _on(q) -> dict:
+    row = await q.one("SELECT pipeline, pilot_numbers, timezone FROM workspaces WHERE id = %(ws)s")
+    if not (row and row["pipeline"]):
+        raise Refused("The Pipeline is not on for this workspace.")
+    return row
+
+
+async def _person(q, person_id) -> dict:
+    pid = _uuid(person_id)
+    person = await q.one("SELECT * FROM pipeline_people WHERE workspace_id = %(ws)s AND id = %(id)s FOR UPDATE",
+                         id=pid) if pid else None
+    if person is None:
+        raise Refused("That person is no longer on the list.")
+    return person
+
+
+async def _team_event(q, session: Session, person_id, text: str) -> None:
+    await q.execute("INSERT INTO pipeline_events (workspace_id, person_id, kind, summary, actor)"
+                    " VALUES (%(ws)s, %(p)s, 'team', %(s)s, %(a)s)", p=person_id, s=text[:600],
+                    a=(session.name or "The team")[:120])
+
+
+async def add_person(db: Database, session: Session, fields: dict, ip: str | None) -> uuid.UUID:
+    """A student or HOD the team adds by hand; the AI makes the first call (the automatic calls, next part)."""
+    if not can_edit(session):
+        raise Refused("Only the workspace's owner or a manager can add people.")
+    phone = normalize_phone(fields.get("phone", ""))
+    if phone is None:
+        raise Refused("Give a 10-digit mobile number.")
+    kind = "hod" if fields.get("kind") == "hod" else "student"
+    name = _text(fields.get("name"))[:120]
+    college = _text(fields.get("college"))[:160]
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        ws = await _on(q)
+        if ws["pilot_numbers"] and phone not in ws["pilot_numbers"]:
+            raise Refused("During the pilot only its test numbers can be added. Add this number to the test numbers "
+                          "first.")
+        if await q.one("SELECT 1 AS yes FROM pipeline_people WHERE workspace_id = %(ws)s AND phone = %(p)s", p=phone):
+            raise Refused("That number is on the list already.")
+        if await q.one("SELECT 1 AS yes FROM do_not_call WHERE workspace_id = %(ws)s AND number = %(p)s", p=phone):
+            raise Refused("That number asked not to be called.")
+        row = await q.one("INSERT INTO pipeline_people (workspace_id, phone, name, kind, college, source)"
+                          " VALUES (%(ws)s, %(p)s, %(n)s, %(k)s, %(c)s, 'team') RETURNING id",
+                          p=phone, n=name, k=kind, c=college)
+        await _team_event(q, session, row["id"], f"Added by {session.name or 'the team'}.")
+        await _open_task(q, row["id"], TaskPlan("first_call", "First call: introduce the "
+                                                + ("campus training" if kind == "hod" else "training and placement"),
+                                                "ai", datetime.now(INDIA)))
+        await refresh_summary(q, row["id"])
+        await activity.add(q, session, "pipeline.added", target=name or mask(phone), ip=ip)
+    return row["id"]
+
+
+ACTIONS = {"enrolled": "Marked enrolled", "no": "Marked no", "stop": "Stopped all contact", "reopen": "Opened again"}
+
+
+async def act(db: Database, session: Session, person_id: str, action: str, fields: dict, ip: str | None) -> None:
+    """Mark enrolled (in a batch), mark no, stop all contact (and add them to the do-not-call list), open again,
+    or add a note."""
+    if not can_edit(session):
+        raise Refused("Only the workspace's owner or a manager can change this.")
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        await _on(q)
+        person = await _person(q, person_id)
+        pid = person["id"]
+        if action == "note":
+            note = _text(fields.get("note"))[:500]
+            if not note:
+                raise Refused("Write the note first.")
+            await _team_event(q, session, pid, f"Note: {note}")
+        elif action == "enrolled":
+            batch = await q.one("SELECT id, course, starts_on FROM pipeline_batches WHERE workspace_id = %(ws)s"
+                                " AND id = %(b)s", b=_uuid(fields.get("batch"))) if fields.get("batch") else None
+            await q.execute("UPDATE pipeline_people SET segment = 'enrolled', batch_id = %(b)s, updated_at = now()"
+                            " WHERE workspace_id = %(ws)s AND id = %(id)s", id=pid, b=batch["id"] if batch else None)
+            await _cancel(q, pid, "Enrolled", kinds=("send_brochure", "ask_resume", "short_callback", "follow_up_phone"))
+            await _team_event(q, session, pid, "Enrolled" + (f" in {batch['course']}, starting "
+                                                            f"{batch['starts_on']:%-d %B %Y}" if batch else "") + ".")
+        elif action == "no":
+            segment = "hod_no" if person["kind"] == "hod" else "no"
+            await q.execute("UPDATE pipeline_people SET segment = %(s)s, updated_at = now() WHERE workspace_id = %(ws)s"
+                            " AND id = %(id)s", id=pid, s=segment)
+            await _cancel(q, pid, "Marked no by the team", ai_only=True)
+            await _team_event(q, session, pid, "Marked no.")
+        elif action == "stop":
+            await q.execute("UPDATE pipeline_people SET no_contact = true, updated_at = now() WHERE workspace_id = %(ws)s"
+                            " AND id = %(id)s", id=pid)
+            await q.execute("INSERT INTO do_not_call (workspace_id, number, source, added_by) VALUES (%(ws)s, %(n)s,"
+                            " 'team', %(u)s) ON CONFLICT DO NOTHING", n=person["phone"], u=session.user_id)
+            await _cancel(q, pid, "All contact stopped by the team", ai_only=True)
+            await _team_event(q, session, pid, "Stopped all contact (on the do-not-call list).")
+        elif action == "reopen":
+            segment = "hod_yes" if person["kind"] == "hod" else "interested"
+            await q.execute("UPDATE pipeline_people SET segment = %(s)s, updated_at = now() WHERE workspace_id = %(ws)s"
+                            " AND id = %(id)s", id=pid, s=segment)
+            await _team_event(q, session, pid, f"Opened again: {SEGMENTS[segment][0]}.")
+        else:
+            raise Refused("Not something that can be done here.")
+        await refresh_summary(q, pid)
+        await activity.add(q, session, f"pipeline.{action}", target=person["name"] or mask(person["phone"]), ip=ip)
+
+
+async def add_task(db: Database, session: Session, person_id: str, title: str, due: str, ip: str | None) -> None:
+    if not can_edit(session):
+        raise Refused("Only the workspace's owner or a manager can add to-dos.")
+    title = _text(title)[:200]
+    if not title:
+        raise Refused("Say what is to be done.")
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        ws = await _on(q)
+        person = await _person(q, person_id)
+        tz = ZoneInfo(ws["timezone"] or "Asia/Kolkata")
+        try:
+            due_at = datetime.fromisoformat(due).replace(tzinfo=tz) if due else None
+        except ValueError:
+            raise Refused("Give the date and time it is due, or leave it empty.") from None
+        await q.execute("INSERT INTO pipeline_tasks (workspace_id, person_id, kind, title, owner, due_at)"
+                        " VALUES (%(ws)s, %(p)s, %(k)s, %(t)s, 'team', %(d)s)",
+                        p=person["id"], k=f"team_{uuid.uuid4().hex[:8]}", t=title, d=due_at)
+        await refresh_summary(q, person["id"])
+
+
+async def finish_task(db: Database, session: Session, task_id: str, note: str, ip: str | None, *,
+                      cancel: bool = False) -> uuid.UUID:
+    """A to-do done (or dropped), with what came of it, on the person's timeline; returns whose it was."""
+    if not can_edit(session):
+        raise Refused("Only the workspace's owner or a manager can tick off to-dos.")
+    tid = _uuid(task_id)
+    note = _text(note)[:400]
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        await _on(q)
+        task = await q.one("UPDATE pipeline_tasks SET status = %(s)s, result = %(r)s, done_at = now(), done_by = %(u)s"
+                           " WHERE workspace_id = %(ws)s AND id = %(id)s AND status = 'open' RETURNING person_id, title",
+                           id=tid, s="cancelled" if cancel else "done", r=note, u=session.user_id) if tid else None
+        if task is None:
+            raise Refused("That to-do is done already, or gone.")
+        await _team_event(q, session, task["person_id"],
+                          f"{'Dropped' if cancel else 'Done'}: {task['title']}" + (f" ({note})" if note else "") + ".")
+        await refresh_summary(q, task["person_id"])
+        await activity.add(q, session, "pipeline.task", target=task["title"], after="dropped" if cancel else "done", ip=ip)
+    return task["person_id"]
+
+
+async def set_pilot_numbers(db: Database, session: Session, text: str, ip: str | None) -> tuple[int, list[str]]:
+    """The pilot's test numbers (replacing the list); (how many, what wasn't a number)."""
+    if not session.can("owner", "manager"):
+        raise Refused("Only the workspace's owner or a manager can change the test numbers.")
+    numbers, bad = ai_skip.parse(text)
+    if len(numbers) > 50:
+        raise Refused("At most 50 test numbers.")
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        await _on(q)
+        await q.execute("UPDATE workspaces SET pilot_numbers = %(n)s WHERE id = %(ws)s", n=numbers)
+        await activity.add(q, session, "pipeline.pilot_numbers", target="Test numbers", after=str(len(numbers)), ip=ip)
+    return len(numbers), bad
+
+
+# ------------------------------------------------------------------ the pages
+
+
+async def enabled(db: Database, session: Session) -> bool:
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        row = await q.one("SELECT pipeline FROM workspaces WHERE id = %(ws)s")
+    return bool(row and row["pipeline"])
+
+
+def _label(segment: str) -> str:
+    return SEGMENTS.get(segment, (segment,))[0]
+
+
+async def home(db: Database, session: Session, now: datetime) -> dict:
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        ws = await _on(q)
+        tz = ZoneInfo(ws["timezone"] or "Asia/Kolkata")
+        counts = {r["segment"]: r["n"] for r in await q.all(
+            "SELECT segment, count(*) AS n FROM pipeline_people WHERE workspace_id = %(ws)s GROUP BY segment")}
+        end_of_day = datetime.combine(now.astimezone(tz).date() + timedelta(days=1), time(0), tzinfo=tz)
+        team = await q.all(
+            "SELECT t.id, t.title, t.due_at, p.id AS person_id, p.name, p.phone, p.segment FROM pipeline_tasks t"
+            " JOIN pipeline_people p ON p.id = t.person_id WHERE t.workspace_id = %(ws)s AND t.status = 'open'"
+            " AND t.owner = 'team' AND (t.due_at IS NULL OR t.due_at < %(end)s) ORDER BY t.due_at NULLS LAST LIMIT 30",
+            end=end_of_day)
+        ai = await q.all(
+            "SELECT t.id, t.title, t.due_at, p.id AS person_id, p.name, p.phone FROM pipeline_tasks t"
+            " JOIN pipeline_people p ON p.id = t.person_id WHERE t.workspace_id = %(ws)s AND t.status = 'open'"
+            " AND t.owner = 'ai' ORDER BY t.due_at NULLS LAST LIMIT 30")
+        recent = await q.all(
+            "SELECT e.at, e.kind, e.summary, e.actor, p.id AS person_id, p.name, p.phone FROM pipeline_events e"
+            " JOIN pipeline_people p ON p.id = e.person_id WHERE e.workspace_id = %(ws)s ORDER BY e.at DESC LIMIT 15")
+        today = await q.one(
+            "SELECT count(*) FILTER (WHERE kind = 'call') AS calls, count(DISTINCT person_id) AS people"
+            " FROM pipeline_events WHERE workspace_id = %(ws)s AND at >= %(start)s",
+            start=end_of_day - timedelta(days=1))
+    return {"counts": counts, "team_tasks": team, "ai_tasks": ai, "recent": recent, "today": today,
+            "pilot_numbers": ws["pilot_numbers"], "tz": tz, "now": now,
+            "students": [(k, _label(k), counts.get(k, 0)) for k in STUDENT_LISTS],
+            "hods": [(k, _label(k), counts.get(k, 0)) for k in HOD_LISTS],
+            "total": sum(counts.values()), "can_edit": can_edit(session)}
+
+
+async def people(db: Database, session: Session, list_key: str, search: str, page: int) -> dict:
+    list_key = list_key if list_key in SEGMENTS or list_key in ("", "students", "hods") else ""
+    search = _text(search)[:60]
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        await _on(q)
+        where = " WHERE p.workspace_id = %(ws)s"
+        if list_key == "students":
+            where += " AND p.kind = 'student'"
+        elif list_key == "hods":
+            where += " AND p.kind = 'hod'"
+        elif list_key:
+            where += " AND p.segment = %(seg)s"
+        if search:
+            where += " AND (p.name ILIKE %(like)s OR p.phone LIKE %(like)s OR p.college ILIKE %(like)s)"
+        like = "%" + search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        total = (await q.one("SELECT count(*) AS n FROM pipeline_people p" + where, seg=list_key, like=like))["n"]
+        rows = await q.all(
+            "SELECT p.*, (SELECT t.title FROM pipeline_tasks t WHERE t.person_id = p.id AND t.status = 'open'"
+            " ORDER BY t.due_at NULLS LAST LIMIT 1) AS next_task FROM pipeline_people p" + where
+            + " ORDER BY p.updated_at DESC LIMIT %(n)s OFFSET %(off)s", seg=list_key, like=like, n=PAGE_SIZE,
+            off=max(0, page - 1) * PAGE_SIZE)
+        counts = {r["segment"]: r["n"] for r in await q.all(
+            "SELECT segment, count(*) AS n FROM pipeline_people WHERE workspace_id = %(ws)s GROUP BY segment")}
+    for r in rows:
+        r["segment_label"] = _label(r["segment"])
+    return {"rows": rows, "total": total, "list": list_key, "search": search, "page": max(1, page),
+            "pages": max(1, -(-total // PAGE_SIZE)), "counts": counts,
+            "tabs": [("", "Everyone", sum(counts.values()))]
+            + [(k, _label(k), counts.get(k, 0)) for k in STUDENT_LISTS if k != "new" or counts.get(k)]
+            + [(k, _label(k), counts.get(k, 0)) for k in HOD_LISTS], "can_edit": can_edit(session)}
+
+
+async def person(db: Database, session: Session, person_id: str) -> dict | None:
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        await _on(q)
+        pid = _uuid(person_id)
+        found = await q.one("SELECT p.*, b.course AS batch_course, b.starts_on AS batch_starts FROM pipeline_people p"
+                            " LEFT JOIN pipeline_batches b ON b.id = p.batch_id"
+                            " WHERE p.workspace_id = %(ws)s AND p.id = %(id)s", id=pid) if pid else None
+        if found is None:
+            return None
+        events = await q.all("SELECT at, kind, summary, actor, call_id FROM pipeline_events WHERE workspace_id = %(ws)s"
+                             " AND person_id = %(id)s ORDER BY at DESC LIMIT 100", id=pid)
+        tasks = await q.all("SELECT id, kind, title, owner, due_at, status, result, done_at FROM pipeline_tasks"
+                            " WHERE workspace_id = %(ws)s AND person_id = %(id)s"
+                            " ORDER BY status = 'open' DESC, due_at NULLS LAST, created_at DESC LIMIT 50", id=pid)
+        batches = await q.all("SELECT id, course, starts_on FROM pipeline_batches WHERE workspace_id = %(ws)s"
+                              " AND starts_on >= current_date - 30 ORDER BY starts_on, course")
+    found["segment_label"] = _label(found["segment"])
+    return {"person": found, "events": events, "tasks": tasks, "batches": batches, "can_edit": can_edit(session),
+            "details": [(label, found[key]) for key, label in (("college", "College"), ("branch", "Branch or department"),
+                                                                ("year_of_passing", "Year of passing"),
+                                                                ("interest", "What they want")) if found[key]]
+            + [(k.replace("_", " ").capitalize(), v) for k, v in (found["fields"] or {}).items()
+               if k in ("students_count", "meeting_time", "callback_time") and v]}
+
+
+async def todo(db: Database, session: Session, show: str) -> dict:
+    show = show if show in ("open", "ai", "done") else "open"
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        await _on(q)
+        where = {"open": "t.status = 'open' AND t.owner = 'team'", "ai": "t.status = 'open' AND t.owner = 'ai'",
+                 "done": "t.status <> 'open'"}[show]
+        rows = await q.all(
+            "SELECT t.*, p.name, p.phone, p.segment FROM pipeline_tasks t JOIN pipeline_people p ON p.id = t.person_id"
+            f" WHERE t.workspace_id = %(ws)s AND {where} ORDER BY "
+            + ("t.done_at DESC" if show == "done" else "t.due_at NULLS LAST, t.created_at") + " LIMIT 200")
+        counts = await q.one("SELECT count(*) FILTER (WHERE status = 'open' AND owner = 'team') AS open,"
+                             " count(*) FILTER (WHERE status = 'open' AND owner = 'ai') AS ai FROM pipeline_tasks"
+                             " WHERE workspace_id = %(ws)s")
+    return {"rows": rows, "show": show, "counts": counts, "can_edit": can_edit(session)}
+
+
+# ------------------------------------------------------------------ the 9 AM summary
+
+
+async def daily_body(q, tz: ZoneInfo, now: datetime, name: str) -> tuple[str, str] | None:
+    """(subject, body) of a workspace's summary, or None when there is nothing to say."""
+    start = datetime.combine(now.astimezone(tz).date() - timedelta(days=1), time(0), tzinfo=tz)
+    end = start + timedelta(days=1)
+    calls = (await q.one("SELECT count(*) AS n FROM pipeline_events WHERE workspace_id = %(ws)s AND kind = 'call'"
+                         " AND at >= %(s)s AND at < %(e)s", s=start, e=end))["n"]
+    counts = {r["segment"]: r["n"] for r in await q.all(
+        "SELECT segment, count(*) AS n FROM pipeline_people WHERE workspace_id = %(ws)s GROUP BY segment")}
+    team = await q.all("SELECT t.title, t.due_at, p.name, p.phone FROM pipeline_tasks t JOIN pipeline_people p"
+                       " ON p.id = t.person_id WHERE t.workspace_id = %(ws)s AND t.status = 'open' AND t.owner = 'team'"
+                       " ORDER BY t.due_at NULLS LAST LIMIT 30")
+    ai = (await q.one("SELECT count(*) AS n FROM pipeline_tasks WHERE workspace_id = %(ws)s AND status = 'open'"
+                      " AND owner = 'ai'"))["n"]
+    if not (calls or team or ai):
+        return None
+    lines = [f"{name}: yesterday ({start:%A %-d %B}) the AI handled {calls} call{'' if calls == 1 else 's'}.", "",
+             "Students: " + ", ".join(f"{_label(k)} {counts.get(k, 0)}" for k in STUDENT_LISTS if k != "new"),
+             "HODs: " + ", ".join(f"{_label(k)} {counts.get(k, 0)}" for k in HOD_LISTS), ""]
+    if team:
+        lines.append(f"Your to-do list ({len(team)}):")
+        lines += [f"  - {t['title']}: {t['name'] or mask(t['phone'])}" for t in team]
+        lines.append("")
+    if ai:
+        lines.append(f"Planned for the AI: {ai}.")
+    lines.append("Open the Pipeline in Callvilo for the details.")
+    subject = f"{name} daily: {calls} call{'' if calls == 1 else 's'}, {len(team)} to-do{'' if len(team) == 1 else 's'}"
+    return subject, "\n".join(lines) + "\n"
+
+
+async def daily_once(db: Database, mailer, now: datetime | None = None) -> int:
+    """Each Pipeline workspace's owner gets yesterday's summary once a day, from 9 AM their time; how many were sent."""
+    if not getattr(mailer, "enabled", False):
+        return 0
+    now = now or datetime.now(INDIA)
+    async with db.identity() as q:
+        owners = await q.all("SELECT * FROM pipeline_summary_owners()")
+    sent = 0
+    for o in owners:
+        tz = ZoneInfo(o["timezone"] or "Asia/Kolkata")
+        local = now.astimezone(tz)
+        if local.time() < DAILY_FROM:
+            continue
+        key = f"pipeline:{o['workspace_id']}:{local.date()}"
+        async with db.workspace(o["workspace_id"], None) as q:
+            made = await daily_body(q, tz, now, o["name"])
+        if made is None:
+            continue
+        async with db.identity() as q:
+            claimed = await q.one("SELECT claim_notice(%(k)s) AS fresh", k=key)
+        if not (claimed and claimed["fresh"]):
+            continue
+        try:
+            await mailer.send(o["email"], *made)
+            sent += 1
+        except Exception as exc:  # noqa: BLE001
+            log.warning("pipeline: daily summary not emailed: %s: %s", type(exc).__name__, str(exc)[:200])
+            async with db.identity() as q:
+                await q.execute("SELECT unclaim_notice(%(k)s)", k=key)
+    return sent

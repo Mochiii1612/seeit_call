@@ -5941,3 +5941,37 @@ a.cd-attempt-body:hover { border-color: var(--v3-blue-line); background: #FAFBFF
 .train-history summary, .batch-edit summary { cursor: pointer; }
 .train-history .inline-form { display: inline-flex; margin-left: .5rem; }
 .batch-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .75rem; align-items: end; margin-top: .75rem; }
+
+/* The Pipeline pages (26 Dec 2026): tabs, list counts, chips, to-dos and the timeline. */
+.pl-page .card { max-width: none; }
+.pl-tabs, .pl-lists { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0 0 1rem; }
+.pl-tabs a, .pl-lists a { padding: 0.4rem 0.85rem; border-radius: 999px; border: 1px solid var(--line, #e3e3e8); color: inherit; text-decoration: none; font-size: 0.92rem; }
+.pl-tabs a.is-on, .pl-lists a.is-on { background: var(--ink, #1d1d24); color: var(--white, #fff); border-color: transparent; }
+.pl-lists a span { opacity: 0.7; margin-left: 0.2rem; }
+.pl-group { font-size: 0.95rem; margin: 0.8rem 0 0.4rem; }
+.pl-counts { display: grid; grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr)); gap: 0.6rem; }
+.pl-count { display: flex; flex-direction: column; gap: 0.15rem; padding: 0.75rem 0.9rem; border-radius: 12px; border: 1px solid var(--line, #e3e3e8); color: inherit; text-decoration: none; }
+.pl-count:hover { border-color: currentColor; }
+.pl-n { font-size: 1.5rem; font-weight: 600; }
+.pl-chip { display: inline-block; padding: 0.1rem 0.55rem; border-radius: 999px; font-size: 0.82rem; background: #eef0f5; color: #333a48; }
+.pl-seg-interested, .pl-seg-hod_yes, .pl-seg-resume_received { background: #e3f4ea; color: #1d6b3d; }
+.pl-seg-enrolled, .pl-seg-hod_meeting { background: #e2ecfd; color: #1f4fa8; }
+.pl-seg-waiting_reply, .pl-seg-call_again { background: #fdf1dc; color: #8a5a00; }
+.pl-seg-no, .pl-seg-hod_no, .pl-seg-no_response, .pl-seg-wrong_number { background: #f6e5e5; color: #8f2a2a; }
+.pl-count.pl-seg-interested, .pl-count.pl-seg-enrolled, .pl-count.pl-seg-waiting_reply, .pl-count.pl-seg-call_again,
+.pl-count.pl-seg-no, .pl-count.pl-seg-no_response, .pl-count.pl-seg-resume_received, .pl-count.pl-seg-hod_yes,
+.pl-count.pl-seg-hod_meeting, .pl-count.pl-seg-hod_no, .pl-count.pl-seg-wrong_number { border-color: transparent; }
+.pl-tasks, .pl-timeline, .pl-rules { list-style: none; padding: 0; margin: 0 0 0.8rem; display: grid; gap: 0.55rem; }
+.pl-task.is-done, .pl-task.is-cancelled { opacity: 0.65; }
+.pl-task .inline-form { margin-top: 0.35rem; }
+.pl-due { margin-left: 0.4rem; font-size: 0.85rem; color: #5b6170; }
+.pl-due.is-late { color: var(--danger, #b42318); font-weight: 600; }
+.pl-when { display: inline-block; min-width: 8.5rem; font-size: 0.85rem; color: #5b6170; }
+.pl-muted { color: #5b6170; font-size: 0.88rem; }
+.pl-sum { max-width: 34rem; font-size: 0.9rem; }
+.pl-search, .pl-add { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: end; margin-bottom: 0.9rem; }
+.pl-add label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.88rem; }
+.pl-actions { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; margin-bottom: 0.8rem; }
+.pl-details { display: grid; grid-template-columns: max-content 1fr; gap: 0.3rem 1rem; margin: 0.6rem 0 0; }
+.pl-details dt { color: #5b6170; }
+.pl-pilot { display: grid; gap: 0.5rem; max-width: 26rem; }

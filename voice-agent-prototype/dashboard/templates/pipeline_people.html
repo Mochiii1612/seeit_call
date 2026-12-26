@@ -1,0 +1,67 @@
+{% extends "app.html" %}
+{% block title %}Callvilo · Pipeline people{% endblock %}
+{% block inner_class %} pl-page{% endblock %}
+{% block main %}
+<div class="page-head">
+  <h1>People</h1>
+  <p class="card-sub">Students and college HODs, each on one list.</p>
+</div>
+{% set tab = "people" %}{% include "_pipeline_tabs.html" %}
+{% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+
+<nav class="pl-lists" aria-label="Lists">
+  {% for key, label, n in tabs %}
+  <a href="/pipeline/people{{ '?list=' + key if key else '' }}"{% if list == key %} class="is-on" aria-current="page"{% endif %}>{{ label }} <span>{{ n }}</span></a>
+  {% endfor %}
+</nav>
+
+<section class="card">
+  <form method="get" action="/pipeline/people" class="pl-search" role="search">
+    {% if list %}<input type="hidden" name="list" value="{{ list }}">{% endif %}
+    <label for="pl-q" class="sr-only">Search by name, number or college</label>
+    <input id="pl-q" type="search" name="q" value="{{ search }}" placeholder="Name, number or college">
+    <button class="btn btn-quiet" type="submit">Search</button>
+  </form>
+  {% if rows %}
+  <table class="table pl-table">
+    <thead><tr><th scope="col">Who</th><th scope="col">List</th><th scope="col">Summary</th><th scope="col">Next</th></tr></thead>
+    <tbody>
+    {% for p in rows %}
+      <tr>
+        <td><a href="/pipeline/people/{{ p.id }}"><strong>{{ p.name or "No name yet" }}</strong></a><br>
+          <span class="pl-muted">{{ p.phone | mask }} · {{ "HOD" if p.kind == "hod" else "Student" }}{% if p.college %} · {{ p.college }}{% endif %}</span></td>
+        <td><span class="pl-chip pl-seg-{{ p.segment }}">{{ p.segment_label }}</span>{% if p.no_contact %} <span class="pl-chip pl-seg-no">No contact</span>{% endif %}</td>
+        <td class="pl-sum">{{ p.summary }}</td>
+        <td>{{ p.next_task or "" }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% if pages > 1 %}
+  <nav class="pager" aria-label="Pages of people">
+    {% if page > 1 %}<a class="pager-step" href="?{{ {'list': list, 'q': search, 'page': page - 1} | urlencode }}" rel="prev">Previous</a>{% endif %}
+    <span class="pager-n is-on">{{ page }} of {{ pages }}</span>
+    {% if page < pages %}<a class="pager-step" href="?{{ {'list': list, 'q': search, 'page': page + 1} | urlencode }}" rel="next">Next</a>{% endif %}
+  </nav>
+  {% endif %}
+  {% else %}<p class="empty-note">{% if search %}Nobody matches "{{ search }}".{% else %}Nobody on this list yet.{% endif %}</p>{% endif %}
+</section>
+
+{% if can_edit %}
+<section class="card" aria-labelledby="add-heading" id="add">
+  <div>
+    <h2 id="add-heading">Add a person</h2>
+    <p class="card-sub">A student or an HOD who hasn't called. The AI makes the first call (the automatic calls come in a later part of the pilot).</p>
+  </div>
+  <form method="post" action="/pipeline/people" class="pl-add">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Mobile number <input name="phone" inputmode="tel" required value="{{ typed.phone or '' }}"></label>
+    <label>Name <input name="name" maxlength="120" value="{{ typed.name or '' }}"></label>
+    <label>Student or HOD
+      <select name="kind"><option value="student">Student</option><option value="hod"{% if typed.kind == "hod" %} selected{% endif %}>College HOD</option></select></label>
+    <label>College <input name="college" maxlength="160" value="{{ typed.college or '' }}"></label>
+    <button class="btn btn-primary" type="submit">Add</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

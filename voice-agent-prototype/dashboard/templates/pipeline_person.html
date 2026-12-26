@@ -1,0 +1,106 @@
+{% extends "app.html" %}
+{% block title %}Callvilo · {{ person.name or "Pipeline person" }}{% endblock %}
+{% block inner_class %} pl-page{% endblock %}
+{% block main %}
+<div class="page-head">
+  <p><a href="/pipeline/people?list={{ person.segment }}">← {{ person.segment_label }}</a></p>
+  <h1>{{ person.name or "No name yet" }}</h1>
+  <p class="card-sub">{{ person.phone | mask }} · {{ "College HOD" if person.kind == "hod" else "Student" }}
+    · <span class="pl-chip pl-seg-{{ person.segment }}">{{ person.segment_label }}</span>
+    {% if person.no_contact %}<span class="pl-chip pl-seg-no">No contact</span>{% endif %}</p>
+</div>
+{% set tab = "people" %}{% include "_pipeline_tabs.html" %}
+{% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+{% if done %}<div class="alert alert-notice" role="status">Done.</div>{% endif %}
+
+<section class="card" aria-labelledby="sum-heading">
+  <div><h2 id="sum-heading">Summary</h2></div>
+  <p>{{ person.summary or "Nothing yet." }}</p>
+  {% if details %}
+  <dl class="pl-details">
+    {% for label, value in details %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}
+    {% if person.batch_course %}<dt>Batch</dt><dd>{{ person.batch_course }}, starting {{ person.batch_starts.strftime("%-d %B %Y") }}</dd>{% endif %}
+    {% if person.whatsapp_ok is not none %}<dt>WhatsApp</dt><dd>{{ "Yes, on this number" if person.whatsapp_ok else "Said no" }}</dd>{% endif %}
+  </dl>
+  {% endif %}
+</section>
+
+<section class="card" aria-labelledby="todo-heading">
+  <div><h2 id="todo-heading">To-dos</h2></div>
+  {% if tasks %}
+  <ul class="pl-tasks">
+    {% for t in tasks %}
+    <li class="pl-task is-{{ t.status }}">
+      <span class="pl-chip">{{ "AI" if t.owner == "ai" else "Team" }}</span> {{ t.title }}
+      {% if t.due_at and t.status == "open" %}<span class="pl-due">{{ t.due_at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }}</span>{% endif %}
+      {% if t.status != "open" %}<span class="pl-muted">{{ "Done" if t.status == "done" else "Dropped" }}{% if t.result %}: {{ t.result }}{% endif %}</span>{% endif %}
+      {% if can_edit and t.status == "open" %}
+      <form method="post" action="/pipeline/todo/{{ t.id }}" class="inline-form">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="back" value="person">
+        <label class="sr-only" for="note-{{ t.id }}">What came of it</label>
+        <input id="note-{{ t.id }}" name="note" maxlength="400" placeholder="What came of it (optional)">
+        <button class="btn btn-quiet" type="submit" name="what" value="done">Done</button>
+        <button class="btn btn-quiet" type="submit" name="what" value="drop">Drop</button>
+      </form>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}<p class="empty-note">No to-dos.</p>{% endif %}
+  {% if can_edit %}
+  <form method="post" action="/pipeline/people/{{ person.id }}/task" class="pl-add">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>A to-do for the team <input name="title" maxlength="200" required></label>
+    <label>Due (optional) <input type="datetime-local" name="due"></label>
+    <button class="btn btn-quiet" type="submit">Add to-do</button>
+  </form>
+  {% endif %}
+</section>
+
+{% if can_edit %}
+<section class="card" aria-labelledby="act-heading">
+  <div><h2 id="act-heading">Change</h2></div>
+  <div class="pl-actions">
+    {% if person.kind == "student" and person.segment != "enrolled" %}
+    <form method="post" action="/pipeline/people/{{ person.id }}" class="inline-form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label for="batch">Batch</label>
+      <select id="batch" name="batch"><option value="">No batch yet</option>
+        {% for b in batches %}<option value="{{ b.id }}">{{ b.course }}, {{ b.starts_on.strftime("%-d %b %Y") }}</option>{% endfor %}</select>
+      <button class="btn btn-primary" type="submit" name="what" value="enrolled">Mark enrolled</button>
+    </form>
+    {% endif %}
+    {% if person.segment not in ("no", "hod_no") %}
+    <form method="post" action="/pipeline/people/{{ person.id }}"><input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="btn btn-quiet" type="submit" name="what" value="no">Mark no</button></form>
+    {% else %}
+    <form method="post" action="/pipeline/people/{{ person.id }}"><input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="btn btn-quiet" type="submit" name="what" value="reopen">Open again</button></form>
+    {% endif %}
+    {% if not person.no_contact %}
+    <form method="post" action="/pipeline/people/{{ person.id }}"><input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="btn btn-danger" type="submit" name="what" value="stop">Stop all contact</button></form>
+    {% endif %}
+  </div>
+  <form method="post" action="/pipeline/people/{{ person.id }}" class="pl-add">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Note <input name="note" maxlength="500" required></label>
+    <button class="btn btn-quiet" type="submit" name="what" value="note">Add note</button>
+  </form>
+</section>
+{% endif %}
+
+<section class="card" aria-labelledby="time-heading">
+  <div><h2 id="time-heading">Timeline</h2></div>
+  {% if events %}
+  <ul class="pl-timeline">
+    {% for e in events %}
+    <li><span class="pl-when">{{ e.at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }}</span>
+      {% if e.kind == "team" %}<strong>{{ e.actor }}</strong>: {% endif %}{{ e.summary }}
+      {% if e.call_id %}<a href="/conversations/{{ e.call_id }}">Open the call</a>{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% else %}<p class="empty-note">Nothing yet.</p>{% endif %}
+</section>
+{% endblock %}

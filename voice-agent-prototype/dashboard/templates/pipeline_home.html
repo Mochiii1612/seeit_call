@@ -1,0 +1,106 @@
+{% extends "app.html" %}
+{% block title %}Callvilo · Pipeline{% endblock %}
+{% block inner_class %} pl-page{% endblock %}
+{% block main %}
+<div class="page-head">
+  <h1>Pipeline</h1>
+  <p class="card-sub">Every call sorted into a list, what is to be done next, and who does it.</p>
+</div>
+{% set tab = "home" %}{% include "_pipeline_tabs.html" %}
+{% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+{% if done == "pilot" %}<div class="alert alert-notice" role="status">Test numbers saved{% if bad %}; not numbers: {{ bad }}{% endif %}.</div>{% endif %}
+
+<section class="card" aria-labelledby="lists-heading">
+  <div>
+    <h2 id="lists-heading">The lists</h2>
+    <p class="card-sub">{{ total }} {{ "person" if total == 1 else "people" }} in all; {{ today.calls }} call{{ "" if today.calls == 1 else "s" }} sorted today.</p>
+  </div>
+  <h3 class="pl-group">Students</h3>
+  <div class="pl-counts">
+    {% for key, label, n in students %}{% if key != "new" or n %}
+    <a class="pl-count pl-seg-{{ key }}" href="/pipeline/people?list={{ key }}"><span class="pl-n">{{ n }}</span><span>{{ label }}</span></a>
+    {% endif %}{% endfor %}
+  </div>
+  <h3 class="pl-group">College HODs</h3>
+  <div class="pl-counts">
+    {% for key, label, n in hods %}
+    <a class="pl-count pl-seg-{{ key }}" href="/pipeline/people?list={{ key }}"><span class="pl-n">{{ n }}</span><span>{{ label }}</span></a>
+    {% endfor %}
+  </div>
+</section>
+
+<section class="card" aria-labelledby="team-heading">
+  <div>
+    <h2 id="team-heading">Your to-do today</h2>
+    <p class="card-sub">What the team does: fee questions, meetings, people without WhatsApp.</p>
+  </div>
+  {% if team_tasks %}
+  <ul class="pl-tasks">
+    {% for t in team_tasks %}
+    <li><a href="/pipeline/people/{{ t.person_id }}"><strong>{{ t.name or (t.phone | mask) }}</strong></a>: {{ t.title }}
+      {% if t.due_at %}<span class="pl-due{% if t.due_at < now %} is-late{% endif %}">{{ t.due_at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }}</span>{% endif %}</li>
+    {% endfor %}
+  </ul>
+  <a class="btn btn-quiet" href="/pipeline/todo">The whole to-do list</a>
+  {% else %}<p class="empty-note">Nothing for the team today.</p>{% endif %}
+</section>
+
+<section class="card" aria-labelledby="ai-heading">
+  <div>
+    <h2 id="ai-heading">Planned for the AI</h2>
+    <p class="card-sub">Brochures and messages to send and calls to make. WhatsApp and the automatic calls come in the next parts of the pilot: until then these wait here.</p>
+  </div>
+  {% if ai_tasks %}
+  <ul class="pl-tasks">
+    {% for t in ai_tasks %}
+    <li><a href="/pipeline/people/{{ t.person_id }}"><strong>{{ t.name or (t.phone | mask) }}</strong></a>: {{ t.title }}
+      {% if t.due_at %}<span class="pl-due">{{ t.due_at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }}</span>{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% else %}<p class="empty-note">Nothing planned.</p>{% endif %}
+</section>
+
+<section class="card" aria-labelledby="recent-heading">
+  <div><h2 id="recent-heading">Latest</h2></div>
+  {% if recent %}
+  <ul class="pl-timeline">
+    {% for e in recent %}
+    <li><span class="pl-when">{{ e.at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }}</span>
+      <a href="/pipeline/people/{{ e.person_id }}"><strong>{{ e.name or (e.phone | mask) }}</strong></a>: {{ e.summary }}</li>
+    {% endfor %}
+  </ul>
+  {% else %}<p class="empty-note">No calls sorted yet. Each call to your number shows up here a few seconds after it ends.</p>{% endif %}
+</section>
+
+<section class="card" aria-labelledby="how-heading">
+  <div>
+    <h2 id="how-heading">How calls are sorted</h2>
+  </div>
+  <ul class="pl-rules">
+    <li><strong>Under 30 seconds:</strong> Call again. The AI calls back once, the next morning. Short again after that: No response.</li>
+    <li><strong>A student who wants a course or a job:</strong> Interested. The AI sends the brochure and asks for their resume.</li>
+    <li><strong>A student who didn't say yes or no:</strong> Waiting for reply. The AI sends the brochure and asks: interested? YES or NO.</li>
+    <li><strong>Said no, or asked not to be called:</strong> No. Nothing more is sent.</li>
+    <li><strong>A college HOD:</strong> HOD yes (the team fixes a meeting), Meeting booked (the team confirms it), or HOD no.</li>
+    <li><strong>Asked about the fee:</strong> a to-do for the team. The AI never says a fee.</li>
+  </ul>
+</section>
+
+<section class="card" aria-labelledby="pilot-heading" id="pilot">
+  <div>
+    <h2 id="pilot-heading">Test numbers</h2>
+    <p class="card-sub">While the pilot runs, only these numbers can be added by hand, sent WhatsApp messages or called by the AI. Calls to your number from anyone are still answered and sorted. Empty: no limit.</p>
+  </div>
+  {% if can_edit %}
+  <form method="post" action="/pipeline/pilot" class="pl-pilot">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label for="pilot-numbers">One number a line (at most 50)</label>
+    <textarea id="pilot-numbers" name="numbers" rows="5">{% for n in pilot_numbers %}{{ n }}
+{% endfor %}</textarea>
+    <button class="btn btn-primary" type="submit">Save the test numbers</button>
+  </form>
+  {% else %}
+  <p>{{ pilot_numbers | count }} test number{{ "" if pilot_numbers | count == 1 else "s" }}.</p>
+  {% endif %}
+</section>
+{% endblock %}
