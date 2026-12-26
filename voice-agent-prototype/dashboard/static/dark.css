@@ -2470,3 +2470,5 @@ html[data-theme="dark"] .pl-due.is-late { color: var(--danger, #EE847D); }
 html[data-theme="dark"] .pl-when { color: #AEB2BD; }
 html[data-theme="dark"] .pl-muted { color: #AEB2BD; }
 html[data-theme="dark"] .pl-details dt { color: #AEB2BD; }
+html[data-theme="dark"] .pl-quote { background: #17231A; color: #D3DFD6; }
+html[data-theme="dark"] .pl-buttons span { background: #141414; color: #7FB8E9; border: 1px solid #323D35; }

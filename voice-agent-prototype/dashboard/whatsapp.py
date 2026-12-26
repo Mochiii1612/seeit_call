@@ -56,6 +56,8 @@ KIND_WORDS = {"audio": "Voice note", "image": "Photo", "document": "Document", "
               "sticker": "Sticker", "location": "Location", "contacts": "Contact card", "reaction": "Reaction",
               "unsupported": "A message type WhatsApp didn't pass on", "button": "Button", "interactive": "Choice"}
 STATUS_ORDER = ("sending", "sent", "delivered", "read")
+MEDIA_KEPT = {"audio", "document", "image"}  # their media id is kept: voice notes are heard, files may be resumes
+PIPELINE_KINDS = {"button", "interactive", "document", "image"}
 LIST_LIMIT = 200
 THREAD_LIMIT = 300
 PIN_DIGITS = 6
@@ -209,21 +211,33 @@ async def _messages(db: Database, value: dict, now: datetime, out: Ingested) -> 
             if not user_id:
                 continue
             who = contacts.get(user_id, {})
+            phone = who.get("phone") or phone_of(m.get("from"))
+            if phone and user_id != phone:  # a chat we started by their phone (the Pipeline): now under their BSUID
+                await q.execute("UPDATE whatsapp_chats SET user_id = %(u)s WHERE workspace_id = %(ws)s AND number_id = %(n)s"
+                                " AND user_id = %(p)s AND NOT EXISTS (SELECT 1 FROM whatsapp_chats o WHERE o.number_id"
+                                " = %(n)s AND o.user_id = %(u)s)", u=user_id[:100], n=route["id"], p=phone)
             chat = await _chat(q, route["id"], user_id, phone=who.get("phone") or phone_of(m.get("from")),
                                name=who.get("name", ""), username=who.get("username", ""))
             kind, body = kind_of(m), text_of(m)
             part = m.get(kind) if isinstance(m.get(kind), dict) else {}
             at = arrived(m.get("timestamp"), now)
             added = await _add(q, chat["id"], wamid=str(m["id"]), direction="in", author="customer", kind=kind,
-                               body=body, media_id=str(part.get("id") or "") if kind == "audio" else "",
+                               body=body, media_id=str(part.get("id") or "") if kind in MEDIA_KEPT else "",
                                mime=str(part.get("mime_type") or ""), status="received", at=at,
                                transcript=None if kind == "audio" else None)
             if added is None:
                 out.duplicates += 1
                 continue
             out.messages += 1
+            if kind == "document" and part.get("filename"):
+                await q.execute("UPDATE whatsapp_messages SET filename = %(f)s WHERE workspace_id = %(ws)s AND id = %(id)s",
+                                f=clip(part.get("filename"), 200), id=added["id"])
             stop, start = kind == "text" and is_stop(body), kind == "text" and is_start(body)
-            replies = kind in REPLIED_TO
+            # A button tap or a file from someone on a Pipeline's lists is the Pipeline's (dashboard/pipeline_whatsapp.py):
+            # no AI reply and no chat lead for it.
+            replies = kind in REPLIED_TO and not (kind in PIPELINE_KINDS and chat["phone"] and await q.one(
+                "SELECT 1 AS yes FROM pipeline_people p JOIN workspaces w ON w.id = p.workspace_id AND w.pipeline"
+                " WHERE p.workspace_id = %(ws)s AND p.phone = %(p)s", p=chat["phone"]))
             await q.execute(
                 "UPDATE whatsapp_chats SET last_in_at = greatest(coalesce(last_in_at, %(at)s), %(at)s),"
                 " last_at = greatest(last_at, %(at)s), last_text = %(line)s, unread = unread + 1,"

@@ -1,0 +1,90 @@
+{% extends "app.html" %}
+{% block title %}Callvilo · Pipeline WhatsApp{% endblock %}
+{% block inner_class %} pl-page{% endblock %}
+{% block main %}
+<div class="page-head">
+  <h1>WhatsApp</h1>
+  <p class="card-sub">After a call, the AI sends the brochure on WhatsApp, asks "Interested?" and asks for a resume. Here are the brochures and the messages it sends.</p>
+</div>
+{% set tab = "whatsapp" %}{% include "_pipeline_tabs.html" %}
+{% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+{% if done == "brochure" %}<div class="alert alert-notice" role="status">Brochure saved. The same link now opens it.</div>{% endif %}
+{% if done == "sample" %}<div class="alert alert-notice" role="status">Brochure removed: the sample is used again.</div>{% endif %}
+{% if done == "submitted" %}<div class="alert alert-notice" role="status">Sent to Meta for review. Approval usually takes from a few minutes to a day; this page shows it.</div>{% endif %}
+
+<section class="card" aria-labelledby="rules-heading">
+  <div>
+    <h2 id="rules-heading">Who gets a message</h2>
+    <p class="card-sub">Only people who said yes to WhatsApp on the call, whose number is one of the
+      <a href="/pipeline#pilot">test numbers</a> ({{ pilot_numbers | count }} now), between 9 AM and 8 PM. Nobody who said no, sent STOP or asked not to be called.</p>
+  </div>
+  {% if number %}
+  <p>From <strong>{{ number.verified_name or "your WhatsApp number" }}</strong>{% if number.display_number %} ({{ number.display_number }}){% endif %}.</p>
+  {% else %}
+  <div class="alert alert-notice" role="status">No WhatsApp number is connected to this workspace yet. Messages wait here until one is.</div>
+  {% endif %}
+  {% if waiting %}
+  <h3 class="pl-group">Waiting to be sent</h3>
+  <ul class="pl-tasks">
+    {% for t in waiting %}
+    <li><a href="/pipeline/people/{{ t.person_id }}"><strong>{{ t.name or (t.phone | mask) }}</strong></a>: {{ t.title }}{% if t.last_error %} <span class="pl-muted">{{ t.last_error }}</span>{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
+<section class="card" aria-labelledby="brochure-heading" id="brochures">
+  <div>
+    <h2 id="brochure-heading">Brochures</h2>
+    <p class="card-sub">A PDF of at most 10 MB. Until you upload one, a plain sample made from your batches is used. The link in the messages stays the same when you change it.</p>
+  </div>
+  {% for which, file in brochures %}
+  <div class="pl-brochure">
+    <h3 class="pl-group">{{ "For students" if which == "students" else "For colleges" }}</h3>
+    <p>{% if file %}<strong>{{ file.filename }}</strong> <span class="pl-muted">({{ (file.size_bytes / 1024) | round | int }} KB)</span>
+       {% else %}<span class="pl-chip pl-seg-waiting_reply">Sample in use</span>{% endif %}
+       {% if token %} · <a href="{{ base_url }}/b/{{ token }}/{{ which }}" target="_blank" rel="noopener">Open</a>{% endif %}</p>
+    {% if can_edit %}
+    <form method="post" action="/pipeline/brochure" enctype="multipart/form-data" class="pl-add">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="which" value="{{ which }}">
+      <label>PDF <input type="file" name="file" accept="application/pdf,.pdf" required></label>
+      <button class="btn btn-quiet" type="submit">Upload</button>
+    </form>
+    {% if file %}
+    <form method="post" action="/pipeline/brochure/remove">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="which" value="{{ which }}">
+      <button class="btn btn-quiet" type="submit">Use the sample instead</button>
+    </form>
+    {% endif %}
+    {% endif %}
+  </div>
+  {% endfor %}
+</section>
+
+<section class="card" aria-labelledby="templates-heading" id="templates">
+  <div>
+    <h2 id="templates-heading">The messages</h2>
+    <p class="card-sub">WhatsApp lets a business start a chat only with messages Meta has approved. Once someone replies, the AI can answer freely for 24 hours, and sends the brochure PDF when they tap Yes. Meta charges for each message it delivers.</p>
+  </div>
+  {% for t in templates %}
+  <div class="pl-template">
+    <p><strong>{{ t.name }}</strong> <span class="pl-muted">{{ t.category | lower }}</span>
+      {% if t.status %}<span class="pl-chip {{ 'pl-seg-interested' if t.status.status == 'APPROVED' else 'pl-seg-no' if t.status.status in ('REJECTED', 'DISABLED', 'PAUSED') else 'pl-seg-waiting_reply' }}">{{ t.status.status | lower | replace("_", " ") | capitalize }}</span>
+        {% if t.status.reason %}<span class="pl-muted">{{ t.status.reason }}</span>{% endif %}
+      {% else %}<span class="pl-chip">Not sent for review</span>{% endif %}</p>
+    <blockquote class="pl-quote">{{ t.body }}
+      {%- if t.yes or t.brochure %}<span class="pl-buttons">{% if t.yes %}<span>{{ t.yes }}</span><span>{{ t.no }}</span>{% endif %}{% if t.brochure %}<span>View brochure</span>{% endif %}</span>{% endif %}</blockquote>
+  </div>
+  {% endfor %}
+  {% if can_edit and unsent %}
+  {% if number %}
+  <form method="post" action="/pipeline/templates">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button class="btn btn-primary" type="submit">Send {{ unsent | count }} message{{ "" if unsent | count == 1 else "s" }} to Meta for review</button>
+  </form>
+  {% else %}<p class="pl-muted">Connect a WhatsApp number first, then send these for review.</p>{% endif %}
+  {% endif %}
+</section>
+{% endblock %}

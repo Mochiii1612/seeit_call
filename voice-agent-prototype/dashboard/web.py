@@ -38,7 +38,7 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
+from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 import psycopg
@@ -54,7 +54,7 @@ from email.policy import HTTP
 from markupsafe import Markup, escape
 
 from dashboard import whatsapp, whatsapp_api, whatsapp_brain, whatsapp_web
-from dashboard import activity, ai_skip, pipeline, pipeline_train, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
+from dashboard import activity, ai_skip, pipeline, pipeline_train, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, backend_of, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -468,11 +468,21 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     async def pipeline_forever() -> None:
         """The Pipeline (dashboard/pipeline.py): every SORT_EVERY_S the calls not sorted yet; every few minutes the
         owners' 9 AM summaries due."""
-        mail_at = 0.0
+        mail_at = checked_at = 0.0
+        messaging = settings.whatsapp != "off"  # Meta faked (mock) or real (live); off: nothing is sent
         while True:
             try:
                 for line in await pipeline.sort_once(db):
                     log.info("pipeline %s", line)
+                if messaging:
+                    for line in await pipeline_whatsapp.replies_once(db, wa_graph, settings.secret, settings.dashboard_url):
+                        log.info("pipeline %s", line)
+                    for line in await pipeline_whatsapp.send_once(db, wa_graph, settings.secret, settings.dashboard_url):
+                        log.info("pipeline %s", line)
+                    if time.monotonic() >= checked_at:
+                        checked_at = time.monotonic() + pipeline_whatsapp.CHECK_EVERY_S
+                        for line in await pipeline_whatsapp.check_templates(db, wa_graph, settings.secret):
+                            log.info("pipeline %s", line)
                 if time.monotonic() >= mail_at:
                     mail_at = time.monotonic() + 300
                     if sent := await pipeline.daily_once(db, mailer):
@@ -693,7 +703,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                                           f"{'on' if settings.meta_config_id else 'off (no META_CONFIG_ID)'}"}[settings.whatsapp])
         sorting = asyncio.create_task(pipeline_forever(), name="pipeline") if watch_pipeline else None
         log.info("pipeline: %s", f"calls sorted every {pipeline.SORT_EVERY_S} s in workspaces with it on; owners'"
-                 f" summaries from 9 AM{'' if mailer.enabled else ' (not emailed: no EMAIL_SENDER)'}"
+                 f" summaries from 9 AM{'' if mailer.enabled else ' (not emailed: no EMAIL_SENDER)'}; WhatsApp "
+                 f"{'off' if settings.whatsapp == 'off' else settings.whatsapp.upper() + ' (test numbers only)'}"
                  if watch_pipeline else "off here")
         store = settings.recording_store
         expiring = asyncio.create_task(recording_store.prune_forever(store), name="recordings retention") if store else None
@@ -1526,6 +1537,93 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if fields.get("back") == "person":
             return RedirectResponse(f"/pipeline/people/{person_id}?done=task", status_code=303)
         return RedirectResponse("/pipeline/todo", status_code=303)
+
+    # ------------------------------------------------------------------ the Pipeline: WhatsApp (26 Dec 2026)
+
+    async def wa_page(request: Request, session: auth.Session, extra: dict | None = None, status: int = 200) -> Response:
+        if not await pipeline_on(session):
+            return RedirectResponse("/", status_code=303)
+        view = await pipeline_whatsapp.templates_view(db, session, settings.dashboard_url)
+        return await pipeline_view(request, session, "pipeline_whatsapp.html", view, extra, status)
+
+    @app.get("/pipeline/whatsapp")
+    async def pipeline_wa(request: Request) -> Response:
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        return await wa_page(request, session)
+
+    @app.post("/pipeline/brochure")
+    async def pipeline_brochure_upload(request: Request) -> Response:
+        sent = await upload(request)
+        if sent is None:
+            return refused("That file is over 20 MB, or this form has expired. Go back, reload the page and try again.", 413)
+        fields, filename, data = sent
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        try:
+            await pipeline_whatsapp.save_brochure(db, session, fields.get("which", ""), filename, data, client_ip(request))
+        except (pipeline_whatsapp.Refused, pipeline.Refused) as exc:
+            return await wa_page(request, session, {"error": str(exc)}, 400)
+        return RedirectResponse("/pipeline/whatsapp?done=brochure#brochures", status_code=303)
+
+    @app.post("/pipeline/brochure/remove")
+    async def pipeline_brochure_remove(request: Request) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        try:
+            await pipeline_whatsapp.remove_brochure(db, session, fields.get("which", ""), client_ip(request))
+        except (pipeline_whatsapp.Refused, pipeline.Refused) as exc:
+            return await wa_page(request, session, {"error": str(exc)}, 400)
+        return RedirectResponse("/pipeline/whatsapp?done=sample#brochures", status_code=303)
+
+    @app.post("/pipeline/templates")
+    async def pipeline_templates_submit(request: Request) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        try:
+            _, refusals = await pipeline_whatsapp.submit_templates(db, wa_graph, settings.secret, session,
+                                                                   settings.dashboard_url, client_ip(request))
+        except (pipeline_whatsapp.Refused, pipeline.Refused) as exc:
+            return await wa_page(request, session, {"error": str(exc)}, 400)
+        if refusals:
+            return await wa_page(request, session, {"error": "Meta refused: " + "; ".join(refusals)[:600]}, 400)
+        return RedirectResponse("/pipeline/whatsapp?done=submitted#templates", status_code=303)
+
+    @app.get("/b/{token}/{which}")
+    async def public_brochure(token: str, which: str) -> Response:
+        """A Pipeline brochure by its workspace's link: for Meta (which fetches it to send) and the message's
+        View brochure button. No sign-in; never a resume."""
+        found = await pipeline_whatsapp.public_brochure(db, token, which, datetime.now(ZoneInfo("Asia/Kolkata")).date())
+        if found is None:
+            return Response("Not found\n", status_code=404, media_type="text/plain")
+        name, data = found
+        return Response(data, media_type="application/pdf",
+                        headers={"Content-Disposition": f"inline; filename*=UTF-8''{quote(name)}",
+                                 "Cache-Control": "public, max-age=300", "X-Content-Type-Options": "nosniff"})
+
+    @app.get("/pipeline/files/{file_id}")
+    async def pipeline_file(request: Request, file_id: str) -> Response:
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        if not await pipeline_on(session):
+            return RedirectResponse("/", status_code=303)
+        found = await pipeline_whatsapp.person_file(db, session, file_id)
+        if found is None:
+            return Response("Not found\n", status_code=404, media_type="text/plain")
+        return Response(bytes(found["data"]), media_type=found["mime"],
+                        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(found['filename'])}",
+                                 "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
     @app.post("/settings/no-ai/add")
     async def no_ai_add(request: Request) -> Response:

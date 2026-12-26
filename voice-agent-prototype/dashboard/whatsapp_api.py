@@ -9,6 +9,9 @@ on 15 Dec 2026 (developers.facebook.com/documentation/business-messaging/whatsap
     await graph.subscribe(token, waba_id)                 # webhooks for the customer's WABA come to our app
     await graph.register(token, phone_number_id, pin)     # a new number (not one shared with the app)
     await graph.sync(token, phone_number_id, "smb_app_state_sync" | "history")   # coexistence, within 24 h
+    wamid = await graph.send_template(token, phone_number_id, name, "en", components, phone="+91...")
+    wamid = await graph.send_document(token, phone_number_id, "https://.../b.pdf", "Brochure.pdf", phone="+91...")
+    await graph.create_template(token, waba_id, body); rows = await graph.templates(token, waba_id)  # the Pipeline
     details = await graph.phone_details(token, phone_number_id)   # display number and verified name
 
   messages/send-messages: POST /{phone_number_id}/messages {"messaging_product": "whatsapp",
@@ -144,6 +147,32 @@ def message_body(body: str, *, phone: str = "", user_id: str = "") -> dict:
             "text": {"preview_url": False, "body": text}}
 
 
+def _to(phone: str, user_id: str) -> dict:
+    if not (phone or user_id):
+        raise ValueError("nobody to send to")
+    return {"to": phone} if phone else {"recipient": user_id}
+
+
+def template_body(name: str, language: str, components: list, *, phone: str = "", user_id: str = "") -> dict:
+    """An approved template to one person (the only kind of message that may start a chat): its name, language
+    and the parameters of its body and buttons."""
+    if not re.fullmatch(r"[a-z0-9_]{1,100}", name or ""):
+        raise ValueError("not a template name")
+    return {"messaging_product": "whatsapp", "recipient_type": "individual", **_to(phone, user_id), "type": "template",
+            "template": {"name": name, "language": {"code": language}, "components": components}}
+
+
+def document_body(link: str, filename: str, *, phone: str = "", user_id: str = "", caption: str = "") -> dict:
+    """A document by its public https link (Meta fetches it), inside the 24-hour window."""
+    if not (link or "").startswith(("https://", "http://127.0.0.1", "http://localhost")):
+        raise ValueError("a document needs a public https link")
+    document = {"link": link, "filename": (filename or "document.pdf")[:200]}
+    if caption:
+        document["caption"] = caption[:1024]
+    return {"messaging_product": "whatsapp", "recipient_type": "individual", **_to(phone, user_id), "type": "document",
+            "document": document}
+
+
 class LiveGraph:
     mode = "live"
 
@@ -232,6 +261,37 @@ class LiveGraph:
         return {"display_number": str(answer.get("display_phone_number") or "")[:30],
                 "verified_name": str(answer.get("verified_name") or "")[:200]}
 
+    async def _sent(self, phone_number_id: str, token: str, body: dict, what: str) -> str:
+        answer = await self._call("POST", f"{GRAPH}/{phone_number_id}/messages", what=what, token=token, body=body)
+        try:
+            return str(answer["messages"][0]["id"])[:200]
+        except (KeyError, IndexError, TypeError):
+            raise MetaError(f"Meta took {what} but gave no message id") from None
+
+    async def send_template(self, token: str, phone_number_id: str, name: str, language: str, components: list,
+                            *, phone: str = "", user_id: str = "") -> str:
+        return await self._sent(phone_number_id, token, template_body(name, language, components, phone=phone,
+                                                                      user_id=user_id), "the template message")
+
+    async def send_document(self, token: str, phone_number_id: str, link: str, filename: str, *, phone: str = "",
+                            user_id: str = "", caption: str = "") -> str:
+        return await self._sent(phone_number_id, token, document_body(link, filename, phone=phone, user_id=user_id,
+                                                                      caption=caption), "the document")
+
+    async def create_template(self, token: str, waba_id: str, body: dict) -> dict:
+        if not ID_RE.fullmatch(waba_id or ""):
+            raise MetaError("not a WhatsApp Business account id")
+        return await self._call("POST", f"{GRAPH}/{waba_id}/message_templates", what="the template", token=token,
+                                body=body)
+
+    async def templates(self, token: str, waba_id: str) -> list[dict]:
+        if not ID_RE.fullmatch(waba_id or ""):
+            raise MetaError("not a WhatsApp Business account id")
+        answer = await self._call("GET", f"{GRAPH}/{waba_id}/message_templates", what="the templates", token=token,
+                                  params={"fields": "id,name,language,status,category,rejected_reason", "limit": "200"})
+        data = answer.get("data")
+        return [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
+
 
 @dataclass
 class MockGraph:
@@ -240,6 +300,8 @@ class MockGraph:
     sent: list[tuple[str, dict]] = field(default_factory=list)
     fail: list = field(default_factory=list)
     media_bytes: bytes = b"OggS mock voice note"
+    media_mime: str = "audio/ogg; codecs=opus"
+    made_templates: dict = field(default_factory=dict)  # (name, language) -> what Meta would list
     mode = "mock"
 
     def _next(self, what: str, details: dict) -> None:
@@ -263,7 +325,7 @@ class MockGraph:
 
     async def media(self, token: str, media_id: str) -> tuple[bytes, str]:
         self._next("media", {"media_id": media_id})
-        return self.media_bytes, "audio/ogg; codecs=opus"
+        return self.media_bytes, self.media_mime
 
     async def exchange_code(self, app_id: str, app_secret: str, code: str) -> str:
         self._next("exchange", {"code": code})
@@ -281,6 +343,30 @@ class MockGraph:
     async def phone_details(self, token: str, phone_number_id: str) -> dict:
         self._next("details", {"phone_number_id": phone_number_id})
         return {"display_number": "15550000000", "verified_name": "Test Number"}
+
+    async def send_template(self, token: str, phone_number_id: str, name: str, language: str, components: list,
+                            *, phone: str = "", user_id: str = "") -> str:
+        self._next("template", {"token": token, "from": phone_number_id,
+                                **template_body(name, language, components, phone=phone, user_id=user_id)})
+        return f"wamid.mock-{uuid.uuid4().hex}"
+
+    async def send_document(self, token: str, phone_number_id: str, link: str, filename: str, *, phone: str = "",
+                            user_id: str = "", caption: str = "") -> str:
+        self._next("document", {"token": token, "from": phone_number_id,
+                                **document_body(link, filename, phone=phone, user_id=user_id, caption=caption)})
+        return f"wamid.mock-{uuid.uuid4().hex}"
+
+    async def create_template(self, token: str, waba_id: str, body: dict) -> dict:
+        self._next("create_template", {"waba_id": waba_id, **body})
+        self.made_templates[(body["name"], body["language"])] = {"id": str(1000 + len(self.made_templates)),
+                                                                 "name": body["name"], "language": body["language"],
+                                                                 "status": "PENDING", "category": body["category"]}
+        return {"id": self.made_templates[(body["name"], body["language"])]["id"], "status": "PENDING",
+                "category": body["category"]}
+
+    async def templates(self, token: str, waba_id: str) -> list[dict]:
+        self._next("templates", {"waba_id": waba_id})
+        return list(self.made_templates.values())
 
 
 def make_graph(settings, *, transport: httpx.AsyncBaseTransport | None = None):

@@ -652,8 +652,13 @@ async def person(db: Database, session: Session, person_id: str) -> dict | None:
                             " ORDER BY status = 'open' DESC, due_at NULLS LAST, created_at DESC LIMIT 50", id=pid)
         batches = await q.all("SELECT id, course, starts_on FROM pipeline_batches WHERE workspace_id = %(ws)s"
                               " AND starts_on >= current_date - 30 ORDER BY starts_on, course")
+        files = await q.all("SELECT id, filename, kind, size_bytes, created_at FROM pipeline_files"
+                            " WHERE workspace_id = %(ws)s AND person_id = %(id)s ORDER BY created_at DESC", id=pid)
+        chat = await q.one("SELECT id FROM whatsapp_chats WHERE workspace_id = %(ws)s AND phone = %(p)s"
+                           " ORDER BY last_at DESC LIMIT 1", p=found["phone"])
     found["segment_label"] = _label(found["segment"])
     return {"person": found, "events": events, "tasks": tasks, "batches": batches, "can_edit": can_edit(session),
+            "files": files, "chat": chat,
             "details": [(label, found[key]) for key, label in (("college", "College"), ("branch", "Branch or department"),
                                                                 ("year_of_passing", "Year of passing"),
                                                                 ("interest", "What they want")) if found[key]]

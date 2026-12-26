@@ -1,0 +1,353 @@
+"""The Pipeline, part 3 (26 Dec 2026, the MayInKrish pilot): WhatsApp after the call.
+
+Offline first: the templates as Meta is asked to make them (buttons in Meta's order, the brochure link's variable),
+the parameters of one send, the sending hours, the sample brochure.
+
+Then against a throwaway database, Meta faked (MockGraph): brochures uploaded (PDF only) and served at the
+workspace's link (the sample until one is uploaded), the templates sent for review and their approval read back;
+after calls, the brochure goes only to test numbers that said yes to WhatsApp, between 9 AM and 8 PM, once approved;
+a failing send is tried three times, then left to the team; a YES tap makes them Interested and brings the PDF and
+the resume request, NO closes them; a resume sent back is kept, downloadable by the team only; an HOD's "Yes, call
+me" gives the team a meeting to fix; each reply is handled once, and the AI chat stays out of it.
+
+No network, no API key, no paid request. Needs the laptop's Postgres (dev/compose.yaml).
+
+    python test_pipeline_whatsapp.py
+"""
+
+import asyncio
+import json
+import sys
+import uuid
+import warnings
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+from call_fakes import FakeLLM  # noqa: F401,E402  (sets fake keys first)
+
+import psycopg  # noqa: E402
+
+warnings.filterwarnings("ignore", message="Using `httpx` with `starlette.testclient`")
+from fastapi.testclient import TestClient  # noqa: E402
+
+from dashboard import pipeline, pipeline_whatsapp as pw  # noqa: E402
+from dashboard.db import Database  # noqa: E402
+from dashboard.otp import FakeSender  # noqa: E402
+from dashboard.testdb import throwaway_database  # noqa: E402
+from dashboard.web import create_app  # noqa: E402
+from dashboard.whatsapp_api import MetaError, MockGraph  # noqa: E402
+from dashboard.whatsapp_brain import FakeBrain  # noqa: E402
+from dashboard.whatsapp_web import signed_post  # noqa: E402
+from test_dashboard_auth import ORIGIN, SECRET, post, settings, sign_in  # noqa: E402
+from test_pipeline_people import call  # noqa: E402
+
+failures = 0
+INDIA = ZoneInfo("Asia/Kolkata")
+APP_SECRET = "0123456789abcdef0123456789abcdef"
+PHONE_ID, WABA = "106540352242922", "102290129340398"
+BASE = "http://127.0.0.1:8090"
+PDF = b"%PDF-1.4\n% a brochure for the test\n%%EOF\n"
+
+
+def check(label: str, ok: bool, detail: object = "") -> None:
+    global failures
+    failures += not ok
+    print(f"  {'ok  ' if ok else 'FAIL'} {label}" + (f"  {str(detail)[:400]}" if detail != "" and not ok else ""))
+
+
+def offline() -> None:
+    print("the templates")
+    body = pw.create_body(pw.STUDENT_BROCHURE, "https://app.callvilo.tech")
+    buttons = body["components"][1]["buttons"]
+    check("the student brochure: marketing, English, the body with examples for {{1}} and {{2}}",
+          body["category"] == "MARKETING" and body["language"] == "en"
+          and body["components"][0]["example"] == {"body_text": [["Ravi", "MayInKrish"]]})
+    check("  YES and NO together, then the brochure link (Meta wants quick replies side by side)",
+          [b["type"] for b in buttons] == ["QUICK_REPLY", "QUICK_REPLY", "URL"]
+          and buttons[2]["url"] == "https://app.callvilo.tech/b/{{1}}"
+          and buttons[2]["example"] == ["https://app.callvilo.tech/b/Sample0Token0For0Review/students"], buttons)
+    check("  never a fee amount, never a promised job", "₹" not in body["components"][0]["text"]
+          and "guarantee" not in body["components"][0]["text"].lower())
+    check("no template starts or ends with a variable, and none is over 1024 characters",
+          all(not t.body.startswith("{{") and not t.body.rstrip().endswith("}}") and len(t.body) <= 1024
+              for t in pw.TEMPLATES))
+    parts = pw.send_components(pw.STUDENT_BROCHURE, ("Ravi", "MayInKrish"), "TOKEN")
+    check("one send: the body's values, the link's end on button 2",
+          parts == [{"type": "body", "parameters": [{"type": "text", "text": "Ravi"},
+                                                    {"type": "text", "text": "MayInKrish"}]},
+                    {"type": "button", "sub_type": "url", "index": "2",
+                     "parameters": [{"type": "text", "text": "TOKEN/students"}]}], parts)
+    check("  the resume request has only the link: button 0",
+          pw.send_components(pw.RESUME_REQUEST, ("Ravi", "M"), "T")[1]["index"] == "0")
+    check("the reminders: utility, no buttons", all(t.category == "UTILITY" and not t.brochure and not t.yes
+                                                    for t in (pw.BATCH_REMINDER, pw.MEETING_REMINDER)))
+    check("greeted by first name; a title with the surname; no name: 'there' / 'Sir/Madam'",
+          [pw.greeting_name(n, k) for n, k in (("Sita Devi", "student"), ("Dr. K. Rao", "hod"), ("", "student"),
+                                               ("", "hod"))] == ["Sita", "Dr. Rao", "there", "Sir/Madam"])
+    at = datetime(2026, 12, 26, 21, 0, tzinfo=INDIA)
+    check("hours: not at 9 PM; then 9 AM next day", not pw.in_hours(at, INDIA)
+          and pw.next_open(at, INDIA) == datetime(2026, 12, 27, 9, 0, tzinfo=INDIA)
+          and pw.next_open(at.replace(hour=7), INDIA) == datetime(2026, 12, 26, 9, 0, tzinfo=INDIA))
+    data = pw.sample_brochure("MayInKrish", [{"course": "Full Stack Java", "starts_on": date(2027, 1, 13),
+                                              "timing": "10 am", "seats_total": 30, "seats_left": 7},
+                                             {"course": "Old batch", "starts_on": date(2026, 12, 1), "timing": "",
+                                              "seats_total": 0, "seats_left": 0}], "students", date(2026, 12, 26))
+    check("the sample brochure: a PDF, marked SAMPLE, with the batches to come (not the started one)",
+          data.startswith(b"%PDF-") and b"SAMPLE BROCHURE" in data and b"Full Stack Java" in data
+          and b"7 of 30 seats left" in data and b"Old batch" not in data)
+
+
+# ------------------------------------------------------------------ against a database
+
+
+def admin(urls, sql: str, *args):
+    with psycopg.connect(urls.admin, autocommit=True) as conn:
+        cur = conn.execute(sql, args)
+        return cur.fetchall() if cur.description else []
+
+
+class World:
+    def __init__(self, urls, client, graph):
+        self.urls, self.client, self.graph = urls, client, graph
+
+    def run(self, step):
+        async def go():
+            database = Database(self.urls.dashboard)
+            await database.open()
+            try:
+                return await step(database)
+            finally:
+                await database.close()
+        return asyncio.run(go())
+
+    def sort(self):
+        return self.run(lambda d: pipeline.sort_once(d, datetime.now(INDIA)))
+
+    def send(self, at: datetime):
+        return self.run(lambda d: pw.send_once(d, self.graph, SECRET.encode(), BASE, at))
+
+    def replies(self):
+        return self.run(lambda d: pw.replies_once(d, self.graph, SECRET.encode(), BASE))
+
+    def check_templates(self):
+        return self.run(lambda d: pw.check_templates(d, self.graph, SECRET.encode()))
+
+    def hook(self, message: dict, phone: str, user: str, name: str = "Test"):
+        payload = {"object": "whatsapp_business_account", "entry": [{"id": WABA, "changes": [{"field": "messages", "value": {
+            "messaging_product": "whatsapp", "metadata": {"display_phone_number": "15550000000", "phone_number_id": PHONE_ID},
+            "contacts": [{"profile": {"name": name}, "wa_id": phone.lstrip("+"), "user_id": user}],
+            "messages": [{"from": phone.lstrip("+"), "from_user_id": user, "id": f"wamid.IN{uuid.uuid4().hex}",
+                          "timestamp": str(int(datetime.now(timezone.utc).timestamp())), **message}]}}]}]}
+        body, headers = signed_post(APP_SECRET, payload)
+        return self.client.post("/whatsapp/webhook", content=body, headers=headers)
+
+    def tap(self, phone: str, user: str, label: str):
+        return self.hook({"type": "button", "button": {"text": label, "payload": label},
+                          "context": {"from": "15550000000", "id": "wamid.whatever"}}, phone, user)
+
+    def sent(self, what: str) -> list[dict]:
+        return [d for w, d in self.graph.sent if w == what]
+
+
+def person(urls, phone: str):
+    rows = admin(urls, "SELECT id, segment, no_contact FROM pipeline_people WHERE phone = %s", phone)
+    return rows[0] if rows else None
+
+
+def tasks(urls, pid) -> list[tuple]:
+    return admin(urls, "SELECT kind, owner, status FROM pipeline_tasks WHERE person_id = %s ORDER BY created_at, kind", pid)
+
+
+def flow(urls) -> None:
+    sender, graph = FakeSender(), MockGraph()
+    extra = {"META_APP_SECRET": APP_SECRET, "WHATSAPP_VERIFY_TOKEN": "verify-word-for-tests-1234",
+             "META_APP_ID": "123456789"}
+    app = create_app(settings(urls.dashboard, **extra), sender=sender, graph=graph, brain=FakeBrain(),
+                     watch_whatsapp=False, watch_notices=False, watch_pipeline=False)
+    with TestClient(app, follow_redirects=False) as client:
+        sign_in(client, sender, "9800000091")
+        ws = admin(urls, "SELECT m.workspace_id FROM memberships m JOIN users u ON u.id = m.user_id"
+                         " WHERE u.phone = '+919800000091'")[0][0]
+        admin(urls, "UPDATE workspaces SET name = 'Example Placements', pipeline = true, pipeline_since = now(),"
+                    " pilot_numbers = '{+919800000401,+919800000402,+919800000404,+919800000405,+919800000406}'"
+                    " WHERE id = %s", ws)
+        w = World(urls, client, graph)
+
+        print("\nthe WhatsApp page, no number yet")
+        text = client.get("/pipeline/whatsapp").text
+        check("the rules, the two brochures (samples), the five messages not sent for review",
+              "No WhatsApp number is connected" in text and text.count("Sample in use") == 2
+              and text.count("Not sent for review") == 5 and "Connect a WhatsApp number first" in text, text[:0])
+        r = post(client, "/pipeline/templates", {})
+        check("  sending them for review: refused without a number", r.status_code == 400 and "Connect a WhatsApp"
+              in r.text)
+
+        r = post(client, "/whatsapp/test-number", {})
+        admin(urls, "UPDATE whatsapp_numbers SET phone_number_id = %s, waba_id = %s, verified_name = 'Example Placements'",
+              PHONE_ID, WABA)
+
+        print("\nbrochures")
+        check("no link yet: nothing at /b/", client.get("/b/" + "x" * 32 + "/students").status_code == 404)
+        token_csrf = client.cookies.get("cv_csrf")
+        r = client.post("/pipeline/brochure", data={"csrf": token_csrf, "which": "students"},
+                        files={"file": ("notes.txt", b"not a pdf", "text/plain")}, headers={"origin": ORIGIN})
+        check("not a PDF: refused", r.status_code == 400 and "must be a PDF" in r.text, r.status_code)
+        r = client.post("/pipeline/brochure", data={"csrf": token_csrf, "which": "students"},
+                        files={"file": ("Our Brochure.pdf", PDF, "application/pdf")}, headers={"origin": ORIGIN})
+        token = admin(urls, "SELECT brochure_token FROM workspaces WHERE id = %s", ws)[0][0]
+        check("the students' brochure uploaded; the workspace has its link", r.status_code == 303 and token
+              and admin(urls, "SELECT filename, size_bytes FROM pipeline_files WHERE kind = 'brochure_students'")
+              == [("Our Brochure.pdf", len(PDF))], r.status_code)
+        r = client.get(f"/b/{token}/students")
+        check("  served at the link, no sign-in needed (Meta fetches it)", r.status_code == 200 and r.content == PDF
+              and r.headers["content-type"] == "application/pdf")
+        r = client.get(f"/b/{token}/colleges")
+        check("  the colleges' brochure: the sample until one is uploaded", r.status_code == 200
+              and r.content.startswith(b"%PDF-") and b"SAMPLE BROCHURE" in r.content)
+        check("  a resume is never served there", client.get(f"/b/{token}/resume").status_code == 404)
+
+        print("\ntemplates")
+        r = post(client, "/pipeline/templates", {})
+        made = w.sent("create_template")
+        check("sent to Meta for review: all five, under the number's WhatsApp account", r.status_code == 303
+              and len(made) == 5 and all(m["waba_id"] == WABA for m in made)
+              and admin(urls, "SELECT count(*) FROM pipeline_templates WHERE status = 'PENDING'")[0][0] == 5,
+              r.headers.get("location"))
+        check("  the brochure link is this dashboard's", made[0]["components"][1]["buttons"][2]["url"] == f"{BASE}/b/{{{{1}}}}")
+        check("  the page shows them pending", client.get("/pipeline/whatsapp").text.count(">Pending</span>") == 5)
+
+        print("\nafter the calls")
+        sita = call(urls, ws, "+919800000401", 70, "just_asking", fields={"name": "Sita Devi", "caller_type": "Student",
+                                                                            "whatsapp_ok": "yes"})
+        call(urls, ws, "+919800000402", 70, "call_back", fields={"name": "Ravi", "interest": "Java", "whatsapp_ok": "yes"})
+        call(urls, ws, "+919800000403", 70, "just_asking", fields={"name": "Not a tester", "whatsapp_ok": "yes"})
+        call(urls, ws, "+919800000404", 70, "just_asking", fields={"name": "Never asked"})
+        call(urls, ws, "+919800000405", 80, "just_asking", fields={"name": "Dr. Rao", "caller_type": "HOD",
+                                                                  "college": "RISE", "whatsapp_ok": "yes"})
+        call(urls, ws, "+919800000406", 70, "just_asking", fields={"name": "Mohan", "whatsapp_ok": "yes"})
+        w.sort()
+        eleven = datetime.now(INDIA).replace(hour=11, minute=0, second=0, microsecond=0) + timedelta(days=1)
+        lines = w.send(eleven)
+        check("templates under review: nothing sent; each waits, saying why", not w.sent("template")
+              and admin(urls, "SELECT count(*) FROM pipeline_tasks WHERE status = 'open' AND last_error LIKE"
+                              " 'Waiting: Meta hasn''t approved%%'")[0][0] == 4, lines)
+        check("  not a test number: not sent, ever", tasks(urls, person(urls, "+919800000403")[0])
+              == [("send_brochure", "ai", "cancelled")])
+        check("  never said yes to WhatsApp: not sent; the team follows up another way",
+              tasks(urls, person(urls, "+919800000404")[0]) == [("send_brochure", "ai", "cancelled"),
+                                                               ("follow_up_phone", "team", "open")])
+
+        for t in graph.made_templates.values():
+            t["status"] = "APPROVED"
+        graph.made_templates[("placement_meeting_reminder", "en")]["status"] = "REJECTED"
+        graph.made_templates[("placement_meeting_reminder", "en")]["rejected_reason"] = "INVALID_FORMAT"
+        w.check_templates()
+        check("Meta's review read back: approved, and a rejection with its reason", admin(
+              urls, "SELECT status, reason FROM pipeline_templates WHERE name = 'placement_meeting_reminder'")
+              == [("REJECTED", "Invalid format")] and admin(urls, "SELECT count(*) FROM pipeline_templates WHERE"
+                                                                  " status = 'APPROVED'")[0][0] == 4)
+        lines = w.send(eleven.replace(hour=21))
+        check("9 PM: nothing sent; waits for 9 AM", not w.sent("template") and admin(
+              urls, "SELECT count(*) FROM pipeline_tasks WHERE status = 'open' AND owner = 'ai' AND due_at = %s",
+              (eleven + timedelta(days=1)).replace(hour=9))[0][0] == 4, lines)
+        admin(urls, "UPDATE pipeline_tasks SET due_at = now() - interval '1 minute' WHERE status = 'open' AND owner = 'ai'")
+        admin(urls, "UPDATE pipeline_tasks t SET due_at = now() FROM pipeline_people p WHERE p.id = t.person_id"
+                    " AND p.phone = '+919800000406'")  # Mohan's goes last: the one that fails
+        graph.fail = [None, None, None, MetaError("Meta refused the template message: rate limit (code 131056)",
+                                                  code=131056)]
+        lines = w.send(eleven)
+        sent = w.sent("template")
+        check("approved, at 11 AM: three sent, one failed", len(sent) == 3 and sum("failed" in x for x in lines) == 1,
+              lines)
+        to_sita = next(s for s in sent if s["to"] == "+919800000401")
+        check("  Sita: the student brochure, her first name, the business, the link's end",
+              to_sita["template"]["name"] == "placement_student_brochure"
+              and to_sita["template"]["components"][0]["parameters"] == [{"type": "text", "text": "Sita"},
+                                                                         {"type": "text", "text": "Example Placements"}]
+              and to_sita["template"]["components"][1]["parameters"][0]["text"] == f"{token}/students", to_sita)
+        check("  Ravi (said yes on the call): the resume request", next(
+              s for s in sent if s["to"] == "+919800000402")["template"]["name"] == "placement_resume_request")
+        check("  the HOD: the college brochure, to 'Dr. Rao'", next(
+              s for s in sent if s["to"] == "+919800000405")["template"]["components"][1]["parameters"][0]["text"]
+              == f"{token}/colleges")
+        sita_p = person(urls, "+919800000401")
+        check("  done, on her timeline, kept in a WhatsApp chat by her number", tasks(urls, sita_p[0])
+              == [("send_brochure", "ai", "done")] and admin(
+              urls, "SELECT m.template, m.status, c.user_id FROM whatsapp_messages m JOIN whatsapp_chats c ON"
+                    " c.id = m.chat_id WHERE c.phone = '+919800000401'") == [("placement_student_brochure", "sent",
+                                                                               "+919800000401")])
+        failed = admin(urls, "SELECT tries, status FROM pipeline_tasks t JOIN pipeline_people p ON p.id = t.person_id"
+                             " WHERE p.phone = '+919800000406'")
+        check("  the failed one: tried again later", failed == [(1, "open")], failed)
+        graph.fail = [MetaError("no"), MetaError("no")]
+        for _ in range(2):
+            admin(urls, "UPDATE pipeline_tasks SET due_at = now() WHERE status = 'open' AND owner = 'ai'")
+            w.send(eleven)
+        check("  three failures: given up, the team sends it another way",
+              tasks(urls, person(urls, "+919800000406")[0]) == [("send_brochure", "ai", "cancelled"),
+                                                               ("follow_up_phone", "team", "open")])
+
+        print("\nwhat comes back")
+        r = w.tap("+919800000401", "IN.401", "Yes, interested")
+        chat = admin(urls, "SELECT user_id, reply_due_at FROM whatsapp_chats WHERE phone = '+919800000401'")
+        check("Sita taps YES: her chat moves to her WhatsApp id; the AI chat leaves it to the Pipeline",
+              r.status_code == 200 and chat == [("IN.401", None)], chat)
+        lines = w.replies()
+        check("  Interested; the brochure PDF and the resume request sent",
+              person(urls, "+919800000401")[1] == "interested"
+              and w.sent("document")[-1]["document"]["link"] == f"{BASE}/b/{token}/students"
+              and w.sent("document")[-1]["recipient" if "recipient" in w.sent("document")[-1] else "to"]
+              in ("+919800000401", "IN.401")
+              and w.graph.texts()[-1]["text"]["body"] == pw.AFTER_YES, lines)
+        check("  handled once", w.replies() == [])
+        w.tap("+919800000405", "IN.405", "Yes, call me")
+        w.replies()
+        rao = person(urls, "+919800000405")
+        check("the HOD taps 'Yes, call me': HOD yes, the team fixes the meeting, the college brochure sent",
+              rao[1] == "hod_yes" and ("fix_meeting", "team", "open") in tasks(urls, rao[0])
+              and w.sent("document")[-1]["document"]["link"].endswith("/colleges"))
+        graph.media_bytes, graph.media_mime = b"%PDF-1.4 Ravi's resume", "application/pdf"
+        w.hook({"type": "document", "document": {"id": "1234567890", "filename": "Ravi CV.pdf",
+                                                 "mime_type": "application/pdf"}}, "+919800000402", "IN.402")
+        w.replies()
+        ravi = person(urls, "+919800000402")
+        files = admin(urls, "SELECT id, filename, kind FROM pipeline_files WHERE person_id = %s", ravi[0])
+        check("Ravi sends his resume: kept, Resume received, the team reviews it, thanked",
+              ravi[1] == "resume_received" and [(f[1], f[2]) for f in files] == [("Ravi CV.pdf", "resume")]
+              and ("review_resume", "team", "open") in tasks(urls, ravi[0])
+              and w.graph.texts()[-1]["text"]["body"] == pw.AFTER_RESUME, (ravi, files))
+        r = client.get(f"/pipeline/files/{files[0][0]}")
+        check("  the team downloads it", r.status_code == 200 and r.content == b"%PDF-1.4 Ravi's resume"
+              and "attachment" in r.headers["content-disposition"])
+        text = client.get(f"/pipeline/people/{ravi[0]}").text
+        check("  his page links it", f"/pipeline/files/{files[0][0]}" in text and "Ravi CV.pdf" in text)
+        graph.media_bytes, graph.media_mime = b"MZ\x90 not a resume", "application/x-msdownload"
+        w.hook({"type": "document", "document": {"id": "1234567891", "filename": "run.exe",
+                                                 "mime_type": "application/x-msdownload"}}, "+919800000401", "IN.401")
+        w.replies()
+        check("a file we don't keep: not kept; asked for a PDF, Word file or photo", admin(
+              urls, "SELECT count(*) FROM pipeline_files WHERE filename = 'run.exe'")[0][0] == 0
+              and w.graph.texts()[-1]["text"]["body"] == pw.AFTER_BAD_FILE)
+        w.tap("+919800000401", "IN.401", "No, thanks")
+        w.replies()
+        check("Sita taps NO: No, no contact from then on", person(urls, "+919800000401")[1:] == ("no", True)
+              and w.graph.texts()[-1]["text"]["body"] == pw.AFTER_NO)
+
+        print("\nanother workspace")
+        with psycopg.connect(urls.dashboard, autocommit=False) as conn:
+            conn.execute("SELECT set_config('app.workspace_id', %s, true)", ("00000000-0000-0000-0000-00000000abcd",))
+            seen = conn.execute("SELECT (SELECT count(*) FROM pipeline_files), (SELECT count(*) FROM"
+                                " pipeline_templates)").fetchone()
+        check("sees no files and no templates", seen == (0, 0), seen)
+
+
+def main() -> None:
+    offline()
+    with throwaway_database() as urls:
+        flow(urls)
+    print(f"\n{'all passed' if not failures else f'{failures} FAILED'}")
+    sys.exit(1 if failures else 0)
+
+
+if __name__ == "__main__":
+    main()

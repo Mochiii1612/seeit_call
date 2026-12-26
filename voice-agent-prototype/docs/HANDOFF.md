@@ -3,6 +3,25 @@
 Short notes for whoever works on the other part. Newest first.
 
 
+## 26 Dec 2026: the Pipeline, part 3 (MayInKrish pilot): WhatsApp → anything touching whatsapp.py ingest or whatsapp_api
+
+- **What:** `dashboard/pipeline_whatsapp.py`, run by the dashboard's `pipeline_forever` (only when WHATSAPP is not
+  off): the AI's WhatsApp to-dos from part 2 are sent as approved templates (`placement_student_brochure`,
+  `placement_resume_request`, `placement_college_brochure`; two reminder templates for part 4), YES / NO taps and
+  resumes (documents, photos) coming back are handled (`pipeline_due_replies()`), Meta's review read every 10 min.
+  Page `/pipeline/whatsapp`: brochures (PDF, in `pipeline_files`: the server's dashboard writes no files), the
+  templates and their status, "Send to Meta for review". Migration 0051.
+- **Who gets one:** said yes to WhatsApp on the call AND a pilot test number (empty list = nobody) AND no
+  no-contact / do-not-call / STOP / no-AI list, 9 AM to 8 PM their time, from the workspace's connected number.
+  A failing send: 3 tries, 30 min apart, then a team to-do.
+- **Brochure link:** `/b/<workspaces.brochure_token>/students|colleges`, public (Meta fetches it; the template's
+  URL button is `…/b/{{1}}`), the sample PDF (`dashboard/simple_pdf.py`) until one is uploaded. Never resumes.
+- **whatsapp.py ingest:** keeps media ids for documents and photos (and a document's filename); a chat started by
+  phone moves onto the BSUID when they reply; a button tap or a file from someone on a Pipeline's lists gets no AI
+  reply and no chat lead (the Pipeline answers it).
+- **Unverified against live Meta:** the send shape of the URL button parameter (`sub_type: url`, `index`) and the
+  template create body; the first real send to a test phone settles it.
+
 ## 26 Dec 2026: the Pipeline, part 2 (MayInKrish pilot): every call sorted → anything that writes calls, leads or do_not_call
 
 - **What:** in a workspace with the Pipeline on, the dashboard's `pipeline_forever` worker (every 10 s,

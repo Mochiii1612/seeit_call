@@ -25,6 +25,20 @@
   {% endif %}
 </section>
 
+{% if files or chat %}
+<section class="card" aria-labelledby="files-heading">
+  <div><h2 id="files-heading">Resume and WhatsApp</h2></div>
+  {% if files %}
+  <ul class="pl-tasks">
+    {% for f in files %}
+    <li><a href="/pipeline/files/{{ f.id }}">{{ f.filename }}</a> <span class="pl-muted">{{ "Resume" if f.kind == "resume" else "File" }}, {{ (f.size_bytes / 1024) | round | int }} KB, {{ f.created_at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }}</span></li>
+    {% endfor %}
+  </ul>
+  {% else %}<p class="empty-note">No resume yet.</p>{% endif %}
+  {% if chat %}<a class="btn btn-quiet" href="/whatsapp/chats/{{ chat.id }}">Open the WhatsApp chat</a>{% endif %}
+</section>
+{% endif %}
+
 <section class="card" aria-labelledby="todo-heading">
   <div><h2 id="todo-heading">To-dos</h2></div>
   {% if tasks %}

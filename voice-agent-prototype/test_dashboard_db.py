@@ -115,6 +115,10 @@ def make_workspace(conn, name: str, phone: str) -> dict:
                  (ws, ids["person"], ids["call"]))
     conn.execute("INSERT INTO pipeline_tasks (workspace_id, person_id, kind, title, owner) VALUES (%s, %s, 'ask_resume',"
                  " 'Ask for the resume', 'ai')", (ws, ids["person"]))
+    conn.execute("INSERT INTO pipeline_files (workspace_id, kind, person_id, filename, mime, size_bytes, data) VALUES"
+                 " (%s, 'resume', %s, 'cv.pdf', 'application/pdf', 3, 'pdf')", (ws, ids["person"]))
+    conn.execute("INSERT INTO pipeline_templates (workspace_id, number_id, name, language) VALUES (%s, %s,"
+                 " 'placement_student_brochure', 'en')", (ws, ids["wa_number"]))
     return ids
 
 

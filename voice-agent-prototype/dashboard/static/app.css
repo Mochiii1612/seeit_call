@@ -5975,3 +5975,9 @@ a.cd-attempt-body:hover { border-color: var(--v3-blue-line); background: #FAFBFF
 .pl-details { display: grid; grid-template-columns: max-content 1fr; gap: 0.3rem 1rem; margin: 0.6rem 0 0; }
 .pl-details dt { color: #5b6170; }
 .pl-pilot { display: grid; gap: 0.5rem; max-width: 26rem; }
+
+/* The Pipeline's WhatsApp page (26 Dec 2026): the messages as they read, with their buttons. */
+.pl-quote { white-space: pre-line; margin: 0.3rem 0 1rem; padding: 0.8rem 1rem; border-radius: 12px; background: #eef7f0; color: #1f2a22; max-width: 36rem; font-size: 0.92rem; }
+.pl-buttons { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.6rem; white-space: normal; }
+.pl-buttons span { padding: 0.25rem 0.7rem; border-radius: 999px; background: #fff; color: #1f6fb2; font-size: 0.85rem; border: 1px solid #d5e3d8; }
+.pl-brochure { margin-bottom: 1rem; }

@@ -1,0 +1,687 @@
+"""The Pipeline, part 3 (26 Dec 2026, the MayInKrish pilot; migrations/0051): WhatsApp after the call.
+
+    lines = await send_once(db, graph, secret, base_url, now)     # the AI's WhatsApp to-dos that are due
+    lines = await replies_once(db, graph, secret, base_url)       # YES / NO taps and resumes coming back
+    lines = await check_templates(db, graph, secret)              # Meta's review of our templates
+    await submit_templates(db, graph, secret, session, base_url, ip)   # the Pipeline's WhatsApp page
+    data = sample_brochure(name, batches, kind)                   # until the business uploads its own
+
+What is sent, and when (the user's decisions, 25 Dec 2026):
+  - After a call (dashboard/pipeline.py plans it): a student who didn't say yes or no gets STUDENT_BROCHURE (the
+    brochure, "Are you interested?" with YES / NO buttons); one who said yes gets RESUME_REQUEST (the brochure and
+    "send your resume here"); a college HOD gets COLLEGE_BROCHURE ("may our team call to fix a meeting?").
+  - Only to someone who said yes to WhatsApp on the call, whose number is one of the pilot's test numbers
+    (workspaces.pilot_numbers: none there, nothing is sent), who hasn't asked not to be contacted (the person, the
+    do-not-call list, WhatsApp's STOP, the list the AI doesn't answer), between SEND_FROM and SEND_UNTIL their time,
+    from the workspace's connected WhatsApp number, once Meta has approved the template.
+  - A business may start a WhatsApp chat only with an approved template; once the person replies, WhatsApp's 24-hour
+    window is open and plain messages may follow. So the templates carry a "View brochure" link (to the brochure at
+    /b/<token>/students), and the PDF itself is sent when they tap YES.
+  - YES ("Yes, interested"): Interested; the brochure PDF and "please send your resume". NO: No, and nothing more
+    is sent ("no means no"). An HOD's "Yes, call me": HOD yes, a to-do for the team to fix the meeting; "Not now": HOD no.
+  - A document or photo from someone on the lists is kept as their resume (pipeline_files; 10 MB at most, PDF, Word
+    or a picture): Resume received, a to-do for the team to review it, and a thank-you.
+The AI chat (dashboard/whatsapp_brain.py) still answers what they type; button taps and files from people on the
+lists are left to this module (dashboard/whatsapp.py).
+
+A message that fails is tried again RETRY_AFTER later, MAX_TRIES times, then the team gets a to-do instead.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import secrets
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+from dashboard import activity, ai_skip, pipeline, simple_pdf, whatsapp
+from dashboard.auth import Session
+from dashboard.db import Database
+from dashboard.whatsapp_api import MetaError, unseal
+
+log = logging.getLogger(__name__)
+
+SEND_FROM, SEND_UNTIL = time(9, 0), time(20, 0)  # their local time
+RETRY_AFTER = timedelta(minutes=30)
+WAIT_AFTER = timedelta(minutes=15)  # not sendable yet (no number, template under review): looked at again then
+MAX_TRIES = 3
+SEND_AT_ONCE = 10
+CHECK_EVERY_S = 600  # the templates' review status
+MAX_FILE = 10 * 1024 * 1024
+LANGUAGE = "en"
+BROCHURE_KINDS = {"students": "brochure_students", "colleges": "brochure_colleges"}
+RESUME_TYPES = {"application/pdf": "pdf", "application/msword": "doc",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+                "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}
+TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{20,64}")
+
+
+@dataclass(frozen=True)
+class Template:
+    name: str
+    category: str
+    body: str  # {{1}} their name, {{2}} the business; more where noted
+    yes: str = ""  # quick-reply buttons
+    no: str = ""
+    brochure: str = ""  # "students" / "colleges": a "View brochure" button to that brochure
+    example: tuple[str, ...] = ("Ravi", "MayInKrish")
+    shown: tuple[str, ...] = ("[their name]", "")  # how the page shows {{1}}, {{2}}...: "" is the business's name
+
+
+STUDENT_BROCHURE = Template(
+    "placement_student_brochure", "MARKETING",
+    "Hello {{1}}, thank you for calling {{2}} today.\n\n"
+    "Our placement training prepares you for jobs in core and IT companies, and you pay the fee only after you "
+    "are placed.\n\nTap View brochure to see the courses and the batches starting soon. Are you interested?",
+    yes="Yes, interested", no="No, thanks", brochure="students")
+RESUME_REQUEST = Template(
+    "placement_resume_request", "MARKETING",
+    "Hello {{1}}, thank you for your interest in {{2}}.\n\n"
+    "Please reply to this message with your resume (a PDF or a photo) and our team will call you about the right "
+    "course and batch.\n\nTap View brochure to see the courses.",
+    brochure="students")
+COLLEGE_BROCHURE = Template(
+    "placement_college_brochure", "MARKETING",
+    "Dear {{1}}, thank you for speaking with {{2}} about campus training for your students.\n\n"
+    "Tap View brochure for our training programmes and placement record. Would you like our team to call you "
+    "to fix a meeting?",
+    yes="Yes, call me", no="Not now", brochure="colleges", example=("Dr. Rao", "MayInKrish"))
+BATCH_REMINDER = Template(  # part 4 (automatic calls and reminders) uses these two
+    "placement_batch_reminder", "UTILITY",
+    "Hello {{1}}, this is a reminder from {{2}}: your {{3}} batch starts on {{4}}. Reply here if you have any "
+    "questions.", example=("Ravi", "MayInKrish", "Full Stack Java", "Monday 4 January at 10 am"),
+    shown=("[their name]", "", "[course]", "[date and time]"))
+MEETING_REMINDER = Template(
+    "placement_meeting_reminder", "UTILITY",
+    "Dear {{1}}, this is a reminder of your meeting with {{2}} on {{3}}. Reply here if you need to change the "
+    "time.", example=("Dr. Rao", "MayInKrish", "Monday 4 January at 11 am"),
+    shown=("[their name]", "", "[date and time]"))
+TEMPLATES = (STUDENT_BROCHURE, RESUME_REQUEST, COLLEGE_BROCHURE, BATCH_REMINDER, MEETING_REMINDER)
+FOR_TASK = {"send_brochure": STUDENT_BROCHURE, "ask_resume": RESUME_REQUEST, "send_college_brochure": COLLEGE_BROCHURE}
+SENT_LINE = {"send_brochure": "Sent the brochure on WhatsApp, asking: interested? YES or NO",
+             "ask_resume": "Sent the brochure on WhatsApp and asked for their resume",
+             "send_college_brochure": "Sent the college brochure on WhatsApp, offering a meeting"}
+
+# What we write back inside the 24-hour window (no template needed then).
+AFTER_YES = "Thank you! Here is our brochure. Please send your resume here (a PDF or a photo) and our team will call you."
+AFTER_NO = "Okay, thank you. We won't message you again."
+AFTER_HOD_YES = "Thank you! Here is our brochure. Our team will call you to fix a meeting."
+AFTER_HOD_NO = "Okay, thank you for your time."
+AFTER_RESUME = "Thank you, we've received your resume. Our team will call you soon."
+AFTER_BAD_FILE = "Thank you. We couldn't open that file: please send your resume as a PDF, a Word file or a photo."
+
+
+class Refused(ValueError):
+    """Why an action was refused, in words for the team."""
+
+
+def filled(template: Template, values: tuple[str, ...]) -> str:
+    text = template.body
+    for n, value in enumerate(values, start=1):
+        text = text.replace("{{%d}}" % n, value)
+    return text
+
+
+TITLES = {"dr", "mr", "mrs", "ms", "prof", "sri", "smt", "shri"}
+
+
+def greeting_name(name: str, kind: str) -> str:
+    """How a message greets them: a first name ("Sita"), or a title with the surname ("Dr. K. Rao" -> "Dr. Rao")."""
+    words = (name or "").split()
+    if not words:
+        return "Sir/Madam" if kind == "hod" else "there"
+    if words[0].rstrip(".").lower() in TITLES and len(words) > 1:
+        return f"{words[0]} {words[-1]}"[:60]
+    return words[0][:60]
+
+
+def brochure_url(base_url: str, token: str, which: str) -> str:
+    return f"{base_url.rstrip('/')}/b/{token}/{which}"
+
+
+def create_body(template: Template, base_url: str) -> dict:
+    """What Meta's POST /{waba_id}/message_templates is sent for one of ours."""
+    components = [{"type": "BODY", "text": template.body, "example": {"body_text": [list(template.example)]}}]
+    buttons = []
+    if template.yes:
+        buttons += [{"type": "QUICK_REPLY", "text": template.yes}, {"type": "QUICK_REPLY", "text": template.no}]
+    if template.brochure:
+        buttons.append({"type": "URL", "text": "View brochure", "url": f"{base_url.rstrip('/')}/b/{{{{1}}}}",
+                        "example": [brochure_url(base_url, "Sample0Token0For0Review", template.brochure)]})
+    if buttons:
+        components.append({"type": "BUTTONS", "buttons": buttons})
+    return {"name": template.name, "language": LANGUAGE, "category": template.category, "components": components}
+
+
+def send_components(template: Template, values: tuple[str, ...], token: str) -> list[dict]:
+    """The parameters of one send: the body's values, and the brochure button's end of its link."""
+    parts = [{"type": "body", "parameters": [{"type": "text", "text": v} for v in values]}]
+    if template.brochure:
+        index = 2 if template.yes else 0
+        parts.append({"type": "button", "sub_type": "url", "index": str(index),
+                      "parameters": [{"type": "text", "text": f"{token}/{template.brochure}"}]})
+    return parts
+
+
+def in_hours(now: datetime, tz: ZoneInfo) -> bool:
+    return SEND_FROM <= now.astimezone(tz).time() < SEND_UNTIL
+
+
+def next_open(now: datetime, tz: ZoneInfo) -> datetime:
+    local = now.astimezone(tz)
+    day = local.date() if local.time() < SEND_FROM else local.date() + timedelta(days=1)
+    return datetime.combine(day, SEND_FROM, tzinfo=tz)
+
+
+# ------------------------------------------------------------------ brochures
+
+
+def sample_brochure(business: str, batches: list[dict], which: str, today) -> bytes:
+    """A plain sample from the batches, marked as one, until the business uploads its own brochure."""
+    title = f"{business}: {'placement training' if which == 'students' else 'campus training for colleges'}"
+    blocks: list[tuple[str, str]] = [
+        ("small", "SAMPLE BROCHURE: made by Callvilo from the batches on the Pipeline page. Upload your own brochure"
+                  " there to replace it."),
+        ("h", "How it works"),
+        ("p", "Training for engineering students and graduates in the skills companies hire for, with aptitude and "
+              "soft-skills practice and placement support." if which == "students" else
+              "Campus training for your students in the skills companies hire for, run at your college, with "
+              "aptitude and soft-skills practice and placement support."),
+        ("p", "You pay the fee only after you are placed." if which == "students" else
+              "Our team will call you to fix a meeting and explain the programme."),
+    ]
+    upcoming = [b for b in batches if b["starts_on"] >= today]
+    if upcoming:
+        blocks.append(("h", "Batches starting soon"))
+        for b in upcoming[:12]:
+            line = f"{b['course']}: starts {b['starts_on'].day} {b['starts_on']:%B %Y}"
+            if b.get("timing"):
+                line += f", {b['timing']}"
+            if b.get("seats_total"):
+                line += f", {b['seats_left']} of {b['seats_total']} seats left"
+            blocks.append(("li", line + "."))
+    blocks.append(("h", "Next step"))
+    blocks.append(("p", "Reply on WhatsApp or call us, and our team will call you back."))
+    return simple_pdf.document(title, blocks, footer=f"{business} (sample brochure)")
+
+
+async def ensure_token(q) -> str:
+    """The workspace's brochure link token, made the first time it is needed."""
+    row = await q.one("SELECT brochure_token FROM workspaces WHERE id = %(ws)s")
+    if row and row["brochure_token"]:
+        return row["brochure_token"]
+    token = secrets.token_urlsafe(24)
+    await q.execute("UPDATE workspaces SET brochure_token = %(t)s WHERE id = %(ws)s", t=token)
+    return token
+
+
+async def save_brochure(db: Database, session: Session, which: str, filename: str, data: bytes, ip: str | None) -> None:
+    if not session.can("owner", "manager"):
+        raise Refused("Only the workspace's owner or a manager can change the brochures.")
+    kind = BROCHURE_KINDS.get(which)
+    if kind is None:
+        raise Refused("Choose the students' or the colleges' brochure.")
+    if not data:
+        raise Refused("Choose a PDF file first.")
+    if len(data) > MAX_FILE:
+        raise Refused("That file is over 10 MB: WhatsApp brochures must be smaller.")
+    if not data.startswith(b"%PDF-"):
+        raise Refused("The brochure must be a PDF.")
+    name = re.sub(r"[^\w .()-]", "", (filename or "").rsplit("/", 1)[-1].rsplit("\\", 1)[-1]).strip()[:120]
+    name = name if name.lower().endswith(".pdf") else f"{name or 'brochure'}.pdf"
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        await pipeline._on(q)
+        await ensure_token(q)
+        await q.execute("DELETE FROM pipeline_files WHERE workspace_id = %(ws)s AND kind = %(k)s", k=kind)
+        await q.execute("INSERT INTO pipeline_files (workspace_id, kind, filename, mime, size_bytes, data, token,"
+                        " uploaded_by) VALUES (%(ws)s, %(k)s, %(f)s, 'application/pdf', %(n)s, %(d)s, %(t)s, %(u)s)",
+                        k=kind, f=name, n=len(data), d=data, t=secrets.token_urlsafe(24), u=session.user_id)
+        await activity.add(q, session, "pipeline.brochure", target=f"The {which}' brochure", after=name, ip=ip)
+
+
+async def remove_brochure(db: Database, session: Session, which: str, ip: str | None) -> None:
+    if not session.can("owner", "manager"):
+        raise Refused("Only the workspace's owner or a manager can change the brochures.")
+    kind = BROCHURE_KINDS.get(which)
+    if kind is None:
+        raise Refused("Choose the students' or the colleges' brochure.")
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        await pipeline._on(q)
+        await q.execute("DELETE FROM pipeline_files WHERE workspace_id = %(ws)s AND kind = %(k)s", k=kind)
+        await activity.add(q, session, "pipeline.brochure", target=f"The {which}' brochure", after="sample", ip=ip)
+
+
+async def public_brochure(db: Database, token: str, which: str, today) -> tuple[str, bytes] | None:
+    """(filename, PDF) for the public link, or None: the uploaded brochure, else the sample."""
+    kind = BROCHURE_KINDS.get(which)
+    if kind is None or not TOKEN_RE.fullmatch(token or ""):
+        return None
+    async with db.identity() as q:
+        row = await q.one("SELECT * FROM pipeline_brochure(%(t)s, %(k)s)", t=token, k=kind)
+    if row is None:
+        return None
+    if row["found"]:
+        return row["filename"], bytes(row["data"])
+    async with db.workspace(row["workspace_id"], None) as q:
+        batches = await q.all("SELECT course, starts_on, timing, seats_total, seats_left FROM pipeline_batches"
+                              " WHERE workspace_id = %(ws)s ORDER BY starts_on, course")
+    safe = re.sub(r"[^\w -]", "", row["name"]).strip() or "Brochure"
+    return f"{safe} brochure (sample).pdf", sample_brochure(row["name"], batches, which, today)
+
+
+async def person_file(db: Database, session: Session, file_id: str) -> dict | None:
+    """A resume (or another file someone sent) for the team, by its id."""
+    fid = pipeline._uuid(file_id)
+    if fid is None:
+        return None
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        return await q.one("SELECT filename, mime, data FROM pipeline_files WHERE workspace_id = %(ws)s AND id = %(id)s"
+                           " AND kind IN ('resume', 'document')", id=fid)
+
+
+# ------------------------------------------------------------------ the number, the chat, the templates
+
+
+async def _number(q, employee_id=None) -> dict | None:
+    """The workspace's connected WhatsApp number: the one on the Pipeline's employee if there are several."""
+    return await q.one("SELECT * FROM whatsapp_numbers WHERE workspace_id = %(ws)s AND status = 'connected'"
+                       " ORDER BY (employee_id IS NOT DISTINCT FROM %(e)s) DESC, created_at LIMIT 1", e=employee_id)
+
+
+async def _chat_for(q, number_id, phone: str) -> dict:
+    """Their chat on this number, by phone: made (keyed by the phone) if there is none yet. When they reply, Meta
+    names them by their BSUID and dashboard/whatsapp.py moves this chat onto it."""
+    found = await q.one("SELECT * FROM whatsapp_chats WHERE workspace_id = %(ws)s AND number_id = %(n)s AND phone = %(p)s"
+                        " ORDER BY last_at DESC LIMIT 1", n=number_id, p=phone)
+    return found or await whatsapp._chat(q, number_id, phone, phone=phone)
+
+
+async def _kept(q, chat_id, wamid, *, kind: str, body: str, status: str, error: str = "", template: str = "",
+                filename: str = "") -> None:
+    now = datetime.now(timezone.utc)
+    row = await whatsapp._add(q, chat_id, wamid=wamid, direction="out", author="ai", kind=kind, body=body,
+                              status=status, at=now, error=error)
+    if row is not None and (template or filename):
+        await q.execute("UPDATE whatsapp_messages SET template = %(t)s, filename = %(f)s WHERE workspace_id = %(ws)s"
+                        " AND id = %(id)s", t=template, f=filename[:200], id=row["id"])
+    if status != "failed":
+        await q.execute("UPDATE whatsapp_chats SET last_at = greatest(last_at, %(now)s), last_text = %(line)s"
+                        " WHERE workspace_id = %(ws)s AND id = %(id)s", now=now, id=chat_id,
+                        line=whatsapp.short(kind if kind != "template" else "text", body))
+
+
+async def templates_view(db: Database, session: Session, base_url: str) -> dict:
+    """The Pipeline's WhatsApp page: the number, the brochures, our templates and their review."""
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        ws = await pipeline._on(q)
+        ws = {**ws, "name": (await q.one("SELECT name FROM workspaces WHERE id = %(ws)s"))["name"]}
+        number = await _number(q)
+        rows = await q.all("SELECT name, status, reason, submitted_at, checked_at FROM pipeline_templates"
+                           " WHERE workspace_id = %(ws)s AND number_id = %(n)s AND language = %(l)s",
+                           n=number["id"] if number else None, l=LANGUAGE)
+        files = {r["kind"]: r for r in await q.all(
+            "SELECT kind, filename, size_bytes, created_at FROM pipeline_files WHERE workspace_id = %(ws)s"
+            " AND kind LIKE 'brochure_%%'")}
+        token = (await q.one("SELECT brochure_token FROM workspaces WHERE id = %(ws)s"))["brochure_token"]
+        waiting = await q.all(
+            "SELECT t.title, t.last_error, p.name, p.phone, p.id AS person_id FROM pipeline_tasks t"
+            " JOIN pipeline_people p ON p.id = t.person_id WHERE t.workspace_id = %(ws)s AND t.status = 'open'"
+            " AND t.owner = 'ai' AND t.kind = ANY(%(k)s) ORDER BY t.due_at NULLS LAST LIMIT 30", k=list(FOR_TASK))
+    status = {r["name"]: r for r in rows}
+    business = ws["name"] or "your business"
+    shown = [{"name": t.name, "category": t.category, "yes": t.yes, "no": t.no,
+              "body": filled(t, tuple(v or business for v in t.shown)),
+              "brochure": t.brochure, "status": status.get(t.name)} for t in TEMPLATES]
+    return {"number": number, "templates": shown, "token": token, "base_url": base_url.rstrip("/"),
+            "brochures": [(which, files.get(kind)) for which, kind in BROCHURE_KINDS.items()],
+            "pilot_numbers": ws["pilot_numbers"], "waiting": waiting,
+            "unsent": [t.name for t in TEMPLATES if t.name not in status], "can_edit": session.can("owner", "manager")}
+
+
+async def submit_templates(db: Database, graph, secret: bytes, session: Session, base_url: str,
+                           ip: str | None) -> tuple[int, list[str]]:
+    """Sends Meta the templates not sent yet for the connected number; (how many went, what Meta refused)."""
+    if not session.can("owner", "manager"):
+        raise Refused("Only the workspace's owner or a manager can send the messages for review.")
+    if not base_url.startswith("https://") and getattr(graph, "mode", "") == "live":
+        raise Refused("The dashboard's address must be https for the brochure link.")
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        await pipeline._on(q)
+        number = await _number(q)
+        if number is None:
+            raise Refused("Connect a WhatsApp number first.")
+        await ensure_token(q)
+        done = {r["name"] for r in await q.all("SELECT name FROM pipeline_templates WHERE workspace_id = %(ws)s"
+                                               " AND number_id = %(n)s AND language = %(l)s", n=number["id"], l=LANGUAGE)}
+    token = unseal(secret, session.workspace_id, number["token"])
+    if token is None:
+        raise Refused("The WhatsApp number's access can't be read. Connect it again.")
+    sent, refused, existing = 0, [], None
+    for t in TEMPLATES:
+        if t.name in done:
+            continue
+        try:
+            answer = await graph.create_template(token, number["waba_id"], create_body(t, base_url))
+            meta_id, state, category, reason = (str(answer.get("id") or ""), str(answer.get("status") or "PENDING"),
+                                                str(answer.get("category") or t.category), "")
+        except MetaError as exc:
+            if existing is None:  # a template of that name may be on the account already (another workspace's)
+                try:
+                    existing = {(r.get("name"), r.get("language")): r for r in await graph.templates(token, number["waba_id"])}
+                except MetaError:
+                    existing = {}
+            found = existing.get((t.name, LANGUAGE))
+            if found is None:
+                refused.append(f"{t.name}: {exc}")
+                continue
+            meta_id, state, category = str(found.get("id") or ""), str(found.get("status") or "PENDING"), \
+                str(found.get("category") or t.category)
+            reason = str(found.get("rejected_reason") or "")
+        async with db.workspace(session.workspace_id, session.user_id) as q:
+            await q.execute(
+                "INSERT INTO pipeline_templates (workspace_id, number_id, name, language, category, meta_id, status,"
+                " reason, body) VALUES (%(ws)s, %(n)s, %(name)s, %(l)s, %(c)s, %(m)s, %(s)s, %(r)s, %(b)s)"
+                " ON CONFLICT (number_id, name, language) DO NOTHING",
+                n=number["id"], name=t.name, l=LANGUAGE, c=category[:40], m=meta_id[:40],
+                s=re.sub(r"[^A-Z_]", "", state.upper())[:30] or "PENDING", r=_reason(reason), b=t.body)
+            await activity.add(q, session, "pipeline.template", target=t.name, after=state, ip=ip)
+        sent += 1
+    return sent, refused
+
+
+def _reason(reason: str) -> str:
+    return "" if reason in ("", "NONE") else reason.replace("_", " ").capitalize()[:300]
+
+
+async def check_templates(db: Database, graph, secret: bytes) -> list[str]:
+    """Templates under review: their status from Meta (every CHECK_EVERY_S)."""
+    async with db.identity() as q:
+        due = await q.all("SELECT * FROM pipeline_pending_templates()")
+    lines = []
+    for row in due:
+        async with db.workspace(row["workspace_id"], None) as q:
+            number = await q.one("SELECT * FROM whatsapp_numbers WHERE workspace_id = %(ws)s AND id = %(id)s",
+                                 id=row["number_id"])
+        token = unseal(secret, row["workspace_id"], number["token"]) if number else None
+        if token is None:
+            continue
+        try:
+            found = {(r.get("name"), r.get("language")): r for r in await graph.templates(token, number["waba_id"])}
+        except MetaError as exc:
+            lines.append(f"templates not checked: {exc}")
+            continue
+        async with db.workspace(row["workspace_id"], None) as q:
+            for t in await q.all("SELECT id, name, language, status FROM pipeline_templates WHERE workspace_id = %(ws)s"
+                                 " AND number_id = %(n)s", n=row["number_id"]):
+                meta = found.get((t["name"], t["language"]))
+                if meta is None:
+                    continue
+                state = re.sub(r"[^A-Z_]", "", str(meta.get("status") or "").upper())[:30] or t["status"]
+                await q.execute("UPDATE pipeline_templates SET status = %(s)s, reason = %(r)s, checked_at = now(),"
+                                " meta_id = CASE WHEN meta_id = '' THEN %(m)s ELSE meta_id END"
+                                " WHERE workspace_id = %(ws)s AND id = %(id)s", s=state,
+                                r=_reason(str(meta.get("rejected_reason") or "")), m=str(meta.get("id") or "")[:40],
+                                id=t["id"])
+                if state != t["status"]:
+                    lines.append(f"template {t['name']}: {state}")
+    return lines
+
+
+# ------------------------------------------------------------------ sending after the call
+
+
+async def _blocked(q, person: dict, ws: dict) -> str:
+    """Why this person is never to get it ("" if nothing stops it)."""
+    if person["no_contact"]:
+        return "They asked not to be contacted"
+    if await q.one("SELECT 1 AS yes FROM do_not_call WHERE workspace_id = %(ws)s AND number = %(p)s", p=person["phone"]):
+        return "On the do-not-call list"
+    if await ai_skip.skips(q, person["phone"]):
+        return "On the list the AI doesn't answer"
+    if await q.one("SELECT 1 AS yes FROM whatsapp_chats WHERE workspace_id = %(ws)s AND phone = %(p)s"
+                   " AND opted_out_at IS NOT NULL", p=person["phone"]):
+        return "They sent STOP on WhatsApp"
+    if person["whatsapp_ok"] is not True:
+        return "Didn't say yes to WhatsApp on the call"
+    if person["phone"] not in (ws["pilot_numbers"] or []):
+        return "Not one of the pilot's test numbers"
+    return ""
+
+
+async def send_task(db: Database, graph, secret: bytes, base_url: str, ws_id, task_id, now: datetime) -> str:
+    """One due WhatsApp to-do: sent, put off (and why), or cancelled (and why)."""
+    async with db.workspace(ws_id, None) as q:
+        task = await q.one("SELECT * FROM pipeline_tasks WHERE workspace_id = %(ws)s AND id = %(id)s AND status = 'open'"
+                           " FOR UPDATE SKIP LOCKED", id=task_id)
+        if task is None:
+            return ""
+        template = FOR_TASK[task["kind"]]
+        ws = await q.one("SELECT name, timezone, pilot_numbers FROM workspaces WHERE id = %(ws)s")
+        tz = ZoneInfo(ws["timezone"] or "Asia/Kolkata")
+        person = await q.one("SELECT * FROM pipeline_people WHERE workspace_id = %(ws)s AND id = %(id)s",
+                             id=task["person_id"])
+        why = await _blocked(q, person, ws)
+        if why:
+            await q.execute("UPDATE pipeline_tasks SET status = 'cancelled', result = %(r)s, done_at = now()"
+                            " WHERE workspace_id = %(ws)s AND id = %(id)s", r=f"Not sent: {why}", id=task_id)
+            if why == "Didn't say yes to WhatsApp on the call":
+                await pipeline._open_task(q, person["id"], pipeline.TaskPlan(
+                    "follow_up_phone", "Not asked about WhatsApp: send the details another way", "team", now))
+            await pipeline.refresh_summary(q, person["id"])
+            return f"{task['kind']} for {pipeline.mask(person['phone'])}: not sent ({why})"
+
+        async def wait(reason: str, until: datetime) -> str:
+            await q.execute("UPDATE pipeline_tasks SET due_at = %(d)s, last_error = %(e)s WHERE workspace_id = %(ws)s"
+                            " AND id = %(id)s", d=until, e=reason[:300], id=task_id)
+            return f"{task['kind']} for {pipeline.mask(person['phone'])}: waits ({reason})"
+
+        if not in_hours(now, tz):
+            return await wait("Waiting for 9 AM: messages go between 9 AM and 8 PM", next_open(now, tz))
+        number = await _number(q)
+        if number is None:
+            return await wait("Waiting: no WhatsApp number is connected", now + WAIT_AFTER)
+        approved = await q.one("SELECT status FROM pipeline_templates WHERE workspace_id = %(ws)s AND number_id = %(n)s"
+                               " AND name = %(t)s AND language = %(l)s", n=number["id"], t=template.name, l=LANGUAGE)
+        if not approved or approved["status"] != "APPROVED":
+            state = approved["status"].lower().replace("_", " ") if approved else "not sent for review"
+            return await wait(f"Waiting: Meta hasn't approved the message yet ({state})", now + WAIT_AFTER)
+        token = await ensure_token(q)
+        chat = await _chat_for(q, number["id"], person["phone"])
+    meta_token = unseal(secret, ws_id, number["token"])
+    values = (greeting_name(person["name"], person["kind"]), ws["name"])
+    try:
+        if meta_token is None:
+            raise MetaError("the number's access can't be read: connect it again", code=190)
+        wamid = await graph.send_template(meta_token, number["phone_number_id"], template.name, LANGUAGE,
+                                          send_components(template, values, token), phone=person["phone"])
+        error = ""
+    except MetaError as exc:
+        wamid, error = None, str(exc)
+    async with db.workspace(ws_id, None) as q:
+        await _kept(q, chat["id"], wamid, kind="template", body=filled(template, values),
+                    status="sent" if wamid else "failed", error=error, template=template.name)
+        if wamid:
+            await q.execute("UPDATE pipeline_tasks SET status = 'done', result = 'Sent on WhatsApp', done_at = now(),"
+                            " last_error = '' WHERE workspace_id = %(ws)s AND id = %(id)s", id=task_id)
+            await q.execute("INSERT INTO pipeline_events (workspace_id, person_id, kind, summary) VALUES (%(ws)s, %(p)s,"
+                            " 'whatsapp', %(s)s)", p=person["id"], s=SENT_LINE[task["kind"]] + ".")
+            await pipeline.refresh_summary(q, person["id"])
+            return f"{task['kind']} for {pipeline.mask(person['phone'])}: sent"
+        tries = task["tries"] + 1
+        if tries >= MAX_TRIES:
+            await q.execute("UPDATE pipeline_tasks SET status = 'cancelled', tries = %(n)s, last_error = %(e)s,"
+                            " result = %(r)s, done_at = now() WHERE workspace_id = %(ws)s AND id = %(id)s",
+                            n=tries, e=error[:300], r=f"WhatsApp failed {tries} times: {error}"[:400], id=task_id)
+            await pipeline._open_task(q, person["id"], pipeline.TaskPlan(
+                "follow_up_phone", "WhatsApp failed: send the details another way", "team", now))
+            await pipeline.refresh_summary(q, person["id"])
+        else:
+            await q.execute("UPDATE pipeline_tasks SET tries = %(n)s, last_error = %(e)s, due_at = %(d)s"
+                            " WHERE workspace_id = %(ws)s AND id = %(id)s", n=tries, e=error[:300],
+                            d=now + RETRY_AFTER, id=task_id)
+    return f"{task['kind']} for {pipeline.mask(person['phone'])}: failed ({error[:120]})"
+
+
+async def send_once(db: Database, graph, secret: bytes, base_url: str, now: datetime | None = None) -> list[str]:
+    now = now or datetime.now(timezone.utc)
+    async with db.identity() as q:
+        due = await q.all("SELECT * FROM pipeline_due_messages(%(now)s, %(n)s)", now=now, n=SEND_AT_ONCE)
+    lines = []
+    for row in due:
+        try:
+            line = await send_task(db, graph, secret, base_url, row["workspace_id"], row["task_id"], now)
+            if line:
+                lines.append(line)
+        except Exception as exc:  # noqa: BLE001 - the others still go
+            log.warning("pipeline whatsapp: a to-do not handled: %s: %s", type(exc).__name__, str(exc)[:200])
+    return lines
+
+
+# ------------------------------------------------------------------ what comes back
+
+
+async def _reply(graph, meta_token: str, number: dict, chat: dict, q_db, ws_id, text: str = "",
+                 document: tuple[str, str] | None = None) -> None:
+    """A plain message (and the brochure PDF) inside the 24-hour window they just opened; kept in the chat."""
+    to = {"phone": chat["phone"], "user_id": chat["user_id"]}
+    if document:
+        link, name = document
+        try:
+            wamid, err = await graph.send_document(meta_token, number["phone_number_id"], link, name, **to), ""
+        except MetaError as exc:
+            wamid, err = None, str(exc)
+        async with q_db.workspace(ws_id, None) as q:
+            await _kept(q, chat["id"], wamid, kind="document", body=name, status="sent" if wamid else "failed",
+                        error=err, filename=name)
+    if text:
+        try:
+            wamid, err = await graph.send_text(meta_token, number["phone_number_id"], text, **to), ""
+        except MetaError as exc:
+            wamid, err = None, str(exc)
+        async with q_db.workspace(ws_id, None) as q:
+            await _kept(q, chat["id"], wamid, kind="text", body=text, status="sent" if wamid else "failed", error=err)
+
+
+async def handle_reply(db: Database, graph, secret: bytes, base_url: str, ws_id, message_id, now: datetime) -> str:
+    """One message from someone on the lists: a YES / NO tap, or a file (their resume)."""
+    async with db.workspace(ws_id, None) as q:
+        m = await q.one("SELECT m.*, c.phone AS chat_phone FROM whatsapp_messages m JOIN whatsapp_chats c ON c.id = m.chat_id"
+                        " WHERE m.workspace_id = %(ws)s AND m.id = %(id)s", id=message_id)
+        chat = await q.one("SELECT * FROM whatsapp_chats WHERE workspace_id = %(ws)s AND id = %(id)s", id=m["chat_id"])
+        person = await q.one("SELECT * FROM pipeline_people WHERE workspace_id = %(ws)s AND phone = %(p)s FOR UPDATE",
+                             p=m["chat_phone"])
+        number = await q.one("SELECT * FROM whatsapp_numbers WHERE workspace_id = %(ws)s AND id = %(id)s",
+                             id=chat["number_id"])
+        ws = await q.one("SELECT name FROM workspaces WHERE id = %(ws)s")
+        token = await ensure_token(q)
+    meta_token = unseal(secret, ws_id, number["token"]) if number and number["status"] == "connected" else None
+    who = pipeline.mask(person["phone"])
+    business = re.sub(r"[^\w -]", "", ws["name"]).strip() or "Our"
+    pid = person["id"]
+
+    if m["kind"] in ("button", "interactive"):
+        label = " ".join((m["body"] or "").split())[:60]
+        lower = label.lower()
+        segment, line, reply, doc, cancel_ai, no_contact, team = person["segment"], f"Replied on WhatsApp: {label}", "", None, False, False, None
+        if lower == STUDENT_BROCHURE.yes.lower():
+            if segment not in ("resume_received", "enrolled"):
+                segment = "interested"
+            line, reply = f'Tapped "{STUDENT_BROCHURE.yes}" on WhatsApp.', AFTER_YES
+            doc = (brochure_url(base_url, token, "students"), f"{business} brochure.pdf")
+        elif lower == STUDENT_BROCHURE.no.lower():
+            segment, line, reply, cancel_ai, no_contact = "no", f'Tapped "{STUDENT_BROCHURE.no}" on WhatsApp.', AFTER_NO, True, True
+        elif lower == COLLEGE_BROCHURE.yes.lower():
+            if segment != "hod_meeting":
+                segment = "hod_yes"
+            line, reply = f'Tapped "{COLLEGE_BROCHURE.yes}" on WhatsApp.', AFTER_HOD_YES
+            doc = (brochure_url(base_url, token, "colleges"), f"{business} college brochure.pdf")
+            team = pipeline.TaskPlan("fix_meeting", "Asked on WhatsApp to be called: fix a meeting", "team", now)
+        elif lower == COLLEGE_BROCHURE.no.lower():
+            segment, line, reply, cancel_ai, no_contact = "hod_no", f'Tapped "{COLLEGE_BROCHURE.no}" on WhatsApp.', AFTER_HOD_NO, True, True
+        async with db.workspace(ws_id, None) as q:
+            await q.execute("INSERT INTO pipeline_events (workspace_id, person_id, kind, summary, wa_message_id)"
+                            " VALUES (%(ws)s, %(p)s, 'whatsapp', %(s)s, %(m)s)", p=pid,
+                            s=f"{line} Now: {pipeline.SEGMENTS[segment][0]}.", m=message_id)
+            await q.execute("UPDATE pipeline_people SET segment = %(s)s, no_contact = no_contact OR %(nc)s,"
+                            " updated_at = now() WHERE workspace_id = %(ws)s AND id = %(id)s",
+                            s=segment, nc=no_contact, id=pid)
+            if cancel_ai:
+                await pipeline._cancel(q, pid, "Said no on WhatsApp", ai_only=True)
+            if team:
+                await pipeline._open_task(q, pid, team)
+            await pipeline.refresh_summary(q, pid)
+        if meta_token and (reply or doc):
+            await _reply(graph, meta_token, number, chat, db, ws_id, reply, doc)
+        return f"whatsapp reply from {who}: {label} -> {pipeline.SEGMENTS[segment][0]}"
+
+    # a document or a photo: their resume
+    data, mime, error = b"", (m["mime"] or "").split(";")[0].strip().lower(), ""
+    if meta_token is None:
+        error = "the WhatsApp number isn't connected"
+    else:
+        try:
+            data, got = await graph.media(meta_token, m["media_id"])
+            mime = (got or mime).split(";")[0].strip().lower()
+        except MetaError as exc:
+            error = str(exc)
+    keep = not error and mime in RESUME_TYPES and 0 < len(data) <= MAX_FILE
+    if not keep and not error:
+        error = "over 10 MB" if len(data) > MAX_FILE else f"a {mime or 'file'} we don't keep"
+    student = person["kind"] == "student"
+    async with db.workspace(ws_id, None) as q:
+        if keep:
+            name = (m["filename"] or "").strip()[:150] or f"resume.{RESUME_TYPES[mime]}"
+            await q.execute("INSERT INTO pipeline_files (workspace_id, kind, person_id, filename, mime, size_bytes, data)"
+                            " VALUES (%(ws)s, %(k)s, %(p)s, %(f)s, %(m)s, %(n)s, %(d)s)",
+                            k="resume" if student else "document", p=pid, f=name, m=mime, n=len(data), d=data)
+            segment = person["segment"]
+            if student and segment not in ("enrolled",):
+                segment = "resume_received"
+            await q.execute("UPDATE pipeline_people SET segment = %(s)s, resume_at = %(at)s, resume_path = 'kept',"
+                            " no_contact = CASE WHEN %(s)s = 'resume_received' THEN false ELSE no_contact END,"
+                            " updated_at = now() WHERE workspace_id = %(ws)s AND id = %(id)s",
+                            s=segment, at=m["at"], id=pid)
+            await q.execute("INSERT INTO pipeline_events (workspace_id, person_id, kind, summary, wa_message_id)"
+                            " VALUES (%(ws)s, %(p)s, 'resume', %(s)s, %(m)s)", p=pid, m=message_id,
+                            s=f"Sent {'their resume' if student else 'a file'} on WhatsApp ({name}).")
+            await pipeline._cancel(q, pid, "The resume came", kinds=("ask_resume",))
+            await pipeline._open_task(q, pid, pipeline.TaskPlan(
+                "review_resume" if student else "review_file", "Review the resume they sent" if student
+                else "Look at the file they sent", "team", now))
+        else:
+            await q.execute("INSERT INTO pipeline_events (workspace_id, person_id, kind, summary, wa_message_id)"
+                            " VALUES (%(ws)s, %(p)s, 'whatsapp', %(s)s, %(m)s)", p=pid, m=message_id,
+                            s=f"Sent a file on WhatsApp that wasn't kept: {error}.")
+        await pipeline.refresh_summary(q, pid)
+    if meta_token:
+        await _reply(graph, meta_token, number, chat, db, ws_id, AFTER_RESUME if keep else AFTER_BAD_FILE)
+    return f"whatsapp file from {who}: {'kept' if keep else 'not kept (' + error + ')'}"
+
+
+async def replies_once(db: Database, graph, secret: bytes, base_url: str, now: datetime | None = None) -> list[str]:
+    now = now or datetime.now(timezone.utc)
+    async with db.identity() as q:
+        due = await q.all("SELECT * FROM pipeline_due_replies(%(n)s)", n=SEND_AT_ONCE)
+    lines = []
+    for row in due:
+        try:
+            lines.append(await handle_reply(db, graph, secret, base_url, row["workspace_id"], row["message_id"], now))
+        except Exception as exc:  # noqa: BLE001
+            log.warning("pipeline whatsapp: a reply not handled: %s: %s", type(exc).__name__, str(exc)[:200])
+            try:  # handled once, even when it breaks: noted, so it isn't tried forever
+                async with db.workspace(row["workspace_id"], None) as q:
+                    m = await q.one("SELECT c.phone FROM whatsapp_messages m JOIN whatsapp_chats c ON c.id = m.chat_id"
+                                    " WHERE m.workspace_id = %(ws)s AND m.id = %(id)s", id=row["message_id"])
+                    p = await q.one("SELECT id FROM pipeline_people WHERE workspace_id = %(ws)s AND phone = %(p)s",
+                                    p=m["phone"]) if m else None
+                    if p:
+                        await q.execute("INSERT INTO pipeline_events (workspace_id, person_id, kind, summary,"
+                                        " wa_message_id) VALUES (%(ws)s, %(p)s, 'whatsapp', %(s)s, %(m)s)"
+                                        " ON CONFLICT DO NOTHING", p=p["id"], m=row["message_id"],
+                                        s="A WhatsApp message couldn't be handled: see the chat.")
+            except Exception:  # noqa: BLE001
+                pass
+    return lines
