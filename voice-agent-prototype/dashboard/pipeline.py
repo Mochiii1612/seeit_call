@@ -321,6 +321,21 @@ async def sort_call(q, call_id, now: datetime) -> str:
     tz = ZoneInfo(place["timezone"] if place and place["timezone"] else "Asia/Kolkata")
     person = await q.one("SELECT * FROM pipeline_people WHERE workspace_id = %(ws)s AND phone = %(p)s FOR UPDATE",
                          p=phone)
+    placed = await q.one("SELECT o.status, o.pipeline_step, o.pipeline_task_id FROM outbound_calls o"
+                         " WHERE o.workspace_id = %(ws)s AND o.purpose = 'pipeline' AND o.result_call_id = %(c)s",
+                         c=call_id) if facts.direction == "outbound" else None
+    if placed is not None and person is not None:
+        step = STEP_LABELS.get(placed["pipeline_step"], placed["pipeline_step"])
+        if placed["status"] != "done":  # answered, but nobody spoke: a try used, nothing else changes
+            again = "; the AI will try again" if placed["status"] == "queued" else ""
+            await _event(q, person["id"], call_id, facts.started_at,
+                         f"Outgoing call ({step}), {duration_text(facts.duration_s)}: nobody spoke{again}.")
+            return f"call {str(call_id)[:8]} ({mask(phone)}): {step}, nobody spoke"
+        await q.execute("UPDATE pipeline_tasks SET status = 'done', result = %(r)s, done_at = now()"
+                        " WHERE workspace_id = %(ws)s AND id = %(id)s AND status = 'open'", id=placed["pipeline_task_id"],
+                        r=("Talked: " + (facts.summary.strip() or "no summary"))[:400])
+        if placed["pipeline_step"] not in CONVERSATION_STEPS:
+            return await _after_reminder(q, person, placed["pipeline_step"], facts, call_id, phone, now)
     had = bool(person) and (await q.one("SELECT count(*) AS n FROM pipeline_tasks WHERE workspace_id = %(ws)s"
                                         " AND person_id = %(p)s AND kind = 'short_callback' AND status = 'done'",
                                         p=person["id"]))["n"] > 0
@@ -345,22 +360,77 @@ async def sort_call(q, call_id, now: datetime) -> str:
         id=person["id"], kind=d.kind, seg=d.segment, nc=d.no_contact, name=keep["name"], college=keep["college"],
         branch=keep["branch"], year=keep["year_of_passing"], interest=keep["interest"], wa=whatsapp,
         fields=_fields_json(f), at=facts.started_at)
+    if d.kind == "hod" and facts.outcome == "booked" and facts.callback_at:
+        await q.execute("UPDATE pipeline_people SET meeting_at = %(m)s WHERE workspace_id = %(ws)s AND id = %(id)s",
+                        m=facts.callback_at, id=person["id"])
     if d.cancel_ai:
         await _cancel(q, person["id"], d.note, ai_only=True)
     if d.cancel:
         await _cancel(q, person["id"], "They talked on a later call", kinds=d.cancel)
     for plan in d.tasks:
+        if plan.kind in SENT_ONCE and await q.one(
+                "SELECT 1 AS yes FROM pipeline_tasks WHERE workspace_id = %(ws)s AND person_id = %(p)s"
+                " AND kind = %(k)s AND status = 'done'", p=person["id"], k=plan.kind):
+            continue  # that WhatsApp went already: not sent twice
         await _open_task(q, person["id"], plan)
     way = "Incoming" if facts.direction == "inbound" else "Outgoing"
+    if placed is not None:
+        way += f" call ({STEP_LABELS.get(placed['pipeline_step'], placed['pipeline_step'])})"
+    else:
+        way += " call"
     label = SEGMENTS[d.segment][0]
     said = facts.summary.strip().rstrip(".") + "." if facts.summary.strip() else "No summary."
-    line = f"{way} call, {duration_text(facts.duration_s)}: {said} Sorted: {label}" \
+    line = f"{way}, {duration_text(facts.duration_s)}: {said} Sorted: {label}" \
            + (f" ({d.note})." if d.note and d.note.lower() != label.lower() else ".")
-    await q.execute("INSERT INTO pipeline_events (workspace_id, person_id, kind, summary, call_id, at)"
-                    " VALUES (%(ws)s, %(p)s, 'call', %(s)s, %(c)s, %(at)s)", p=person["id"], s=line[:600], c=call_id,
-                    at=facts.started_at)
-    await refresh_summary(q, person["id"])
+    await _event(q, person["id"], call_id, facts.started_at, line)
     return f"call {str(call_id)[:8]} ({mask(phone)}): {SEGMENTS[d.segment][0]}, {len(d.tasks)} to-do(s)"
+
+
+# The AI's Pipeline calls (part 4, dashboard/pipeline_calls.py) by step: the conversations are sorted like a call
+# they made; the reminders and the feedback call only add to the timeline (and what they asked for).
+STEP_LABELS = {"first_call": "First call", "short_callback": "Call again", "interest_followup": "Interest follow-up",
+               "resume_chase": "Resume reminder", "batch_reminder": "Batch reminder", "feedback": "Feedback call",
+               "meeting_reminder": "Meeting reminder"}
+CONVERSATION_STEPS = ("first_call", "short_callback", "interest_followup")
+SENT_ONCE = ("send_brochure", "ask_resume", "send_college_brochure")
+CHANGE_ASKED = {"batch_reminder": "They may not join the batch: call them",
+                "meeting_reminder": "The HOD wants another time or to cancel: call them"}
+
+
+async def _event(q, person_id, call_id, at: datetime, line: str) -> None:
+    await q.execute("INSERT INTO pipeline_events (workspace_id, person_id, kind, summary, call_id, at)"
+                    " VALUES (%(ws)s, %(p)s, 'call', %(s)s, %(c)s, %(at)s)", p=person_id, s=line[:600], c=call_id, at=at)
+    await refresh_summary(q, person_id)
+
+
+async def _after_reminder(q, person: dict, step: str, facts: CallFacts, call_id, phone: str, now: datetime) -> str:
+    """A reminder, resume reminder or feedback call they spoke on: on the timeline, and what they asked for."""
+    pid, notes = person["id"], []
+    if facts.opted_out or facts.outcome == "wrong_number":
+        segment = "wrong_number" if facts.outcome == "wrong_number" else "hod_no" if person["kind"] == "hod" else "no"
+        await q.execute("UPDATE pipeline_people SET segment = %(s)s, no_contact = no_contact OR %(nc)s,"
+                        " updated_at = now() WHERE workspace_id = %(ws)s AND id = %(id)s", s=segment,
+                        nc=facts.opted_out, id=pid)
+        await _cancel(q, pid, "Asked not to be called again" if facts.opted_out else "Wrong number", ai_only=True)
+        notes.append(f"Now: {SEGMENTS[segment][0]}")
+    elif step == "resume_chase" and facts.outcome == "not_interested":
+        await q.execute("UPDATE pipeline_people SET segment = 'no', updated_at = now() WHERE workspace_id = %(ws)s"
+                        " AND id = %(id)s", id=pid)
+        await _cancel(q, pid, "Said no", ai_only=True)
+        notes.append("Said no. Now: No")
+    elif step in CHANGE_ASKED and facts.outcome in ("call_back", "not_interested"):
+        await _open_task(q, pid, TaskPlan(f"change_{step}", CHANGE_ASKED[step], "team", now))
+        notes.append("A to-do for the team")
+    if asked_price(facts.caller_text) and not facts.opted_out:
+        await _open_task(q, pid, TaskPlan("price_callback", "Asked about the fee: call back with the fee details", "team",
+                                          now))
+    said = facts.summary.strip().rstrip(".") + "." if facts.summary.strip() else "No summary."
+    await q.execute("UPDATE pipeline_people SET last_call_at = greatest(coalesce(last_call_at, %(at)s), %(at)s),"
+                    " updated_at = now() WHERE workspace_id = %(ws)s AND id = %(id)s", at=facts.started_at, id=pid)
+    await _event(q, pid, call_id, facts.started_at,
+                 f"Outgoing call ({STEP_LABELS.get(step, step)}), {duration_text(facts.duration_s)}: {said}"
+                 + (f" {'. '.join(notes)}." if notes else ""))
+    return f"call {str(call_id)[:8]} ({mask(phone)}): {STEP_LABELS.get(step, step)} done"
 
 
 def _fields_json(fields: dict) -> str:
@@ -457,7 +527,8 @@ async def add_person(db: Database, session: Session, fields: dict, ip: str | Non
     return row["id"]
 
 
-ACTIONS = {"enrolled": "Marked enrolled", "no": "Marked no", "stop": "Stopped all contact", "reopen": "Opened again"}
+ACTIONS = {"enrolled": "Marked enrolled", "no": "Marked no", "stop": "Stopped all contact", "reopen": "Opened again",
+           "meeting": "Set the meeting"}
 
 
 async def act(db: Database, session: Session, person_id: str, action: str, fields: dict, ip: str | None) -> None:
@@ -479,7 +550,8 @@ async def act(db: Database, session: Session, person_id: str, action: str, field
                                 " AND id = %(b)s", b=_uuid(fields.get("batch"))) if fields.get("batch") else None
             await q.execute("UPDATE pipeline_people SET segment = 'enrolled', batch_id = %(b)s, updated_at = now()"
                             " WHERE workspace_id = %(ws)s AND id = %(id)s", id=pid, b=batch["id"] if batch else None)
-            await _cancel(q, pid, "Enrolled", kinds=("send_brochure", "ask_resume", "short_callback", "follow_up_phone"))
+            await _cancel(q, pid, "Enrolled", kinds=("send_brochure", "ask_resume", "short_callback", "follow_up_phone",
+                                                     "interest_followup", "resume_chase", "first_call"))
             await _team_event(q, session, pid, "Enrolled" + (f" in {batch['course']}, starting "
                                                             f"{batch['starts_on']:%-d %B %Y}" if batch else "") + ".")
         elif action == "no":
@@ -495,6 +567,26 @@ async def act(db: Database, session: Session, person_id: str, action: str, field
                             " 'team', %(u)s) ON CONFLICT DO NOTHING", n=person["phone"], u=session.user_id)
             await _cancel(q, pid, "All contact stopped by the team", ai_only=True)
             await _team_event(q, session, pid, "Stopped all contact (on the do-not-call list).")
+        elif action == "meeting":
+            if person["kind"] != "hod":
+                raise Refused("Meetings are for college HODs.")
+            ws = await _on(q)
+            tz = ZoneInfo(ws["timezone"] or "Asia/Kolkata")
+            try:
+                at = datetime.fromisoformat(_text(fields.get("meeting_at"))).replace(tzinfo=tz)
+            except ValueError:
+                raise Refused("Give the meeting's date and time.") from None
+            if at <= datetime.now(tz):
+                raise Refused("The meeting's time has passed.")
+            await q.execute("UPDATE pipeline_people SET meeting_at = %(m)s, segment = 'hod_meeting', updated_at = now()"
+                            " WHERE workspace_id = %(ws)s AND id = %(id)s", id=pid, m=at)
+            await q.execute("UPDATE pipeline_tasks SET status = 'done', result = 'Meeting set', done_at = now(),"
+                            " done_by = %(u)s WHERE workspace_id = %(ws)s AND person_id = %(p)s AND status = 'open'"
+                            " AND kind IN ('fix_meeting', 'confirm_meeting')", p=pid, u=session.user_id)
+            await _cancel(q, pid, "The meeting moved", kinds=("meeting_reminder", "wa_meeting_reminder"))
+            hour = at.hour % 12 or 12
+            await _team_event(q, session, pid, f"Meeting set for {at:%A} {at.day} {at:%B}, {hour}:{at.minute:02d} "
+                                               f"{'am' if at.hour < 12 else 'pm'}.")
         elif action == "reopen":
             segment = "hod_yes" if person["kind"] == "hod" else "interested"
             await q.execute("UPDATE pipeline_people SET segment = %(s)s, updated_at = now() WHERE workspace_id = %(ws)s"
@@ -638,7 +730,7 @@ async def people(db: Database, session: Session, list_key: str, search: str, pag
 
 async def person(db: Database, session: Session, person_id: str) -> dict | None:
     async with db.workspace(session.workspace_id, session.user_id) as q:
-        await _on(q)
+        ws = await _on(q)
         pid = _uuid(person_id)
         found = await q.one("SELECT p.*, b.course AS batch_course, b.starts_on AS batch_starts FROM pipeline_people p"
                             " LEFT JOIN pipeline_batches b ON b.id = p.batch_id"
@@ -657,8 +749,16 @@ async def person(db: Database, session: Session, person_id: str) -> dict | None:
         chat = await q.one("SELECT id FROM whatsapp_chats WHERE workspace_id = %(ws)s AND phone = %(p)s"
                            " ORDER BY last_at DESC LIMIT 1", p=found["phone"])
     found["segment_label"] = _label(found["segment"])
+    if found["meeting_at"]:
+        at = found["meeting_at"].astimezone(ZoneInfo(ws["timezone"] or "Asia/Kolkata"))
+        found["meeting_text"] = f"{at:%a} {at.day} {at:%b} {at.year}, {at.hour % 12 or 12}:{at.minute:02d} " \
+                                f"{'am' if at.hour < 12 else 'pm'}"
+    steps = [(k, v) for k, v in STEP_LABELS.items()
+             if (k != "batch_reminder" or found["batch_id"]) and (k != "meeting_reminder" or found["meeting_at"])
+             and (k not in ("batch_reminder", "feedback", "resume_chase") or found["kind"] == "student")
+             and (k != "meeting_reminder" or found["kind"] == "hod")]
     return {"person": found, "events": events, "tasks": tasks, "batches": batches, "can_edit": can_edit(session),
-            "files": files, "chat": chat,
+            "files": files, "chat": chat, "call_steps": steps,
             "details": [(label, found[key]) for key, label in (("college", "College"), ("branch", "Branch or department"),
                                                                 ("year_of_passing", "Year of passing"),
                                                                 ("interest", "What they want")) if found[key]]

@@ -3,6 +3,30 @@
 Short notes for whoever works on the other part. Newest first.
 
 
+## 26 Dec 2026: the Pipeline, part 4 (MayInKrish pilot): automatic follow-up calls → anything touching the dialer, outbound_answered or call_records
+
+- **What:** `dashboard/pipeline_calls.py`, run by `pipeline_forever` when OUTBOUND is not off: seven rules make the
+  AI's call to-dos (first call for someone the team adds; call again after a call under 30 s; interest follow-up
+  24 h after the brochure with no reply; resume reminder 2 days after asking; batch reminder the day before, with a
+  WhatsApp reminder; feedback 7 to 14 days after the batch began; HOD meeting reminder the day before, with a
+  WhatsApp reminder), each once for what it is about (`pipeline_tasks.ref`), and each switchable
+  (`workspaces.pipeline_rules`, page `/pipeline/calls`). Due to-dos are queued with `pipeline_queue_call()` as
+  `outbound_calls` with purpose `'pipeline'` (`pipeline_step`, `pipeline_task_id`). Migration 0052.
+- **The dialer is unchanged** apart from `claim_due_callbacks`: a Pipeline call needs the Pipeline on and its number
+  in `pilot_numbers` (empty = nobody), and is given up after `call_by` (a reminder after its day). Hours, days, tries,
+  credit, one call at a time: as for callbacks (a `callout_settings` row is made with the defaults if missing).
+  The Calls out page and its counts leave Pipeline calls out (`purpose IN ('callback', 'reminder')`).
+- **The agent:** `outbound_answered` also returns `pipeline_step` and `pipeline_person` (kind, college, course and
+  batch start, meeting time); `voice_agent/outbound.py` has an opening and a note per step (en, te; others open in
+  English). Only first call / call again / interest follow-up may book or write a lead
+  (`Outbound.writes_lead` → `CallRecord.outbound_lead`).
+- **After the call:** `pipeline.sort_call` finds the queue row by `result_call_id`: nobody spoke → a timeline line
+  only; they spoke → the to-do done, then sorted as usual (conversations) or only noted (reminders: a team to-do if
+  they want a change, No if they say no). Never reached → `settle_for` closes the to-do (first call / call again /
+  follow-up: No response; reminders: a team to-do). A brochure WhatsApp is never sent twice.
+- **Person page:** "Set the meeting" for HODs (`pipeline_people.meeting_at`, also kept from a booked call) and
+  "Call now" (any step, due at once: for trying the calls on a test phone).
+
 ## 26 Dec 2026: the Pipeline, part 3 (MayInKrish pilot): WhatsApp → anything touching whatsapp.py ingest or whatsapp_api
 
 - **What:** `dashboard/pipeline_whatsapp.py`, run by the dashboard's `pipeline_forever` (only when WHATSAPP is not

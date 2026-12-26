@@ -1,7 +1,7 @@
-{#- The Pipeline's own tabs. Needs: tab ("home", "people", "todo", "whatsapp", "train"). -#}
+{#- The Pipeline's own tabs. Needs: tab ("home", "people", "todo", "calls", "whatsapp", "train"). -#}
 <nav class="pl-tabs" aria-label="Pipeline">
   {% for key, href, label in (("home", "/pipeline", "Overview"), ("people", "/pipeline/people", "People"),
-                              ("todo", "/pipeline/todo", "To-do"), ("whatsapp", "/pipeline/whatsapp", "WhatsApp"),
+                              ("todo", "/pipeline/todo", "To-do"), ("calls", "/pipeline/calls", "Calls"), ("whatsapp", "/pipeline/whatsapp", "WhatsApp"),
                               ("train", "/pipeline/train", "Train the AI")) %}
   <a href="{{ href }}"{% if tab == key %} class="is-on" aria-current="page"{% endif %}>{{ label }}</a>
   {% endfor %}

@@ -159,6 +159,7 @@ class CallRecord:
     do_not_call: bool = False  # the caller asked not to be called: their number goes on the list (0024)
     outbound_id: str = ""  # a callback we placed: its queue row, closed with this record (0025)
     outbound_purpose: str = ""  # its purpose: "callback", or "reminder" (0027: no lead written)
+    outbound_lead: bool = True  # whether a call we placed may write a lead (a Pipeline reminder may not: 0052)
 
 
 def record_from(call: dict, *, provider: str, greeting: str, language: str, end_reason: str,
@@ -166,7 +167,8 @@ def record_from(call: dict, *, provider: str, greeting: str, language: str, end_
                 version_used: bool = False, direction: str = "inbound", usage: tuple = (),
                 failure: str = "", callback_at: float | None = None, voice_backend: str = "",
                 charge: bool = False, no_credit: bool = False, do_not_call: bool = False,
-                outbound_id: str = "", outbound_purpose: str = "", closed: bool = False) -> CallRecord:
+                outbound_id: str = "", outbound_purpose: str = "", closed: bool = False,
+                outbound_lead: bool = True) -> CallRecord:
     """The record of a finished call, from its ops dict (OpsBus.calls[call_id])."""
     started = float(call.get("started") or time.time())
     turns: list[Turn] = [Turn("agent", greeting, at_ms=0)] if greeting else []
@@ -209,7 +211,7 @@ def record_from(call: dict, *, provider: str, greeting: str, language: str, end_
         caller_spoke=any(t.speaker == "caller" for t in turns), questions=tuple(questions), route=route,
         version_used=version_used, usage=tuple(usage), failure=failure[:80], callback_at=callback_at,
         voice_backend=voice_backend, charge=charge, no_credit=no_credit, do_not_call=do_not_call,
-        outbound_id=outbound_id, outbound_purpose=outbound_purpose, closed=closed)
+        outbound_id=outbound_id, outbound_purpose=outbound_purpose, closed=closed, outbound_lead=outbound_lead)
 
 
 @dataclass(frozen=True)
@@ -355,7 +357,7 @@ async def write(url: str, record: CallRecord) -> str:
                                        else f"Talked: {RESULTS.get(outcome, 'no outcome noted')}"))
                     closed = (await cur.fetchone())["s"]
                 # A reminder's answer is on its queue row; the booking it was about stays the lead.
-                lead = is_lead(record) and record.outbound_purpose != "reminder"
+                lead = is_lead(record) and record.outbound_purpose != "reminder" and record.outbound_lead
                 if lead:
                     await cur.execute(
                         "INSERT INTO leads (workspace_id, call_id, employee_id, caller_number, fields, outcome,"
@@ -386,6 +388,7 @@ async def write(url: str, record: CallRecord) -> str:
                         route.workspace_id, call_id, _ts(record.started_at), money))
         why = ("" if lead or not record.caller_spoke
                else " (a reminder: its answer is on the queue row)" if record.outbound_purpose == "reminder"
+               else " (a Pipeline reminder or feedback call: on the person's timeline)" if not record.outbound_lead
                else f" ({record.outcome.replace('_', ' ')}: a call, not a lead)" if record.outcome in NOT_LEADS
                else f" ({record.outcome.replace('_', ' ')}, no name or area confirmed)")
         return (f"written: {len(record.turns)} turn(s), "

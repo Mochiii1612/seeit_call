@@ -89,7 +89,7 @@ COLLEGE_BROCHURE = Template(
     "Tap View brochure for our training programmes and placement record. Would you like our team to call you "
     "to fix a meeting?",
     yes="Yes, call me", no="Not now", brochure="colleges", example=("Dr. Rao", "MayInKrish"))
-BATCH_REMINDER = Template(  # part 4 (automatic calls and reminders) uses these two
+BATCH_REMINDER = Template(  # part 4 (dashboard/pipeline_calls.py): the day before, with the reminder call
     "placement_batch_reminder", "UTILITY",
     "Hello {{1}}, this is a reminder from {{2}}: your {{3}} batch starts on {{4}}. Reply here if you have any "
     "questions.", example=("Ravi", "MayInKrish", "Full Stack Java", "Monday 4 January at 10 am"),
@@ -100,10 +100,13 @@ MEETING_REMINDER = Template(
     "time.", example=("Dr. Rao", "MayInKrish", "Monday 4 January at 11 am"),
     shown=("[their name]", "", "[date and time]"))
 TEMPLATES = (STUDENT_BROCHURE, RESUME_REQUEST, COLLEGE_BROCHURE, BATCH_REMINDER, MEETING_REMINDER)
-FOR_TASK = {"send_brochure": STUDENT_BROCHURE, "ask_resume": RESUME_REQUEST, "send_college_brochure": COLLEGE_BROCHURE}
+FOR_TASK = {"send_brochure": STUDENT_BROCHURE, "ask_resume": RESUME_REQUEST, "send_college_brochure": COLLEGE_BROCHURE,
+            "wa_batch_reminder": BATCH_REMINDER, "wa_meeting_reminder": MEETING_REMINDER}
 SENT_LINE = {"send_brochure": "Sent the brochure on WhatsApp, asking: interested? YES or NO",
              "ask_resume": "Sent the brochure on WhatsApp and asked for their resume",
-             "send_college_brochure": "Sent the college brochure on WhatsApp, offering a meeting"}
+             "send_college_brochure": "Sent the college brochure on WhatsApp, offering a meeting",
+             "wa_batch_reminder": "Sent the batch reminder on WhatsApp",
+             "wa_meeting_reminder": "Sent the meeting reminder on WhatsApp"}
 
 # What we write back inside the 24-hour window (no template needed then).
 AFTER_YES = "Thank you! Here is our brochure. Please send your resume here (a PDF or a photo) and our team will call you."
@@ -451,6 +454,29 @@ async def _blocked(q, person: dict, ws: dict) -> str:
     return ""
 
 
+BROCHURES = ("send_brochure", "ask_resume", "send_college_brochure")
+
+
+async def _extra_values(q, kind: str, person: dict, tz: ZoneInfo) -> tuple[str, ...] | None:
+    """A reminder's own values ({{3}}, {{4}}): the course and its start, or the meeting's time; () for the others.
+    None when what it was for is gone (no batch, no meeting, or it has passed)."""
+    if kind == "wa_batch_reminder":
+        batch = await q.one("SELECT course, starts_on, timing FROM pipeline_batches WHERE workspace_id = %(ws)s"
+                            " AND id = %(id)s", id=person["batch_id"]) if person["batch_id"] else None
+        if batch is None or batch["starts_on"] <= datetime.now(tz).date():
+            return None
+        day = batch["starts_on"]
+        return (batch["course"][:60], f"{day:%A} {day.day} {day:%B}" + (f", {batch['timing'][:40]}" if batch["timing"] else ""))
+    if kind == "wa_meeting_reminder":
+        at = person["meeting_at"]
+        if at is None or at <= datetime.now(tz):
+            return None
+        local = at.astimezone(tz)
+        clock = f"{local.hour % 12 or 12}" + (f":{local.minute:02d}" if local.minute else "")
+        return (f"{local:%A} {local.day} {local:%B} at {clock} {'am' if local.hour < 12 else 'pm'}",)
+    return ()
+
+
 async def send_task(db: Database, graph, secret: bytes, base_url: str, ws_id, task_id, now: datetime) -> str:
     """One due WhatsApp to-do: sent, put off (and why), or cancelled (and why)."""
     async with db.workspace(ws_id, None) as q:
@@ -490,8 +516,14 @@ async def send_task(db: Database, graph, secret: bytes, base_url: str, ws_id, ta
             return await wait(f"Waiting: Meta hasn't approved the message yet ({state})", now + WAIT_AFTER)
         token = await ensure_token(q)
         chat = await _chat_for(q, number["id"], person["phone"])
+        extra = await _extra_values(q, task["kind"], person, tz)
+        if extra is None:
+            await q.execute("UPDATE pipeline_tasks SET status = 'cancelled', result = %(r)s, done_at = now()"
+                            " WHERE workspace_id = %(ws)s AND id = %(id)s",
+                            r="Not sent: the batch or meeting it was for has changed", id=task_id)
+            return f"{task['kind']} for {pipeline.mask(person['phone'])}: not sent (its batch or meeting changed)"
     meta_token = unseal(secret, ws_id, number["token"])
-    values = (greeting_name(person["name"], person["kind"]), ws["name"])
+    values = (greeting_name(person["name"], person["kind"]), ws["name"]) + extra
     try:
         if meta_token is None:
             raise MetaError("the number's access can't be read: connect it again", code=190)
@@ -506,6 +538,11 @@ async def send_task(db: Database, graph, secret: bytes, base_url: str, ws_id, ta
         if wamid:
             await q.execute("UPDATE pipeline_tasks SET status = 'done', result = 'Sent on WhatsApp', done_at = now(),"
                             " last_error = '' WHERE workspace_id = %(ws)s AND id = %(id)s", id=task_id)
+            if task["kind"] in BROCHURES:  # the clocks of the follow-up rules (pipeline_calls)
+                await q.execute("UPDATE pipeline_people SET brochure_sent_at = now(),"
+                                " resume_asked_at = CASE WHEN %(asked)s THEN now() ELSE resume_asked_at END"
+                                " WHERE workspace_id = %(ws)s AND id = %(id)s", asked=task["kind"] == "ask_resume",
+                                id=person["id"])
             await q.execute("INSERT INTO pipeline_events (workspace_id, person_id, kind, summary) VALUES (%(ws)s, %(p)s,"
                             " 'whatsapp', %(s)s)", p=person["id"], s=SENT_LINE[task["kind"]] + ".")
             await pipeline.refresh_summary(q, person["id"])
@@ -586,10 +623,11 @@ async def handle_reply(db: Database, graph, secret: bytes, base_url: str, ws_id,
         label = " ".join((m["body"] or "").split())[:60]
         lower = label.lower()
         segment, line, reply, doc, cancel_ai, no_contact, team = person["segment"], f"Replied on WhatsApp: {label}", "", None, False, False, None
+        asked = False  # the reply asks for their resume: the resume reminder's clock (pipeline_calls)
         if lower == STUDENT_BROCHURE.yes.lower():
             if segment not in ("resume_received", "enrolled"):
                 segment = "interested"
-            line, reply = f'Tapped "{STUDENT_BROCHURE.yes}" on WhatsApp.', AFTER_YES
+            line, reply, asked = f'Tapped "{STUDENT_BROCHURE.yes}" on WhatsApp.', AFTER_YES, True
             doc = (brochure_url(base_url, token, "students"), f"{business} brochure.pdf")
         elif lower == STUDENT_BROCHURE.no.lower():
             segment, line, reply, cancel_ai, no_contact = "no", f'Tapped "{STUDENT_BROCHURE.no}" on WhatsApp.', AFTER_NO, True, True
@@ -606,8 +644,9 @@ async def handle_reply(db: Database, graph, secret: bytes, base_url: str, ws_id,
                             " VALUES (%(ws)s, %(p)s, 'whatsapp', %(s)s, %(m)s)", p=pid,
                             s=f"{line} Now: {pipeline.SEGMENTS[segment][0]}.", m=message_id)
             await q.execute("UPDATE pipeline_people SET segment = %(s)s, no_contact = no_contact OR %(nc)s,"
+                            " resume_asked_at = CASE WHEN %(asked)s THEN now() ELSE resume_asked_at END,"
                             " updated_at = now() WHERE workspace_id = %(ws)s AND id = %(id)s",
-                            s=segment, nc=no_contact, id=pid)
+                            s=segment, nc=no_contact, id=pid, asked=asked and segment == "interested")
             if cancel_ai:
                 await pipeline._cancel(q, pid, "Said no on WhatsApp", ai_only=True)
             if team:

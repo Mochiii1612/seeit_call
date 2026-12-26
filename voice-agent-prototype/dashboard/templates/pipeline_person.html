@@ -19,6 +19,7 @@
   {% if details %}
   <dl class="pl-details">
     {% for label, value in details %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}
+    {% if person.meeting_text %}<dt>Meeting</dt><dd>{{ person.meeting_text }}</dd>{% endif %}
     {% if person.batch_course %}<dt>Batch</dt><dd>{{ person.batch_course }}, starting {{ person.batch_starts.strftime("%-d %B %Y") }}</dd>{% endif %}
     {% if person.whatsapp_ok is not none %}<dt>WhatsApp</dt><dd>{{ "Yes, on this number" if person.whatsapp_ok else "Said no" }}</dd>{% endif %}
   </dl>
@@ -97,6 +98,22 @@
       <button class="btn btn-danger" type="submit" name="what" value="stop">Stop all contact</button></form>
     {% endif %}
   </div>
+  {% if person.kind == "hod" %}
+  <form method="post" action="/pipeline/people/{{ person.id }}" class="pl-add">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Meeting date and time <input type="datetime-local" name="meeting_at" required></label>
+    <button class="btn btn-quiet" type="submit" name="what" value="meeting">{{ "Change the meeting" if person.meeting_at else "Set the meeting" }}</button>
+  </form>
+  {% endif %}
+  {% if not person.no_contact and call_steps %}
+  <form method="post" action="/pipeline/people/{{ person.id }}/call" class="pl-add">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Have the AI call now
+      <select name="step">{% for key, label in call_steps %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label>
+    <button class="btn btn-quiet" type="submit">Call now</button>
+    <p class="pl-muted">For trying the calls out: the AI calls in calling hours, only a test number, while there is credit.</p>
+  </form>
+  {% endif %}
   <form method="post" action="/pipeline/people/{{ person.id }}" class="pl-add">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <label>Note <input name="note" maxlength="500" required></label>

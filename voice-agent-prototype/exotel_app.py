@@ -991,7 +991,7 @@ class LoopbackCall:
                                                             self.employee.business, language)
             self.languages.default = language
             doing = ("reminding" if self.placed.reminder else "campaign call to" if self.placed.campaign
-                     else "calling back")
+                     else f"pipeline {self.placed.step} to" if self.placed.pipeline else "calling back")
             self.say(f"outbound: {doing} {outbound_who(self.placed)} "
                      f"for {self.employee.business}; "
                      f"opening in {language}: {self.opening_text!r}")
@@ -2873,7 +2873,8 @@ class LoopbackCall:
                 closed=self.closed,
                 do_not_call=self.do_not_call, direction="outbound" if self.placed else "inbound",
                 outbound_id=self.placed.id if self.placed else "",
-                outbound_purpose=self.placed.purpose if self.placed else ""))
+                outbound_purpose=self.placed.purpose if self.placed else "",
+                outbound_lead=self.placed.writes_lead if self.placed else True))
         except Exception as exc:  # noqa: BLE001
             self.say(f"call record: could not be made ({type(exc).__name__}: {exc}); not written to Postgres")
 

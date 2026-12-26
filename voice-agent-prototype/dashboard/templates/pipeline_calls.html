@@ -1,0 +1,54 @@
+{% extends "app.html" %}
+{% block title %}Callvilo · Pipeline calls{% endblock %}
+{% block inner_class %} pl-page{% endblock %}
+{% block main %}
+<div class="page-head">
+  <h1>Automatic calls</h1>
+  <p class="card-sub">The AI's follow-up calls, made by rule. They go in the calling hours, one at a time, up to {{ hours.max_attempts if hours else 3 }} tries, while there is credit{% if pilot_count is not none %}, and during the pilot only to the {{ pilot_count }} test number{{ "" if pilot_count == 1 else "s" }}{% endif %}.</p>
+</div>
+{% set tab = "calls" %}{% include "_pipeline_tabs.html" %}
+{% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+{% if done %}<div class="alert alert-notice" role="status">Saved.</div>{% endif %}
+{% if outbound_mode == "off" %}<div class="alert alert-error" role="alert">Calls out are off on this server: nothing is called.</div>{% endif %}
+{% if not pilot_count %}<div class="alert alert-error" role="alert">There are no test numbers yet, so the AI calls nobody. Add them on the Overview.</div>{% endif %}
+
+<section class="card" aria-labelledby="rules-heading">
+  <div><h2 id="rules-heading">Rules</h2>
+    <p class="card-sub">{% if hours %}Calling hours: {{ hours.from_time.strftime("%-I:%M %p") }} to {{ hours.to_time.strftime("%-I:%M %p") }}, {{ days_text }}; {{ hours.retry_gap_min }} minutes between tries.{% else %}Calling hours: 10 AM to 7 PM, Monday to Saturday (until changed).{% endif %} <a href="/calls-out">Change the calling hours</a></p></div>
+  <form method="post" action="/pipeline/calls/rules">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <ul class="pl-rules">
+      {% for r in rules %}
+      <li><label><input type="checkbox" name="on_{{ r.key }}" value="1"{% if r.on %} checked{% endif %}{% if not can_edit %} disabled{% endif %}>
+        <strong>{{ r.label }}</strong> <span class="pl-muted">{{ r.when }}</span></label></li>
+      {% endfor %}
+    </ul>
+    {% if can_edit %}<button class="btn btn-primary" type="submit">Save the rules</button>{% endif %}
+  </form>
+</section>
+
+<section class="card" aria-labelledby="wait-heading">
+  <div><h2 id="wait-heading">Waiting <span class="pl-muted">{{ waiting | count }}</span></h2></div>
+  {% if waiting %}
+  <ul class="pl-tasks">
+    {% for w in waiting %}
+    <li class="pl-task"><a href="/pipeline/people/{{ w.person_id }}"><strong>{{ w.who }}</strong></a>: {{ w.step }}
+      <span class="pl-muted">{{ w.state }}</span></li>
+    {% endfor %}
+  </ul>
+  {% else %}<p class="empty-note">No calls waiting.</p>{% endif %}
+</section>
+
+<section class="card" aria-labelledby="recent-heading">
+  <div><h2 id="recent-heading">Made lately</h2></div>
+  {% if recent %}
+  <ul class="pl-tasks">
+    {% for r in recent %}
+    <li class="pl-task">{% if r.person_id %}<a href="/pipeline/people/{{ r.person_id }}"><strong>{{ r.who }}</strong></a>{% else %}<strong>{{ r.who }}</strong>{% endif %}: {{ r.step }}
+      <span class="pl-muted">{{ r.state }}{% if r.result %}: {{ r.result }}{% endif %}{% if r.when %}, {{ r.when }}{% endif %}</span>
+      {% if r.result_call_id %}<a href="/conversations/{{ r.result_call_id }}">Open the call</a>{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% else %}<p class="empty-note">No calls made yet.</p>{% endif %}
+</section>
+{% endblock %}

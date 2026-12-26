@@ -54,7 +54,7 @@ from email.policy import HTTP
 from markupsafe import Markup, escape
 
 from dashboard import whatsapp, whatsapp_api, whatsapp_brain, whatsapp_web
-from dashboard import activity, ai_skip, pipeline, pipeline_train, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
+from dashboard import activity, ai_skip, pipeline, pipeline_calls, pipeline_train, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, backend_of, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -466,10 +466,12 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             await asyncio.sleep(whatsapp_brain.REPLY_EVERY_S)
 
     async def pipeline_forever() -> None:
-        """The Pipeline (dashboard/pipeline.py): every SORT_EVERY_S the calls not sorted yet; every few minutes the
-        owners' 9 AM summaries due."""
+        """The Pipeline (dashboard/pipeline.py): every SORT_EVERY_S the calls not sorted yet, the WhatsApp to-dos
+        and replies, the automatic calls' rules and queue (pipeline_calls); every few minutes the owners' 9 AM
+        summaries due."""
         mail_at = checked_at = 0.0
         messaging = settings.whatsapp != "off"  # Meta faked (mock) or real (live); off: nothing is sent
+        calling = settings.outbound != "off"  # the AI's follow-up calls (pipeline_calls): queued for the dialer
         while True:
             try:
                 for line in await pipeline.sort_once(db):
@@ -483,6 +485,9 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                         checked_at = time.monotonic() + pipeline_whatsapp.CHECK_EVERY_S
                         for line in await pipeline_whatsapp.check_templates(db, wa_graph, settings.secret):
                             log.info("pipeline %s", line)
+                if calling:
+                    for line in await pipeline_calls.calls_once(db):
+                        log.info("pipeline %s", line)
                 if time.monotonic() >= mail_at:
                     mail_at = time.monotonic() + 300
                     if sent := await pipeline.daily_once(db, mailer):
@@ -1537,6 +1542,54 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if fields.get("back") == "person":
             return RedirectResponse(f"/pipeline/people/{person_id}?done=task", status_code=303)
         return RedirectResponse("/pipeline/todo", status_code=303)
+
+    # ------------------------------------------------------------------ the Pipeline: automatic calls (26 Dec 2026)
+
+    async def calls_page(request: Request, session: auth.Session, extra: dict | None = None, status: int = 200) -> Response:
+        if not await pipeline_on(session):
+            return RedirectResponse("/", status_code=303)
+        view = await pipeline_calls.calls_view(db, session)
+        hours = view["hours"]
+        return await pipeline_view(request, session, "pipeline_calls.html", view,
+                                   {"can_edit": pipeline.can_edit(session), "outbound_mode": settings.outbound,
+                                    "days_text": calls_out.days_text(hours["days"]) if hours else "", **(extra or {})},
+                                   status)
+
+    @app.get("/pipeline/calls")
+    async def pipeline_calls_page(request: Request) -> Response:
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        return await calls_page(request, session)
+
+    @app.post("/pipeline/calls/rules")
+    async def pipeline_calls_rules(request: Request) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        try:
+            await pipeline_calls.save_rules(db, session, {k for k in pipeline_calls.STEPS if fields.get(f"on_{k}")},
+                                            client_ip(request))
+        except pipeline.Refused as exc:
+            return await calls_page(request, session, {"error": str(exc)}, 400)
+        return RedirectResponse("/pipeline/calls?done=rules", status_code=303)
+
+    @app.post("/pipeline/people/{person_id}/call")
+    async def pipeline_person_call(request: Request, person_id: str) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        try:
+            await pipeline_calls.call_now(db, session, person_id, fields.get("step", ""), client_ip(request))
+        except pipeline.Refused as exc:
+            return await person_page(request, session, person_id, {"error": str(exc)}, 400)
+        return RedirectResponse(f"/pipeline/people/{person_id}?done=call", status_code=303)
 
     # ------------------------------------------------------------------ the Pipeline: WhatsApp (26 Dec 2026)
 
