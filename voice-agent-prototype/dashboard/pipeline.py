@@ -598,7 +598,8 @@ async def act(db: Database, session: Session, person_id: str, action: str, field
         await activity.add(q, session, f"pipeline.{action}", target=person["name"] or mask(person["phone"]), ip=ip)
 
 
-async def add_task(db: Database, session: Session, person_id: str, title: str, due: str, ip: str | None) -> None:
+async def add_task(db: Database, session: Session, person_id: str, title: str, due: str, ip: str | None,
+                   assignee: str = "") -> uuid.UUID:
     if not can_edit(session):
         raise Refused("Only the workspace's owner or a manager can add to-dos.")
     title = _text(title)[:200]
@@ -612,10 +613,14 @@ async def add_task(db: Database, session: Session, person_id: str, title: str, d
             due_at = datetime.fromisoformat(due).replace(tzinfo=tz) if due else None
         except ValueError:
             raise Refused("Give the date and time it is due, or leave it empty.") from None
-        await q.execute("INSERT INTO pipeline_tasks (workspace_id, person_id, kind, title, owner, due_at)"
-                        " VALUES (%(ws)s, %(p)s, %(k)s, %(t)s, 'team', %(d)s)",
-                        p=person["id"], k=f"team_{uuid.uuid4().hex[:8]}", t=title, d=due_at)
+        who = await _member(q, assignee)
+        await q.execute("INSERT INTO pipeline_tasks (workspace_id, person_id, kind, title, owner, due_at, assignee)"
+                        " VALUES (%(ws)s, %(p)s, %(k)s, %(t)s, 'team', %(d)s, %(a)s)",
+                        p=person["id"], k=f"team_{uuid.uuid4().hex[:8]}", t=title, d=due_at,
+                        a=who["id"] if who else None)
         await refresh_summary(q, person["id"])
+        await activity.add(q, session, "pipeline.task", target=title, after="added", ip=ip)
+    return person["id"]
 
 
 async def finish_task(db: Database, session: Session, task_id: str, note: str, ip: str | None, *,
@@ -773,15 +778,17 @@ async def people(db: Database, session: Session, list_key: str, search: str, pag
         total = (await q.one("SELECT count(*) AS n FROM pipeline_people p" + where, **args))["n"]
         rows = await q.all(
             "SELECT p.id, p.name, p.phone, p.kind, p.college, p.segment, p.no_contact, p.whatsapp_ok, p.summary,"
-            " p.updated_at, t.title AS next_task, t.owner AS next_owner, t.due_at AS next_due,"
+            " p.updated_at, t.title AS next_task, t.owner AS next_owner, t.due_at AS next_due, t.assignee_name,"
+            " t.assignee_phone,"
             " e.at AS last_at, e.kind AS last_kind,"
             " EXISTS (SELECT 1 FROM pipeline_files f WHERE f.workspace_id = %(ws)s AND f.person_id = p.id"
             " AND f.kind = 'resume') AS has_resume,"
             " (SELECT c.id FROM whatsapp_chats c WHERE c.workspace_id = %(ws)s AND c.phone = p.phone"
             " ORDER BY c.last_at DESC LIMIT 1) AS chat_id"
             " FROM pipeline_people p"
-            " LEFT JOIN LATERAL (SELECT title, owner, due_at FROM pipeline_tasks WHERE workspace_id = %(ws)s"
-            " AND person_id = p.id AND status = 'open' ORDER BY due_at NULLS LAST LIMIT 1) t ON true"
+            " LEFT JOIN LATERAL (SELECT x.title, x.owner, x.due_at, u.name AS assignee_name, u.phone AS assignee_phone"
+            " FROM pipeline_tasks x LEFT JOIN users u ON u.id = x.assignee WHERE x.workspace_id = %(ws)s"
+            " AND x.person_id = p.id AND x.status = 'open' ORDER BY x.due_at NULLS LAST LIMIT 1) t ON true"
             " LEFT JOIN LATERAL (SELECT at, kind FROM pipeline_events WHERE workspace_id = %(ws)s"
             " AND person_id = p.id ORDER BY at DESC LIMIT 1) e ON true" + where
             + " ORDER BY coalesce(e.at, p.updated_at) DESC, p.id LIMIT %(n)s OFFSET %(off)s", **args, n=PAGE_SIZE,
@@ -793,6 +800,7 @@ async def people(db: Database, session: Session, list_key: str, search: str, pag
     for r in rows:
         r["segment_label"] = _label(r["segment"])
         r["last_text"] = ago(r["last_at"] or r["updated_at"], now)
+        r["assignee_name"] = r["assignee_name"] or (mask(r["assignee_phone"]) if r["assignee_phone"] else "")
     stages = [(k, _label(k), counts.get(k, 0)) for k in STUDENT_LISTS if k != "new" or counts.get(k)] \
         + [(k, _label(k), counts.get(k, 0)) for k in HOD_LISTS] \
         + ([("wrong_number", _label("wrong_number"), counts["wrong_number"])] if counts.get("wrong_number") else [])
@@ -841,9 +849,13 @@ async def person(db: Database, session: Session, person_id: str, show: str = "")
             return None
         events = await q.all("SELECT at, kind, summary, actor, call_id FROM pipeline_events WHERE workspace_id = %(ws)s"
                              " AND person_id = %(id)s ORDER BY at DESC LIMIT 100", id=pid)
-        tasks = await q.all("SELECT id, kind, title, owner, due_at, status, result, done_at FROM pipeline_tasks"
-                            " WHERE workspace_id = %(ws)s AND person_id = %(id)s"
-                            " ORDER BY status = 'open' DESC, due_at NULLS LAST, created_at DESC LIMIT 50", id=pid)
+        tasks = await q.all("SELECT t.id, t.kind, t.title, t.owner, t.due_at, t.status, t.result, t.done_at, t.assignee,"
+                            " u.name AS assignee_name, u.phone AS assignee_phone FROM pipeline_tasks t"
+                            " LEFT JOIN users u ON u.id = t.assignee WHERE t.workspace_id = %(ws)s AND t.person_id = %(id)s"
+                            " ORDER BY t.status = 'open' DESC, t.due_at NULLS LAST, t.created_at DESC LIMIT 50", id=pid)
+        team = await members(q)
+        for t in tasks:
+            t["assignee_name"] = t["assignee_name"] or (mask(t["assignee_phone"]) if t["assignee_phone"] else "")
         batches = await q.all("SELECT id, course, starts_on FROM pipeline_batches WHERE workspace_id = %(ws)s"
                               " AND starts_on >= current_date - 30 ORDER BY starts_on, course")
         files = await q.all("SELECT id, filename, kind, size_bytes, created_at FROM pipeline_files"
@@ -876,7 +888,7 @@ async def person(db: Database, session: Session, person_id: str, show: str = "")
     open_tasks = [t for t in tasks if t["status"] == "open"]
     return {"person": found, "events": shown, "all_events": len(events), "tasks": tasks, "open_count": len(open_tasks),
             "batches": batches, "can_edit": can_edit(session), "files": files, "chat": chat, "messages": messages,
-            "call_steps": steps, "show": show, "timeline_tabs": [(k, v[0], counts[k]) for k, v in TIMELINE_SHOW.items()],
+            "call_steps": steps, "show": show, "team": team, "timeline_tabs": [(k, v[0], counts[k]) for k, v in TIMELINE_SHOW.items()],
             "last_at": events[0]["at"] if events else found["updated_at"],
             "recordings": sum(1 for e in events if e["recorded"]),
             "details": [(label, found[key]) for key, label in (("college", "College"), ("branch", "Branch or department"),
@@ -886,20 +898,176 @@ async def person(db: Database, session: Session, person_id: str, show: str = "")
                if k in ("students_count", "meeting_time", "callback_time") and v]}
 
 
-async def todo(db: Database, session: Session, show: str) -> dict:
-    show = show if show in ("open", "ai", "done") else "open"
+# A to-do's type, worked out from its kind (no column of its own): the SQL and the labels.
+TASK_TYPES = {"callback": "Call back", "resume": "Resume", "meeting": "Meeting", "batch": "Batch",
+              "brochure": "Brochure", "ai_call": "AI call", "own": "Own to-do", "other": "Other"}
+TASK_TYPE_SQL = (
+    "CASE WHEN t.kind ~ '^team_[0-9a-f]{8}$' THEN 'own'"
+    " WHEN t.kind IN ('price_callback', 'call_back', 'follow_up_phone') OR t.kind LIKE 'change\\_%%'"
+    " OR t.kind LIKE 'team\\_%%' THEN 'callback'"
+    " WHEN t.kind IN ('review_resume', 'review_file', 'ask_resume', 'resume_chase') THEN 'resume'"
+    " WHEN t.kind IN ('fix_meeting', 'confirm_meeting', 'meeting_reminder', 'wa_meeting_reminder') THEN 'meeting'"
+    " WHEN t.kind IN ('batch_reminder', 'wa_batch_reminder', 'feedback') THEN 'batch'"
+    " WHEN t.kind IN ('send_brochure', 'send_college_brochure') THEN 'brochure'"
+    " WHEN t.kind IN ('first_call', 'short_callback', 'interest_followup') THEN 'ai_call'"
+    " ELSE 'other' END")
+# Priority, from when it is due (no column of its own): late is high, due within a day medium, later or undated low.
+PRIORITIES = {"high": "High", "medium": "Medium", "low": "Low"}
+PRIORITY_SQL = ("CASE WHEN t.status <> 'open' THEN '' WHEN t.due_at < %(now)s THEN 'high'"
+                " WHEN t.due_at < %(now)s + interval '24 hours' THEN 'medium' ELSE 'low' END")
+TODO_DUE = {"overdue": "Overdue", "today": "Today", "tomorrow": "Tomorrow", "week": "Next 7 days", "none": "No date"}
+TODO_TABS = {"open": "The team's to-dos", "ai": "Planned for the AI", "done": "Done"}
+
+
+async def members(q) -> list[dict]:
+    """The workspace's people, for assigning to-dos: name (or masked number) and role."""
+    rows = await q.all("SELECT u.id, u.name, u.phone, m.role FROM memberships m JOIN users u ON u.id = m.user_id"
+                       " WHERE m.workspace_id = %(ws)s ORDER BY m.role = 'owner' DESC, lower(u.name), u.phone")
+    for r in rows:
+        r["label"] = r["name"] or mask(r["phone"])
+    return rows
+
+
+async def todo(db: Database, session: Session, show: str, *, assignee: str = "", kind: str = "", priority: str = "",
+               due: str = "", page: int = 1, now: datetime | None = None) -> dict:
+    """The To-do page: the team's open to-dos, the AI's planned ones, or the done ones; filtered by assignee (the
+    team's only), type, priority and when due; 25 a page."""
+    show = show if show in TODO_TABS else "open"
+    kind = kind if kind in TASK_TYPES else ""
+    priority = priority if priority in PRIORITIES and show != "done" else ""
+    due = due if due in TODO_DUE and show != "done" else ""
+    now = now or datetime.now(INDIA)
     async with db.workspace(session.workspace_id, session.user_id) as q:
-        await _on(q)
-        where = {"open": "t.status = 'open' AND t.owner = 'team'", "ai": "t.status = 'open' AND t.owner = 'ai'",
-                 "done": "t.status <> 'open'"}[show]
+        ws = await _on(q)
+        tz = ZoneInfo(ws["timezone"] or "Asia/Kolkata")
+        team = await members(q)
+        if assignee not in ("me", "none") and not any(str(m["id"]) == assignee for m in team):
+            assignee = ""
+        if show == "ai":
+            assignee = ""
+        day = datetime.combine(now.astimezone(tz).date(), time(0), tz)
+        where = " WHERE t.workspace_id = %(ws)s AND " + {
+            "open": "t.status = 'open' AND t.owner = 'team'", "ai": "t.status = 'open' AND t.owner = 'ai'",
+            "done": "t.status <> 'open'"}[show]
+        if assignee == "me":
+            where += " AND t.assignee = %(me)s"
+        elif assignee == "none":
+            where += " AND t.assignee IS NULL"
+        elif assignee:
+            where += " AND t.assignee = %(who)s"
+        if kind:
+            where += f" AND ({TASK_TYPE_SQL}) = %(kind)s"
+        if priority:
+            where += f" AND ({PRIORITY_SQL}) = %(prio)s"
+        where += {"overdue": " AND t.due_at < %(now)s",
+                  "today": " AND t.due_at >= %(day)s AND t.due_at < %(day)s + interval '1 day'",
+                  "tomorrow": " AND t.due_at >= %(day)s + interval '1 day' AND t.due_at < %(day)s + interval '2 days'",
+                  "week": " AND t.due_at >= %(now)s AND t.due_at < %(now)s + interval '7 days'",
+                  "none": " AND t.due_at IS NULL", "": ""}[due]
+        args = {"me": session.user_id, "who": _uuid(assignee), "kind": kind, "prio": priority, "now": now, "day": day}
+        total = (await q.one("SELECT count(*) AS n FROM pipeline_tasks t" + where, **args))["n"]
+        pages = max(1, -(-total // PAGE_SIZE))
+        page = min(max(1, page), pages)
         rows = await q.all(
-            "SELECT t.*, p.name, p.phone, p.segment FROM pipeline_tasks t JOIN pipeline_people p ON p.id = t.person_id"
-            f" WHERE t.workspace_id = %(ws)s AND {where} ORDER BY "
-            + ("t.done_at DESC" if show == "done" else "t.due_at NULLS LAST, t.created_at") + " LIMIT 200")
-        counts = await q.one("SELECT count(*) FILTER (WHERE status = 'open' AND owner = 'team') AS open,"
-                             " count(*) FILTER (WHERE status = 'open' AND owner = 'ai') AS ai FROM pipeline_tasks"
-                             " WHERE workspace_id = %(ws)s")
-    return {"rows": rows, "show": show, "counts": counts, "can_edit": can_edit(session)}
+            f"SELECT t.id, t.kind, t.title, t.owner, t.due_at, t.status, t.result, t.done_at, t.created_at,"
+            f" t.person_id, t.assignee, ({TASK_TYPE_SQL}) AS type, ({PRIORITY_SQL}) AS priority,"
+            " p.name, p.phone, p.kind AS person_kind, p.segment, a.name AS assignee_name, a.phone AS assignee_phone,"
+            " d.name AS done_by_name, d.phone AS done_by_phone, o.status AS queue"
+            " FROM pipeline_tasks t JOIN pipeline_people p ON p.workspace_id = t.workspace_id AND p.id = t.person_id"
+            " LEFT JOIN users a ON a.id = t.assignee LEFT JOIN users d ON d.id = t.done_by"
+            " LEFT JOIN LATERAL (SELECT status FROM outbound_calls WHERE workspace_id = %(ws)s"
+            " AND pipeline_task_id = t.id ORDER BY created_at DESC LIMIT 1) o ON true" + where
+            + " ORDER BY " + ("t.done_at DESC NULLS LAST" if show == "done" else "t.due_at NULLS LAST, t.created_at")
+            + ", t.id LIMIT %(n)s OFFSET %(off)s", **args, n=PAGE_SIZE, off=(page - 1) * PAGE_SIZE)
+        kpi = await q.one(
+            "SELECT count(*) FILTER (WHERE status = 'open' AND owner = 'team') AS team,"
+            " count(*) FILTER (WHERE status = 'open' AND owner = 'team' AND due_at < %(now)s) AS team_late,"
+            " count(*) FILTER (WHERE status = 'open' AND owner = 'team' AND assignee = %(me)s) AS mine,"
+            " count(*) FILTER (WHERE status = 'open' AND owner = 'ai') AS ai,"
+            " count(*) FILTER (WHERE status = 'open' AND owner = 'ai' AND due_at < %(now)s + interval '24 hours') AS ai_soon,"
+            " count(*) FILTER (WHERE status = 'open' AND due_at >= %(day)s AND due_at < %(day)s + interval '1 day') AS today,"
+            " count(*) FILTER (WHERE status = 'open' AND owner = 'team' AND due_at >= %(day)s"
+            " AND due_at < %(day)s + interval '1 day') AS today_team,"
+            " count(*) FILTER (WHERE status = 'done' AND done_at >= %(now)s - interval '7 days') AS done7,"
+            " count(*) FILTER (WHERE status = 'done' AND done_at >= %(day)s) AS done_today"
+            " FROM pipeline_tasks WHERE workspace_id = %(ws)s", me=session.user_id, now=now, day=day)
+        people_list = await q.all("SELECT id, name, phone, kind FROM pipeline_people WHERE workspace_id = %(ws)s"
+                                  " AND NOT no_contact ORDER BY lower(name) NULLS LAST, phone LIMIT 500") \
+            if can_edit(session) else []
+    for r in rows:
+        r["type_label"] = TASK_TYPES.get(r["type"], "Other")
+        r["assignee_label"] = r["assignee_name"] or (mask(r["assignee_phone"]) if r["assignee_phone"] else "")
+        r["done_by_label"] = r["done_by_name"] or (mask(r["done_by_phone"]) if r["done_by_phone"] else "")
+        r["late"] = r["status"] == "open" and r["due_at"] is not None and r["due_at"] < now
+        r["soon"] = r["status"] == "open" and not r["late"] and r["due_at"] is not None \
+            and r["due_at"] < now + timedelta(hours=24)
+        r["is_call"] = r["kind"] in STEP_LABELS
+    for p in people_list:
+        p["label"] = (p["name"] or mask(p["phone"])) + (" (HOD)" if p["kind"] == "hod" else "")
+    query = {k: v for k, v in (("show", "" if show == "open" else show), ("assignee", assignee), ("kind", kind),
+                               ("priority", priority), ("due", due)) if v}
+    return {"rows": rows, "show": show, "tabs": TODO_TABS, "kpi": kpi, "counts": {"open": kpi["team"], "ai": kpi["ai"]},
+            "assignee": assignee, "kind": kind, "priority": priority, "due": due, "team": team,
+            "types": TASK_TYPES, "priorities": PRIORITIES, "due_options": TODO_DUE, "page": page, "pages": pages,
+            "total": total, "query": query, "filtered": bool(assignee or kind or priority or due),
+            "people_list": people_list, "can_edit": can_edit(session), "now": now, "tz": tz}
+
+
+async def _member(q, raw) -> dict | None:
+    """The member a to-do is assigned to ("" is nobody); refused if they are not in this workspace."""
+    if not raw:
+        return None
+    uid = _uuid(raw)
+    row = await q.one("SELECT u.id, u.name, u.phone FROM memberships m JOIN users u ON u.id = m.user_id"
+                      " WHERE m.workspace_id = %(ws)s AND m.user_id = %(u)s", u=uid) if uid else None
+    if row is None:
+        raise Refused("Choose someone on the team, or nobody.")
+    return row
+
+
+def _when(at: datetime, tz: ZoneInfo) -> str:
+    local = at.astimezone(tz)
+    return f"{local.day} {local:%b}, {local.hour % 12 or 12}:{local.minute:02d} {'am' if local.hour < 12 else 'pm'}"
+
+
+async def update_task(db: Database, session: Session, task_id: str, fields: dict, ip: str | None) -> uuid.UUID:
+    """Reschedule a team to-do (due, "" for no date) or change who it is for (assignee, "" for nobody); each change
+    on the person's timeline and in the activity log. The AI's to-dos follow its rules and aren't changed here."""
+    if not can_edit(session):
+        raise Refused("Only the workspace's owner or a manager can change to-dos.")
+    tid = _uuid(task_id)
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        ws = await _on(q)
+        tz = ZoneInfo(ws["timezone"] or "Asia/Kolkata")
+        task = await q.one("SELECT id, person_id, title, owner, status, due_at, assignee FROM pipeline_tasks"
+                           " WHERE workspace_id = %(ws)s AND id = %(id)s FOR UPDATE", id=tid) if tid else None
+        if task is None or task["status"] != "open":
+            raise Refused("That to-do is done already, or gone.")
+        if task["owner"] != "team":
+            raise Refused("The AI's to-dos follow its call rules: change those on the Calls page.")
+        lines = []
+        if "due" in fields:
+            raw = _text(fields.get("due"))
+            try:
+                due_at = datetime.fromisoformat(raw).replace(tzinfo=tz) if raw else None
+            except ValueError:
+                raise Refused("Give the date and time it is due, or leave it empty.") from None
+            if due_at != task["due_at"]:
+                await q.execute("UPDATE pipeline_tasks SET due_at = %(d)s WHERE workspace_id = %(ws)s AND id = %(id)s",
+                                id=tid, d=due_at)
+                lines.append(f"Rescheduled: {task['title']}, " + (f"due {_when(due_at, tz)}" if due_at else "no date"))
+        if "assignee" in fields:
+            who = await _member(q, fields.get("assignee"))
+            new_id = who["id"] if who else None
+            if new_id != task["assignee"]:
+                await q.execute("UPDATE pipeline_tasks SET assignee = %(a)s WHERE workspace_id = %(ws)s AND id = %(id)s",
+                                id=tid, a=new_id)
+                lines.append(f"{task['title']}: " + (f"for {who['name'] or mask(who['phone'])}" if who
+                                                      else "for anyone on the team"))
+        for line in lines:
+            await _team_event(q, session, task["person_id"], line + ".")
+            await activity.add(q, session, "pipeline.task", target=task["title"], after=line[:200], ip=ip)
+    return task["person_id"]
 
 
 # ------------------------------------------------------------------ the 9 AM summary

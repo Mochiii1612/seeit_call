@@ -1604,6 +1604,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             if back.path == "/pipeline/people":
                 return RedirectResponse(back.path + (f"?{back.query}" if back.query else ""), status_code=303)
             return RedirectResponse("/pipeline/people", status_code=303)
+        if fields.get("back") == "todo":  # a note from the To-do page
+            return RedirectResponse(todo_back(request), status_code=303)
         return RedirectResponse(f"/pipeline/people/{person_id}?done={fields.get('what', '')[:12]}", status_code=303)
 
     @app.post("/pipeline/people/{person_id}/task")
@@ -1616,20 +1618,73 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return RedirectResponse("/login", status_code=303)
         try:
             await pipeline.add_task(db, session, person_id, fields.get("title", ""), fields.get("due", ""),
-                                    client_ip(request))
+                                    client_ip(request), fields.get("assignee", ""))
         except pipeline.Refused as exc:
             return await person_page(request, session, person_id, {"error": str(exc)}, 400)
         return RedirectResponse(f"/pipeline/people/{person_id}?done=task", status_code=303)
+
+    def todo_back(request: Request) -> str:
+        """Back to the To-do list it was changed on, its tab, filters and page kept."""
+        back = urlsplit(request.headers.get("referer", ""))
+        return back.path + (f"?{back.query}" if back.query else "") if back.path == "/pipeline/todo" else "/pipeline/todo"
+
+    async def todo_page(request: Request, session: auth.Session, extra: dict | None = None, status: int = 200) -> Response:
+        if not await pipeline_on(session):
+            return RedirectResponse("/", status_code=303)
+        qp = request.query_params
+        try:
+            number = max(1, int(qp.get("page", "1")))
+        except ValueError:
+            number = 1
+        view = await pipeline.todo(db, session, qp.get("show", ""), assignee=qp.get("assignee", ""),
+                                   kind=qp.get("kind", ""), priority=qp.get("priority", ""), due=qp.get("due", ""),
+                                   page=number, now=datetime.now(pipeline_tz()))
+        return await pipeline_view(request, session, "pipeline_todo.html", view, {"typed": {}, **(extra or {})}, status)
 
     @app.get("/pipeline/todo")
     async def pipeline_todo(request: Request) -> Response:
         session = await app_session(request)
         if session is None:
             return RedirectResponse("/login", status_code=303)
+        return await todo_page(request, session)
+
+    @app.post("/pipeline/todo")
+    async def pipeline_todo_add(request: Request) -> Response:
+        """Add a to-do from the To-do page: for someone on the list, due when, for whom on the team."""
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
         if not await pipeline_on(session):
             return RedirectResponse("/", status_code=303)
-        return await pipeline_view(request, session, "pipeline_todo.html",
-                                   await pipeline.todo(db, session, request.query_params.get("show", "")))
+        try:
+            await pipeline.add_task(db, session, fields.get("person", ""), fields.get("title", ""), fields.get("due", ""),
+                                    client_ip(request), fields.get("assignee", ""))
+        except pipeline.Refused as exc:
+            return await todo_page(request, session, {"error": str(exc), "typed": fields}, 400)
+        return RedirectResponse("/pipeline/todo?done=added", status_code=303)
+
+    @app.post("/pipeline/todo/{task_id}/edit")
+    async def pipeline_todo_edit(request: Request, task_id: str) -> Response:
+        """Reschedule a team to-do, or change who it is for."""
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        try:
+            person_id = await pipeline.update_task(db, session, task_id, {k: v for k, v in fields.items()
+                                                                          if k in ("due", "assignee")}, client_ip(request))
+        except pipeline.Refused as exc:
+            if not await pipeline_on(session):
+                return RedirectResponse("/", status_code=303)
+            return await todo_page(request, session, {"error": str(exc)}, 400)
+        if fields.get("back") == "person":
+            return RedirectResponse(f"/pipeline/people/{person_id}?done=task", status_code=303)
+        return RedirectResponse(todo_back(request), status_code=303)
 
     @app.post("/pipeline/todo/{task_id}")
     async def pipeline_todo_done(request: Request, task_id: str) -> Response:
@@ -1645,11 +1700,10 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         except pipeline.Refused as exc:
             if not await pipeline_on(session):
                 return RedirectResponse("/", status_code=303)
-            return await pipeline_view(request, session, "pipeline_todo.html", await pipeline.todo(db, session, "open"),
-                                       {"error": str(exc)}, 400)
+            return await todo_page(request, session, {"error": str(exc)}, 400)
         if fields.get("back") == "person":
             return RedirectResponse(f"/pipeline/people/{person_id}?done=task", status_code=303)
-        return RedirectResponse("/pipeline/todo", status_code=303)
+        return RedirectResponse(todo_back(request), status_code=303)
 
     # ------------------------------------------------------------------ the Pipeline: automatic calls (26 Dec 2026)
 

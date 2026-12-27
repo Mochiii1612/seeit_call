@@ -1,4 +1,5 @@
-"""The Pipeline redesign (27 Dec 2026): phase 1, the shared header and the bell; phase 2, the Overview; phase 3, People.
+"""The Pipeline redesign (27 Dec 2026): phase 1, the shared header and the bell; phase 2, the Overview; phase 3, People;
+phase 4, To-do.
 
 Against a throwaway database (nothing sent anywhere): every Pipeline page (the six tabs and a person's page) has the
 breadcrumb, the search (to People), the bell and the six tabs with the right one marked; the bell lists calls, WhatsApp
@@ -12,12 +13,20 @@ resume, WhatsApp allowed, contact stopped) alone and together, search by number 
 the filters, a row's Mark no back to the same list (never to another site), Add a person refused for a number off the
 test list with the form open again; a person's page: contact, AI summary, a recorded call's player, the timeline's
 filter, the latest WhatsApp messages, the resume, the actions by kind, and none for someone who can't change things.
+Phase 4, To-do: the cards, the three tabs, the columns, overdue red and High, due within a day saffron and Medium;
+assigning (only to this team, never an AI to-do, also refused by the database), rescheduling (each on the timeline and
+in the activity log, back to the same list); the filters by assignee, type, priority and due date; the AI's tab with no
+choices; adding from the page (refused for another workspace's person or someone off the team) and from a person's
+page; Mark done and Drop into Done with who and what came of it; a note back to the list; pages of 25; no changes for
+someone who can't change things.
 
     python test_pipeline_ui.py
 """
 
 import sys
 import warnings
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from call_fakes import FakeLLM  # noqa: F401,E402  (sets fake keys first)
 
@@ -58,6 +67,7 @@ def bell_count(html: str) -> int:
 
 def kpi(html: str, label: str) -> tuple[str, str, str]:
     """One coloured card: (where it links, its number, its note)."""
+    label = label.replace("'", "&#39;")
     part = html.split(f'<span class="plx-kpi-label">{label}</span>', 1)[1]
     head = html.split(f'<span class="plx-kpi-label">{label}</span>', 1)[0].rsplit('<a class="plx-kpi', 1)[1]
     value = part.split('<span class="plx-kpi-value">', 1)[1].split("<", 1)[0].strip()
@@ -81,6 +91,20 @@ def rows(html: str) -> dict[str, str]:
 def act(client, path: str, what: str, referer: str, back: str = "list"):
     token = client.cookies.get("cv_csrf")
     return client.post(path, data={"csrf": token, "what": what, "back": back}, headers={"origin": ORIGIN, "referer": referer})
+
+
+def post(client, path: str, data: dict, referer: str = ""):
+    token = client.cookies.get("cv_csrf")
+    return client.post(path, data={"csrf": token, **data},
+                       headers={"origin": ORIGIN, **({"referer": referer} if referer else {})})
+
+
+def todo_rows(html: str) -> dict[str, str]:
+    """The To-do table: each row's HTML by its task's title."""
+    if "<tbody>" not in html:
+        return {}
+    body = html.split("<tbody>", 1)[1].split("</tbody>", 1)[0]
+    return {r.split("<strong>", 1)[1].split("</strong>", 1)[0]: r for r in body.split("<tr ")[1:]}
 
 
 def seen(client, referer: str = ""):
@@ -365,6 +389,169 @@ def flow(urls) -> None:
         check("someone who can't change things: sees the page, no actions, no menu changes, no Add",
               "Talked about the Java" in html and 'value="stop"' not in html and 'id="act-heading"' not in html
               and 'value="stop"' not in lst and 'id="add"' not in lst, (html.count("value="),))
+        admin(urls, "UPDATE memberships SET role = 'manager' WHERE user_id = %s", mgr)
+
+        print("\nTo-do")
+        from dashboard.leads import mask
+        owner_label, mgr_label = mask("+919800000097"), mask("+919800000098")
+        review = admin(urls, "SELECT id FROM pipeline_tasks WHERE person_id = %s AND kind = 'review_resume'", priya)[0][0]
+        price = admin(urls, "SELECT id FROM pipeline_tasks WHERE person_id = %s AND kind = 'price_asked'", ravi)[0][0]
+        batch = admin(urls, "SELECT id FROM pipeline_tasks WHERE person_id = %s AND kind = 'batch_reminder'", anil)[0][0]
+        html = owner.get("/pipeline/todo").text
+        open_ai = admin(urls, "SELECT count(*) FROM pipeline_tasks WHERE workspace_id = %s AND owner = 'ai' AND status = 'open'",
+                        ws)[0][0]
+        check("the cards: the team's 2 (1 overdue, 0 yours), the AI's planned, completed", kpi(html, "The team's to-dos")
+              == ("/pipeline/todo", "2", "1 overdue · 0 yours") and kpi(html, "Planned for the AI")[:2]
+              == ("/pipeline/todo?show=ai", str(open_ai)) and kpi(html, "Completed")[:2] == ("/pipeline/todo?show=done", "0")
+              and kpi(html, "Due today")[0] == "/pipeline/todo?due=today", (kpi(html, "The team's to-dos"), open_ai))
+        check("three tabs: the team's, planned for the AI, done", all(t in html for t in (
+            "The team&#39;s to-dos <span>2</span>", f"Planned for the AI <span>{open_ai}</span>", 'href="/pipeline/todo?show=done"')))
+        heads = html.split("<thead>", 1)[1].split("</thead>", 1)[0]
+        check("the columns: task, related person, type, assignee, due date, priority, actions", all(
+            f'<th scope="col">{c}</th>' in heads for c in ("Task", "Related person", "Type", "Assignee", "Due date",
+                                                         "Priority", "Actions")))
+        rows_ = todo_rows(html)
+        check("only the team's to-dos: the price call and the resume review", set(rows_) == {"Call back: price asked",
+                                                                                          "Review resume"}, list(rows_))
+        check("  overdue in red, marked High; due within a day in saffron, Medium",
+              'class="is-team is-late"' in rows_["Call back: price asked"] and "Overdue" in rows_["Call back: price asked"]
+              and ">High<" in rows_["Call back: price asked"] and 'class="is-team is-soon"' in rows_["Review resume"]
+              and ">Medium<" in rows_["Review resume"], rows_["Review resume"][:300])
+        check("  the type, the person's link, who it is for (a choice of the team), Done and the menu",
+              ">Resume</td>" in rows_["Review resume"] and f'href="/pipeline/people/{priya}"' in rows_["Review resume"]
+              and f'action="/pipeline/todo/{review}/edit"' in rows_["Review resume"] and owner_label in rows_["Review resume"]
+              and mgr_label in rows_["Review resume"] and 'value="done">Mark done' in rows_["Review resume"]
+              and 'name="due"' in rows_["Review resume"] and 'value="note"' in rows_["Review resume"])
+
+        print("\nassigning and rescheduling")
+        r = post(owner, f"/pipeline/todo/{review}/edit", {"assignee": str(mgr)}, "http://127.0.0.1:8090/pipeline/todo?kind=resume")
+        check("assigned to the manager: back to the same list and filter", r.status_code == 303
+              and r.headers["location"] == "/pipeline/todo?kind=resume", (r.status_code, r.headers.get("location")))
+        check("  saved, on Priya's timeline and in the activity log", admin(urls, "SELECT assignee FROM pipeline_tasks WHERE id = %s",
+                                                                            review) == [(mgr,)]
+              and admin(urls, "SELECT count(*) FROM pipeline_events WHERE person_id = %s AND summary = %s", priya,
+                        f"Review resume: for {mgr_label}.") == [(1,)]
+              and admin(urls, "SELECT count(*) FROM activity_log WHERE action = 'pipeline.task' AND target = 'Review resume'"
+                              " AND after LIKE 'Review resume: for%%'") == [(1,)])
+        r = post(owner, f"/pipeline/todo/{review}/edit", {"assignee": str(mgr)}, "http://127.0.0.1:8090/pipeline/todo")
+        check("  the same again: nothing more noted", admin(urls, "SELECT count(*) FROM pipeline_events WHERE person_id = %s"
+                                                                   " AND summary LIKE 'Review resume: for%%'", priya) == [(1,)])
+        outsider = admin(urls, "SELECT id FROM users WHERE phone = '+919800000099'")[0][0]
+        r = post(owner, f"/pipeline/todo/{review}/edit", {"assignee": str(outsider)})
+        check("  someone not on this team: refused", r.status_code == 400 and "Choose someone on the team" in r.text
+              and admin(urls, "SELECT assignee FROM pipeline_tasks WHERE id = %s", review) == [(mgr,)])
+        r = post(owner, f"/pipeline/todo/{batch}/edit", {"assignee": str(mgr)})
+        check("  an AI to-do: not changed here", r.status_code == 400 and "call rules" in r.text
+              and admin(urls, "SELECT assignee FROM pipeline_tasks WHERE id = %s", batch) == [(None,)])
+        try:
+            admin(urls, "UPDATE pipeline_tasks SET assignee = %s WHERE id = %s", mgr, batch)
+            refused = False
+        except psycopg.errors.CheckViolation:
+            refused = True
+        check("  the database itself refuses an assignee on an AI to-do", refused)
+        r = post(other, f"/pipeline/todo/{review}/edit", {"assignee": ""})
+        check("  another workspace can't touch it", r.status_code == 400 and admin(
+            urls, "SELECT assignee FROM pipeline_tasks WHERE id = %s", review) == [(mgr,)])
+        tomorrow = (datetime.now(ZoneInfo("Asia/Kolkata")) + timedelta(days=2)).replace(hour=10, minute=0, second=0, microsecond=0)
+        r = post(owner, f"/pipeline/todo/{price}/edit", {"due": tomorrow.strftime("%Y-%m-%dT%H:%M")},
+                 "http://127.0.0.1:8090/pipeline/todo")
+        check("rescheduled to 10 am the day after tomorrow: saved, on the timeline", r.status_code == 303 and admin(
+            urls, "SELECT due_at FROM pipeline_tasks WHERE id = %s", price)[0][0] == tomorrow
+              and admin(urls, "SELECT count(*) FROM pipeline_events WHERE person_id = %s AND summary = %s", ravi,
+                        f"Rescheduled: Call back: price asked, due {tomorrow.day} {tomorrow:%b}, 10:00 am.") == [(1,)])
+        html = owner.get("/pipeline/todo").text
+        check("  no longer overdue: Low, not red", 'class="is-team"' in todo_rows(html)["Call back: price asked"]
+              and ">Low<" in todo_rows(html)["Call back: price asked"] and kpi(html, "The team's to-dos")[2] == "0 overdue · 0 yours")
+        r = post(owner, f"/pipeline/todo/{price}/edit", {"due": "tomorrow-ish"})
+        check("  a date that isn't one: refused", r.status_code == 400 and "date and time" in r.text)
+        r = post(manager, f"/pipeline/todo/{price}/edit", {"due": ""})
+        check("  the manager can clear the date: No date", r.status_code == 303 and admin(
+            urls, "SELECT due_at FROM pipeline_tasks WHERE id = %s", price) == [(None,)]
+              and "No date" in todo_rows(manager.get("/pipeline/todo").text)["Call back: price asked"])
+
+        print("\nthe filters")
+        titles = lambda c, q: sorted(todo_rows(c.get("/pipeline/todo" + q).text))  # noqa: E731
+        check("assignee: the manager's, nobody's, mine", titles(owner, f"?assignee={mgr}") == ["Review resume"]
+              and titles(owner, "?assignee=none") == ["Call back: price asked"] and titles(owner, "?assignee=me") == []
+              and titles(manager, "?assignee=me") == ["Review resume"])
+        check("  someone not on the team: ignored (everyone)", len(titles(owner, f"?assignee={outsider}")) == 2)
+        check("type: Resume", titles(owner, "?kind=resume") == ["Review resume"])
+        check("priority: Medium (due within a day); due: no date", titles(owner, "?priority=medium") == ["Review resume"]
+              and titles(owner, "?due=none") == ["Call back: price asked"])
+        check("  together", titles(owner, f"?assignee={mgr}&kind=resume&priority=medium") == ["Review resume"]
+              and titles(owner, f"?assignee={mgr}&kind=meeting") == [])
+        html = owner.get(f"/pipeline/todo?assignee={mgr}&kind=meeting").text
+        check("  nothing matching: said so, with Clear", "Nothing matches these filters." in html
+              and 'class="plx-clear" href="/pipeline/todo"' in html)
+        check("  unknown values ignored", len(titles(owner, "?assignee=x&kind=y&priority=z&due=w")) == 2)
+        ai_html = owner.get("/pipeline/todo?show=ai").text
+        ai_rows = todo_rows(ai_html)
+        check("planned for the AI: the AI's only, marked AI, no assignee choice or Done",
+              "Batch reminder call" in ai_rows and "Review resume" not in ai_rows
+              and all("is-ai" in r and "</svg>AI</span>" in r and 'name="assignee"' not in r and "Mark done" not in r
+                      for r in ai_rows.values()) and 'name="assignee"' not in ai_html.split('class="plx-filters"', 1)[1]
+              .split("</form>", 1)[0])
+        check("  the call scheduled, the WhatsApp one marked WhatsApp", ">Scheduled<" in ai_rows["Batch reminder call"]
+              and ">WhatsApp<" in ai_rows["Batch reminder on WhatsApp"])
+        check("  filtered on the AI's tab too", titles(owner, "?show=ai&kind=batch") == ["Batch reminder call",
+                                                                                       "Batch reminder on WhatsApp"])
+
+        print("\nadding, finishing, notes")
+        r = post(owner, "/pipeline/todo", {"person": str(ravi), "title": "Send the fee sheet", "due": "",
+                                           "assignee": str(mgr)})
+        made = admin(urls, "SELECT kind, owner, assignee, due_at FROM pipeline_tasks WHERE person_id = %s"
+                           " AND title = 'Send the fee sheet'", ravi)
+        check("a to-do added from the To-do page, for the manager", r.status_code == 303
+              and r.headers["location"] == "/pipeline/todo?done=added" and len(made) == 1
+              and made[0][1:] == ("team", mgr, None) and made[0][0].startswith("team_"), made)
+        check("  its type: Own to-do", ">Own to-do</td>" in todo_rows(owner.get("/pipeline/todo").text)["Send the fee sheet"])
+        r = post(owner, "/pipeline/todo", {"person": str(stranger), "title": "Not ours", "assignee": ""})
+        check("  for another workspace's person: refused, the form open again with what was typed", r.status_code == 400
+              and 'class="lp-modal is-open" id="add"' in r.text and 'value="Not ours"' in r.text
+              and admin(urls, "SELECT count(*) FROM pipeline_tasks WHERE title = 'Not ours'") == [(0,)])
+        r = post(owner, "/pipeline/todo", {"person": str(ravi), "title": "For a stranger", "assignee": str(outsider)})
+        check("  for someone not on the team: refused", r.status_code == 400 and "Choose someone on the team" in r.text
+              and admin(urls, "SELECT count(*) FROM pipeline_tasks WHERE title = 'For a stranger'") == [(0,)])
+        r = post(owner, f"/pipeline/people/{priya}/task", {"title": "Check her certificates", "due": "", "assignee": str(me)})
+        check("  from a person's page, for the owner: shown there with who", r.status_code == 303 and admin(
+            urls, "SELECT assignee FROM pipeline_tasks WHERE title = 'Check her certificates'") == [(me,)]
+              and owner_label in owner.get(f"/pipeline/people/{priya}").text.split('id="todo"', 1)[1].split("</section>", 1)[0])
+        check("  the owner's count of theirs: 1", kpi(owner.get("/pipeline/todo").text, "The team's to-dos")[2].endswith("1 yours"))
+        r = post(owner, f"/pipeline/todo/{review}", {"note": "Good CV", "what": "done"}, "http://127.0.0.1:8090/pipeline/todo?kind=resume")
+        check("Mark done, with what came of it: back to the same list", r.status_code == 303
+              and r.headers["location"] == "/pipeline/todo?kind=resume")
+        fee = admin(urls, "SELECT id FROM pipeline_tasks WHERE title = 'Send the fee sheet'")[0][0]
+        r = post(owner, f"/pipeline/todo/{fee}", {"what": "drop"}, "http://127.0.0.1:8090/pipeline/todo")
+        done_html = owner.get("/pipeline/todo?show=done").text
+        drows = todo_rows(done_html)
+        check("Done: the finished and the dropped, newest first, who did it, what came of it",
+              list(drows)[:2] == ["Send the fee sheet", "Review resume"] and ">Done<" in drows["Review resume"]
+              and "Good CV" in drows["Review resume"] and owner_label in drows["Review resume"]
+              and ">Dropped<" in drows["Send the fee sheet"] and "Mark done" not in done_html, list(drows))
+        check("  completed: 1 in 7 days", kpi(owner.get("/pipeline/todo").text, "Completed")[1] == "1")
+        r = post(owner, f"/pipeline/people/{ravi}", {"what": "note", "note": "Wants evening batches", "back": "todo"},
+                 "http://127.0.0.1:8090/pipeline/todo?show=ai")
+        check("a note from a to-do: on his timeline, back to the same list", r.status_code == 303
+              and r.headers["location"] == "/pipeline/todo?show=ai" and admin(
+                  urls, "SELECT count(*) FROM pipeline_events WHERE person_id = %s AND summary = 'Note: Wants evening batches'",
+                  ravi) == [(1,)])
+
+        admin(urls, "INSERT INTO pipeline_tasks (workspace_id, person_id, kind, title, owner) SELECT %s, %s,"
+                    " 'team_' || lpad(to_hex(n), 8, '0'), 'Bulk ' || n, 'team' FROM generate_series(1, 26) n", ws, ravi)
+        html = owner.get("/pipeline/todo?kind=own&page=2").text
+        check("pages of 25, keeping the filters", "Showing 26–27 of 27" in html
+              and 'href="/pipeline/todo?kind=own&amp;page=1"' in html, html.split('class="plx-foot"', 1)[-1][:200])
+        admin(urls, "DELETE FROM pipeline_tasks WHERE workspace_id = %s AND title LIKE 'Bulk %%'", ws)
+
+        admin(urls, "UPDATE pipeline_tasks SET assignee = %s WHERE id = %s", mgr, price)
+        check("People: the owner column names who the next to-do is for", mgr_label in rows(
+            owner.get("/pipeline/people?q=Ravi").text)["Ravi"])
+        admin(urls, "UPDATE memberships SET role = 'viewer' WHERE user_id = %s", mgr)
+        html = manager.get("/pipeline/todo").text
+        r = post(manager, f"/pipeline/todo/{price}/edit", {"assignee": ""})
+        check("someone who can't change things: the list, no choices, no Add; a change refused",
+              "Call back: price asked" in html and 'name="assignee"' not in html.split("<tbody>", 1)[1]
+              and 'id="add"' not in html and "Mark done" not in html and r.status_code == 400)
         admin(urls, "UPDATE memberships SET role = 'manager' WHERE user_id = %s", mgr)
 
         admin(urls, "UPDATE workspaces SET pipeline = false WHERE id = %s", ws)

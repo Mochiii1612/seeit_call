@@ -71,7 +71,7 @@
           </span></td>
         <td>{{ ui.badge(p.segment, p.segment_label) }}{% if p.no_contact %} {{ ui.badge("no", "No contact") }}{% endif %}</td>
         <td>{% if p.next_owner == "ai" %}<span class="plx-owner plx-owner-ai">{{ icon("sparkles", 13) }}AI</span>
-          {% elif p.next_owner %}<span class="plx-owner">{{ icon("users", 13) }}Team</span>{% else %}<span class="pl-muted">—</span>{% endif %}</td>
+          {% elif p.next_owner %}<span class="plx-owner">{{ icon("user" if p.assignee_name else "users", 13) }}{{ p.assignee_name or "Team" }}</span>{% else %}<span class="pl-muted">—</span>{% endif %}</td>
         <td class="plx-last">{% if p.last_kind %}{{ icon({"call": "phone", "whatsapp": "whatsapp", "resume": "file", "rule": "phone", "team": "users"}.get(p.last_kind, "clock"), 14) }}{% endif %}{{ p.last_text }}</td>
         <td class="plx-next">{% if p.next_task %}{{ p.next_task | truncate(48) }}{% if p.next_due %}<small>{{ p.next_due.astimezone(tz).strftime("%-d %b, %-I:%M %p") }}</small>{% endif %}{% else %}<span class="pl-muted">Nothing planned</span>{% endif %}</td>
         <td class="plx-row-menu">

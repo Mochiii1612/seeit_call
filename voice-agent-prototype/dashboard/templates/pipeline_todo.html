@@ -3,32 +3,201 @@
 {% block inner_class %} pl-page{% endblock %}
 {% block main %}
 {% import "_pipeline_ui.html" as ui with context %}
-{{ ui.head("todo", "To-do", "The team's work, the AI's planned follow-ups, and what is due next.") }}
-{% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
-<nav class="pl-lists" aria-label="To-dos">
-  <a href="/pipeline/todo"{% if show == "open" %} class="is-on" aria-current="page"{% endif %}>The team's <span>{{ counts.open }}</span></a>
-  <a href="/pipeline/todo?show=ai"{% if show == "ai" %} class="is-on" aria-current="page"{% endif %}>Planned for the AI <span>{{ counts.ai }}</span></a>
-  <a href="/pipeline/todo?show=done"{% if show == "done" %} class="is-on" aria-current="page"{% endif %}>Done</a>
-</nav>
-<section class="card">
-  {% if rows %}
-  <ul class="pl-tasks">
-    {% for t in rows %}
-    <li class="pl-task is-{{ t.status }}">
-      <a href="/pipeline/people/{{ t.person_id }}"><strong>{{ t.name or (t.phone | mask) }}</strong></a>: {{ t.title }}
-      {% if t.status == "open" and t.due_at %}<span class="pl-due{% if t.due_at < now %} is-late{% endif %}">{{ t.due_at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }}</span>{% endif %}
-      {% if t.status != "open" %}<span class="pl-muted">{{ "Done" if t.status == "done" else "Dropped" }}{% if t.result %}: {{ t.result }}{% endif %}{% if t.done_at %}, {{ t.done_at.astimezone(tz).strftime("%-d %b") }}{% endif %}</span>{% endif %}
-      {% if can_edit and t.status == "open" and t.owner == "team" %}
-      <form method="post" action="/pipeline/todo/{{ t.id }}" class="inline-form">
-        <input type="hidden" name="csrf" value="{{ csrf }}">
-        <label class="sr-only" for="note-{{ t.id }}">What came of it</label>
-        <input id="note-{{ t.id }}" name="note" maxlength="400" placeholder="What came of it (optional)">
-        <button class="btn btn-quiet" type="submit" name="what" value="done">Done</button>
-      </form>
-      {% endif %}
-    </li>
+{% call ui.head("todo", "To-do", "The team's work, the AI's planned follow-ups, and what is due next.") %}
+  {% if can_edit %}<a class="btn btn-primary" href="#add" data-open-modal="add">{{ icon("plus", 16) }}Add a to-do</a>{% endif %}
+{% endcall %}
+{% if error and not typed %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+{% if done == "added" %}<div class="alert alert-notice" role="status">To-do added.</div>{% endif %}
+
+<div class="plx-kpis">
+  {{ ui.kpi("violet", "clipboard", "The team's to-dos", kpi.team, kpi.team_late ~ " overdue · " ~ kpi.mine ~ " yours", "/pipeline/todo") }}
+  {{ ui.kpi("blue", "sparkles", "Planned for the AI", kpi.ai, kpi.ai_soon ~ " in the next 24 hours", "/pipeline/todo?show=ai") }}
+  {{ ui.kpi("amber", "clock", "Due today", kpi.today, kpi.today_team ~ " for the team", "/pipeline/todo?due=today") }}
+  {{ ui.kpi("pink", "check", "Completed", kpi.done7, kpi.done_today ~ " today · last 7 days", "/pipeline/todo?show=done") }}
+</div>
+
+<section class="plx-card plx-todo" aria-label="To-dos">
+  <nav class="plx-big-tabs" aria-label="To-do lists">
+    {% for key, label in tabs.items() %}
+    <a href="/pipeline/todo{{ '?show=' ~ key if key != 'open' else '' }}"{% if show == key %} class="is-on" aria-current="page"{% endif %}>
+      {{ icon({"open": "users", "ai": "sparkles", "done": "check"}[key], 16) }}{{ label }}{% if key != "done" %} <span>{{ counts[key] }}</span>{% endif %}</a>
     {% endfor %}
-  </ul>
-  {% else %}<p class="empty-note">Nothing here.</p>{% endif %}
+  </nav>
+
+  <form method="get" action="/pipeline/todo" class="plx-filters" data-autosubmit>
+    {% if show != "open" %}<input type="hidden" name="show" value="{{ show }}">{% endif %}
+    {% if show != "ai" %}
+    <label><span class="sr-only">Assignee</span>
+      <select name="assignee">
+        <option value="">Anyone</option>
+        <option value="me"{% if assignee == "me" %} selected{% endif %}>Me</option>
+        <option value="none"{% if assignee == "none" %} selected{% endif %}>Not assigned</option>
+        {% for m in team %}<option value="{{ m.id }}"{% if assignee == m.id | string %} selected{% endif %}>{{ m.label }}</option>{% endfor %}
+      </select></label>
+    {% endif %}
+    <label><span class="sr-only">Type</span>
+      <select name="kind">
+        <option value="">All types</option>
+        {% for key, label in types.items() %}<option value="{{ key }}"{% if kind == key %} selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select></label>
+    {% if show != "done" %}
+    <label><span class="sr-only">Priority</span>
+      <select name="priority">
+        <option value="">Any priority</option>
+        {% for key, label in priorities.items() %}<option value="{{ key }}"{% if priority == key %} selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select></label>
+    <label><span class="sr-only">Due</span>
+      <select name="due">
+        <option value="">Any due date</option>
+        {% for key, label in due_options.items() %}<option value="{{ key }}"{% if due == key %} selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select></label>
+    {% endif %}
+    <button class="btn btn-quiet" type="submit">Apply</button>
+    {% if filtered %}<a class="plx-clear" href="/pipeline/todo{{ '?show=' ~ show if show != 'open' else '' }}">Clear</a>{% endif %}
+    <span class="plx-legend">{% if show == "open" %}<span class="plx-key plx-key-late"></span>Overdue <span class="plx-key plx-key-soon"></span>Due within a day{% elif show == "ai" %}{{ icon("sparkles", 13) }}Made by the call rules; the AI does these itself{% endif %}</span>
+  </form>
+
+  {% if rows %}
+  <div class="plx-table-wrap">
+  <table class="plx-table plx-todo-table">
+    <thead><tr>
+      <th scope="col">Task</th><th scope="col">Related person</th><th scope="col">Type</th>
+      <th scope="col">{{ "Done by" if show == "done" else "Assignee" }}</th>
+      <th scope="col">{{ "Completed" if show == "done" else "Due date" }}</th>
+      <th scope="col">{{ "Outcome" if show == "done" else "Priority" }}</th>
+      <th scope="col">Actions</th>
+    </tr></thead>
+    <tbody>
+    {% for t in rows %}
+      <tr class="{% if t.owner == 'ai' %}is-ai{% else %}is-team{% endif %}{% if t.late %} is-late{% elif t.soon %} is-soon{% endif %}">
+        <td class="plx-task-cell">
+          <span class="plx-task-kind" aria-hidden="true">{{ icon("sparkles" if t.owner == "ai" else "user", 14) }}</span>
+          <span><strong>{{ t.title }}</strong>
+          {% if t.late %}<small class="plx-late-tag">Overdue</small>{% endif %}
+          {% if show == "done" and t.result %}<small>{{ t.result }}</small>{% endif %}</span></td>
+        <td><a class="plx-who" href="/pipeline/people/{{ t.person_id }}">{{ ui.avatar(t.name) }}
+          <span><strong>{{ t.name or (t.phone | mask) }}</strong><small>{{ "HOD" if t.person_kind == "hod" else "Student" }}</small></span></a></td>
+        <td>{{ t.type_label }}</td>
+        <td>
+          {% if show == "done" %}
+            {% if t.owner == "ai" and not t.done_by_label %}<span class="plx-owner plx-owner-ai">{{ icon("sparkles", 13) }}AI</span>{% else %}{{ t.done_by_label or "—" }}{% endif %}
+          {% elif t.owner == "ai" %}<span class="plx-owner plx-owner-ai">{{ icon("sparkles", 13) }}AI</span>
+          {% elif can_edit %}
+          <form method="post" action="/pipeline/todo/{{ t.id }}/edit" class="plx-assign" data-autosubmit>
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <label class="sr-only" for="as-{{ t.id }}">Who it is for</label>
+            <select id="as-{{ t.id }}" name="assignee">
+              <option value="">Not assigned</option>
+              {% for m in team %}<option value="{{ m.id }}"{% if t.assignee == m.id %} selected{% endif %}>{{ m.label }}</option>{% endfor %}
+            </select>
+            <noscript><button class="btn btn-quiet" type="submit">Save</button></noscript>
+          </form>
+          {% else %}{{ t.assignee_label or "Not assigned" }}{% endif %}
+        </td>
+        <td class="plx-due-cell">
+          {% if show == "done" %}{{ t.done_at.astimezone(tz).strftime("%-d %b, %-I:%M %p") if t.done_at else "—" }}
+          {% elif t.due_at %}<span class="plx-due{% if t.late %} is-late{% elif t.soon %} is-soon{% endif %}">{{ t.due_at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }}</span>
+          {% else %}<span class="pl-muted">No date</span>{% endif %}
+        </td>
+        <td>
+          {% if show == "done" %}{{ ui.badge("ok" if t.status == "done" else "quiet", "Done" if t.status == "done" else "Dropped") }}
+          {% else %}{{ ui.badge(t.priority, priorities[t.priority]) }}{% endif %}
+        </td>
+        <td class="plx-actions-cell">
+          {% if show == "ai" %}
+            {% if t.queue == "calling" %}{{ ui.badge("info", "Calling") }}{% elif t.queue in ("queued", "retry") %}{{ ui.badge("info", "In queue") }}{% elif t.is_call %}{{ ui.badge("quiet", "Scheduled") }}{% else %}{{ ui.badge("ok", "WhatsApp") }}{% endif %}
+            <a class="plx-icon-link" href="/pipeline/people/{{ t.person_id }}" title="View person">{{ icon("user", 16) }}<span class="sr-only">View {{ t.name or "person" }}</span></a>
+          {% elif show == "done" %}
+            <a class="plx-icon-link" href="/pipeline/people/{{ t.person_id }}" title="View person">{{ icon("user", 16) }}<span class="sr-only">View {{ t.name or "person" }}</span></a>
+          {% elif can_edit %}
+          <details class="plx-menu plx-done-menu">
+            <summary class="btn btn-quiet">{{ icon("tick", 15) }}Done</summary>
+            <form method="post" action="/pipeline/todo/{{ t.id }}" class="plx-menu-list plx-menu-form">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <label class="field-label">What came of it (optional)<input class="field" name="note" maxlength="400"></label>
+              <div class="plx-menu-btns">
+                <button class="btn btn-primary" type="submit" name="what" value="done">Mark done</button>
+                <button class="btn btn-quiet" type="submit" name="what" value="drop">Drop it</button>
+              </div>
+            </form>
+          </details>
+          <details class="plx-menu">
+            <summary aria-label="More for {{ t.title }}">{{ icon("more", 18) }}</summary>
+            <div class="plx-menu-list plx-menu-wide">
+              <a href="/pipeline/people/{{ t.person_id }}">{{ icon("user", 15) }}View person</a>
+              <form method="post" action="/pipeline/todo/{{ t.id }}/edit" class="plx-menu-form">
+                <input type="hidden" name="csrf" value="{{ csrf }}">
+                <label class="field-label">Reschedule
+                  <input class="field" type="datetime-local" name="due" value="{{ t.due_at.astimezone(tz).strftime('%Y-%m-%dT%H:%M') if t.due_at else '' }}"></label>
+                <button class="btn btn-quiet" type="submit">Save the date</button>
+              </form>
+              <form method="post" action="/pipeline/people/{{ t.person_id }}" class="plx-menu-form">
+                <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="todo">
+                <label class="field-label">Add a note to {{ t.name or "their" }}{{ "'s" if t.name else "" }} timeline
+                  <input class="field" name="note" maxlength="500" required></label>
+                <button class="btn btn-quiet" type="submit" name="what" value="note">Add note</button>
+              </form>
+            </div>
+          </details>
+          {% else %}
+            <a class="plx-icon-link" href="/pipeline/people/{{ t.person_id }}" title="View person">{{ icon("user", 16) }}<span class="sr-only">View {{ t.name or "person" }}</span></a>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% set base = "/pipeline/todo" ~ ("?" ~ (query | urlencode) if query else "") %}
+  <div class="plx-foot">
+    <span class="pl-muted">Showing {{ (page - 1) * 25 + 1 }}–{{ (page - 1) * 25 + (rows | count) }} of {{ total }}</span>
+    {{ ui.pager(page, pages, base) }}
+  </div>
+  {% elif filtered %}
+  {{ ui.empty("Nothing matches these filters.", "Try fewer filters, or clear them.") }}
+  {% elif show == "open" %}
+  {{ ui.empty("Nothing for the team.", "Price questions, resumes to review and meetings to fix show here after each call.") }}
+  {% elif show == "ai" %}
+  {{ ui.empty("Nothing planned for the AI.", "The call rules plan follow-up calls and WhatsApp messages here.") }}
+  {% else %}
+  {{ ui.empty("Nothing done yet.", "") }}
+  {% endif %}
 </section>
+
+{% if can_edit %}
+<div class="lp-modal{% if error and typed %} is-open{% endif %}" id="add" role="dialog" aria-modal="true" aria-labelledby="add-title">
+  <a class="lp-modal-back" href="#" aria-label="Close" data-close-modal></a>
+  <form class="lp-modal-card plx-modal-card" method="post" action="/pipeline/todo">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="lp-modal-head">
+      <h2 id="add-title">Add a to-do</h2>
+      <a class="lp-p-close" href="#" data-close-modal title="Close">{{ icon("close", 21) }}<span class="sr-only">Close</span></a>
+    </div>
+    <p class="lp-modal-sub">Something for the team to do about one person. It shows on their page and timeline too.</p>
+    {% if error and typed %}<p class="alert alert-error" role="alert">{{ error }}</p>{% endif %}
+    {% if people_list %}
+    <div class="lp-modal-grid">
+      <label class="field-label lp-span-2">What is to be done<input class="field" name="title" maxlength="200" required autocomplete="off" value="{{ typed.title or '' }}" placeholder="e.g. Call back: price asked"></label>
+      <label class="field-label">For which person
+        <select class="field" name="person" required>
+          <option value="">Choose…</option>
+          {% for p in people_list %}<option value="{{ p.id }}"{% if typed.person == p.id | string %} selected{% endif %}>{{ p.label }}</option>{% endfor %}
+        </select></label>
+      <label class="field-label">Who does it
+        <select class="field" name="assignee">
+          <option value="">Anyone on the team</option>
+          {% for m in team %}<option value="{{ m.id }}"{% if typed.assignee == m.id | string %} selected{% endif %}>{{ m.label }}</option>{% endfor %}
+        </select></label>
+      <label class="field-label">Due (optional)<input class="field" type="datetime-local" name="due" value="{{ typed.due or '' }}"></label>
+    </div>
+    <div class="lp-modal-foot">
+      <a class="btn btn-quiet" href="#" data-close-modal>Cancel</a>
+      <button class="btn btn-primary" type="submit">{{ icon("plus", 16) }}Add</button>
+    </div>
+    {% else %}
+    <p class="pl-muted">Nobody is on the list yet: <a href="/pipeline/people#add">add a person</a> first.</p>
+    {% endif %}
+  </form>
+</div>
+{% endif %}
 {% endblock %}

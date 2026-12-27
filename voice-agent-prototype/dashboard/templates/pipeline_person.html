@@ -135,7 +135,7 @@
       {% for t in tasks %}
       <li class="is-{{ t.status }}">
         <div class="plx-task-top">
-          <span class="plx-owner{% if t.owner == 'ai' %} plx-owner-ai{% endif %}">{{ "AI" if t.owner == "ai" else "Team" }}</span>
+          <span class="plx-owner{% if t.owner == 'ai' %} plx-owner-ai{% endif %}">{{ "AI" if t.owner == "ai" else (t.assignee_name or "Team") }}</span>
           <span class="plx-task-title">{{ t.title }}</span>
         </div>
         {% if t.due_at and t.status == "open" %}<p class="plx-small pl-muted">Due {{ t.due_at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }}</p>{% endif %}
@@ -159,6 +159,9 @@
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <label class="field-label">A to-do for the team <input class="field" name="title" maxlength="200" required></label>
       <label class="field-label">Due (optional) <input class="field" type="datetime-local" name="due"></label>
+      <label class="field-label">Who does it
+        <select class="field" name="assignee"><option value="">Anyone on the team</option>
+          {% for m in team %}<option value="{{ m.id }}">{{ m.label }}</option>{% endfor %}</select></label>
       <button class="btn btn-quiet" type="submit">{{ icon("plus", 15) }}Add to-do</button>
     </form>
     {% endif %}

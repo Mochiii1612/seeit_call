@@ -361,6 +361,30 @@ if (cardMenus.length) {
   });
 }
 
+// Pipeline tables (People, To-do): a row's menu opens over the page, below its button (above it near the
+// window's foot), so the table's sideways scroll box doesn't cut it off; it closes when the page scrolls.
+(() => {
+  const menus = Array.from(document.querySelectorAll(".plx-table-wrap .plx-menu"));
+  if (!menus.length) return;
+  const place = (menu) => {
+    const list = menu.querySelector(".plx-menu-list");
+    if (!list) return;
+    const button = menu.querySelector("summary").getBoundingClientRect();
+    list.style.position = "fixed";
+    list.style.right = "auto";
+    list.style.left = Math.max(8, Math.min(button.right - list.offsetWidth, window.innerWidth - list.offsetWidth - 8)) + "px";
+    const below = button.bottom + 4;
+    list.style.top = (below + list.offsetHeight > window.innerHeight - 8 && button.top - list.offsetHeight - 4 > 8
+      ? button.top - list.offsetHeight - 4 : below) + "px";
+  };
+  for (const menu of menus) menu.addEventListener("toggle", () => { if (menu.open) place(menu); });
+  const closeAll = (e) => {
+    for (const menu of menus) if (menu.open && !(e && menu.contains(e.target))) menu.removeAttribute("open");
+  };
+  window.addEventListener("scroll", closeAll, { capture: true, passive: true });
+  window.addEventListener("resize", () => closeAll());
+})();
+
 // A link to a closed <details> (e.g. a campaign's "Change name or type" at the foot of its page) opens it.
 (function () {
   function openTarget() {

@@ -6353,3 +6353,70 @@ html[data-theme="dark"] .plx-timeline li::before { background: #2A3150; }
 html[data-theme="dark"] .plx-tasks li, html[data-theme="dark"] .plx-act, html[data-theme="dark"] .plx-act-row { border-color: #2A3150; }
 html[data-theme="dark"] .plx-wa li { background: #1B2138; } html[data-theme="dark"] .plx-wa li.is-out { background: #173A2A; }
 html[data-theme="dark"] .plx-menu-list .is-danger { color: #F08A80; }
+
+/* Pipeline redesign, phase 4 (27 Dec 2026): To-do. The team's rows carry a violet edge and a person icon, the AI's a
+   blue edge and sparkles; overdue rows are red, rows due within a day saffron. */
+.plx-big-tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--v3-line); margin: -4px 0 2px; flex-wrap: wrap; }
+.plx-big-tabs a { display: inline-flex; align-items: center; gap: 7px; padding: 10px 14px; font-size: 14.5px; font-weight: 600;
+  color: var(--v3-muted); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.plx-big-tabs a span { min-width: 22px; height: 22px; padding: 0 6px; border-radius: 999px; background: #EEF1F8; color: #46506E;
+  font-size: 12px; display: inline-grid; place-items: center; }
+.plx-big-tabs a.is-on { color: var(--v3-blue); border-bottom-color: var(--v3-blue); }
+.plx-big-tabs a.is-on span { background: var(--v3-blue); color: #FFFFFF; }
+.plx-legend { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--v3-muted); }
+.plx-key { width: 10px; height: 10px; border-radius: 3px; display: inline-block; margin-left: 6px; }
+.plx-key-late { background: #F04438; } .plx-key-soon { background: #F59E0B; }
+.plx-todo-table tr.is-team td:first-child { box-shadow: inset 3px 0 0 #7C5CE0; }
+.plx-todo-table tr.is-ai td:first-child { box-shadow: inset 3px 0 0 var(--v3-blue); }
+.plx-todo-table tr.is-late td:first-child { box-shadow: inset 3px 0 0 #F04438; }
+.plx-todo-table tr.is-soon { background: #FFFAF0; }
+.plx-todo-table tr.is-ai { background: #FAFBFF; }
+.plx-task-cell { display: flex; align-items: flex-start; gap: 10px; min-width: 220px; }
+.plx-task-cell > span:last-child { display: flex; flex-direction: column; min-width: 0; }
+.plx-task-cell small { color: var(--v3-muted); font-size: 12.5px; }
+.plx-task-kind { flex: 0 0 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; background: #EFE9FE; color: #6D45D9; }
+tr.is-ai .plx-task-kind { background: var(--v3-blue-tint); color: var(--v3-blue); }
+.plx-task-cell .plx-late-tag { color: #B42318; font-weight: 700; }
+.plx-assign { margin: 0; }
+.plx-assign select { height: 34px; max-width: 170px; padding: 0 28px 0 10px; border: 1px solid var(--v3-line); border-radius: 9px;
+  background: var(--v3-card); color: var(--v3-ink); font: inherit; font-size: 13px; }
+.plx-due { white-space: nowrap; }
+.plx-due.is-late { color: #B42318; font-weight: 700; }
+.plx-due.is-soon { color: #B45309; font-weight: 600; }
+.plx-actions-cell { white-space: nowrap; }
+.plx-actions-cell > * { vertical-align: middle; }
+.plx-actions-cell .plx-menu + .plx-menu { margin-left: 4px; }
+.plx-done-menu summary.btn { width: auto; height: 34px; padding: 0 12px; display: inline-flex; gap: 5px; font-size: 13px; color: #17733F;
+  border: 1px solid #BFE5CD; background: var(--v3-green-tint); border-radius: 9px; }
+.plx-done-menu summary.btn:hover, .plx-done-menu[open] summary.btn { background: #D3F0DE; color: #17733F; }
+.plx-menu-form { display: flex; flex-direction: column; gap: 8px; padding: 10px; white-space: normal; }
+.plx-menu-list.plx-menu-form { min-width: 260px; }
+.plx-menu-form + .plx-menu-form { border-top: 1px solid var(--v3-line); }
+.plx-menu-form .field-label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 600; }
+.plx-menu-form .field-label .icon { display: inline-block; vertical-align: -2px; margin-right: 4px; }
+.plx-menu-form .field { width: 100%; height: 36px; font-size: 13.5px; }
+.plx-menu-form .btn { align-self: flex-start; height: 34px; font-size: 13px; }
+.plx-menu-btns { display: flex; gap: 8px; }
+.plx-menu-wide { min-width: 280px; }
+.plx-icon-link { display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; color: var(--v3-muted); margin-left: 4px; }
+.plx-icon-link:hover { background: #F0F3FC; color: var(--v3-blue); }
+.plx-menu-list .btn { width: auto; display: inline-flex; align-items: center; justify-content: center; padding: 0 12px;
+  border: 1px solid var(--v3-line); border-radius: 9px; background: var(--v3-card); color: var(--v3-ink); font-weight: 600; }
+.plx-menu-list .btn:hover { background: #F6F8FE; }
+.plx-menu-list .btn-primary { background: var(--v3-blue); border-color: var(--v3-blue); color: #FFFFFF; }
+.plx-menu-list .btn-primary:hover { background: var(--v3-blue-dark); }
+@media (max-width: 720px) { .plx-legend { margin-left: 0; width: 100%; } }
+
+html[data-theme="dark"] .plx-big-tabs { border-color: #2A3150; }
+html[data-theme="dark"] .plx-big-tabs a span { background: #232A45; color: #B8BED6; }
+html[data-theme="dark"] .plx-big-tabs a.is-on span { background: var(--v3-blue); color: #FFFFFF; }
+html[data-theme="dark"] .plx-todo-table tr.is-soon { background: #2A2416; }
+html[data-theme="dark"] .plx-todo-table tr.is-ai { background: #171D33; }
+html[data-theme="dark"] .plx-todo-table tr.is-late { background: #2E1B20; }
+html[data-theme="dark"] .plx-assign select { background: #161B2E; border-color: #2A3150; color: #D9DCEA; }
+html[data-theme="dark"] .plx-done-menu summary.btn { background: #173A2A; border-color: #24553D; color: #8BE0AE; }
+html[data-theme="dark"] .plx-due.is-soon { color: #F5B454; } html[data-theme="dark"] .plx-due.is-late { color: #F08A80; }
+html[data-theme="dark"] .plx-menu-form + .plx-menu-form { border-color: #2A3150; }
+html[data-theme="dark"] .plx-icon-link:hover { background: #1B2138; }
+html[data-theme="dark"] .plx-menu-list .btn { background: #1B2138; border-color: #2A3150; color: #D9DCEA; }
+html[data-theme="dark"] .plx-menu-list .btn-primary { background: var(--v3-blue); border-color: var(--v3-blue); color: #FFFFFF; }
