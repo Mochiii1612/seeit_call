@@ -622,10 +622,13 @@ def flow(urls) -> None:
         check("Leads tab: the call with a lead", len(ld) == 1 and "1 min 35 s" in ld[0], len(ld))
         sh = call_rows(owner.get("/pipeline/calls?outcome=short").text)
         check("an outcome filter: Under 30 s only", len(sh) == 1 and "12 s" in sh[0], len(sh))
-        fu = call_rows(owner.get("/pipeline/calls?tab=followups&when=today").text)
-        check("Follow-ups today: the AI's calls by rule (planned ones in every range), not the calls people made",
-              any("Call again" in r for r in fu) and any("3 tries" in r for r in fu)
-              and not any("1 min 35 s" in r for r in fu), len(fu))
+        # the AI's attempt was 4 hours ago: under "Today" only after 4 AM, so it is looked for in the last 7 days
+        fu = call_rows(owner.get("/pipeline/calls?tab=followups&when=7").text)
+        fu_today = call_rows(owner.get("/pipeline/calls?tab=followups&when=today").text)
+        check("Follow-ups: the AI's calls by rule (planned ones in every range, Today too), not the calls people made",
+              any("Call again" in r for r in fu_today) and any("Call again" in r for r in fu)
+              and any("3 tries" in r for r in fu) and not any("1 min 35 s" in r for r in fu + fu_today),
+              (len(fu), len(fu_today)))
         sw = call_rows(owner.get(f"/pipeline/calls?employee={swathi}").text)
         check("by AI employee: Swathi's calls only", len(sw) == 3 and all("Swathi" in r for r in sw), len(sw))
         check("a filter in the tabs' links kept", 'href="/pipeline/calls?outcome=short&amp;tab=leads"'
