@@ -1620,13 +1620,19 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             await pipeline.add_task(db, session, person_id, fields.get("title", ""), fields.get("due", ""),
                                     client_ip(request), fields.get("assignee", ""))
         except pipeline.Refused as exc:
+            if fields.get("back") == "calls":
+                return await calls_page(request, session, {"error": str(exc)}, 400)
             return await person_page(request, session, person_id, {"error": str(exc)}, 400)
+        if fields.get("back") == "calls":
+            back = todo_back(request, "/pipeline/calls")
+            return RedirectResponse(back + ("&" if "?" in back else "?") + "done=task", status_code=303)
         return RedirectResponse(f"/pipeline/people/{person_id}?done=task", status_code=303)
 
-    def todo_back(request: Request) -> str:
-        """Back to the To-do list it was changed on, its tab, filters and page kept."""
+    def todo_back(request: Request, page: str = "/pipeline/todo") -> str:
+        """Back to the list it was changed on (To-do, or Calls), its tab, filters, page and opened call kept."""
         back = urlsplit(request.headers.get("referer", ""))
-        return back.path + (f"?{back.query}" if back.query else "") if back.path == "/pipeline/todo" else "/pipeline/todo"
+        query = urlencode([(k, v) for k, v in parse_qsl(back.query) if k != "done"])
+        return back.path + (f"?{query}" if query else "") if back.path == page else page
 
     async def todo_page(request: Request, session: auth.Session, extra: dict | None = None, status: int = 200) -> Response:
         if not await pipeline_on(session):
@@ -1710,7 +1716,14 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     async def calls_page(request: Request, session: auth.Session, extra: dict | None = None, status: int = 200) -> Response:
         if not await pipeline_on(session):
             return RedirectResponse("/", status_code=303)
-        view = await pipeline_calls.calls_view(db, session)
+        qp = request.query_params
+        try:
+            number = max(1, int(qp.get("page", "1")))
+        except ValueError:
+            number = 1
+        view = await pipeline_calls.history(db, session, tab=qp.get("tab", ""), when=qp.get("when", ""),
+                                            employee=qp.get("employee", ""), outcome=qp.get("outcome", ""),
+                                            page=number, opened=qp.get("call", ""))
         hours = view["hours"]
         return await pipeline_view(request, session, "pipeline_calls.html", view,
                                    {"can_edit": pipeline.can_edit(session), "outbound_mode": settings.outbound,
@@ -1737,7 +1750,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                                             client_ip(request))
         except pipeline.Refused as exc:
             return await calls_page(request, session, {"error": str(exc)}, 400)
-        return RedirectResponse("/pipeline/calls?done=rules", status_code=303)
+        return RedirectResponse("/pipeline/calls?done=rules#rules", status_code=303)
 
     @app.post("/pipeline/people/{person_id}/call")
     async def pipeline_person_call(request: Request, person_id: str) -> Response:
@@ -1750,7 +1763,12 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         try:
             await pipeline_calls.call_now(db, session, person_id, fields.get("step", ""), client_ip(request))
         except pipeline.Refused as exc:
+            if fields.get("back") == "calls":
+                return await calls_page(request, session, {"error": str(exc)}, 400)
             return await person_page(request, session, person_id, {"error": str(exc)}, 400)
+        if fields.get("back") == "calls":
+            back = todo_back(request, "/pipeline/calls")
+            return RedirectResponse(back + ("&" if "?" in back else "?") + "done=call", status_code=303)
         return RedirectResponse(f"/pipeline/people/{person_id}?done=call", status_code=303)
 
     # ------------------------------------------------------------------ the Pipeline: WhatsApp (26 Dec 2026)

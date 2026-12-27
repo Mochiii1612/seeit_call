@@ -447,3 +447,166 @@ async def call_now(db: Database, session: Session, person_id: str, step: str, ip
         await pipeline.refresh_summary(q, person["id"])
         await activity.add(q, session, "pipeline.call_now", target=person["name"] or mask(person["phone"]),
                            after=STEPS[step].label, ip=ip)
+
+
+# ------------------------------------------------------------------ the Calls page's history (27 Dec 2026, phase 5)
+# One list of the Pipeline's calls: the calls people had with the AI (incoming, or the AI's own), the AI's calls that
+# never reached anyone, and those still planned; filtered, 25 a page, one opened in the panel beside it (?call=).
+
+CALL_TABS = {"all": "All calls", "answered": "Answered", "not_reached": "Not reached", "leads": "Leads",
+             "followups": "Follow-ups"}
+CALL_RANGES = {"today": ("Today", 0), "7": ("Last 7 days", 7), "30": ("Last 30 days", 30), "all": ("All time", None)}
+OUTCOMES = {"talked": "Talked", "short": "Under 30 s", "booked": "Meeting booked", "call_back": "Call back",
+            "no": "Not interested", "wrong_number": "Wrong number", "not_reached": "Not reached",
+            "scheduled": "Scheduled", "queued": "Waiting in the queue", "calling": "Calling now"}
+OUTCOME_TONE = {"talked": "ok", "booked": "hod_meeting", "call_back": "info", "short": "warn", "no": "no",
+                "wrong_number": "no", "not_reached": "no", "scheduled": "quiet", "queued": "info", "calling": "info"}
+
+_HISTORY = f"""
+WITH rows AS (
+  SELECT 'c' AS src, c.id AS key, c.id AS call_id, ev.person_id, c.started_at AS at, c.direction, o.pipeline_step AS step,
+         c.employee_id, c.duration_s, (c.recording_path <> '') AS recorded, c.summary AS note,
+         EXISTS (SELECT 1 FROM leads l WHERE l.workspace_id = %(ws)s AND l.call_id = c.id) AS lead,
+         CASE WHEN coalesce(c.duration_s, 0) = 0 OR c.outcome IN ('closed', 'no_credit') THEN 'not_reached'
+              WHEN c.duration_s < {pipeline.SHORT_S} THEN 'short'
+              WHEN c.outcome = 'booked' THEN 'booked' WHEN c.outcome = 'call_back' THEN 'call_back'
+              WHEN c.outcome = 'not_interested' THEN 'no' WHEN c.outcome = 'wrong_number' THEN 'wrong_number'
+              ELSE 'talked' END AS result, 0 AS attempts
+  FROM calls c
+  JOIN LATERAL (SELECT e.person_id FROM pipeline_events e WHERE e.workspace_id = %(ws)s AND e.call_id = c.id
+                ORDER BY e.at LIMIT 1) ev ON true
+  LEFT JOIN outbound_calls o ON o.workspace_id = %(ws)s AND o.result_call_id = c.id
+  WHERE c.workspace_id = %(ws)s
+  UNION ALL
+  SELECT 'a', o.id, NULL, t.person_id, coalesce(o.closed_at, o.last_try_at, o.due_at), 'outbound', o.pipeline_step,
+         o.employee_id, NULL, false, o.result, false,
+         CASE o.status WHEN 'gave_up' THEN 'not_reached' WHEN 'calling' THEN 'calling' ELSE 'queued' END, o.attempts
+  FROM outbound_calls o JOIN pipeline_tasks t ON t.workspace_id = %(ws)s AND t.id = o.pipeline_task_id
+  WHERE o.workspace_id = %(ws)s AND o.purpose = 'pipeline' AND o.result_call_id IS NULL
+    AND o.status IN ('gave_up', 'queued', 'calling')
+  UNION ALL
+  SELECT 't', t.id, NULL, t.person_id, t.due_at, 'outbound', t.kind, NULL, NULL, false, t.title, false, 'scheduled', 0
+  FROM pipeline_tasks t
+  WHERE t.workspace_id = %(ws)s AND t.status = 'open' AND t.owner = 'ai' AND t.kind = ANY(%(kinds)s)
+    AND NOT EXISTS (SELECT 1 FROM outbound_calls o WHERE o.workspace_id = %(ws)s AND o.pipeline_task_id = t.id
+                    AND o.status IN ('queued', 'calling', 'gave_up'))
+)
+"""
+
+
+AHEAD_RESULTS = ("scheduled", "queued", "calling")  # not made yet: listed first, in every range
+AHEAD = "r.result IN ('scheduled', 'queued', 'calling')"
+
+
+def _call_where(tab: str, since: datetime | None, employee, outcome: str) -> str:
+    where = " WHERE true"
+    where += {"all": "", "answered": " AND r.src = 'c' AND r.result <> 'not_reached'",
+              "not_reached": " AND r.result = 'not_reached'", "leads": " AND r.lead",
+              "followups": " AND coalesce(r.step, '') <> ''"}[tab]
+    if since is not None:  # what is still to happen shows in every range
+        where += f" AND (r.at >= %(since)s OR {AHEAD})"
+    if employee:
+        where += " AND r.employee_id = %(emp)s"
+    if outcome:
+        where += " AND r.result = %(outcome)s"
+    return where
+
+
+async def history(db: Database, session: Session, *, tab: str = "", when: str = "", employee: str = "",
+                  outcome: str = "", page: int = 1, opened: str = "", now: datetime | None = None) -> dict:
+    """The Calls page: the cards for the period, the list (tab, period, employee, outcome), the call opened in the
+    panel, and the rules."""
+    now = now or datetime.now(timezone.utc)
+    tab = tab if tab in CALL_TABS else "all"
+    when = when if when in CALL_RANGES else "7"
+    outcome = outcome if outcome in OUTCOMES else ""
+    base = await calls_view(db, session, now)
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        ws = await pipeline._on(q)
+        tz = ZoneInfo(ws["timezone"] or "Asia/Kolkata")
+        employees = await q.all("SELECT id, name FROM employees WHERE workspace_id = %(ws)s ORDER BY lower(name)")
+        emp = pipeline._uuid(employee) if any(str(e["id"]) == employee for e in employees) else None
+        days = CALL_RANGES[when][1]
+        since = None if days is None else datetime.combine((now.astimezone(tz) - timedelta(days=days)).date(), time(0), tz)
+        args = {"kinds": list(CALL_KINDS), "since": since, "emp": emp, "outcome": outcome, "now": now}
+        where = _call_where(tab, since, emp, outcome)
+        total = (await q.one(_HISTORY + "SELECT count(*) AS n FROM rows r" + where, **args))["n"]
+        pages = max(1, -(-total // pipeline.PAGE_SIZE))
+        page = min(max(1, page), pages)
+        rows = await q.all(
+            _HISTORY + "SELECT r.*, p.name, p.phone, p.kind AS person_kind, e.name AS employee_name FROM rows r"
+            " JOIN pipeline_people p ON p.workspace_id = %(ws)s AND p.id = r.person_id"
+            " LEFT JOIN employees e ON e.workspace_id = %(ws)s AND e.id = r.employee_id" + where
+            + f" ORDER BY ({AHEAD}) DESC, CASE WHEN {AHEAD} THEN r.at END, r.at DESC NULLS LAST, r.key"
+            " LIMIT %(n)s OFFSET %(off)s", **args, n=pipeline.PAGE_SIZE, off=(page - 1) * pipeline.PAGE_SIZE)
+        kpi = await q.one(
+            _HISTORY + "SELECT count(*) FILTER (WHERE r.src = 'c' OR r.result = 'not_reached') AS made,"
+            " count(*) FILTER (WHERE r.src = 'c' AND r.direction = 'inbound') AS incoming,"
+            " count(*) FILTER (WHERE (r.src = 'c' AND r.direction = 'outbound') OR (r.src = 'a' AND r.result = 'not_reached'))"
+            " AS by_ai, count(*) FILTER (WHERE r.src = 'c' AND r.result <> 'not_reached') AS reached,"
+            " count(*) FILTER (WHERE r.lead) AS leads, count(*) FILTER (WHERE r.result = 'booked') AS booked"
+            " FROM rows r WHERE r.at <= %(now)s" + (" AND r.at >= %(since)s" if since is not None else ""), **args)
+        ahead = (await q.one("SELECT count(*) AS n FROM pipeline_people WHERE workspace_id = %(ws)s"
+                             " AND meeting_at > %(now)s", now=now))["n"]
+        panel = await _opened(q, opened, tz) if opened else None
+    for r in rows:
+        r["who"] = r["name"] or mask(r["phone"])
+        r["type"] = ("Incoming" if r["direction"] == "inbound"
+                     else STEPS[r["step"]].label if r["step"] in STEPS else "Outgoing")
+        r["outcome_label"], r["tone"] = OUTCOMES[r["result"]], OUTCOME_TONE[r["result"]]
+        r["length"] = pipeline.duration_text(r["duration_s"]) if r["duration_s"] else ""
+        r["ref"] = f"{r['src']}-{r['key']}"
+        r["future"] = r["result"] in AHEAD_RESULTS
+    kpi["reached_pct"] = round(100 * kpi["reached"] / kpi["made"]) if kpi["made"] else 0
+    query = {k: v for k, v in (("tab", "" if tab == "all" else tab), ("when", "" if when == "7" else when),
+                               ("employee", str(emp) if emp else ""), ("outcome", outcome)) if v}
+    return {**base, "rows": rows, "tab": tab, "tabs": CALL_TABS, "when": when, "ranges": CALL_RANGES,
+            "employee": str(emp) if emp else "", "employees": employees, "outcome": outcome, "outcomes": OUTCOMES,
+            "page": page, "pages": pages, "total": total, "query": query, "kpi": kpi, "meetings_ahead": ahead,
+            "filtered": bool(emp or outcome), "panel": panel, "tz": tz, "now": now,
+            "can_edit": pipeline.can_edit(session)}
+
+
+async def _opened(q, ref: str, tz: ZoneInfo) -> dict | None:
+    """The call opened in the panel (?call=c-<call id>, a-<attempt id> or t-<planned to-do id>): who, what came of
+    it, the summary, the recording, the transcript, the details, their timeline; None if it isn't this workspace's."""
+    src, _, raw = ref.partition("-")
+    key = pipeline._uuid(raw)
+    if src not in ("c", "a", "t") or key is None:
+        return None
+    rows = await q.all(_HISTORY + "SELECT r.*, e.name AS employee_name FROM rows r"
+                       " LEFT JOIN employees e ON e.workspace_id = %(ws)s AND e.id = r.employee_id"
+                       " WHERE r.src = %(src)s AND r.key = %(key)s", kinds=list(CALL_KINDS), src=src, key=key)
+    if not rows:
+        return None
+    row = rows[0]
+    person = await q.one("SELECT * FROM pipeline_people WHERE workspace_id = %(ws)s AND id = %(p)s", p=row["person_id"])
+    panel = {"row": row, "person": person, "turns": [], "fields": [], "summary": "", "ref": ref,
+             "type": ("Incoming" if row["direction"] == "inbound"
+                      else STEPS[row["step"]].label if row["step"] in STEPS else "Outgoing"),
+             "outcome_label": OUTCOMES[row["result"]], "tone": OUTCOME_TONE[row["result"]],
+             "length": pipeline.duration_text(row["duration_s"]) if row["duration_s"] else ""}
+    if src == "c":
+        call = await q.one("SELECT summary, language, end_reason FROM calls WHERE workspace_id = %(ws)s AND id = %(id)s",
+                           id=key)
+        panel["summary"] = call["summary"] if call else ""
+        panel["turns"] = await q.all("SELECT n, speaker, text FROM transcript_turns WHERE workspace_id = %(ws)s"
+                                     " AND call_id = %(id)s ORDER BY n", id=key)
+        lead = await q.one("SELECT fields FROM leads WHERE workspace_id = %(ws)s AND call_id = %(id)s", id=key)
+        shown = {"name": "Name", "caller_type": "Student or HOD", "college": "College", "branch": "Branch or department",
+                 "year_of_passing": "Year of passing", "interest": "What they want", "whatsapp_ok": "WhatsApp on this number",
+                 "department": "Department", "students_count": "Students", "meeting_time": "Meeting time",
+                 "callback_time": "Call back at"}
+        fields = (lead or {}).get("fields") or {}
+        panel["fields"] = [(label, fields[k]) for k, label in shown.items() if fields.get(k)] + [
+            (k.replace("_", " ").capitalize(), v) for k, v in fields.items() if k not in shown and v
+            and isinstance(v, (str, int, float))][:8]
+    else:
+        panel["summary"] = row["note"] or ""
+    panel["events"] = await q.all("SELECT at, kind, summary, call_id FROM pipeline_events WHERE workspace_id = %(ws)s"
+                                  " AND person_id = %(p)s ORDER BY at DESC LIMIT 12", p=row["person_id"])
+    panel["steps"] = [(k, r.label) for k, r in STEPS.items()
+                      if (k != "batch_reminder" or person["batch_id"]) and (k != "meeting_reminder" or person["meeting_at"])
+                      and (k not in ("batch_reminder", "feedback", "resume_chase") or person["kind"] == "student")
+                      and (k != "meeting_reminder" or person["kind"] == "hod")]
+    return panel

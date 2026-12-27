@@ -23,6 +23,7 @@ someone who can't change things.
     python test_pipeline_ui.py
 """
 
+import re
 import sys
 import warnings
 from datetime import datetime, timedelta
@@ -105,6 +106,13 @@ def todo_rows(html: str) -> dict[str, str]:
         return {}
     body = html.split("<tbody>", 1)[1].split("</tbody>", 1)[0]
     return {r.split("<strong>", 1)[1].split("</strong>", 1)[0]: r for r in body.split("<tr ")[1:]}
+
+
+def call_rows(html: str) -> list[str]:
+    """The Calls table: each row's HTML, in order."""
+    if "<tbody>" not in html:
+        return []
+    return html.split("<tbody>", 1)[1].split("</tbody>", 1)[0].split("<tr ")[1:]
 
 
 def seen(client, referer: str = ""):
@@ -553,6 +561,124 @@ def flow(urls) -> None:
               "Call back: price asked" in html and 'name="assignee"' not in html.split("<tbody>", 1)[1]
               and 'id="add"' not in html and "Mark done" not in html and r.status_code == 400)
         admin(urls, "UPDATE memberships SET role = 'manager' WHERE user_id = %s", mgr)
+
+        print("\nCalls")
+        swathi = admin(urls, "INSERT INTO employees (workspace_id, name, status) VALUES (%s, 'Swathi', 'live')"
+                             " RETURNING id", ws)[0][0]
+        admin(urls, "UPDATE calls SET employee_id = %s WHERE id IN (%s, %s)", swathi, cid, bare)
+        admin(urls, "INSERT INTO transcript_turns (workspace_id, call_id, n, speaker, text) VALUES"
+                    " (%s, %s, 0, 'agent', 'Hello, this is Swathi.'), (%s, %s, 1, 'caller', 'Tell me about Java.')",
+              ws, cid, ws, cid)
+        admin(urls, "INSERT INTO leads (workspace_id, call_id, caller_number, fields, outcome) VALUES"
+                    " (%s, %s, '+919800000701', '{\"interest\": \"Full Stack Java\"}', 'just_asking')", ws, cid)
+        tried = admin(urls, "INSERT INTO pipeline_tasks (workspace_id, person_id, kind, title, owner, status, due_at)"
+                            " VALUES (%s, %s, 'first_call', 'First call', 'ai', 'done', now() - interval '5 hours')"
+                            " RETURNING id", ws, priya)[0][0]
+        gave_up = admin(urls, "INSERT INTO outbound_calls (workspace_id, employee_id, to_number, purpose, status, due_at,"
+                              " attempts, consent_at, pipeline_step, pipeline_task_id, closed_at, last_try_at, result)"
+                              " VALUES (%s, %s, '+919800000702', 'pipeline', 'gave_up', now() - interval '5 hours', 3,"
+                              " now() - interval '1 day', 'first_call', %s, now() - interval '4 hours',"
+                              " now() - interval '4 hours', 'no answer') RETURNING id", ws, swathi, tried)[0][0]
+        planned = admin(urls, "INSERT INTO pipeline_tasks (workspace_id, person_id, kind, title, owner, due_at) VALUES"
+                              " (%s, %s, 'short_callback', 'Call again', 'ai', now() + interval '20 hours') RETURNING id",
+                        ws, ravi)[0][0]
+        far = admin(urls, "INSERT INTO calls (workspace_id, provider, provider_call_id, direction, from_number, to_number,"
+                          " started_at, duration_s, summary) VALUES (%s, 'vobiz', 'ui-far', 'inbound', '+919800000703',"
+                          " '+918000000001', now() - interval '1 hour', 80, 'Their secret call') RETURNING id", ws2)[0][0]
+        admin(urls, "INSERT INTO pipeline_events (workspace_id, person_id, kind, summary, call_id) VALUES"
+                    " (%s, %s, 'call', 'Elsewhere.', %s)", ws2, stranger, far)
+
+        html = owner.get("/pipeline/calls").text
+        listed = call_rows(html)
+        check("cards: calls made (incoming, by the AI), reached, leads, meetings",
+              kpi(html, "Calls made")[1:] == ("3", "2 incoming · 1 by the AI") and kpi(html, "Reached")[1] == "2"
+              and kpi(html, "New leads")[1] == "1" and kpi(html, "Meetings booked")[1] == "0",
+              [kpi(html, k) for k in ("Calls made", "Reached", "New leads", "Meetings booked")])
+        first_past = next((i for i, r in enumerate(listed) if "is-planned" not in r), len(listed))
+        check("calls still to be made first (soonest first, a due one says so), then the newest", first_past >= 1
+              and any("due: next in calling hours" in r and "Kiran" in r for r in listed[:first_past])
+              and "Kiran" in listed[0] and "12 s" in listed[first_past]
+              and any("Call again" in r and "Scheduled" in r for r in listed[:first_past]), [re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", r))[:160] for r in listed])
+        talked = next((r for r in listed if "1 min 35 s" in r), "")
+        check("a talk: Swathi, its length, Talked, Lead, recorded, its summary", "Swathi" in talked and "Talked" in talked
+              and ">Lead<" in talked and 'title="Recorded"' in talked and "Java" in talked, talked[:600])
+        check("a short call: Under 30 s", any("12 s" in r and "Under 30 s" in r for r in listed))
+        check("the AI's call that nobody answered: Not reached, 3 tries", any("Not reached" in r and "3 tries" in r
+                                                                            for r in listed))
+        check("another workspace's call: not listed", "Their secret call" not in html and "Elsewhere" not in html)
+        nr = call_rows(owner.get("/pipeline/calls?tab=not_reached").text)
+        check("Not reached tab: only that one", len(nr) == 1 and "3 tries" in nr[0], len(nr))
+        ld = call_rows(owner.get("/pipeline/calls?tab=leads").text)
+        check("Leads tab: the call with a lead", len(ld) == 1 and "1 min 35 s" in ld[0], len(ld))
+        sh = call_rows(owner.get("/pipeline/calls?outcome=short").text)
+        check("an outcome filter: Under 30 s only", len(sh) == 1 and "12 s" in sh[0], len(sh))
+        fu = call_rows(owner.get("/pipeline/calls?tab=followups&when=today").text)
+        check("Follow-ups today: the AI's calls by rule (planned ones in every range), not the calls people made",
+              any("Call again" in r for r in fu) and any("3 tries" in r for r in fu)
+              and not any("1 min 35 s" in r for r in fu), len(fu))
+        sw = call_rows(owner.get(f"/pipeline/calls?employee={swathi}").text)
+        check("by AI employee: Swathi's calls only", len(sw) == 3 and all("Swathi" in r for r in sw), len(sw))
+        check("a filter in the tabs' links kept", 'href="/pipeline/calls?outcome=short&amp;tab=leads"'
+              in owner.get("/pipeline/calls?outcome=short").text)
+
+        html = owner.get(f"/pipeline/calls?call=c-{cid}").text
+        panel = html.split('<aside class="plx-drawer plx-call-panel"', 1)[-1]
+        check("a call opened: the panel with its transcript, details, recording and links",
+              'class="plx-drawer plx-call-panel"' in html and "Tell me about Java." in panel
+              and "Full Stack Java" in panel and f'src="/conversations/{cid}/recording.wav"' in panel
+              and f'href="/conversations/{cid}/recording.wav?download=1"' in panel
+              and f'href="/pipeline/people/{ravi}"' in panel and "AI call summary" in panel, panel[:300])
+        check("  its row marked open, a close link back to the list", 'class="is-open"' in html
+              and 'class="plx-drawer-back" href="/pipeline/calls"' in html)
+        panel = owner.get(f"/pipeline/calls?call=a-{gave_up}").text.split('<aside class="plx-drawer', 1)[-1]
+        check("an attempt nobody answered: what happened, no transcript", "Nobody picked up after 3 tries (no answer)"
+              in panel and "No transcript: nobody picked up." in panel and "AI call summary" not in panel, panel[:400])
+        panel = owner.get(f"/pipeline/calls?call=t-{planned}").text.split('<aside class="plx-drawer', 1)[-1]
+        check("a planned call: what's planned, Call now", "What's planned" in panel and "Call now" in panel
+              and "Planned for" in panel, panel[:400])
+        for ref in (f"c-{far}", "c-nonsense", f"x-{cid}", f"t-{review}"):
+            r = owner.get(f"/pipeline/calls?call={ref}")
+            check(f"  {ref[:12]}…: no panel (another workspace's, unknown or not a call)",
+                  r.status_code == 200 and 'class="plx-drawer plx-call-panel"' not in r.text)
+
+        where = f"http://testserver/pipeline/calls?tab=leads&call=c-{cid}"
+        r = post(owner, f"/pipeline/people/{ravi}/task", {"title": "Send the placement record", "back": "calls"}, where)
+        check("a to-do from the panel: back to the same list and call", r.status_code == 303
+              and r.headers["location"] == f"/pipeline/calls?tab=leads&call=c-{cid}&done=task", r.headers.get("location"))
+        added = admin(urls, "SELECT count(*) FROM pipeline_tasks WHERE person_id = %s AND title = 'Send the placement record'",
+                      ravi)
+        check("  added", added == [(1,)], added)
+        r = post(owner, f"/pipeline/people/{ravi}/call", {"step": "first_call", "back": "calls"}, where + "&done=task")
+        check("Call again on a number that isn't a test number: refused on the Calls page", r.status_code == 400
+              and "only the test numbers" in r.text and "<h1>Calls</h1>" in r.text)
+        admin(urls, "UPDATE workspaces SET pilot_numbers = ARRAY['+919800000701'] WHERE id = %s", ws)
+        r = post(owner, f"/pipeline/people/{ravi}/call", {"step": "first_call", "back": "calls"}, where + "&done=task")
+        check("  a test number: planned, back to the list (one done notice)", r.status_code == 303
+              and r.headers["location"] == f"/pipeline/calls?tab=leads&call=c-{cid}&done=call", r.headers.get("location"))
+        admin(urls, "DELETE FROM outbound_calls WHERE workspace_id = %s AND to_number = '+919800000701'", ws)
+        admin(urls, "UPDATE workspaces SET pilot_numbers = '{}' WHERE id = %s", ws)
+
+        html = owner.get("/pipeline/calls").text
+        check("the rules: 7 switches, all on", html.count('class="plx-switch"') == 7 and "7 of 7 on" in html)
+        r = post(owner, "/pipeline/calls/rules", {k: "on" for k in ("on_first_call", "on_short_callback")})
+        html = owner.get("/pipeline/calls?done=rules").text
+        check("saving rules: back to them, 2 of 7 on", r.headers.get("location") == "/pipeline/calls?done=rules#rules"
+              and "2 of 7 on" in html and "The call rules are saved." in html, r.headers.get("location"))
+        post(owner, "/pipeline/calls/rules", {f"on_{k}": "on" for k in ("first_call", "short_callback", "interest_followup",
+                                                                         "resume_chase", "batch_reminder", "feedback",
+                                                                         "meeting_reminder")})
+        check("  all on again", "7 of 7 on" in owner.get("/pipeline/calls").text)
+
+        admin(urls, "UPDATE memberships SET role = 'viewer' WHERE user_id = %s", mgr)
+        html = manager.get(f"/pipeline/calls?call=c-{cid}").text
+        r = post(manager, "/pipeline/calls/rules", {})
+        check("someone who can't change things: the calls and panel, no Save, Call again or Add; saving refused",
+              "Tell me about Java." in html and "Save rules" not in html and "/call\"" not in html
+              and "Add to-do" not in html and r.status_code == 400
+              and admin(urls, "SELECT pipeline_rules FROM workspaces WHERE id = %s", ws)[0][0] in ({}, None))
+        admin(urls, "UPDATE memberships SET role = 'manager' WHERE user_id = %s", mgr)
+        check("the other workspace sees only its own call", "Their secret call" in other.get("/pipeline/calls").text
+              and "Java" not in other.get("/pipeline/calls").text)
 
         admin(urls, "UPDATE workspaces SET pipeline = false WHERE id = %s", ws)
         r = seen(owner)

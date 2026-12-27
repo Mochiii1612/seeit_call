@@ -6420,3 +6420,67 @@ html[data-theme="dark"] .plx-menu-form + .plx-menu-form { border-color: #2A3150;
 html[data-theme="dark"] .plx-icon-link:hover { background: #1B2138; }
 html[data-theme="dark"] .plx-menu-list .btn { background: #1B2138; border-color: #2A3150; color: #D9DCEA; }
 html[data-theme="dark"] .plx-menu-list .btn-primary { background: var(--v3-blue); border-color: var(--v3-blue); color: #FFFFFF; }
+
+/* Pipeline redesign, phase 5 (27 Dec 2026): Calls. The history table, the call opened in a panel on the right
+   (Transcript, Details and Timeline as tabs that need no script), and the call rules with switches. */
+.plx-calls-table td { font-size: 13.5px; }
+.plx-calls-table tr.is-open { background: var(--v3-blue-tint); }
+.plx-calls-table tr.is-planned { background: #FAFBFF; }
+.plx-calltype { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.plx-calltype .icon { color: var(--v3-muted); }
+.plx-due-cell small { display: block; color: var(--v3-muted); font-size: 12px; }
+.plx-rec { min-width: 160px; }
+.plx-rec-note { color: var(--v3-muted); font-size: 12.5px; }
+.plx-mark-rec { background: var(--v3-blue-tint); color: var(--v3-blue); margin-right: 6px; vertical-align: middle; }
+.plx-drawer-back { position: fixed; inset: 0; z-index: 55; background: rgba(18, 22, 51, 0.28); }
+.plx-call-panel { width: min(480px, 100vw); }
+.plx-call-panel h2 { margin: 0; font-size: 19px; }
+.plx-call-panel > p { margin: 0; }
+.plx-panel-sum { padding: 14px; border-radius: 14px; border: 1px solid var(--v3-line); }
+.plx-panel-sum h3 { margin: 0 0 6px; font-size: 14px; display: flex; align-items: center; gap: 6px; }
+.plx-panel-sum h3 .icon { color: var(--v3-blue); }
+.plx-panel-sum p { margin: 0; font-size: 14px; line-height: 1.5; }
+.plx-panel-audio { width: 100%; height: 40px; }
+.plx-ptabs { display: flex; flex-wrap: wrap; gap: 4px; }
+.plx-ptabs > input { position: absolute; opacity: 0; pointer-events: none; }
+.plx-ptabs > label { padding: 8px 14px; border-radius: 9px; font-size: 13.5px; font-weight: 600; color: var(--v3-muted); cursor: pointer;
+  background: #F2F4FB; }
+.plx-ptabs > input:checked + label { background: var(--v3-blue); color: #FFFFFF; }
+.plx-ptabs > input:focus-visible + label { outline: 2px solid var(--v3-blue); outline-offset: 2px; }
+.plx-ptab { display: none; width: 100%; padding-top: 10px; }
+#ptab-t:checked ~ .plx-ptab-t, #ptab-d:checked ~ .plx-ptab-d, #ptab-l:checked ~ .plx-ptab-l { display: block; }
+.plx-transcript { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; max-height: 340px; overflow-y: auto; }
+.plx-transcript li { max-width: 88%; padding: 8px 12px; border-radius: 12px; background: #F2F4FB; align-self: flex-start; }
+.plx-transcript li.is-ai { background: var(--v3-blue-tint); align-self: flex-end; }
+.plx-transcript span { font-size: 11.5px; font-weight: 700; color: var(--v3-muted); }
+.plx-transcript p { margin: 2px 0 0; font-size: 13.5px; overflow-wrap: anywhere; }
+.plx-panel-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.plx-panel-actions .btn { display: inline-flex; align-items: center; gap: 6px; }
+.plx-panel-form:last-child { border-bottom: 0; padding-bottom: 0; }
+.plx-rules .plx-card-head > div p { max-width: 760px; }
+.plx-rule-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.plx-rule { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 16px;
+  border: 1px solid var(--v3-line); border-radius: 14px; cursor: pointer; }
+.plx-rule:hover { border-color: #C9D3F5; }
+.plx-rule-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.plx-rule-text strong { font-size: 14.5px; }
+.plx-rule-text small { color: var(--v3-muted); font-size: 12.5px; line-height: 1.4; }
+.plx-switch { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.plx-switch-ui { flex: 0 0 42px; width: 42px; height: 24px; border-radius: 999px; background: #D5DAEA; position: relative; transition: background 0.15s; }
+.plx-switch-ui::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #FFFFFF;
+  box-shadow: 0 1px 3px rgba(18, 22, 51, 0.25); transition: transform 0.15s; }
+.plx-switch:checked + .plx-switch-ui { background: var(--v3-blue); }
+.plx-switch:checked + .plx-switch-ui::after { transform: translateX(18px); }
+.plx-switch:focus-visible + .plx-switch-ui { outline: 2px solid var(--v3-blue); outline-offset: 2px; }
+.plx-switch:disabled + .plx-switch-ui { opacity: 0.55; }
+.plx-rules-foot { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-top: 14px; }
+@media (max-width: 860px) { .plx-rule-list { grid-template-columns: 1fr; } }
+
+html[data-theme="dark"] .plx-calls-table tr.is-open { background: #1E2750; }
+html[data-theme="dark"] .plx-calls-table tr.is-planned { background: #171D33; }
+html[data-theme="dark"] .plx-panel-sum, html[data-theme="dark"] .plx-rule { border-color: #2A3150; }
+html[data-theme="dark"] .plx-ptabs > label, html[data-theme="dark"] .plx-transcript li { background: #1B2138; color: #D9DCEA; }
+html[data-theme="dark"] .plx-ptabs > input:checked + label { background: var(--v3-blue); color: #FFFFFF; }
+html[data-theme="dark"] .plx-transcript li.is-ai { background: #1E2750; }
+html[data-theme="dark"] .plx-switch-ui { background: #3A4266; }
+html[data-theme="dark"] .plx-switch:checked + .plx-switch-ui { background: var(--v3-blue); }
