@@ -135,7 +135,7 @@
     {% endif %}
     <a class="btn btn-quiet plx-wa-view" href="/pipeline/people/{{ p.id }}">{{ icon("user", 15) }}View person</a>
     {% if can_edit %}
-    <h4 class="plx-wa-sub">Quick actions</h4>
+    <h4 class="plx-wa-sub plx-wa-actions-head">Quick actions</h4>
     {% if not p.no_contact and call_steps %}
     <form method="post" action="/pipeline/people/{{ p.id }}/call" class="plx-act">
       <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="whatsapp">

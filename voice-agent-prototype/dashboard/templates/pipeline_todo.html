@@ -59,7 +59,7 @@
 
   {% if rows %}
   <div class="plx-table-wrap">
-  <table class="plx-table plx-todo-table">
+  <table class="plx-table plx-cards plx-todo-table">
     <thead><tr>
       <th scope="col">Task</th><th scope="col">Related person</th><th scope="col">Type</th>
       <th scope="col">{{ "Done by" if show == "done" else "Assignee" }}</th>
@@ -70,15 +70,15 @@
     <tbody>
     {% for t in rows %}
       <tr class="{% if t.owner == 'ai' %}is-ai{% else %}is-team{% endif %}{% if t.late %} is-late{% elif t.soon %} is-soon{% endif %}">
-        <td class="plx-task-cell">
+        <td data-label="Task" class="plx-task-cell">
           <span class="plx-task-kind" aria-hidden="true">{{ icon("sparkles" if t.owner == "ai" else "user", 14) }}</span>
           <span><strong>{{ t.title }}</strong>
           {% if t.late %}<small class="plx-late-tag">Overdue</small>{% endif %}
           {% if show == "done" and t.result %}<small>{{ t.result }}</small>{% endif %}</span></td>
-        <td><a class="plx-who" href="/pipeline/people/{{ t.person_id }}">{{ ui.avatar(t.name) }}
+        <td data-label="Related person"><a class="plx-who" href="/pipeline/people/{{ t.person_id }}">{{ ui.avatar(t.name) }}
           <span><strong>{{ t.name or (t.phone | mask) }}</strong><small>{{ "HOD" if t.person_kind == "hod" else "Student" }}</small></span></a></td>
-        <td>{{ t.type_label }}</td>
-        <td>
+        <td data-label="Type">{{ t.type_label }}</td>
+        <td data-label="{{ "Done by" if show == "done" else "Assignee" }}">
           {% if show == "done" %}
             {% if t.owner == "ai" and not t.done_by_label %}<span class="plx-owner plx-owner-ai">{{ icon("sparkles", 13) }}AI</span>{% else %}{{ t.done_by_label or "—" }}{% endif %}
           {% elif t.owner == "ai" %}<span class="plx-owner plx-owner-ai">{{ icon("sparkles", 13) }}AI</span>
@@ -94,16 +94,16 @@
           </form>
           {% else %}{{ t.assignee_label or "Not assigned" }}{% endif %}
         </td>
-        <td class="plx-due-cell">
+        <td data-label="{{ "Completed" if show == "done" else "Due date" }}" class="plx-due-cell">
           {% if show == "done" %}{{ t.done_at.astimezone(tz).strftime("%-d %b, %-I:%M %p") if t.done_at else "—" }}
           {% elif t.due_at %}<span class="plx-due{% if t.late %} is-late{% elif t.soon %} is-soon{% endif %}">{{ t.due_at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }}</span>
           {% else %}<span class="pl-muted">No date</span>{% endif %}
         </td>
-        <td>
+        <td data-label="{{ "Outcome" if show == "done" else "Priority" }}">
           {% if show == "done" %}{{ ui.badge("ok" if t.status == "done" else "quiet", "Done" if t.status == "done" else "Dropped") }}
           {% else %}{{ ui.badge(t.priority, priorities[t.priority]) }}{% endif %}
         </td>
-        <td class="plx-actions-cell">
+        <td data-label="Actions" class="plx-actions-cell">
           {% if show == "ai" %}
             {% if t.queue == "calling" %}{{ ui.badge("info", "Calling") }}{% elif t.queue in ("queued", "retry") %}{{ ui.badge("info", "In queue") }}{% elif t.is_call %}{{ ui.badge("quiet", "Scheduled") }}{% else %}{{ ui.badge("ok", "WhatsApp") }}{% endif %}
             <a class="plx-icon-link" href="/pipeline/people/{{ t.person_id }}" title="View person">{{ icon("user", 16) }}<span class="sr-only">View {{ t.name or "person" }}</span></a>

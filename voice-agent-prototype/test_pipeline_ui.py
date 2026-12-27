@@ -1,5 +1,5 @@
 """The Pipeline redesign (27 Dec 2026): phase 1, the shared header and the bell; phase 2, the Overview; phase 3, People;
-phase 4, To-do.
+phase 4, To-do; then Calls, WhatsApp, Train the AI and (phase 8) the tables as cards on phones and tablets.
 
 Against a throwaway database (nothing sent anywhere): every Pipeline page (the six tabs and a person's page) has the
 breadcrumb, the search (to People), the bell and the six tabs with the right one marked; the bell lists calls, WhatsApp
@@ -25,6 +25,7 @@ someone who can't change things.
 
 import re
 import sys
+from pathlib import Path
 import warnings
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -863,6 +864,22 @@ def flow(urls) -> None:
               and "Edit<span" not in html and ">Remove<" not in html and r.status_code == 400
               and "Only the workspace&#39;s owner or a manager can publish." in r.text)
         admin(urls, "UPDATE memberships SET role = 'manager' WHERE user_id = %s", mgr)
+
+        print("responsive (phase 8)")
+        for path, table in (("/pipeline/people", "plx-people-table"), ("/pipeline/todo", "plx-todo-table"),
+                            ("/pipeline/calls", "plx-calls-table"), (f"/pipeline/train?employee={emp}", "plx-batch-table")):
+            html = owner.get(path).text
+            found = re.search(r'<table class="plx-table plx-cards ' + table + r'">(.*?)</table>', html, re.S)
+            body = found.group(1).split("</thead>", 1)[1] if found else ""
+            heads = re.findall(r'<th scope="col">(?!<span class="sr-only">)(.*?)</th>', found.group(1)) if found else []
+            labels = re.findall(r'<td data-label="([^"]*)"', body)
+            check(f"{path.split('?')[0]}: a card on a phone, each cell with its column's name",
+                  bool(found) and bool(labels) and set(labels) == set(heads) and body.count("<td") >= len(heads), (heads, labels))
+        css = (Path(__file__).resolve().parent / "dashboard" / "static" / "app.css").read_text()
+        check("the tables' boxes hold their screen-reader labels (no sideways page scroll)",
+              ".plx-table-wrap { position: relative; }" in css)
+        check("cards up to 1100 px, fewer columns up to 1279 px",
+              "@media (max-width: 1100px)" in css and "@media (min-width: 1101px) and (max-width: 1279px)" in css)
         admin(urls, "DELETE FROM pipeline_batches WHERE workspace_id = %s", ws)
 
         admin(urls, "UPDATE workspaces SET pipeline = false WHERE id = %s", ws)

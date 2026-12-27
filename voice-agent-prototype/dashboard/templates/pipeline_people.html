@@ -51,7 +51,7 @@
 
   {% if rows %}
   <div class="plx-table-wrap">
-  <table class="plx-table plx-people-table">
+  <table class="plx-table plx-cards plx-people-table">
     <thead><tr>
       <th scope="col">Person</th><th scope="col">Type</th><th scope="col">College</th><th scope="col">Contact</th>
       <th scope="col">Stage</th><th scope="col">Owner</th><th scope="col">Last activity</th><th scope="col">Next action</th>
@@ -60,20 +60,20 @@
     <tbody>
     {% for p in rows %}
       <tr>
-        <td><a class="plx-who" href="/pipeline/people/{{ p.id }}">{{ ui.avatar(p.name) }}
+        <td data-label="Person"><a class="plx-who" href="/pipeline/people/{{ p.id }}">{{ ui.avatar(p.name) }}
           <span><strong>{{ p.name or "No name yet" }}</strong>{% if p.summary %}<small>{{ p.summary | truncate(70) }}</small>{% endif %}</span></a></td>
-        <td>{{ "HOD" if p.kind == "hod" else "Student" }}</td>
-        <td>{{ p.college or "—" }}</td>
-        <td class="plx-contact"><span>{{ p.phone | mask }}</span>
+        <td data-label="Type">{{ "HOD" if p.kind == "hod" else "Student" }}</td>
+        <td data-label="College">{{ p.college or "—" }}</td>
+        <td data-label="Contact" class="plx-contact"><span>{{ p.phone | mask }}</span>
           <span class="plx-marks">
             {% if p.whatsapp_ok %}<span class="plx-mark plx-mark-wa" title="WhatsApp allowed">{{ icon("whatsapp", 14) }}<span class="sr-only">WhatsApp allowed</span></span>{% endif %}
             {% if p.has_resume %}<span class="plx-mark" title="Resume received">{{ icon("file", 14) }}<span class="sr-only">Resume received</span></span>{% endif %}
           </span></td>
-        <td>{{ ui.badge(p.segment, p.segment_label) }}{% if p.no_contact %} {{ ui.badge("no", "No contact") }}{% endif %}</td>
-        <td>{% if p.next_owner == "ai" %}<span class="plx-owner plx-owner-ai">{{ icon("sparkles", 13) }}AI</span>
+        <td data-label="Stage">{{ ui.badge(p.segment, p.segment_label) }}{% if p.no_contact %} {{ ui.badge("no", "No contact") }}{% endif %}</td>
+        <td data-label="Owner">{% if p.next_owner == "ai" %}<span class="plx-owner plx-owner-ai">{{ icon("sparkles", 13) }}AI</span>
           {% elif p.next_owner %}<span class="plx-owner">{{ icon("user" if p.assignee_name else "users", 13) }}{{ p.assignee_name or "Team" }}</span>{% else %}<span class="pl-muted">—</span>{% endif %}</td>
-        <td class="plx-last">{% if p.last_kind %}{{ icon({"call": "phone", "whatsapp": "whatsapp", "resume": "file", "rule": "phone", "team": "users"}.get(p.last_kind, "clock"), 14) }}{% endif %}{{ p.last_text }}</td>
-        <td class="plx-next">{% if p.next_task %}{{ p.next_task | truncate(48) }}{% if p.next_due %}<small>{{ p.next_due.astimezone(tz).strftime("%-d %b, %-I:%M %p") }}</small>{% endif %}{% else %}<span class="pl-muted">Nothing planned</span>{% endif %}</td>
+        <td data-label="Last activity" class="plx-last">{% if p.last_kind %}{{ icon({"call": "phone", "whatsapp": "whatsapp", "resume": "file", "rule": "phone", "team": "users"}.get(p.last_kind, "clock"), 14) }}{% endif %}{{ p.last_text }}</td>
+        <td data-label="Next action" class="plx-next">{% if p.next_task %}{{ p.next_task | truncate(48) }}{% if p.next_due %}<small>{{ p.next_due.astimezone(tz).strftime("%-d %b, %-I:%M %p") }}</small>{% endif %}{% else %}<span class="pl-muted">Nothing planned</span>{% endif %}</td>
         <td class="plx-row-menu">
           <details class="plx-menu">
             <summary aria-label="Actions for {{ p.name or 'this person' }}">{{ icon("more", 18) }}</summary>

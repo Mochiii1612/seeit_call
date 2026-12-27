@@ -43,7 +43,7 @@
 
   {% if rows %}
   <div class="plx-table-wrap">
-  <table class="plx-table plx-calls-table">
+  <table class="plx-table plx-cards plx-calls-table">
     <thead><tr>
       <th scope="col">Contact</th><th scope="col">Call type</th><th scope="col">Time</th><th scope="col">AI employee</th>
       <th scope="col">Duration</th><th scope="col">Outcome</th><th scope="col">Recording / notes</th><th scope="col"><span class="sr-only">Open</span></th>
@@ -52,14 +52,14 @@
     {% for r in rows %}
       {% set q = dict(query) %}{% set _ = q.update({"call": r.ref}) %}{% if page > 1 %}{% set _ = q.update({"page": page}) %}{% endif %}
       <tr class="{% if panel and panel.ref == r.ref %}is-open{% endif %}{% if r.future %} is-planned{% endif %}">
-        <td><a class="plx-who" href="/pipeline/calls?{{ q | urlencode }}">{{ ui.avatar(r.name) }}
+        <td data-label="Contact"><a class="plx-who" href="/pipeline/calls?{{ q | urlencode }}">{{ ui.avatar(r.name) }}
           <span><strong>{{ r.who }}</strong><small>{{ r.phone | mask }} · {{ "HOD" if r.person_kind == "hod" else "Student" }}</small></span></a></td>
-        <td><span class="plx-calltype">{{ icon("phone" if r.direction == "inbound" else "callout", 14) }}{{ r.type }}</span></td>
-        <td class="plx-due-cell">{% if r.at %}{{ r.at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }}{% if r.future %}<small>{{ "planned" if r.at > now else "due: next in calling hours" }}</small>{% endif %}{% else %}—{% endif %}</td>
-        <td>{{ r.employee_name or ("The AI" if r.src != "c" else "—") }}</td>
-        <td>{{ r.length or "—" }}</td>
-        <td>{{ ui.badge(r.tone, r.outcome_label) }}{% if r.lead %} {{ ui.badge("ok", "Lead") }}{% endif %}</td>
-        <td class="plx-rec">{% if r.recorded %}<span class="plx-mark plx-mark-rec" title="Recorded">{{ icon("recording", 14) }}<span class="sr-only">Recorded</span></span>{% endif %}
+        <td data-label="Call type"><span class="plx-calltype">{{ icon("phone" if r.direction == "inbound" else "callout", 14) }}{{ r.type }}</span></td>
+        <td data-label="Time" class="plx-due-cell">{% if r.at %}{{ r.at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }}{% if r.future %}<small>{{ "planned" if r.at > now else "due: next in calling hours" }}</small>{% endif %}{% else %}—{% endif %}</td>
+        <td data-label="AI employee">{{ r.employee_name or ("The AI" if r.src != "c" else "—") }}</td>
+        <td data-label="Duration">{{ r.length or "—" }}</td>
+        <td data-label="Outcome">{{ ui.badge(r.tone, r.outcome_label) }}{% if r.lead %} {{ ui.badge("ok", "Lead") }}{% endif %}</td>
+        <td data-label="Recording / notes" class="plx-rec">{% if r.recorded %}<span class="plx-mark plx-mark-rec" title="Recorded">{{ icon("recording", 14) }}<span class="sr-only">Recorded</span></span>{% endif %}
           <span class="plx-rec-note">{% if r.src == "a" and r.result == "not_reached" %}{{ r.attempts }} tr{{ "y" if r.attempts == 1 else "ies" }}{% if r.note %}: {{ r.note }}{% endif %}{% else %}{{ (r.note or "") | truncate(60) }}{% endif %}</span></td>
         <td><a class="plx-icon-link" href="/pipeline/calls?{{ q | urlencode }}" title="Open">{{ icon("chev-right", 16) }}<span class="sr-only">Open the call with {{ r.who }}</span></a></td>
       </tr>

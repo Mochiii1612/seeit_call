@@ -378,8 +378,9 @@ if (cardMenus.length) {
       ? button.top - list.offsetHeight - 4 : below) + "px";
   };
   for (const menu of menus) menu.addEventListener("toggle", () => { if (menu.open) place(menu); });
+  // Not while someone is typing in it: a phone's keyboard opening resizes the window and scrolls the box into view.
   const closeAll = (e) => {
-    for (const menu of menus) if (menu.open && !(e && menu.contains(e.target))) menu.removeAttribute("open");
+    for (const menu of menus) if (menu.open && !(e && menu.contains(e.target)) && !menu.contains(document.activeElement)) menu.removeAttribute("open");
   };
   window.addEventListener("scroll", closeAll, { capture: true, passive: true });
   window.addEventListener("resize", () => closeAll());

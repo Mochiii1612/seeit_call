@@ -2751,3 +2751,18 @@ html[data-theme="dark"] .plx-steps small, html[data-theme="dark"] .plx-ready-lis
 html[data-theme="dark"] .plx-ready-list li.is-ok > .icon { background: var(--v3-green); color: #FFFFFF; }
 html[data-theme="dark"] .plx-ready-list li.is-todo > .icon { background: #280F0F; color: #EE847D; }
 html[data-theme="dark"] .plx-ready-list li.is-note > .icon { background: #32260E; color: #FFD587; }
+@media (max-width: 1100px) {
+  html[data-theme="dark"] .plx-table-wrap:has(> .plx-cards) { border: 0; }
+  html[data-theme="dark"] .plx-cards tr { border: 1px solid var(--v3-line); background: var(--v3-card); }
+  html[data-theme="dark"] .plx-cards td { border-bottom: 1px solid var(--v3-line); }
+  html[data-theme="dark"] .plx-cards td::before { color: var(--v3-muted); }
+  html[data-theme="dark"] .plx-cards td:first-child, html[data-theme="dark"] .plx-todo-table.plx-cards tr td:first-child { box-shadow: none; }
+  html[data-theme="dark"] .plx-cards tr td:last-child { border-bottom: 0; }
+  html[data-theme="dark"] .plx-todo-table.plx-cards tr.is-team { box-shadow: inset 4px 0 0 #473779; }
+  html[data-theme="dark"] .plx-todo-table.plx-cards tr.is-ai { box-shadow: inset 4px 0 0 var(--v3-blue); }
+  html[data-theme="dark"] .plx-todo-table.plx-cards tr.is-late { box-shadow: inset 4px 0 0 #F04438; }
+  html[data-theme="dark"] .plx-cards tbody tr:hover { background: var(--v3-card); }
+  html[data-theme="dark"] .plx-cards tr.is-late { background: #250B0B; }
+  html[data-theme="dark"] .plx-todo-table.plx-cards tr.is-soon { background: #1A1A1A; }
+  html[data-theme="dark"] .plx-calls-table.plx-cards tr.is-open { background: var(--v3-blue-tint); }
+}

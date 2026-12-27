@@ -6595,11 +6595,18 @@ html[data-theme="dark"] .plx-switch:checked + .plx-switch-ui { background: var(-
   .plx-wa { grid-template-columns: minmax(240px, 300px) minmax(0, 1fr); }
   .plx-wa-person { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--v3-line); max-height: none; }
 }
+/* Phase 8: the person under the chat, at full width, reads in two columns rather than stretched across it. */
+@media (min-width: 761px) and (max-width: 1180px) {
+  .plx-wa-person { display: block; columns: 2 280px; column-gap: 36px; padding: 20px; }
+  .plx-wa-person > * { break-inside: avoid; margin: 0 0 12px; }
+  .plx-wa-person > .plx-wa-view { display: inline-flex; }
+  .plx-wa-person > .plx-wa-actions-head { break-before: column; margin-top: 0; }
+}
 @media (max-width: 760px) {
   .plx-wa { grid-template-columns: 1fr; }
   .plx-wa.has-chat .plx-wa-list { display: none; }
   .plx-wa:not(.has-chat) .plx-wa-thread, .plx-wa:not(.has-chat) .plx-wa-person { display: none; }
-  .plx-wa-back { display: inline-flex; }
+  .plx-wa-back { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; margin: -10px 0 -10px -10px; border-radius: 10px; flex: 0 0 auto; }
   .plx-wa-msg { max-width: 90%; }
   .plx-wa-brochures { grid-template-columns: 1fr; }
 }
@@ -6701,3 +6708,53 @@ html[data-theme="dark"] .plx-ready-list li.is-todo > .icon { background: #2E1B20
 html[data-theme="dark"] .plx-ready-list li.is-note > .icon { background: #2A2416; color: #F5C46B; }
 .plx-publish-missing p { margin: 0 0 4px; }
 .plx-publish-missing ul { margin: 0; padding-left: 18px; }
+
+/* Pipeline redesign, phase 8: responsive. On a phone or a tablet (up to 1100 px: the menu still takes a side) the four tables (People, To-do, Calls, the batches) turn into
+   one card per row, each cell with its column name (data-label); the first cell heads the card, a cell without a
+   label (the row's menu, its Edit and Remove) sits at its foot; a call's card opens from its name. The "More filters" menu opens from its right edge.
+   A table's scroll box holds what's absolutely placed inside it (its screen-reader labels), which otherwise let
+   the whole page scroll sideways. */
+.plx-table-wrap { position: relative; }
+.plx-more-menu { left: auto; right: 0; max-width: calc(100vw - 32px); }
+@media (max-width: 1100px) {
+  .plx-table-wrap:has(> .plx-cards) { overflow: visible; border: 0; border-radius: 0; }
+  .plx-cards, .plx-cards tbody, .plx-cards tr, .plx-cards td { display: block; width: auto; }
+  .plx-cards thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .plx-cards tbody { display: flex; flex-direction: column; gap: 10px; }
+  .plx-cards tr { border: 1px solid var(--v3-line); border-radius: 14px; padding: 4px 14px; background: var(--v3-card); }
+  .plx-cards td { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; padding: 9px 0;
+    border-bottom: 1px solid var(--v3-line); text-align: right; white-space: normal; min-width: 0; }
+  .plx-cards td::before { content: attr(data-label); flex: 0 0 auto; max-width: 42%; margin-right: auto; padding-right: 8px;
+    text-align: left; font-size: 12.5px; font-weight: 600; color: var(--v3-muted); }
+  .plx-calls-table.plx-cards td:not([data-label]) { display: none; }
+  .plx-cards td:first-child, .plx-todo-table.plx-cards tr td:first-child { justify-content: flex-start; text-align: left; box-shadow: none; }
+  .plx-cards td:first-child::before, .plx-cards td:not([data-label])::before { content: none; }
+  .plx-cards td:not([data-label]) { justify-content: flex-end; }
+  .plx-cards tr td:last-child { border-bottom: 0; }
+  .plx-cards td > * { min-width: 0; }
+  .plx-cards .plx-who { min-width: 0; }
+  .plx-cards .plx-who small { max-width: none; white-space: normal; }
+  .plx-cards .plx-next, .plx-cards .plx-last, .plx-cards .plx-contact { min-width: 0; white-space: normal; }
+  .plx-todo-table.plx-cards tr.is-team { box-shadow: inset 4px 0 0 #7C5CE0; }
+  .plx-todo-table.plx-cards tr.is-ai { box-shadow: inset 4px 0 0 var(--v3-blue); }
+  .plx-todo-table.plx-cards tr.is-late { box-shadow: inset 4px 0 0 #F04438; }
+  .plx-cards tbody tr:hover { background: var(--v3-card); }
+  .plx-cards tr.is-late { background: #FFF5F5; }
+  .plx-todo-table.plx-cards tr.is-soon { background: #FFFAF0; }
+  .plx-calls-table.plx-cards tr.is-open { background: var(--v3-blue-tint); }
+}
+@media (max-width: 1100px) {
+  html[data-theme="dark"] .plx-cards tr { border-color: #2A3150; background: #161B2E; }
+  html[data-theme="dark"] .plx-cards td { border-color: #2A3150; }
+  html[data-theme="dark"] .plx-cards tbody tr:hover { background: #161B2E; }
+  html[data-theme="dark"] .plx-cards tr.is-late { background: #2E1B20; }
+  html[data-theme="dark"] .plx-todo-table.plx-cards tr.is-soon { background: #2A2416; }
+  html[data-theme="dark"] .plx-calls-table.plx-cards tr.is-open { background: #1E2750; }
+}
+/* A narrow desktop or a tablet on its side shows the columns that matter most; the rest are on the person's or the call's page. */
+@media (min-width: 1101px) and (max-width: 1279px) {
+  .plx-people-table :is(th, td):is(:nth-child(3), :nth-child(6), :nth-child(7)),
+  .plx-calls-table :is(th, td):is(:nth-child(4), :nth-child(7)),
+  .plx-todo-table :is(th, td):nth-child(3),
+  .plx-batch-table :is(th, td):nth-child(5) { display: none; }
+}

@@ -124,18 +124,18 @@
     {% if sample_count %}<p class="plx-train-sample">{{ ui.badge("warn", "Sample") }} {{ sample_count }} batch{{ "" if sample_count == 1 else "es" }} made up for the pilot. Change them to your real batches, or remove them, before real students call.</p>{% endif %}
     {% if batches %}
     <div class="plx-table-wrap">
-    <table class="plx-table plx-batch-table">
+    <table class="plx-table plx-cards plx-batch-table">
       <thead><tr><th scope="col">Course</th><th scope="col">Starts</th><th scope="col">Timing</th><th scope="col">Mode</th><th scope="col">Seats</th><th scope="col">Left</th><th scope="col">Status</th>{% if can_edit %}<th scope="col"><span class="sr-only">Actions</span></th>{% endif %}</tr></thead>
       <tbody>
       {% for b in batches %}
       <tr{% if b.closed %} class="is-closed"{% endif %}>
-        <td><strong>{{ b.course }}</strong>{% if b.note %}<small>{{ b.note }}</small>{% endif %}</td>
-        <td class="cell-when">{{ b.starts_text }}</td>
-        <td>{{ b.timing or "—" }}</td>
-        <td>{{ b.mode_text }}</td>
-        <td>{{ b.seats_total or "—" }}</td>
-        <td>{% if b.seats_total %}{{ b.seats_left }}{% else %}—{% endif %}</td>
-        <td>{% if b.closed %}{{ ui.badge("quiet", "Closed") }}{% elif b.seats_total and not b.seats_left %}{{ ui.badge("no", "Full") }}{% else %}{{ ui.badge("ok", "Open") }}{% endif %}{% if b.sample %} {{ ui.badge("warn", "Sample") }}{% endif %}</td>
+        <td data-label="Course"><strong>{{ b.course }}</strong>{% if b.note %}<small>{{ b.note }}</small>{% endif %}</td>
+        <td data-label="Starts" class="cell-when">{{ b.starts_text }}</td>
+        <td data-label="Timing">{{ b.timing or "—" }}</td>
+        <td data-label="Mode">{{ b.mode_text }}</td>
+        <td data-label="Seats">{{ b.seats_total or "—" }}</td>
+        <td data-label="Left">{% if b.seats_total %}{{ b.seats_left }}{% else %}—{% endif %}</td>
+        <td data-label="Status">{% if b.closed %}{{ ui.badge("quiet", "Closed") }}{% elif b.seats_total and not b.seats_left %}{{ ui.badge("no", "Full") }}{% else %}{{ ui.badge("ok", "Open") }}{% endif %}{% if b.sample %} {{ ui.badge("warn", "Sample") }}{% endif %}</td>
         {% if can_edit %}<td class="plx-row-actions">
           <a class="btn btn-quiet" href="#batch-{{ b.id }}" data-open-modal="batch-{{ b.id }}">{{ icon("pencil", 14) }}Edit<span class="sr-only"> {{ b.course }}</span></a>
           <form method="post" action="/pipeline/batches">
