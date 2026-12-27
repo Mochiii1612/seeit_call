@@ -2,11 +2,8 @@
 {% block title %}Callvilo · Pipeline to-do{% endblock %}
 {% block inner_class %} pl-page{% endblock %}
 {% block main %}
-<div class="page-head">
-  <h1>To-do</h1>
-  <p class="card-sub">The team's to-dos, and what is planned for the AI.</p>
-</div>
-{% set tab = "todo" %}{% include "_pipeline_tabs.html" %}
+{% import "_pipeline_ui.html" as ui with context %}
+{{ ui.head("todo", "To-do", "The team's work, the AI's planned follow-ups, and what is due next.") }}
 {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
 <nav class="pl-lists" aria-label="To-dos">
   <a href="/pipeline/todo"{% if show == "open" %} class="is-on" aria-current="page"{% endif %}>The team's <span>{{ counts.open }}</span></a>

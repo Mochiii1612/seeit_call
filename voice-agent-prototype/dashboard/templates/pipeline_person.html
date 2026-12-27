@@ -2,14 +2,12 @@
 {% block title %}Callvilo · {{ person.name or "Pipeline person" }}{% endblock %}
 {% block inner_class %} pl-page{% endblock %}
 {% block main %}
-<div class="page-head">
-  <p><a href="/pipeline/people?list={{ person.segment }}">← {{ person.segment_label }}</a></p>
-  <h1>{{ person.name or "No name yet" }}</h1>
-  <p class="card-sub">{{ person.phone | mask }} · {{ "College HOD" if person.kind == "hod" else "Student" }}
-    · <span class="pl-chip pl-seg-{{ person.segment }}">{{ person.segment_label }}</span>
-    {% if person.no_contact %}<span class="pl-chip pl-seg-no">No contact</span>{% endif %}</p>
-</div>
-{% set tab = "people" %}{% include "_pipeline_tabs.html" %}
+{% import "_pipeline_ui.html" as ui with context %}
+{{ ui.head("people", person.name or "No name yet", "", "People › " ~ (person.name or "No name yet")) }}
+<p class="plx-person-meta"><a href="/pipeline/people?list={{ person.segment }}">{{ icon("chev-left", 15) }}{{ person.segment_label }}</a>
+  <span>{{ person.phone | mask }}</span><span>{{ "College HOD" if person.kind == "hod" else "Student" }}</span>
+  {{ ui.badge(person.segment, person.segment_label) }}
+  {% if person.no_contact %}{{ ui.badge("no", "No contact") }}{% endif %}</p>
 {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
 {% if done %}<div class="alert alert-notice" role="status">Done.</div>{% endif %}
 

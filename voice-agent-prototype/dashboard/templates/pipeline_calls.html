@@ -2,11 +2,9 @@
 {% block title %}Callvilo · Pipeline calls{% endblock %}
 {% block inner_class %} pl-page{% endblock %}
 {% block main %}
-<div class="page-head">
-  <h1>Automatic calls</h1>
-  <p class="card-sub">The AI's follow-up calls, made by rule. They go in the calling hours, one at a time, up to {{ hours.max_attempts if hours else 3 }} tries, while there is credit{% if pilot_count is not none %}, and during the pilot only to the {{ pilot_count }} test number{{ "" if pilot_count == 1 else "s" }}{% endif %}.</p>
-</div>
-{% set tab = "calls" %}{% include "_pipeline_tabs.html" %}
+{% import "_pipeline_ui.html" as ui with context %}
+{% set plx_sub %}The AI's follow-up calls, made by rule. They go in the calling hours, one at a time, up to {{ hours.max_attempts if hours else 3 }} tries, while there is credit{% if pilot_count is not none %}, and during the pilot only to the {{ pilot_count }} test number{{ "" if pilot_count == 1 else "s" }}{% endif %}.{% endset %}
+{{ ui.head("calls", "Calls", plx_sub) }}
 {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
 {% if done %}<div class="alert alert-notice" role="status">Saved.</div>{% endif %}
 {% if outbound_mode == "off" %}<div class="alert alert-error" role="alert">Calls out are off on this server: nothing is called.</div>{% endif %}

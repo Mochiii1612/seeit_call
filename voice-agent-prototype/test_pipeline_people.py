@@ -140,6 +140,12 @@ def admin(urls, sql: str, *args):
         return cur.fetchall() if cur.description else []
 
 
+def without_bell(html: str) -> str:
+    """The page without the header's bell, whose list names whoever was in the news lately."""
+    start = html.find('<details class="plx-bell">')
+    return html if start < 0 else html[:start] + html[html.index("</details>", start) + len("</details>"):]
+
+
 def call(urls, ws, number: str, seconds: int, outcome: str = "", *, fields=None, said=(), opted=False,
          direction="inbound", callback_at=None, summary="They asked about training.", at=None) -> uuid.UUID:
     """A call as the phone agent writes it (voice_agent/call_records.py): the call, its turns, the opt-out, the lead."""
@@ -289,10 +295,10 @@ def flow(urls) -> None:
               and "Asked about the fee" in text and "Send the college brochure" in text
               and "Sita said no." in text, text[:0])
         check("  the Pipeline's tabs", all(t in text for t in ("Overview", "People", "To-do", "Train the AI")))
-        text = client.get("/pipeline/people?list=interested").text
+        text = without_bell(client.get("/pipeline/people?list=interested").text)
         check("People, Interested: Ravi only, his number masked", "Ravi" in text and "Sita" not in text
               and "+919800000101" not in text, text[:0])
-        text = client.get("/pipeline/people?q=RISE").text
+        text = without_bell(client.get("/pipeline/people?q=RISE").text)
         check("  search by college finds the HOD", "Dr. Rao" in text and "Ravi" not in text)
         text = client.get(f"/pipeline/people/{p[0]}").text
         check("Ravi's page: summary, to-dos, timeline with the call", "Wants: Full Stack Java" in text

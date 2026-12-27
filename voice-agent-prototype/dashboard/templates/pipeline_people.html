@@ -2,11 +2,10 @@
 {% block title %}Callvilo · Pipeline people{% endblock %}
 {% block inner_class %} pl-page{% endblock %}
 {% block main %}
-<div class="page-head">
-  <h1>People</h1>
-  <p class="card-sub">Students and college HODs, each on one list.</p>
-</div>
-{% set tab = "people" %}{% include "_pipeline_tabs.html" %}
+{% import "_pipeline_ui.html" as ui with context %}
+{% call ui.head("people", "People", "Students and college HODs, each on one list, with what happens next.") %}
+  <a class="btn btn-primary" href="#add">{{ icon("plus", 16) }}Add a person</a>
+{% endcall %}
 {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
 
 <nav class="pl-lists" aria-label="Lists">

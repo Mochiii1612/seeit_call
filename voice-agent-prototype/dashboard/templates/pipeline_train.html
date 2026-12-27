@@ -2,11 +2,8 @@
 {% block title %}Callvilo · Train the AI{% endblock %}
 {% block inner_class %} train-page{% endblock %}
 {% block main %}
-<div class="page-head">
-  <h1>Train the AI</h1>
-  <p class="card-sub">Everything your AI says about the business: your own words, and the courses and batches it can offer. Changes reach callers when you publish the employee.</p>
-</div>
-{% set tab = "train" %}{% include "_pipeline_tabs.html" %}
+{% import "_pipeline_ui.html" as ui with context %}
+{{ ui.head("train", "Train the AI", "Everything your AI says about the business: your own words, and the courses and batches it can offer. Changes reach callers when you publish the employee.") }}
 {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
 
 {% if not employee %}

@@ -121,6 +121,7 @@ def make_workspace(conn, name: str, phone: str) -> dict:
                  " 'placement_student_brochure', 'en')", (ws, ids["wa_number"]))
     conn.execute("INSERT INTO pipeline_sheets (workspace_id, google_email, spreadsheet_id, refresh_token) VALUES"
                  " (%s, 'a@example.com', 'sheet', 'sealed')", (ws,))
+    conn.execute("INSERT INTO pipeline_seen (workspace_id, user_id) VALUES (%s, %s)", (ws, ids["user"]))
     return ids
 
 

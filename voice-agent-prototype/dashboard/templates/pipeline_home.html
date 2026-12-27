@@ -2,11 +2,11 @@
 {% block title %}Callvilo · Pipeline{% endblock %}
 {% block inner_class %} pl-page{% endblock %}
 {% block main %}
-<div class="page-head">
-  <h1>Pipeline</h1>
-  <p class="card-sub">Every call sorted into a list, what is to be done next, and who does it.</p>
-</div>
-{% set tab = "home" %}{% include "_pipeline_tabs.html" %}
+{% import "_pipeline_ui.html" as ui with context %}
+{% call ui.head("home", "Pipeline Overview", "Every student and college HOD in one place: sorted after each call, with what is next and who does it.", "Overview") %}
+  <a class="btn btn-primary" href="/pipeline/people#add">{{ icon("plus", 16) }}Add a person</a>
+  <a class="btn btn-quiet" href="/pipeline/train">{{ icon("bulb", 16) }}Train the AI</a>
+{% endcall %}
 {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
 {% if done == "pilot" %}<div class="alert alert-notice" role="status">Test numbers saved{% if bad %}; not numbers: {{ bad }}{% endif %}.</div>{% endif %}
 {% include "_pipeline_pilot.html" %}

@@ -54,7 +54,7 @@ from email.policy import HTTP
 from markupsafe import Markup, escape
 
 from dashboard import whatsapp, whatsapp_api, whatsapp_brain, whatsapp_web
-from dashboard import activity, ai_skip, pipeline, pipeline_calls, pipeline_pilot as pilot_checklist, pipeline_sheet, pipeline_train, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
+from dashboard import activity, ai_skip, pipeline, pipeline_bell, pipeline_calls, pipeline_pilot as pilot_checklist, pipeline_sheet, pipeline_train, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, backend_of, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -1322,7 +1322,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if view is None:
             return RedirectResponse("/", status_code=303)
         return await page(request, "/pipeline", "pipeline_train.html",
-                          {**view, "done": request.query_params.get("done", ""), **(extra or {})}, status)
+                          {**view, "done": request.query_params.get("done", ""), "tz": tz,
+                           "bell": await pipeline_bell.bell(db, session, datetime.now(tz)), **(extra or {})}, status)
 
     @app.get("/pipeline/train")
     async def pipeline_train_get(request: Request) -> Response:
@@ -1407,7 +1408,9 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                             extra: dict | None = None, status: int = 200) -> Response:
         if view is None:
             return RedirectResponse("/", status_code=303)
-        return await page(request, "/pipeline", name, {**view, "tz": pipeline_tz(), "now": datetime.now(pipeline_tz()),
+        now = datetime.now(pipeline_tz())
+        return await page(request, "/pipeline", name, {**view, "tz": pipeline_tz(), "now": now,
+                                                       "bell": await pipeline_bell.bell(db, session, now),
                                                        "done": request.query_params.get("done", ""),
                                                        "bad": request.query_params.get("bad", ""), **(extra or {})},
                           status)
@@ -1427,6 +1430,21 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         return await pipeline_view(request, session, "pipeline_home.html",
                                    await pipeline.home(db, session, datetime.now(pipeline_tz())),
                                    {**sheet, **(extra or {})}, status)
+
+    @app.post("/pipeline/notifications/seen")
+    async def pipeline_bell_seen(request: Request) -> Response:
+        """The bell's "Mark all as read": back to the Pipeline page it was pressed on."""
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        if not await pipeline_on(session):
+            return RedirectResponse("/", status_code=303)
+        await pipeline_bell.seen(db, session, datetime.now(pipeline_tz()))
+        back = urlsplit(request.headers.get("referer", "")).path
+        return RedirectResponse(back if back.startswith("/pipeline") else "/pipeline", status_code=303)
 
     @app.get("/pipeline")
     async def pipeline_home(request: Request) -> Response:

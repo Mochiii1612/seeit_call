@@ -1,0 +1,111 @@
+{#- The Pipeline's shared parts (27 Dec 2026, the Pipeline redesign). Import with context:
+      {% import "_pipeline_ui.html" as ui with context %}
+    head(tab, title, sub, crumb): breadcrumb, title, search, the bell, the six tabs; what is passed in a call
+      block goes at the right of the tabs (the page's own buttons). Needs bell and csrf (pipeline_view gives them).
+    kpis / kpi(tone, icon, label, value, note, href): the four coloured cards (tone violet, blue, amber, pink).
+    badge(segment, label), avatar(name), pager(page, pages, base), empty(title, text). -#}
+
+
+
+{% macro head(tab, title, sub="", crumb="") -%}
+{% set PL_TABS = (("home", "/pipeline", "Overview", "home"), ("people", "/pipeline/people", "People", "users"),
+                  ("todo", "/pipeline/todo", "To-do", "clipboard"), ("calls", "/pipeline/calls", "Calls", "phone"),
+                  ("whatsapp", "/pipeline/whatsapp", "WhatsApp", "whatsapp"), ("train", "/pipeline/train", "Train the AI", "bulb")) %}
+<header class="plx-head">
+  <div class="plx-head-top">
+    <div class="plx-head-text">
+      <nav class="plx-crumb" aria-label="Breadcrumb">
+        <a href="/pipeline">Pipeline</a><span aria-hidden="true">›</span>
+        <span aria-current="page">{{ crumb or title }}</span>
+      </nav>
+      <h1>{{ title }}</h1>
+      {% if sub %}<p class="plx-sub">{{ sub }}</p>{% endif %}
+    </div>
+    <div class="plx-tools">
+      <form class="plx-search" method="get" action="/pipeline/people" role="search">
+        <label for="plx-q" class="sr-only">Search people by name, number or college</label>
+        {{ icon("search", 17) }}
+        <input id="plx-q" type="search" name="q" placeholder="Search people, colleges, numbers…" autocomplete="off">
+      </form>
+      {{ bell_menu() }}
+    </div>
+  </div>
+  <div class="plx-tabbar">
+    <nav class="plx-tabs" aria-label="Pipeline">
+      {% for key, href, label, ic in PL_TABS %}
+      <a href="{{ href }}"{% if tab == key %} class="is-on" aria-current="page"{% endif %}>{{ icon(ic, 17) }}<span>{{ label }}</span></a>
+      {% endfor %}
+    </nav>
+    {% if caller is defined %}<div class="plx-head-actions">{{ caller() }}</div>{% endif %}
+  </div>
+</header>
+{%- endmacro %}
+
+{% macro bell_menu() -%}
+{% set b = bell or {"items": [], "unseen": 0} %}
+<details class="plx-bell">
+  <summary title="Notifications">{{ icon("bell", 19) }}{% if b.unseen %}<span class="plx-bell-dot">{{ b.unseen if b.unseen < 10 else "9+" }}</span>{% endif %}
+    <span class="sr-only">Notifications{% if b.unseen %}: {{ b.unseen }} new{% endif %}</span></summary>
+  <div class="plx-bell-menu" role="region" aria-label="Notifications">
+    <div class="plx-bell-head">
+      <strong>Notifications</strong>
+      {% if b.unseen %}
+      <form method="post" action="/pipeline/notifications/seen"><input type="hidden" name="csrf" value="{{ csrf }}">
+        <button class="btn-link" type="submit">Mark all as read</button></form>
+      {% endif %}
+    </div>
+    {% if b["items"] %}
+    <ul>
+      {% for n in b["items"] %}
+      <li class="{{ 'is-new' if n.new }}{{ ' is-late' if n.late }}">
+        <a href="{{ n.href }}">
+          <span class="plx-bell-icon">{{ icon(n.icon, 16) }}</span>
+          <span class="plx-bell-text"><strong>{{ n.title }}</strong>{% if n.text %}<span>{{ n.text }}</span>{% endif %}
+            <time datetime="{{ n.at.isoformat() }}">{{ n.at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }}</time></span>
+        </a>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="plx-bell-empty">Nothing new in the last 7 days.</p>
+    {% endif %}
+  </div>
+</details>
+{%- endmacro %}
+
+{% macro kpi(tone, ic, label, value, note="", href="") -%}
+{% if href %}<a class="plx-kpi plx-tone-{{ tone }}" href="{{ href }}">{% else %}<div class="plx-kpi plx-tone-{{ tone }}">{% endif %}
+  <span class="plx-kpi-icon" aria-hidden="true">{{ icon(ic, 20) }}</span>
+  <span class="plx-kpi-body"><span class="plx-kpi-label">{{ label }}</span>
+    <span class="plx-kpi-value">{{ value }}</span>
+    {% if note %}<span class="plx-kpi-note">{{ note }}</span>{% endif %}</span>
+{% if href %}</a>{% else %}</div>{% endif %}
+{%- endmacro %}
+
+{% macro badge(segment, label) -%}
+<span class="plx-badge plx-seg-{{ segment }}">{{ label }}</span>
+{%- endmacro %}
+
+{% macro avatar(name, cls="") -%}
+{% set n = (name or "?").strip() %}
+<span class="plx-avatar plx-av-{{ (n | count) % 5 }}{% if cls %} {{ cls }}{% endif %}" aria-hidden="true">{{ n[:1] | upper }}</span>
+{%- endmacro %}
+
+{% macro pager(page, pages, base) -%}
+{% if pages > 1 %}
+{% set join = "&" if "?" in base else "?" %}
+<nav class="plx-pager" aria-label="Pages">
+  {% if page > 1 %}<a href="{{ base }}{{ join }}page={{ page - 1 }}" aria-label="Previous page">{{ icon("chev-left", 16) }}</a>{% endif %}
+  {% for n in range(1, pages + 1) %}
+  {% if n == 1 or n == pages or (n - page) | abs <= 1 %}
+  <a href="{{ base }}{{ join }}page={{ n }}"{% if n == page %} class="is-on" aria-current="page"{% endif %}>{{ n }}</a>
+  {% elif (n - page) | abs == 2 %}<span aria-hidden="true">…</span>{% endif %}
+  {% endfor %}
+  {% if page < pages %}<a href="{{ base }}{{ join }}page={{ page + 1 }}" aria-label="Next page">{{ icon("chev-right", 16) }}</a>{% endif %}
+</nav>
+{% endif %}
+{%- endmacro %}
+
+{% macro empty(title, text="") -%}
+<div class="plx-empty"><strong>{{ title }}</strong>{% if text %}<p>{{ text }}</p>{% endif %}</div>
+{%- endmacro %}

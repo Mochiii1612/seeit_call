@@ -5998,3 +5998,142 @@ a.cd-attempt-body:hover { border-color: var(--v3-blue-line); background: #FAFBFF
 .pl-check-text { flex: 1; }
 .pl-check-text strong { display: block; }
 .pl-check-go { align-self: center; white-space: nowrap; }
+
+/* ================================================================== The Pipeline redesign (27 Dec 2026)
+   One look for the six Pipeline pages, on the Callvilo 3.0 palette (lavender page, white cards, bright blue for
+   actions, bold Inter titles): the header (breadcrumb, search, bell, tabs), the four coloured cards, badges,
+   avatars, tables, pager, side panel and empty states. Green only for good news, amber for waiting, red for no. */
+.pl-page { --plx-gap: 18px; }
+.plx-head { display: flex; flex-direction: column; gap: 16px; margin-bottom: var(--plx-gap); }
+.plx-head-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.plx-head-text { min-width: 0; flex: 1 1 22rem; }
+.plx-crumb { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--v3-muted); margin-bottom: 6px; }
+.plx-crumb a { color: var(--v3-blue); font-weight: 600; }
+.plx-crumb [aria-current] { color: var(--v3-ink); font-weight: 600; }
+.plx-head h1 { margin: 0; font-size: clamp(26px, 3vw, 32px); line-height: 1.15; }
+.plx-sub { margin: 6px 0 0; font-size: 15px; color: var(--v3-muted); max-width: 60rem; }
+.plx-tools { display: flex; align-items: center; gap: 12px; }
+.plx-search { display: flex; align-items: center; gap: 8px; height: 42px; padding: 0 14px; min-width: 17rem;
+  background: var(--v3-card); border: 1px solid var(--v3-line); border-radius: 12px; color: var(--v3-muted); }
+.plx-search:focus-within { border-color: var(--v3-blue); box-shadow: 0 0 0 3px var(--v3-blue-tint); }
+.plx-search input { border: 0; outline: 0; background: transparent; flex: 1; min-width: 0; font: inherit; font-size: 14px; color: var(--v3-ink); }
+.plx-bell { position: relative; }
+.plx-bell > summary { list-style: none; cursor: pointer; position: relative; display: grid; place-items: center;
+  width: 42px; height: 42px; border-radius: 12px; background: var(--v3-card); border: 1px solid var(--v3-line); color: var(--v3-ink); }
+.plx-bell > summary::-webkit-details-marker { display: none; }
+.plx-bell > summary:hover, .plx-bell[open] > summary { border-color: var(--v3-blue); color: var(--v3-blue); }
+.plx-bell-dot { position: absolute; top: -6px; right: -6px; min-width: 19px; height: 19px; padding: 0 5px; border-radius: 999px;
+  background: #E5484D; color: #FFFFFF; font-size: 11px; font-weight: 700; display: grid; place-items: center; border: 2px solid var(--v3-page); }
+.plx-bell-menu { position: absolute; right: 0; top: calc(100% + 8px); z-index: 40; width: min(380px, calc(100vw - 32px));
+  background: var(--v3-card); border: 1px solid var(--v3-line); border-radius: 16px; box-shadow: 0 24px 48px -20px rgba(30, 45, 110, 0.35); overflow: hidden; }
+.plx-bell-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px; border-bottom: 1px solid var(--v3-line); }
+.plx-bell-head form { margin: 0; }
+.plx-bell-menu ul { list-style: none; margin: 0; padding: 6px; max-height: 420px; overflow-y: auto; }
+.plx-bell-menu li a { display: flex; gap: 10px; padding: 10px; border-radius: 10px; color: var(--v3-ink); }
+.plx-bell-menu li a:hover { background: var(--v3-blue-tint); }
+.plx-bell-menu li.is-new a { background: #F5F7FF; }
+.plx-bell-icon { flex: 0 0 32px; height: 32px; border-radius: 10px; display: grid; place-items: center; background: var(--v3-blue-tint); color: var(--v3-blue); }
+.plx-bell-menu li.is-late .plx-bell-icon { background: #FDECEA; color: #B42318; }
+.plx-bell-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 13.5px; }
+.plx-bell-text span { color: var(--v3-muted); overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.plx-bell-text time { font-size: 12px; color: var(--v3-muted); }
+.plx-bell-menu li.is-new strong::after { content: ""; display: inline-block; width: 7px; height: 7px; margin-left: 6px; border-radius: 50%; background: var(--v3-blue); vertical-align: middle; }
+.plx-bell-empty { margin: 0; padding: 22px 16px; color: var(--v3-muted); font-size: 14px; }
+.plx-tabbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.plx-tabs { display: flex; gap: 4px; padding: 5px; background: var(--v3-card); border: 1px solid var(--v3-line); border-radius: 16px;
+  box-shadow: var(--v3-shadow); overflow-x: auto; scrollbar-width: none; max-width: 100%; }
+.plx-tabs::-webkit-scrollbar { display: none; }
+.plx-tabs a { display: inline-flex; align-items: center; gap: 8px; padding: 9px 16px; border-radius: 12px; white-space: nowrap;
+  font-size: 15px; font-weight: 600; color: var(--v3-ink); }
+.plx-tabs a:hover { background: var(--v3-blue-tint); color: var(--v3-blue); }
+.plx-tabs a.is-on { background: var(--v3-blue); color: #FFFFFF; }
+.plx-head-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.plx-head-actions .btn { display: inline-flex; align-items: center; gap: 8px; }
+.plx-person-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: -6px 0 var(--plx-gap); color: var(--v3-muted); font-size: 14px; }
+.plx-person-meta a { display: inline-flex; align-items: center; gap: 4px; color: var(--v3-blue); font-weight: 600; }
+
+/* the four coloured cards */
+.plx-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-bottom: var(--plx-gap); }
+.plx-kpi { position: relative; overflow: hidden; display: flex; align-items: flex-start; gap: 14px; padding: 20px; min-height: 124px;
+  border-radius: 18px; color: #FFFFFF; box-shadow: 0 14px 30px -18px var(--plx-glow, rgba(30, 45, 110, 0.5)); }
+.plx-kpi::after { content: ""; position: absolute; right: -30px; bottom: -48px; width: 190px; height: 120px; border-radius: 50%;
+  background: rgba(255, 255, 255, 0.16); pointer-events: none; }
+a.plx-kpi:hover { transform: translateY(-1px); color: #FFFFFF; }
+.plx-tone-violet { background: linear-gradient(135deg, #8C6CF0, #A78BFA); --plx-glow: rgba(124, 92, 236, 0.7); }
+.plx-tone-blue { background: linear-gradient(135deg, #3F6DF3, #6C94FA); --plx-glow: rgba(63, 109, 243, 0.7); }
+.plx-tone-amber { background: linear-gradient(135deg, #F29A16, #F8BB45); --plx-glow: rgba(242, 154, 22, 0.7); }
+.plx-tone-pink { background: linear-gradient(135deg, #E8609F, #F28CC0); --plx-glow: rgba(232, 96, 159, 0.7); }
+.plx-kpi-icon { flex: 0 0 46px; height: 46px; border-radius: 50%; display: grid; place-items: center; background: rgba(255, 255, 255, 0.22); }
+.plx-kpi-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; position: relative; z-index: 1; }
+.plx-kpi-label { font-size: 15px; font-weight: 600; opacity: 0.95; }
+.plx-kpi-value { font-family: var(--heading); font-weight: 700; font-size: 36px; line-height: 1.1; letter-spacing: -0.02em; }
+.plx-kpi-note { font-size: 13px; opacity: 0.92; }
+
+/* cards, tables, badges, avatars, pager, empty */
+.plx-card { background: var(--v3-card); border: 1px solid var(--v3-line); border-radius: var(--v3-radius); box-shadow: var(--v3-shadow);
+  padding: 20px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.plx-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.plx-card-head h2 { margin: 0; font-size: 19px; display: flex; align-items: center; gap: 10px; }
+.plx-card-head p { margin: 2px 0 0; font-size: 13.5px; color: var(--v3-muted); }
+.plx-link { font-size: 14px; font-weight: 600; color: var(--v3-blue); display: inline-flex; align-items: center; gap: 4px; }
+.plx-grid { display: grid; gap: var(--plx-gap); margin-bottom: var(--plx-gap); }
+.plx-table-wrap { overflow-x: auto; border: 1px solid var(--v3-line); border-radius: 14px; }
+.plx-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.plx-table th { text-align: left; font-weight: 600; font-size: 13px; color: var(--v3-ink); background: #F6F8FE; padding: 12px 14px;
+  border-bottom: 1px solid var(--v3-line); white-space: nowrap; font-family: inherit; letter-spacing: 0; text-transform: none; }
+.plx-table td { padding: 12px 14px; border-bottom: 1px solid var(--v3-line); vertical-align: middle; }
+.plx-table tr:last-child td { border-bottom: 0; }
+.plx-table tbody tr:hover { background: #FAFBFF; }
+.plx-table tr.is-late { background: #FFF5F5; }
+.plx-who { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.plx-who strong { display: block; color: var(--v3-ink); }
+.plx-who small { display: block; color: var(--v3-muted); font-size: 12.5px; }
+.plx-badge { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border-radius: 999px; font-size: 12.5px; font-weight: 600;
+  white-space: nowrap; background: #EEF1F8; color: #46506E; }
+.plx-seg-interested, .plx-seg-resume_received, .plx-seg-enrolled, .plx-seg-ok, .plx-seg-yes { background: var(--v3-green-tint); color: #17733F; }
+.plx-seg-hod_yes, .plx-seg-hod_meeting, .plx-seg-student, .plx-seg-hod, .plx-seg-info { background: var(--v3-blue-tint); color: var(--v3-blue-dark); }
+.plx-seg-waiting_reply, .plx-seg-call_again, .plx-seg-new, .plx-seg-warn, .plx-seg-medium { background: var(--v3-amber-tint); color: #9A5507; }
+.plx-seg-no, .plx-seg-hod_no, .plx-seg-no_response, .plx-seg-wrong_number, .plx-seg-high, .plx-seg-bad { background: #FDECEA; color: #B42318; }
+.plx-seg-low, .plx-seg-quiet { background: #EEF1F8; color: #46506E; }
+.plx-avatar { flex: 0 0 34px; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 14px; }
+.plx-av-0 { background: #E8EDFF; color: #2B55E6; } .plx-av-1 { background: #EFE9FE; color: #6D45D9; }
+.plx-av-2 { background: #FFF1DE; color: #B0620A; } .plx-av-3 { background: #FCE7F1; color: #B83377; }
+.plx-av-4 { background: #E3F6EA; color: #17733F; }
+.plx-pager { display: flex; align-items: center; gap: 6px; }
+.plx-pager a, .plx-pager span { min-width: 36px; height: 36px; padding: 0 8px; border-radius: 10px; display: grid; place-items: center;
+  border: 1px solid var(--v3-line); background: var(--v3-card); color: var(--v3-ink); font-size: 14px; font-weight: 600; }
+.plx-pager span { border-color: transparent; background: transparent; }
+.plx-pager a.is-on { background: var(--v3-blue); border-color: var(--v3-blue); color: #FFFFFF; }
+.plx-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-size: 14px; color: var(--v3-muted); }
+.plx-empty { padding: 28px 16px; text-align: center; color: var(--v3-muted); }
+.plx-empty strong { display: block; color: var(--v3-ink); font-size: 16px; margin-bottom: 4px; }
+.plx-empty p { margin: 0; font-size: 14px; }
+
+/* the side panel (a call, a person) and the confirm box */
+.plx-drawer { position: fixed; inset: 0 0 0 auto; width: min(440px, 100vw); z-index: 60; background: var(--v3-card);
+  border-left: 1px solid var(--v3-line); box-shadow: -24px 0 48px -24px rgba(30, 45, 110, 0.35); padding: 20px; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 14px; }
+.plx-drawer-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+dialog.plx-modal { border: 1px solid var(--v3-line); border-radius: 18px; padding: 22px; width: min(460px, calc(100vw - 32px));
+  box-shadow: 0 30px 60px -24px rgba(30, 45, 110, 0.45); color: var(--v3-ink); }
+dialog.plx-modal::backdrop { background: rgba(18, 22, 51, 0.35); }
+
+@media (max-width: 1100px) { .plx-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 720px) {
+  .plx-tools { width: 100%; } .plx-search { flex: 1; min-width: 0; }
+  .plx-kpi { min-height: 0; padding: 16px; } .plx-kpi-value { font-size: 28px; }
+  .plx-head-actions { width: 100%; } .plx-head-actions .btn { flex: 1; justify-content: center; }
+  .plx-drawer { width: 100vw; }
+}
+@media (max-width: 460px) { .plx-kpis { grid-template-columns: 1fr; } }
+
+html[data-theme="dark"] .plx-search, html[data-theme="dark"] .plx-bell > summary, html[data-theme="dark"] .plx-tabs,
+html[data-theme="dark"] .plx-bell-menu, html[data-theme="dark"] .plx-card, html[data-theme="dark"] .plx-drawer,
+html[data-theme="dark"] .plx-pager a, html[data-theme="dark"] dialog.plx-modal { background: #161B2E; border-color: #2A3150; color: #D9DCEA; }
+html[data-theme="dark"] .plx-crumb [aria-current], html[data-theme="dark"] .plx-tabs a, html[data-theme="dark"] .plx-who strong,
+html[data-theme="dark"] .plx-bell-menu li a, html[data-theme="dark"] .plx-table th, html[data-theme="dark"] .plx-empty strong { color: #D9DCEA; }
+html[data-theme="dark"] .plx-table th { background: #1B2138; }
+html[data-theme="dark"] .plx-table td, html[data-theme="dark"] .plx-table-wrap, html[data-theme="dark"] .plx-bell-head { border-color: #2A3150; }
+html[data-theme="dark"] .plx-table tbody tr:hover, html[data-theme="dark"] .plx-bell-menu li.is-new a { background: #1B2138; }
+html[data-theme="dark"] .plx-tabs a.is-on, html[data-theme="dark"] .plx-pager a.is-on { background: var(--v3-blue); color: #FFFFFF; }
+html[data-theme="dark"] .plx-bell-dot { border-color: #141625; }

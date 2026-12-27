@@ -2,11 +2,9 @@
 {% block title %}Callvilo · Pipeline WhatsApp{% endblock %}
 {% block inner_class %} pl-page{% endblock %}
 {% block main %}
-<div class="page-head">
-  <h1>WhatsApp</h1>
-  <p class="card-sub">After a call, the AI sends the brochure on WhatsApp, asks "Interested?" and asks for a resume. Here are the brochures and the messages it sends.</p>
-</div>
-{% set tab = "whatsapp" %}{% include "_pipeline_tabs.html" %}
+{% import "_pipeline_ui.html" as ui with context %}
+{% set plx_sub %}After a call, the AI sends the brochure on WhatsApp, asks "Interested?" and asks for a resume. Here are the brochures and the messages it sends.{% endset %}
+{{ ui.head("whatsapp", "WhatsApp", plx_sub) }}
 {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
 {% if done == "brochure" %}<div class="alert alert-notice" role="status">Brochure saved. The same link now opens it.</div>{% endif %}
 {% if done == "sample" %}<div class="alert alert-notice" role="status">Brochure removed: the sample is used again.</div>{% endif %}

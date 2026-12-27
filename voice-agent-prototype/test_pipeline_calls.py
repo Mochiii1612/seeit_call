@@ -334,7 +334,9 @@ def flow(urls) -> None:
         check("  its values: the course, and the day with its time", run(urls, values) ==
               ("Full Stack Java", f"{today + timedelta(days=1):%A} {(today + timedelta(days=1)).day} "
                                   f"{today + timedelta(days=1):%B}, 10 am"))
-        late = datetime.combine(today + timedelta(days=1), time(11, 0), tzinfo=INDIA)
+        # 9 PM: past the batch's day, outside the calling hours, so the dialer only gives up (whatever the weekday;
+        # at 11 AM on a calling day it would also call the next one waiting, Sita's follow-up below)
+        late = datetime.combine(today + timedelta(days=1), time(21, 0), tzinfo=INDIA)
         claim(late)
         calls(late)
         check("  not reached before the batch's day: given up, a to-do for the team", queued(urls, p[6])[0][7]
