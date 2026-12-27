@@ -147,6 +147,9 @@ def flow(urls, clips_dir: Path) -> None:
         check("set up: an employee, published", db(urls, "SELECT live_version_id IS NOT NULL FROM employees"
                                                    " WHERE id = %s", eid)[0][0], r.headers.get("location"))
         ws = db(urls, "SELECT workspace_id FROM employees WHERE id = %s", eid)[0][0]
+        check("a new workspace starts with the Pipeline on (0056), calls sorted from its start",
+              db(urls, "SELECT pipeline, pipeline_since IS NOT NULL FROM workspaces WHERE id = %s", ws) == [(True, True)])
+        db(urls, "UPDATE workspaces SET pipeline = false, pipeline_since = NULL WHERE id = %s", ws)  # pipeline off
 
         print("\nthe Pipeline, off")
         check("no Pipeline in the menu", 'href="/pipeline"' not in client.get("/").text)

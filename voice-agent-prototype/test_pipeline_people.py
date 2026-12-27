@@ -209,7 +209,8 @@ def flow(urls) -> None:
         ws, uid = admin(urls, "SELECT m.workspace_id, m.user_id FROM memberships m JOIN users u ON u.id = m.user_id"
                               " WHERE u.phone = '+919800000081'")[0]
         admin(urls, "UPDATE users SET email = 'owner@example.com' WHERE id = %s", uid)
-        admin(urls, "UPDATE workspaces SET name = 'Example Placements' WHERE id = %s", ws)
+        admin(urls, "UPDATE workspaces SET name = 'Example Placements', pipeline = false, pipeline_since = NULL"
+                    " WHERE id = %s", ws)  # switched off (./deploy.sh pipeline off): new workspaces start with it on
 
         print("\nbefore the Pipeline is on")
         early = call(urls, ws, "+919800000199", 50, "just_asking", fields={})
@@ -219,7 +220,8 @@ def flow(urls) -> None:
         admin(urls, "UPDATE workspaces SET pipeline = true, pipeline_since = now() WHERE id = %s", ws)
         check("switched on: a call from before stays unsorted", sort(urls) == [])
 
-        other = admin(urls, "INSERT INTO workspaces (name) VALUES ('Another') RETURNING id")[0][0]
+        other = admin(urls, "INSERT INTO workspaces (name, pipeline, pipeline_since) VALUES ('Another', false, NULL)"
+                            " RETURNING id")[0][0]
         call(urls, other, "+919800000188", 50, "just_asking", fields={})
 
         print("\ncalls sorted")
