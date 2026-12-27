@@ -831,6 +831,40 @@ def flow(urls) -> None:
         admin(urls, "UPDATE memberships SET role = 'manager' WHERE user_id = %s", mgr)
         admin(urls, "UPDATE workspaces SET pilot_numbers = '{}' WHERE id = %s", ws)
 
+        print("\nTrain the AI")
+        html = other.get("/pipeline/train").text
+        check("no employee yet (the other workspace): says to hire one", "No AI employee yet" in html and 'href="/hire"' in html)
+        emp = admin(urls, "SELECT id FROM employees WHERE workspace_id = %s AND name = 'Swathi'", ws)[0][0]
+        admin(urls, "UPDATE employees SET hire_step = 'done' WHERE id = %s", emp)
+        admin(urls, "INSERT INTO pipeline_batches (workspace_id, course, starts_on, seats_total, seats_left, sample) VALUES"
+                    " (%s, 'Java', current_date + 10, 30, 0, false), (%s, 'Python', current_date - 3, 20, 5, true)", ws, ws)
+        html = owner.get(f"/pipeline/train?employee={emp}").text
+        check("cards: AI not ready, knowledge, batches (still to start, samples), pilot calls this week",
+              kpi(html, "AI ready")[1:] == ("Not yet", "Not published yet")
+              and kpi(html, "Batches configured")[1:] == ("2", "1 still to start · 1 sample")
+              and kpi(html, "Pilot calls this week")[1] == "2" and kpi(html, "Knowledge items")[1] == "0",
+              [kpi(html, k) for k in ("AI ready", "Knowledge items", "Batches configured", "Pilot calls this week")])
+        check("the batches: Full when no seats are left, Closed once started, Sample marked",
+              ">Full<" in html and ">Closed<" in html and html.count(">Sample<") == 2)
+        check("pilot progress, checklist and before you publish", "Pilot progress" in html and "Test calls" in html
+              and "2 calls this week" in html and "Pilot checklist" in html and "Before you publish" in html
+              and "At least one active batch" in html and "1 still to start" in html)
+        check("Publish asks first: a confirmation pop-up naming version 1", 'id="publish" role="dialog"' in html
+              and "This makes <strong>version 1</strong> live" in html and 'data-open-modal="publish"' in html)
+        r = post(owner, "/pipeline/train/publish", {"employee": str(emp)})
+        check("not ready to publish: refused with the employee's own checks, nothing published", r.status_code == 400
+              and "Not published:" in r.text and "<h1>Train the AI</h1>" in r.text
+              and admin(urls, "SELECT count(*) FROM employee_versions WHERE employee_id = %s", emp) == [(0,)])
+        admin(urls, "UPDATE memberships SET role = 'viewer' WHERE user_id = %s", mgr)
+        html = manager.get(f"/pipeline/train?employee={emp}").text
+        r = post(manager, "/pipeline/train/publish", {"employee": str(emp)})
+        check("someone who can't change things: the page, no Publish, Save, Edit or Remove; publishing refused",
+              "Courses and batches" in html and 'id="publish"' not in html and "Save draft" not in html
+              and "Edit<span" not in html and ">Remove<" not in html and r.status_code == 400
+              and "Only the workspace&#39;s owner or a manager can publish." in r.text)
+        admin(urls, "UPDATE memberships SET role = 'manager' WHERE user_id = %s", mgr)
+        admin(urls, "DELETE FROM pipeline_batches WHERE workspace_id = %s", ws)
+
         admin(urls, "UPDATE workspaces SET pipeline = false WHERE id = %s", ws)
         r = seen(owner)
         check("with the Pipeline off: back home", r.status_code == 303 and r.headers["location"] == "/")

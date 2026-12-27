@@ -2734,3 +2734,20 @@ html[data-theme="dark"] .plx-wa-templates li { border: 1px solid var(--v3-line);
 @media (max-width: 1180px) {
   html[data-theme="dark"] .plx-wa-person { border-left: 0; border-top: 1px solid var(--v3-line); }
 }
+html[data-theme="dark"] .plx-train-main .plx-card-head h2 .icon { color: var(--v3-blue); }
+html[data-theme="dark"] .plx-train-history { border-top: 1px solid var(--v3-line); }
+html[data-theme="dark"] .plx-train-history summary { color: var(--v3-blue); }
+html[data-theme="dark"] .plx-train-history li { border-top: 1px solid var(--v3-line); }
+html[data-theme="dark"] .plx-train-history li:first-child { border-top: 0; }
+html[data-theme="dark"] .plx-train-sample { color: var(--v3-muted); }
+html[data-theme="dark"] .plx-batch-table td small { color: var(--v3-muted); }
+html[data-theme="dark"] .plx-batch-table tr.is-closed td { color: var(--v3-muted); }
+html[data-theme="dark"] .plx-publish-state > div { border: 1px solid var(--v3-line); }
+html[data-theme="dark"] .plx-steps li:not(:last-child)::before { background: var(--v3-line); }
+html[data-theme="dark"] .plx-steps li.is-done:not(:last-child)::before { background: var(--v3-green); }
+html[data-theme="dark"] .plx-step-dot { background: #141825; color: var(--v3-muted); }
+html[data-theme="dark"] .plx-steps li.is-done .plx-step-dot { background: var(--v3-green); color: #FFFFFF; }
+html[data-theme="dark"] .plx-steps small, html[data-theme="dark"] .plx-ready-list small { color: var(--v3-muted); }
+html[data-theme="dark"] .plx-ready-list li.is-ok > .icon { background: var(--v3-green); color: #FFFFFF; }
+html[data-theme="dark"] .plx-ready-list li.is-todo > .icon { background: #280F0F; color: #EE847D; }
+html[data-theme="dark"] .plx-ready-list li.is-note > .icon { background: #32260E; color: #FFD587; }

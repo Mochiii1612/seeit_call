@@ -165,7 +165,7 @@ def flow(urls, clips_dir: Path) -> None:
               and client.get("/pipeline").status_code == 200 and 'href="/pipeline/train"' in client.get("/pipeline").text)
         text = client.get("/pipeline/train").text
         check("the page: the employee, a starting text from the website with [CONFIRM] lines, no batches",
-              "Swathi" in text and "[CONFIRM]" in text and "600+ students placed" in text and "No batches yet." in text
+              "Swathi" in text and "[CONFIRM]" in text and "600+ students placed" in text and "No batches yet<" in text
               and "Use the placement script" in text, text[:0])
 
         r = post(client, "/pipeline/train/script", {"employee": eid})
@@ -195,8 +195,10 @@ def flow(urls, clips_dir: Path) -> None:
         check("Put an earlier save back", "done=restored" in r.headers["location"]
               and db(urls, "SELECT instructions FROM employees WHERE id = %s", eid)[0][0] == words)
         text = client.get("/pipeline/train").text
-        check("  three saves listed, the newest 'now'; not live yet", "Earlier saves (3)" in text and "(now)" in text
-              and "Not live yet" in text)
+        check("  three saves listed, the newest in the box; version 1 (from hiring) live, the draft changed",
+              "Earlier saves (3)" in text and "In the box" in text and ">Version 1<" in text and "Draft: not live yet" in text
+              and "Your instructions, the placement script" in text and "Publish version 2" in text
+              and 'action="/pipeline/train/publish"' in text)
 
         print("\nbatches")
         r = post(client, "/pipeline/batches", {"what": "samples"})
@@ -206,8 +208,9 @@ def flow(urls, clips_dir: Path) -> None:
               and rows[0][2] < date.today() <= rows[1][2], rows)
         text = client.get("/pipeline/train").text
         check("  shown as Sample, the started one Closed, with the warning to change them",
-              text.count(">Sample</span>") == len(rows) and text.count(">Closed</span>") == 1
-              and "7 sample batches" in text, text[:0])
+              text.count(">Sample</span>") == len(rows) + 1 and text.count(">Closed</span>") == 1
+              and "7 batches made up for the pilot" in text and "Edit<span" in text and ">Remove<" in text,
+              (text.count(">Sample</span>"), text.count(">Closed</span>")))
         r = post(client, "/pipeline/batches", {"what": "samples"})
         check("  not twice", r.status_code == 400 and "only for an empty list" in r.text)
         r = post(client, "/pipeline/batches", {"course": "Data Science", "starts_on": "2027-02-01", "mode": "online",
@@ -227,7 +230,14 @@ def flow(urls, clips_dir: Path) -> None:
         check("a batch deleted", db(urls, "SELECT count(*) FROM pipeline_batches WHERE id = %s", cad)[0][0] == 0)
 
         print("\npublished")
-        r = post(client, f"/employees/{eid}/publish", {})
+        html = client.get("/pipeline/train").text
+        check("before publishing: the confirmation names the version and what is still to fix",
+              "Publish Swathi?" in html and "This makes <strong>version 2</strong> live" in html and "Version 1 stays in Swathi" in html
+              and "Worth fixing before real callers" in html)
+        r = post(client, "/pipeline/train/publish", {"employee": eid})
+        check("Publish from Train the AI: the employee's own publishing, back with the version",
+              r.status_code == 303 and r.headers.get("location") == f"/pipeline/train?employee={eid}&done=published&n=2",
+              r.headers.get("location"))
         prompt = db(urls, "SELECT v.system_prompt FROM employees e JOIN employee_versions v ON v.id = e.live_version_id"
                           " WHERE e.id = %s", eid)[0][0]
         parts = compose.sections(prompt)
@@ -239,9 +249,22 @@ def flow(urls, clips_dir: Path) -> None:
               (r.headers.get("location"), list(parts)))
         check("  their '# Guardrails' line is plain text: one Guardrails section, the template's",
               prompt.count("# Guardrails") == 1 and parts["Guardrails"].startswith("- The lines quoted"))
-        check("  the page: live, so no 'Not live yet'", "Not live yet" not in client.get("/pipeline/train").text)
+        html = client.get(f"/pipeline/train?employee={eid}&done=published&n=2").text
+        check("  the page: version 2 live, the draft the same, AI ready", "Published: version 2 is live." in html
+              and ">Version 2<" in html and ">Same as live<" in html and "Draft: not live yet" not in html
+              and '<span class="plx-kpi-value">Yes</span>' in html, html[:0])
+        post(client, "/pipeline/batches", {"batch": str(bid), "course": "PCB Design", "starts_on": "2027-03-01",
+                                           "mode": "both", "seats_total": "20", "seats_left": "1"})
+        html = client.get("/pipeline/train").text
+        check("  a batch changed after: the draft says so, version 2 next", "The courses and batches" in html
+              and "what changed: the courses and batches" in html and "Publish version 3" in html
+              and ">Changed<" in html, re.findall(r"Draft</span>\s*<p>(.*?)</p>", html, re.S))
 
         post(client, "/pipeline/train/instructions", {"employee": eid, "instructions": "Something else entirely."})
+        html = client.get("/pipeline/train").text
+        check("  their words changed too: both named, nothing published by saving", "Draft: not live yet" in html
+              and "what changed: your instructions, the courses and batches" in html
+              and db(urls, "SELECT count(*) FROM employee_versions WHERE employee_id = %s", eid)[0][0] == 2)
         r = post(client, f"/employees/{eid}/discard", {})
         check("Discard changes: their words back to the live version's", db(
               urls, "SELECT instructions FROM employees WHERE id = %s", eid)[0][0] == words, r.headers.get("location"))

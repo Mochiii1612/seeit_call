@@ -118,6 +118,16 @@ async def page(db: Database, session: Session, employee_id: str | None, today: d
                                   " WHERE v.workspace_id = %(ws)s AND v.id = %(v)s",
                                   v=chosen["live_version_id"]) if chosen and chosen["live_version_id"] else None
         batches = await q.all("SELECT * FROM pipeline_batches WHERE workspace_id = %(ws)s ORDER BY starts_on, course")
+        facts = (await q.one("SELECT count(*) AS n FROM facts WHERE workspace_id = %(ws)s AND employee_id = %(e)s"
+                             " AND enabled", e=chosen["id"]))["n"] if chosen else 0
+        pilot_calls = (await q.one("SELECT count(DISTINCT call_id) AS n FROM pipeline_events WHERE workspace_id = %(ws)s"
+                                   " AND call_id IS NOT NULL AND at >= now() - interval '7 days'"))["n"]
+        # what changed here since the live version: the words (compared below), the batches and the job
+        since = live_prompt["published_at"] if live_prompt else None
+        changed = {r["action"] for r in await q.all(
+            "SELECT DISTINCT action FROM activity_log WHERE workspace_id = %(ws)s AND at > %(since)s"
+            " AND (action LIKE 'batch.%%' OR (action = 'employee.job' AND target = %(name)s))",
+            since=since, name=chosen["name"])} if since and chosen else set()
     for b in batches:
         b["closed"] = b["starts_on"] <= today
         b["starts_text"] = compose.date_words(b["starts_on"])
@@ -126,7 +136,17 @@ async def page(db: Database, session: Session, employee_id: str | None, today: d
     live_business = compose.sections(live_prompt["system_prompt"]).get("Business", "") if live_prompt else ""
     live_words = live_business.removeprefix(compose.BUSINESS_LEAD).strip()
     in_live = live_prompt is not None and compose.instructions_block(text) == live_words
-    return {"employees": staff, "employee": chosen, "instructions": text, "chars": len(text),
+    pending = ([] if not chosen or not live_prompt else
+               (["your instructions"] if text and not in_live else [])
+               + (["the courses and batches"] if any(a.startswith("batch.") for a in changed) else [])
+               + (["the placement script"] if "employee.job" in changed else []))
+    coming = sum(1 for b in batches if not b["closed"])
+    ready = bool(chosen and chosen["status"] == "live" and live_prompt and chosen["job_type"] == PLACEMENT_JOB
+                 and text and in_live)
+    return {"facts": facts, "pilot_calls": pilot_calls, "pending": pending, "coming": coming, "ai_ready": ready,
+            "confirm_left": text.count("[CONFIRM"),
+            "next_n": (live_prompt["n"] + 1) if live_prompt else 1,
+            "employees": staff, "employee": chosen, "instructions": text, "chars": len(text),
             "max_chars": compose.INSTRUCTIONS_MAX, "history": history, "batches": batches, "modes": MODES,
             "placement": bool(chosen and chosen["job_type"] == PLACEMENT_JOB),
             "live": live_prompt, "in_live": in_live,

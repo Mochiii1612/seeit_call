@@ -6627,3 +6627,77 @@ html[data-theme="dark"] .plx-wa-doc { background: rgba(255, 255, 255, 0.06); }
 html[data-theme="dark"] .plx-wa-tap-ok { color: #8BE0AE; } html[data-theme="dark"] .plx-wa-tap-no { color: #F08A80; }
 html[data-theme="dark"] .plx-wa-brochure, html[data-theme="dark"] .plx-wa-templates li, html[data-theme="dark"] .plx-wa-upload { border-color: #2A3150; }
 html[data-theme="dark"] .plx-wa-pdf { background: #2E1B20; color: #F08A80; }
+
+/* Pipeline redesign, phase 7 (27 Dec 2026): Train the AI. The employee, the instructions with their earlier saves,
+   the batches with Edit / Remove pop-ups and Publish (a new version, after a confirmation) on the left; the pilot's
+   progress, its checklist and what to fix before publishing on the right. */
+.train-page.pl-page .plx-card { max-width: none; }
+.plx-train { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 20px; align-items: start; }
+.plx-train-main, .plx-train-side { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+.plx-train-side { position: sticky; top: 16px; }
+.plx-train-main .plx-card-head h2 .icon { color: var(--v3-blue); }
+.plx-train-who-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-top: 12px; }
+.plx-train-who-text { flex: 1; min-width: 220px; }
+.plx-train-who-text p { margin: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.plx-train-who-text p + p { margin-top: 4px; font-size: 13.5px; }
+.plx-train-who-text strong { font-size: 16px; }
+.plx-train-pick { display: flex; gap: 8px; align-items: center; }
+.plx-train-pick .field { min-width: 180px; height: 38px; }
+.plx-train-links { margin: 12px 0 0; font-size: 13.5px; }
+.plx-train-links a { display: inline-flex; align-items: center; gap: 6px; }
+.plx-train-foot { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-top: 10px; }
+.plx-train-foot .cw-count { font-variant-numeric: tabular-nums; font-weight: 600; font-size: 13px; }
+.plx-train-foot .pl-muted { flex: 1; font-size: 13px; }
+.plx-train-history { margin-top: 14px; border-top: 1px solid var(--v3-line); padding-top: 12px; }
+.plx-train-history summary { cursor: pointer; display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 14px; color: var(--v3-blue); }
+.plx-train-history ol { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; }
+.plx-train-history li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 0;
+  border-top: 1px solid var(--v3-line); font-size: 13.5px; }
+.plx-train-history li:first-child { border-top: 0; }
+.plx-train-history .btn { height: 32px; padding: 0 12px; font-size: 13px; }
+.plx-train-batch-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+.plx-train-batch-btns .btn { display: inline-flex; align-items: center; gap: 6px; }
+.plx-train-sample { display: flex; align-items: center; gap: 8px; margin: 10px 0; font-size: 13.5px; color: var(--v3-muted); }
+.plx-batch-table td { font-size: 13.5px; }
+.plx-batch-table td small { display: block; color: var(--v3-muted); font-size: 12px; margin-top: 2px; }
+.plx-batch-table tr.is-closed td { color: var(--v3-muted); }
+.plx-row-actions { white-space: nowrap; text-align: right; }
+.plx-row-actions form { display: inline; }
+.plx-row-actions .btn { height: 32px; padding: 0 10px; font-size: 13px; display: inline-flex; align-items: center; gap: 5px; }
+.plx-publish-state { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 12px 0; }
+.plx-publish-state > div { padding: 12px 14px; border: 1px solid var(--v3-line); border-radius: 12px; }
+.plx-publish-state > div > span { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; }
+.plx-publish-state p { margin: 6px 0 0; font-size: 13px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.plx-publish-card .btn { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; }
+.plx-side-title { margin: 0 0 12px; font-size: 16px; }
+.plx-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0; }
+.plx-steps li { position: relative; display: flex; gap: 12px; padding-bottom: 16px; }
+.plx-steps li:last-child { padding-bottom: 0; }
+.plx-steps li:not(:last-child)::before { content: ""; position: absolute; left: 13px; top: 28px; bottom: 2px; width: 2px; background: var(--v3-line); }
+.plx-steps li.is-done:not(:last-child)::before { background: var(--v3-green); }
+.plx-step-dot { flex: 0 0 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 700;
+  background: #EEF1FA; color: var(--v3-muted); }
+.plx-steps li.is-done .plx-step-dot { background: var(--v3-green); color: #FFFFFF; }
+.plx-steps li > span:nth-child(2) { display: flex; flex-direction: column; font-size: 14px; }
+.plx-steps small, .plx-ready-list small { color: var(--v3-muted); font-size: 12.5px; }
+.plx-ready-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.plx-ready-list li { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; }
+.plx-ready-list li > .icon { flex: 0 0 auto; margin-top: 3px; padding: 3px; box-sizing: content-box; border-radius: 50%; }
+.plx-ready-list li.is-ok > .icon { background: var(--v3-green); color: #FFFFFF; }
+.plx-ready-list li.is-todo > .icon { background: #FDECEC; color: #B42318; }
+.plx-ready-list li.is-note > .icon { background: #FFF4DE; color: #9A6400; }
+.plx-ready-list li > span { display: flex; flex-direction: column; min-width: 0; }
+.plx-ready-list a { font-weight: 600; }
+.plx-center { text-align: center; }
+@media (max-width: 1100px) { .plx-train { grid-template-columns: 1fr; } .plx-train-side { position: static; } }
+@media (max-width: 560px) { .plx-publish-state { grid-template-columns: 1fr; } .plx-row-actions { white-space: normal; } }
+
+html[data-theme="dark"] .plx-publish-state > div, html[data-theme="dark"] .plx-train-history,
+html[data-theme="dark"] .plx-train-history li { border-color: #2A3150; }
+html[data-theme="dark"] .plx-step-dot { background: #1B2138; color: #B7BDD6; }
+html[data-theme="dark"] .plx-steps li:not(:last-child)::before { background: #2A3150; }
+html[data-theme="dark"] .plx-steps li.is-done:not(:last-child)::before { background: var(--v3-green); }
+html[data-theme="dark"] .plx-ready-list li.is-todo > .icon { background: #2E1B20; color: #F08A80; }
+html[data-theme="dark"] .plx-ready-list li.is-note > .icon { background: #2A2416; color: #F5C46B; }
+.plx-publish-missing p { margin: 0 0 4px; }
+.plx-publish-missing ul { margin: 0; padding-left: 18px; }

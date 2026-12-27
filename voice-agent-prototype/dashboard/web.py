@@ -1321,8 +1321,12 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         view = await pipeline_train.page(db, session, employee_id, datetime.now(tz).date())
         if view is None:
             return RedirectResponse("/", status_code=303)
+        flags = pilot_checklist.Flags(credits_on=settings.credits_on, whatsapp_on=settings.whatsapp != "off",
+                                     outbound_on=settings.outbound != "off", google_on=settings.google_enabled)
+        items = {i.label: i for i in await pilot_checklist.checklist(db, session, flags)}
         return await page(request, "/pipeline", "pipeline_train.html",
-                          {**view, "done": request.query_params.get("done", ""), "tz": tz,
+                          {**view, "done": request.query_params.get("done", ""), "tz": tz, "pilot_items": items,
+                           "published": request.query_params.get("n", "")[:6],
                            "bell": await pipeline_bell.bell(db, session, datetime.now(tz)), **(extra or {})}, status)
 
     @app.get("/pipeline/train")
@@ -1348,6 +1352,28 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return await train_page(request, session, employee_id, {"error": str(exc),
                                                                     "typed": fields.get("instructions", "")[:20000]}, 400)
         return train_back(employee_id, "saved" if changed else "same", "instructions")
+
+    @app.post("/pipeline/train/publish")
+    async def pipeline_train_publish(request: Request) -> Response:
+        """Publish from Train the AI, after its confirmation: the employee's own publishing (the same checks,
+        greeting clip and test-call gate as on its page), as a new version; the live one stays in the history."""
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        employee_id = fields.get("employee", "")
+        if not pipeline_train.can_edit(session):
+            return await train_page(request, session, employee_id,
+                                    {"error": "Only the workspace's owner or a manager can publish."}, 400)
+        try:
+            n = await employees.publish(db, session, employee_id, client_ip(request), recorder=recorder,
+                                        require_test_call=test_call_gate(), meter=meter(session))
+        except employees.Refused as exc:
+            return await train_page(request, session, employee_id, {"error": f"Not published: {exc}"}, 400)
+        query = urlencode({"employee": employee_id, "done": "published", "n": str(n)})
+        return RedirectResponse(f"/pipeline/train?{query}", status_code=303)
 
     @app.post("/pipeline/train/restore")
     async def pipeline_train_restore(request: Request) -> Response:
