@@ -3,79 +3,236 @@
 {% block inner_class %} pl-page{% endblock %}
 {% block main %}
 {% import "_pipeline_ui.html" as ui with context %}
-{% set plx_sub %}After a call, the AI sends the brochure on WhatsApp, asks "Interested?" and asks for a resume. Here are the brochures and the messages it sends.{% endset %}
-{{ ui.head("whatsapp", "WhatsApp", plx_sub) }}
+{% set plx_sub %}After a call, the AI sends the brochure on WhatsApp, asks "Interested?" and asks for a resume. Here are the chats, the brochures and the messages it sends.{% endset %}
+{% call ui.head("whatsapp", "WhatsApp", plx_sub) %}
+  <a class="btn btn-quiet" href="#brochures">{{ icon("file", 16) }}Brochures</a>
+  <a class="btn btn-quiet" href="#templates">{{ icon("check", 16) }}Message approval</a>
+{% endcall %}
 {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
-{% if done == "brochure" %}<div class="alert alert-notice" role="status">Brochure saved. The same link now opens it.</div>{% endif %}
-{% if done == "sample" %}<div class="alert alert-notice" role="status">Brochure removed: the sample is used again.</div>{% endif %}
-{% if done == "submitted" %}<div class="alert alert-notice" role="status">Sent to Meta for review. Approval usually takes from a few minutes to a day; this page shows it.</div>{% endif %}
+{% set notices = {"sent": "Message sent. The AI stays out of this chat for 12 hours.",
+                  "take_over": "Your team has this chat now: the AI stays out until you hand it back.",
+                  "hand_back": "Handed back: the AI replies in this chat again.",
+                  "call": "The call is planned: the AI makes it in calling hours.",
+                  "meeting": "Meeting saved.", "enrolled": "Marked enrolled.", "no": "Marked no.", "reopen": "Opened again.",
+                  "stop": "All contact stopped: no more calls or WhatsApp messages.",
+                  "brochure": "Brochure saved. The same link now opens it.",
+                  "sample": "Brochure removed: the sample is used again.",
+                  "submitted": "Sent to Meta for review. Approval usually takes from a few minutes to a day; this page shows it."} %}
+{% if done in notices %}<div class="alert alert-notice" role="status">{{ notices[done] }}</div>{% endif %}
+{% if not number %}<div class="alert alert-notice" role="status">No WhatsApp number is connected to this workspace yet. Messages wait until one is.</div>{% endif %}
+{% if not pilot_numbers %}<div class="alert alert-error" role="alert">There are no test numbers yet, so nothing is sent to anyone. Add them on the <a href="/pipeline#pilot">Overview</a>.</div>{% endif %}
 
-<section class="card" aria-labelledby="rules-heading">
-  <div>
-    <h2 id="rules-heading">Who gets a message</h2>
-    <p class="card-sub">Only people who said yes to WhatsApp on the call, whose number is one of the
-      <a href="/pipeline#pilot">test numbers</a> ({{ pilot_numbers | count }} now), between 9 AM and 8 PM. Nobody who said no, sent STOP or asked not to be called.</p>
+<div class="plx-kpis">
+  {{ ui.kpi("violet", "whatsapp", "Messages sent", kpi.sent, kpi.sent_today ~ " today · last 7 days", "/pipeline/whatsapp") }}
+  {{ ui.kpi("blue", "inbox", "Replied", kpi.replied, kpi.reply_pct ~ "% of the people messaged, 7 days", "/pipeline/whatsapp?show=needs_reply") }}
+  {{ ui.kpi("amber", "check", "Interested (YES)", kpi.yes, kpi.resumes ~ " sent a resume", "/pipeline/whatsapp?show=interested") }}
+  {{ ui.kpi("pink", "x-circle", "Not interested (NO)", kpi.no, "No more messages to them", "/pipeline/whatsapp?show=no") }}
+</div>
+
+{% set o = opened %}
+{% if o %}{% set person, chat, messages, files, batches, call_steps = o.person, o.chat, o.messages, o.files, o.batches, o.call_steps %}{% endif %}
+<section class="plx-wa{% if o %} has-chat{% endif %}" aria-label="Chats">
+  <div class="plx-wa-list">
+    <form method="get" action="/pipeline/whatsapp" class="plx-wa-search" role="search">
+      {% if show != "all" %}<input type="hidden" name="show" value="{{ show }}">{% endif %}
+      <label><span class="sr-only">Search chats</span>{{ icon("search", 15) }}
+        <input type="search" name="q" value="{{ search }}" placeholder="Search name, college or number" maxlength="80"></label>
+    </form>
+    <nav class="plx-wa-filters" aria-label="Which chats">
+      {% for key, label in shows.items() %}
+      {% set q = dict(query) %}{% set _ = q.pop("show", None) %}{% if key != "all" %}{% set _ = q.update({"show": key}) %}{% endif %}
+      <a href="/pipeline/whatsapp{{ '?' ~ (q | urlencode) if q else '' }}"{% if show == key %} class="is-on" aria-current="page"{% endif %}>{{ label }} <span>{{ counts[key] }}</span></a>
+      {% endfor %}
+    </nav>
+    {% if chats %}
+    <ul class="plx-wa-chats">
+      {% for c in chats %}
+      {% set q = dict(query) %}{% set _ = q.update({"chat": c.id}) %}
+      <li><a href="/pipeline/whatsapp?{{ q | urlencode }}" class="{% if o and o.row.id == c.id %}is-on{% endif %}{% if c.unread %} is-unread{% endif %}"{% if o and o.row.id == c.id %} aria-current="true"{% endif %}>
+        {{ ui.avatar(c.who) }}
+        <span class="plx-wa-chat-body">
+          <span class="plx-wa-chat-top"><strong>{{ c.who }}</strong>
+            <time>{{ c.last_at.astimezone(tz).strftime("%-I:%M %p" if c.last_at.astimezone(tz).date() == now.astimezone(tz).date() else "%-d %b") }}</time></span>
+          <span class="plx-wa-chat-last">{{ c.last_text or "—" }}</span>
+          <span class="plx-wa-chat-tags">{{ ui.badge(c.segment, c.segment_label) }}{% if c.needs_reply %} {{ ui.badge("warn", "Needs reply") }}{% endif %}{% if c.unread %}<span class="plx-wa-unread" aria-label="{{ c.unread }} unread">{{ c.unread }}</span>{% endif %}</span>
+        </span></a></li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    {{ ui.empty("No chats here" if search or show != "all" else "No chats yet",
+                "Try another filter or search." if search or show != "all" else "Chats appear once the AI sends someone on your lists the brochure, or they message you.") }}
+    {% endif %}
   </div>
-  {% if number %}
-  <p>From <strong>{{ number.verified_name or "your WhatsApp number" }}</strong>{% if number.display_number %} ({{ number.display_number }}){% endif %}.</p>
-  {% else %}
-  <div class="alert alert-notice" role="status">No WhatsApp number is connected to this workspace yet. Messages wait here until one is.</div>
-  {% endif %}
+
+  <div class="plx-wa-thread">
+    {% if o %}
+    {% set p = person %}
+    <header class="plx-wa-thread-head">
+      {% set q = dict(query) %}
+      <a class="plx-wa-back" href="/pipeline/whatsapp{{ '?' ~ (q | urlencode) if q else '' }}">{{ icon("chev-left", 16) }}<span class="sr-only">All chats</span></a>
+      {{ ui.avatar(o.who) }}
+      <div><h2>{{ o.who }}</h2><p class="pl-muted">{{ p.phone | mask }} · {{ "College HOD" if p.kind == "hod" else "Student" }}</p></div>
+      {% if can_reply and chat.state not in ("opted_out", "off") %}
+      <form method="post" action="/pipeline/whatsapp/{{ chat.id }}/{{ 'hand-back' if chat.state in ('team', 'handoff', 'limit', 'business_app') else 'take-over' }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button class="btn btn-quiet" type="submit">{{ "Hand back to the AI" if chat.state in ("team", "handoff", "limit", "business_app") else "Take over" }}</button>
+      </form>
+      {% endif %}
+    </header>
+    <p class="plx-wa-state plx-wa-state-{{ chat.state }}">{{ icon("sparkles" if chat.state == "ai" else "users", 14) }}{{ chat.state_text | replace("{until}", chat.ai_paused_until.astimezone(tz).strftime("%-d %b, %-I:%M %p") if chat.ai_paused_until else "") }}</p>
+    <ol class="plx-wa-msgs" aria-label="Messages">
+      {% for m in messages %}
+      <li class="plx-wa-msg is-{{ 'in' if m.direction == 'in' else 'out' }} by-{{ m.author }}{% if m.status == 'failed' %} is-failed{% endif %}">
+        {% if m.direction == "out" %}<span class="plx-wa-by">{{ {"ai": "AI", "team": m.sent_by_name or "Your team", "business_app": "WhatsApp Business app"}.get(m.author, "Sent") }}{% if m.template %} · approved message{% endif %}</span>{% endif %}
+        {% if m.tap %}<span class="plx-wa-tap plx-wa-tap-{{ m.tap_tone }}">{{ icon("check" if m.tap_tone == "ok" else "close" if m.tap_tone == "no" else "spark", 13) }}{{ m.body }}</span>
+        {% elif m.kind == "document" %}<span class="plx-wa-doc">{{ icon("file", 18) }}<span><strong>{{ m.filename or ("Brochure" if m.direction == "out" else "Document") }}</strong>
+          {% if m.kept %}<small>Kept as their resume: under Documents</small>{% elif m.direction == "out" %}<small>PDF</small>{% endif %}</span></span>{% if m.body %}<p>{{ m.body }}</p>{% endif %}
+        {% elif m.kind == "image" %}<span class="plx-wa-doc">{{ icon("file", 18) }}<span><strong>Photo</strong>{% if m.kept %}<small>Kept as their resume: under Documents</small>{% endif %}</span></span>{% if m.body %}<p>{{ m.body }}</p>{% endif %}
+        {% elif m.kind == "text" or m.kind == "template" %}<p>{{ m.body }}</p>
+        {% elif m.kind == "audio" %}<p><em>Voice note</em>{% if m.transcript %}: “{{ m.transcript }}”{% endif %}</p>
+        {% else %}<p><em>{{ {"video": "Video", "sticker": "Sticker", "location": "Location", "contacts": "Contact card", "reaction": "Reaction"}.get(m.kind, "Message") }}</em>{% if m.body %} {{ m.body }}{% endif %}</p>{% endif %}
+        <span class="plx-wa-meta">{{ m.at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }}{% if m.direction == "out" %} · {% if m.status == "failed" %}<span class="field-error">not sent{% if m.error %}: {{ m.error }}{% endif %}</span>{% else %}{{ m.status }}{% endif %}{% endif %}</span>
+      </li>
+      {% else %}
+      <li class="plx-wa-none pl-muted">No messages yet.</li>
+      {% endfor %}
+    </ol>
+    {% if can_reply %}
+    {% if o.send_block %}
+    <p class="plx-wa-blocked">{{ icon("clock", 15) }}{{ o.send_block }}</p>
+    {% else %}
+    <form method="post" action="/pipeline/whatsapp/{{ chat.id }}/reply" class="plx-wa-compose">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label><span class="sr-only">Message</span><textarea class="field" name="text" rows="2" maxlength="4096" required placeholder="Write a message…">{{ draft or "" }}</textarea></label>
+      <button class="btn btn-primary" type="submit">{{ icon("callout", 15) }}Send</button>
+    </form>
+    <p class="pl-muted plx-small plx-wa-compose-note">Sent from {{ number.verified_name or "your WhatsApp number" if number else "your WhatsApp number" }}. The AI stays out of the chat for 12 hours after.</p>
+    {% endif %}
+    {% endif %}
+    {% else %}
+    {{ ui.empty("Choose a chat", "Its messages, the brochures sent, the YES / NO taps and any resume show here.") }}
+    {% endif %}
+  </div>
+
+  <aside class="plx-wa-person" aria-label="Contact details">
+    {% if o %}
+    {% set p = person %}
+    <div class="plx-profile-top">{{ ui.avatar(o.who, "plx-avatar-lg") }}
+      <div><h3>{{ o.who }}</h3><p>{{ ui.badge(p.segment, p.segment_label) }}</p></div></div>
+    <dl class="plx-wa-facts">
+      <div><dt>Phone</dt><dd>{{ p.phone | mask }}</dd></div>
+      <div><dt>Type</dt><dd>{{ "College HOD" if p.kind == "hod" else "Student" }}</dd></div>
+      {% if p.college %}<div><dt>College</dt><dd>{{ p.college }}</dd></div>{% endif %}
+      {% if p.kind == "student" %}<div><dt>Course and year</dt><dd>{{ [p.interest, p.branch, p.year_of_passing] | select | join(" · ") or "—" }}</dd></div>
+      {% elif p.branch %}<div><dt>Department</dt><dd>{{ p.branch }}</dd></div>{% endif %}
+      <div><dt>WhatsApp</dt><dd>{% if p.no_contact %}{{ ui.badge("no", "Contact stopped") }}{% elif chat.opted_out_at %}{{ ui.badge("no", "Sent STOP") }}{% elif p.whatsapp_ok %}{{ ui.badge("ok", "Said yes on the call") }}{% elif p.whatsapp_ok is false %}{{ ui.badge("no", "Said no on the call") }}{% else %}{{ ui.badge("quiet", "Not asked") }}{% endif %}</dd></div>
+      {% if p.meeting_text %}<div><dt>Meeting</dt><dd>{{ p.meeting_text }}</dd></div>{% endif %}
+      {% if p.batch_course %}<div><dt>Batch</dt><dd>{{ p.batch_course }}, {{ p.batch_starts.strftime("%-d %b") }}</dd></div>{% endif %}
+    </dl>
+    {% if files %}
+    <h4 class="plx-wa-sub">Documents</h4>
+    <ul class="plx-wa-files">{% for f in files %}<li><a href="/pipeline/files/{{ f.id }}">{{ icon("download", 14) }}{{ f.filename }}</a> <span class="pl-muted">{{ [(f.size_bytes / 1024) | round | int, 1] | max }} KB</span></li>{% endfor %}</ul>
+    {% endif %}
+    <a class="btn btn-quiet plx-wa-view" href="/pipeline/people/{{ p.id }}">{{ icon("user", 15) }}View person</a>
+    {% if can_edit %}
+    <h4 class="plx-wa-sub">Quick actions</h4>
+    {% if not p.no_contact and call_steps %}
+    <form method="post" action="/pipeline/people/{{ p.id }}/call" class="plx-act">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="whatsapp">
+      <label class="field-label">Call now
+        <select class="field" name="step">{% for key, label in call_steps %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label>
+      <button class="btn btn-primary" type="submit">{{ icon("phone", 15) }}Call now</button>
+    </form>
+    {% endif %}
+    {% if p.kind == "hod" %}
+    <form method="post" action="/pipeline/people/{{ p.id }}" class="plx-act">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="whatsapp">
+      <label class="field-label">Meeting date and time <input class="field" type="datetime-local" name="meeting_at" required></label>
+      <button class="btn btn-quiet" type="submit" name="what" value="meeting">{{ icon("calendar", 15) }}{{ "Change the meeting" if p.meeting_at else "Set meeting" }}</button>
+    </form>
+    {% elif p.segment != "enrolled" %}
+    <form method="post" action="/pipeline/people/{{ p.id }}" class="plx-act">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="whatsapp">
+      <label class="field-label">Batch
+        <select class="field" name="batch"><option value="">No batch yet</option>
+          {% for b in batches %}<option value="{{ b.id }}">{{ b.course }}, {{ b.starts_on.strftime("%-d %b %Y") }}</option>{% endfor %}</select></label>
+      <button class="btn btn-quiet" type="submit" name="what" value="enrolled">{{ icon("trophy", 15) }}Mark enrolled</button>
+    </form>
+    {% endif %}
+    {% if not p.no_contact %}
+    <form method="post" action="/pipeline/people/{{ p.id }}" class="plx-act">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="whatsapp">
+      <button class="btn btn-danger" type="submit" name="what" value="stop" data-confirm="Stop all contact with {{ p.name or 'this person' }}? No more calls or WhatsApp messages, and the number goes on the do-not-call list.">{{ icon("x-circle", 15) }}Stop contact</button>
+    </form>
+    {% endif %}
+    {% endif %}
+    {% else %}
+    {{ ui.empty("Contact details", "Open a chat to see who it is, their stage and quick actions.") }}
+    {% endif %}
+  </aside>
+</section>
+
+<section class="plx-card plx-wa-rules" aria-labelledby="rules-heading">
+  <h2 id="rules-heading">{{ icon("users", 18) }}Who gets a message</h2>
+  <p class="card-sub">Only people who said yes to WhatsApp on the call, whose number is one of the
+    <a href="/pipeline#pilot">test numbers</a> ({{ pilot_numbers | count }} now), between 9 AM and 8 PM. Nobody who said no, sent STOP or asked not to be called.
+    {% if number %}Sent from <strong>{{ number.verified_name or "your WhatsApp number" }}</strong>{% if number.display_number %} ({{ number.display_number }}){% endif %}.{% endif %}</p>
   {% if waiting %}
-  <h3 class="pl-group">Waiting to be sent</h3>
-  <ul class="pl-tasks">
+  <h3 class="plx-wa-sub">Waiting to be sent ({{ waiting | count }})</h3>
+  <ul class="plx-wa-waiting">
     {% for t in waiting %}
-    <li><a href="/pipeline/people/{{ t.person_id }}"><strong>{{ t.name or (t.phone | mask) }}</strong></a>: {{ t.title }}{% if t.last_error %} <span class="pl-muted">{{ t.last_error }}</span>{% endif %}</li>
+    <li>{{ ui.avatar(t.name or (t.phone | mask)) }}<a href="/pipeline/people/{{ t.person_id }}"><strong>{{ t.name or (t.phone | mask) }}</strong></a> <span>{{ t.title }}</span>{% if t.last_error %} <span class="pl-muted">{{ t.last_error }}</span>{% endif %}</li>
     {% endfor %}
   </ul>
   {% endif %}
 </section>
 
-<section class="card" aria-labelledby="brochure-heading" id="brochures">
-  <div>
-    <h2 id="brochure-heading">Brochures</h2>
-    <p class="card-sub">A PDF of at most 10 MB. Until you upload one, a plain sample made from your batches is used. The link in the messages stays the same when you change it.</p>
-  </div>
+<section class="plx-card" aria-labelledby="brochure-heading" id="brochures">
+  <h2 id="brochure-heading">{{ icon("file", 18) }}Brochures</h2>
+  <p class="card-sub">A PDF of at most 10 MB for each group. Until you upload one, a plain sample made from your batches is used. The link in the messages stays the same when you replace it.</p>
+  <div class="plx-wa-brochures">
   {% for which, file in brochures %}
-  <div class="pl-brochure">
-    <h3 class="pl-group">{{ "For students" if which == "students" else "For colleges" }}</h3>
-    <p>{% if file %}<strong>{{ file.filename }}</strong> <span class="pl-muted">({{ (file.size_bytes / 1024) | round | int }} KB)</span>
-       {% else %}<span class="pl-chip pl-seg-waiting_reply">Sample in use</span>{% endif %}
-       {% if token %} · <a href="{{ base_url }}/b/{{ token }}/{{ which }}" target="_blank" rel="noopener">Open</a>{% endif %}</p>
-    {% if can_edit %}
-    <form method="post" action="/pipeline/brochure" enctype="multipart/form-data" class="pl-add">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <input type="hidden" name="which" value="{{ which }}">
-      <label>PDF <input type="file" name="file" accept="application/pdf,.pdf" required></label>
-      <button class="btn btn-quiet" type="submit">Upload</button>
-    </form>
-    {% if file %}
-    <form method="post" action="/pipeline/brochure/remove">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <input type="hidden" name="which" value="{{ which }}">
-      <button class="btn btn-quiet" type="submit">Use the sample instead</button>
-    </form>
-    {% endif %}
-    {% endif %}
-  </div>
+    <div class="plx-wa-brochure">
+      <div class="plx-wa-brochure-top"><span class="plx-wa-pdf" aria-hidden="true">PDF</span>
+        <div><h3>{{ "For students" if which == "students" else "For colleges (HODs)" }}</h3>
+          <p>{% if file %}{{ ui.badge("ok", "Uploaded") }} <span class="pl-muted">{{ file.filename }} · {{ [(file.size_bytes / 1024) | round | int, 1] | max }} KB</span>
+             {% else %}{{ ui.badge("warn", "Sample in use") }}{% endif %}</p></div></div>
+      <div class="plx-wa-brochure-actions">
+        {% if token %}<a class="btn btn-quiet" href="{{ base_url }}/b/{{ token }}/{{ which }}" target="_blank" rel="noopener">{{ icon("external", 15) }}Preview</a>{% endif %}
+        {% if can_edit and file %}
+        <form method="post" action="/pipeline/brochure/remove">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="which" value="{{ which }}">
+          <button class="btn btn-quiet" type="submit">Use the sample instead</button>
+        </form>
+        {% endif %}
+      </div>
+      {% if can_edit %}
+      <form method="post" action="/pipeline/brochure" enctype="multipart/form-data" class="plx-wa-upload">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="which" value="{{ which }}">
+        <label class="field-label">{{ "Replace with a PDF" if file else "Replace the sample with a PDF" }} <input class="field" type="file" name="file" accept="application/pdf,.pdf" required></label>
+        <button class="btn btn-primary" type="submit">Upload PDF</button>
+      </form>
+      {% endif %}
+    </div>
   {% endfor %}
+  </div>
 </section>
 
-<section class="card" aria-labelledby="templates-heading" id="templates">
-  <div>
-    <h2 id="templates-heading">The messages</h2>
-    <p class="card-sub">WhatsApp lets a business start a chat only with messages Meta has approved. Once someone replies, the AI can answer freely for 24 hours, and sends the brochure PDF when they tap Yes. Meta charges for each message it delivers.</p>
-  </div>
+<section class="plx-card" aria-labelledby="templates-heading" id="templates">
+  <h2 id="templates-heading">{{ icon("check", 18) }}Message approval</h2>
+  <p class="card-sub">WhatsApp lets a business start a chat only with messages Meta has approved. Once someone replies, the AI can answer freely for 24 hours, and sends the brochure PDF when they tap Yes. Meta charges for each message it delivers.</p>
+  <ul class="plx-wa-templates">
   {% for t in templates %}
-  <div class="pl-template">
-    <p><strong>{{ t.name }}</strong> <span class="pl-muted">{{ t.category | lower }}</span>
-      {% if t.status %}<span class="pl-chip {{ 'pl-seg-interested' if t.status.status == 'APPROVED' else 'pl-seg-no' if t.status.status in ('REJECTED', 'DISABLED', 'PAUSED') else 'pl-seg-waiting_reply' }}">{{ t.status.status | lower | replace("_", " ") | capitalize }}</span>
-        {% if t.status.reason %}<span class="pl-muted">{{ t.status.reason }}</span>{% endif %}
-      {% else %}<span class="pl-chip">Not sent for review</span>{% endif %}</p>
-    <blockquote class="pl-quote">{{ t.body }}
-      {%- if t.yes or t.brochure %}<span class="pl-buttons">{% if t.yes %}<span>{{ t.yes }}</span><span>{{ t.no }}</span>{% endif %}{% if t.brochure %}<span>View brochure</span>{% endif %}</span>{% endif %}</blockquote>
-  </div>
+    {% set st = t.status.status if t.status else "" %}
+    <li>
+      <div class="plx-wa-template-top"><strong>{{ t.name }}</strong> <span class="pl-muted">{{ t.category | lower }}</span>
+        {% if st == "APPROVED" %}{{ ui.badge("ok", "Approved") }}{% elif st in ("REJECTED", "DISABLED", "PAUSED") %}{{ ui.badge("no", st | lower | capitalize) }}{% elif st %}{{ ui.badge("warn", st | lower | replace("_", " ") | capitalize) }}{% else %}{{ ui.badge("quiet", "Not sent for review") }}{% endif %}
+        {% if t.status and t.status.reason %}<span class="pl-muted">{{ t.status.reason }}</span>{% endif %}</div>
+      <blockquote class="pl-quote">{{ t.body }}
+        {%- if t.yes or t.brochure %}<span class="pl-buttons">{% if t.yes %}<span>{{ t.yes }}</span><span>{{ t.no }}</span>{% endif %}{% if t.brochure %}<span>View brochure</span>{% endif %}</span>{% endif %}</blockquote>
+    </li>
   {% endfor %}
+  </ul>
   {% if can_edit and unsent %}
   {% if number %}
   <form method="post" action="/pipeline/templates">

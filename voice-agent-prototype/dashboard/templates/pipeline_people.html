@@ -79,7 +79,7 @@
             <summary aria-label="Actions for {{ p.name or 'this person' }}">{{ icon("more", 18) }}</summary>
             <div class="plx-menu-list">
               <a href="/pipeline/people/{{ p.id }}">{{ icon("user", 15) }}Open</a>
-              {% if p.chat_id %}<a href="/whatsapp/chats/{{ p.chat_id }}">{{ icon("whatsapp", 15) }}WhatsApp chat</a>{% endif %}
+              {% if p.chat_id %}<a href="/pipeline/whatsapp?chat={{ p.chat_id }}">{{ icon("whatsapp", 15) }}WhatsApp chat</a>{% endif %}
               {% if can_edit %}
               <a href="/pipeline/people/{{ p.id }}#todo">{{ icon("clipboard", 15) }}Add a to-do</a>
               {% if p.segment not in ("no", "hod_no") %}

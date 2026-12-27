@@ -724,3 +724,146 @@ async def replies_once(db: Database, graph, secret: bytes, base_url: str, now: d
             except Exception:  # noqa: BLE001
                 pass
     return lines
+
+
+# ------------------------------------------------------------------ the inbox (Pipeline redesign, phase 6, 27 Dec 2026)
+# The chats of the people on the lists, in three columns: the list, the chat and the person. The team's messages go
+# through whatsapp.team_reply (its 24-hour window, STOP and roles), and during the pilot only to a test number of
+# someone who hasn't said no to WhatsApp or asked not to be contacted.
+
+INBOX_SHOW = {"all": "All", "unread": "Unread", "needs_reply": "Needs reply", "interested": "Interested",
+              "no": "Not interested"}
+INTERESTED = ("interested", "resume_received", "enrolled", "hod_yes", "hod_meeting")
+SAID_NO = ("no", "hod_no")
+YES_LABELS = [t.yes.lower() for t in TEMPLATES if t.yes]
+NO_LABELS = [t.no.lower() for t in TEMPLATES if t.no]
+INBOX_LIMIT = 100
+
+_INBOX = """
+SELECT c.id, c.phone, c.name AS wa_name, c.last_at, c.last_text, c.unread, c.last_in_at, c.opted_out_at,
+       c.ai_paused_until, c.paused_why, c.number_id, p.id AS person_id, p.name, p.kind, p.segment, p.college,
+       p.no_contact, (c.opted_out_at IS NULL AND c.last_in_at IS NOT NULL
+                      AND c.last_in_at > coalesce(o.at, '-infinity'::timestamptz)) AS needs_reply
+FROM whatsapp_chats c
+JOIN pipeline_people p ON p.workspace_id = %(ws)s AND p.phone = c.phone
+LEFT JOIN LATERAL (SELECT max(m.at) AS at FROM whatsapp_messages m WHERE m.workspace_id = %(ws)s
+                   AND m.chat_id = c.id AND m.direction = 'out') o ON true
+WHERE c.workspace_id = %(ws)s
+"""
+
+
+def _inbox_where(show: str, search: str) -> tuple[str, dict]:
+    where = {"all": "", "unread": " AND c.unread > 0", "interested": " AND p.segment = ANY(%(yes_seg)s)",
+             "no": " AND p.segment = ANY(%(no_seg)s)",
+             "needs_reply": " AND c.opted_out_at IS NULL AND c.last_in_at > coalesce(o.at, '-infinity'::timestamptz)"}[show]
+    args = {"yes_seg": list(INTERESTED), "no_seg": list(SAID_NO)}
+    search = " ".join(search.split())[:80]
+    if search:
+        digits = "".join(ch for ch in search if ch.isdigit())
+        where += (" AND (p.name ILIKE %(like)s OR c.name ILIKE %(like)s OR p.college ILIKE %(like)s"
+                  + (" OR c.phone LIKE %(digits)s" if len(digits) >= 4 else "") + ")")
+        args |= {"like": "%" + search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%",
+                 "digits": f"%{digits[-10:]}%"}
+    return where, args
+
+
+async def inbox(db: Database, session: Session, *, show: str = "", search: str = "", opened: str = "",
+                now: datetime | None = None) -> dict:
+    """The list of chats (filtered, searched), the four cards and the chat opened (read by opening it)."""
+    now = now or datetime.now(timezone.utc)
+    show = show if show in INBOX_SHOW else "all"
+    where, args = _inbox_where(show, search)
+    week = now - timedelta(days=7)
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        ws = await pipeline._on(q)
+        tz = ZoneInfo(ws["timezone"] or "Asia/Kolkata")
+        chats = await q.all(_INBOX + where + " ORDER BY c.last_at DESC LIMIT %(n)s", **args, n=INBOX_LIMIT)
+        counts = await q.one(
+            "SELECT count(*) AS all, count(*) FILTER (WHERE x.unread > 0) AS unread,"
+            " count(*) FILTER (WHERE x.needs_reply) AS needs_reply,"
+            " count(*) FILTER (WHERE x.segment = ANY(%(yes_seg)s)) AS interested,"
+            " count(*) FILTER (WHERE x.segment = ANY(%(no_seg)s)) AS no FROM (" + _INBOX + ") x",
+            yes_seg=list(INTERESTED), no_seg=list(SAID_NO))
+        kpi = await q.one(
+            "SELECT count(*) FILTER (WHERE m.direction = 'out' AND m.at >= %(week)s AND m.status <> 'failed') AS sent,"
+            " count(*) FILTER (WHERE m.direction = 'out' AND m.at >= %(today)s AND m.status <> 'failed') AS sent_today,"
+            " count(DISTINCT m.chat_id) FILTER (WHERE m.direction = 'out' AND m.at >= %(week)s) AS messaged,"
+            " count(DISTINCT m.chat_id) FILTER (WHERE m.direction = 'in' AND m.at >= %(week)s) AS replied,"
+            " count(DISTINCT m.chat_id) FILTER (WHERE m.direction = 'in' AND m.kind IN ('button', 'interactive')"
+            "   AND lower(btrim(m.body)) = ANY(%(yes)s)) AS yes,"
+            " count(DISTINCT m.chat_id) FILTER (WHERE m.direction = 'in' AND m.kind IN ('button', 'interactive')"
+            "   AND lower(btrim(m.body)) = ANY(%(no)s)) AS no"
+            " FROM whatsapp_messages m JOIN whatsapp_chats c ON c.workspace_id = %(ws)s AND c.id = m.chat_id"
+            " JOIN pipeline_people p ON p.workspace_id = %(ws)s AND p.phone = c.phone WHERE m.workspace_id = %(ws)s",
+            week=week, today=datetime.combine(now.astimezone(tz).date(), time(0), tz), yes=YES_LABELS, no=NO_LABELS)
+        kpi["resumes"] = (await q.one("SELECT count(*) AS n FROM pipeline_people WHERE workspace_id = %(ws)s"
+                                      " AND resume_at IS NOT NULL"))["n"]
+        cid = pipeline._uuid(opened) if opened else None
+        mine = await q.one(_INBOX + " AND c.id = %(id)s", id=cid) if cid else None
+    kpi["reply_pct"] = round(100 * kpi["replied"] / kpi["messaged"]) if kpi["messaged"] else 0
+    for c in chats:
+        c["who"] = c["name"] or c["wa_name"] or pipeline.mask(c["phone"])
+        c["segment_label"] = pipeline._label(c["segment"])
+    found = None
+    if mine is not None:  # a chat of someone on the lists; anything else opens nothing
+        found = await whatsapp.chat_view(db, session, str(mine["id"]))
+        person = await pipeline.person(db, session, str(mine["person_id"])) if found else None
+        if found and person:
+            ids = [m["id"] for m in found["messages"]]
+            async with db.workspace(session.workspace_id, session.user_id) as q:
+                kept = {r["wa_message_id"]: r["kind"] for r in await q.all(
+                    "SELECT wa_message_id, kind FROM pipeline_events WHERE workspace_id = %(ws)s"
+                    " AND wa_message_id = ANY(%(ids)s)", ids=ids)} if ids else {}
+            for m in found["messages"]:
+                m["kept"] = kept.get(m["id"]) == "resume"
+                m["tap"] = m["direction"] == "in" and m["kind"] in ("button", "interactive")
+                low = (m["body"] or "").strip().lower()
+                m["tap_tone"] = "ok" if low in YES_LABELS else "no" if low in NO_LABELS else "info"
+            # the chat and its messages over the person page's short ones
+            found = {**person, **found, "who": mine["name"] or mine["wa_name"] or pipeline.mask(mine["phone"]),
+                     "row": mine, "send_block": _send_block(person["person"], ws, found["chat"], now)}
+        else:
+            found = None
+    for c in chats:
+        if found and c["id"] == found["row"]["id"]:
+            c["unread"] = 0
+    return {"chats": chats, "show": show, "shows": INBOX_SHOW, "counts": counts, "search": search, "kpi": kpi,
+            "opened": found, "tz": tz, "can_reply": session.can(*whatsapp.CAN_REPLY)}
+
+
+def _send_block(person: dict, ws: dict, chat: dict, now: datetime) -> str:
+    """Why the team can't write in this chat now ("" when it can)."""
+    if person["no_contact"]:
+        return "They asked not to be contacted, so nothing is sent to them."
+    if person["whatsapp_ok"] is False:
+        return "They said no to WhatsApp on the call, so nothing is sent to them."
+    if chat.get("opted_out_at"):
+        return "They sent STOP. Nothing is sent to them until they send START."
+    if person["phone"] not in (ws["pilot_numbers"] or []):
+        return "During the pilot, messages go only to the test numbers."
+    if not whatsapp.window_open(chat, now):
+        return ("WhatsApp lets you write only within 24 hours of their last message. "
+                "The AI's approved messages still go out by the rules; or call them.")
+    return ""
+
+
+async def team_message(db: Database, graph, secret: bytes, session: Session, chat_id: str, text: str,
+                       ip: str | None, now: datetime | None = None) -> str:
+    """The team's message in a chat from the Pipeline's WhatsApp page: the pilot's checks, then
+    whatsapp.team_reply (which sends it, keeps the AI out a while and logs it). "" when sent, else why not."""
+    now = now or datetime.now(timezone.utc)
+    if not session.can(*whatsapp.CAN_REPLY):
+        return "Only the workspace's owner or a manager can write here."
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        ws = await pipeline._on(q)
+        cid = pipeline._uuid(chat_id)
+        row = await q.one("SELECT c.*, p.no_contact, p.whatsapp_ok, p.phone AS person_phone FROM whatsapp_chats c"
+                          " JOIN pipeline_people p ON p.workspace_id = %(ws)s AND p.phone = c.phone"
+                          " WHERE c.workspace_id = %(ws)s AND c.id = %(id)s", id=cid) if cid else None
+    if row is None:
+        return "That chat isn't with someone on your lists."
+    blocked = _send_block({"no_contact": row["no_contact"], "whatsapp_ok": row["whatsapp_ok"],
+                           "phone": row["person_phone"]}, ws, row, now)
+    if blocked:
+        return blocked
+    return await whatsapp.team_reply(db, graph, secret, session, str(row["id"]), text, ip, now)

@@ -183,7 +183,7 @@
   <section class="plx-card" aria-labelledby="wa-heading">
     <h2 id="wa-heading">{{ icon("whatsapp", 17) }}WhatsApp</h2>
     {% if messages %}
-    <ul class="plx-wa">
+    <ul class="plx-wa-latest">
       {% for m in messages %}
       <li class="is-{{ m.direction }}"><p>{{ (m.body or ("[" ~ m.kind ~ "]")) | truncate(140) }}</p>
         <small>{{ "Them" if m.direction == "in" else ("AI" if m.author == "ai" else "Team") }} · {{ m.at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }}{% if m.status == "failed" %} · <span class="plx-no">not sent</span>{% endif %}</small></li>
@@ -191,7 +191,7 @@
     </ul>
     {% elif person.whatsapp_ok %}<p class="pl-muted">No messages yet.</p>
     {% else %}<p class="pl-muted">No messages: WhatsApp goes only to people who said yes to it on the call.</p>{% endif %}
-    {% if chat %}<a class="btn btn-quiet" href="/whatsapp/chats/{{ chat.id }}">Open the WhatsApp chat</a>{% endif %}
+    {% if chat %}<a class="btn btn-quiet" href="/pipeline/whatsapp?chat={{ chat.id }}">Open the WhatsApp chat</a>{% endif %}
   </section>
 </aside>
 </div>

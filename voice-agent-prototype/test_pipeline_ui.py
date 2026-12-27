@@ -40,6 +40,7 @@ from dashboard.config import load_dashboard_settings  # noqa: E402
 from dashboard.otp import FakeSender  # noqa: E402
 from dashboard.testdb import throwaway_database  # noqa: E402
 from dashboard.web import create_app  # noqa: E402
+from dashboard.whatsapp_api import MockGraph, seal  # noqa: E402
 from test_dashboard_auth import ORIGIN, SECRET, sign_in  # noqa: E402
 
 failures = 0
@@ -115,6 +116,14 @@ def call_rows(html: str) -> list[str]:
     return html.split("<tbody>", 1)[1].split("</tbody>", 1)[0].split("<tr ")[1:]
 
 
+def wa_chats(html: str) -> dict[str, str]:
+    """The WhatsApp page's list of chats: each one's HTML by the name shown."""
+    if '<ul class="plx-wa-chats">' not in html:
+        return {}
+    body = html.split('<ul class="plx-wa-chats">', 1)[1].split("</ul>", 1)[0]
+    return {r.split("<strong>", 1)[1].split("</strong>", 1)[0]: r for r in body.split("<li>")[1:]}
+
+
 def seen(client, referer: str = ""):
     """Mark all as read, pressed on a page (its address in the referer)."""
     token = client.cookies.get("cv_csrf")
@@ -123,12 +132,12 @@ def seen(client, referer: str = ""):
 
 
 def flow(urls) -> None:
-    sender = FakeSender()
+    sender, graph = FakeSender(), MockGraph()
     config = load_dashboard_settings({"CALLVILO_ENV": "development", "DATABASE_URL": urls.dashboard,
                                       "CALLVILO_SECRET": SECRET, "OTP_SENDER": "dev"})
 
     def app():
-        return create_app(config, sender=sender, watch_pipeline=False, watch_whatsapp=False, watch_notices=False,
+        return create_app(config, sender=sender, graph=graph, watch_pipeline=False, watch_whatsapp=False, watch_notices=False,
                           sync_calendars=False)
 
     with TestClient(app(), follow_redirects=False) as owner, TestClient(app(), follow_redirects=False) as manager, \
@@ -380,7 +389,7 @@ def flow(urls) -> None:
         wa = html.split('id="wa-heading"', 1)[1].split("</section>", 1)[0]
         check("WhatsApp: the latest messages, theirs and the AI's, and the chat's link",
               wa.index("Here is the brochure") < wa.index(">YES<") and 'class="is-in"' in wa and 'class="is-out"' in wa
-              and f'href="/whatsapp/chats/{chat}"' in wa, wa[:600])
+              and f'href="/pipeline/whatsapp?chat={chat}"' in wa, wa[:600])
         check("actions: call now, mark enrolled with a batch, mark no, stop (asks first), a note", all(t in html for t in (
             f'action="/pipeline/people/{ravi}/call"', 'value="enrolled"', 'value="no"', 'value="stop" data-confirm=',
             'value="note"')))
@@ -679,6 +688,148 @@ def flow(urls) -> None:
         admin(urls, "UPDATE memberships SET role = 'manager' WHERE user_id = %s", mgr)
         check("the other workspace sees only its own call", "Their secret call" in other.get("/pipeline/calls").text
               and "Java" not in other.get("/pipeline/calls").text)
+
+        print("\nWhatsApp")
+        admin(urls, "UPDATE pipeline_people SET segment = CASE id WHEN %s THEN 'interested' WHEN %s THEN 'hod_no'"
+                    " ELSE 'waiting_reply' END, no_contact = false WHERE id IN (%s, %s, %s)", ravi, rao, ravi, rao, priya)
+        admin(urls, "UPDATE whatsapp_numbers SET token = %s, verified_name = 'Example Placements' WHERE id = %s",
+              seal(config.secret, ws, "meta-token-for-tests"), wa_number)
+        admin(urls, "UPDATE whatsapp_chats SET last_in_at = now() - interval '80 minutes', last_at = now() - interval"
+                    " '80 minutes', last_text = 'YES', unread = 2, name = 'Ravi K' WHERE id = %s", chat)
+        doc = admin(urls, "INSERT INTO whatsapp_messages (workspace_id, chat_id, direction, author, kind, body, status, at,"
+                          " filename) VALUES (%s, %s, 'in', 'customer', 'document', '', 'received', now() - interval"
+                          " '79 minutes', 'ravi-cv.pdf') RETURNING id", ws, chat)[0][0]
+        admin(urls, "INSERT INTO pipeline_events (workspace_id, person_id, kind, summary, wa_message_id) VALUES"
+                    " (%s, %s, 'resume', 'Sent their resume on WhatsApp (ravi-cv.pdf).', %s)", ws, ravi, doc)
+        admin(urls, "UPDATE whatsapp_messages SET kind = 'button', body = 'Yes, interested' WHERE chat_id = %s"
+                    " AND body = 'YES'", chat)
+        rao_chat = admin(urls, "INSERT INTO whatsapp_chats (workspace_id, number_id, user_id, phone, last_at, last_text,"
+                               " last_in_at) VALUES (%s, %s, 'IN.706', '+919800000706', now() - interval '3 hours',"
+                               " 'Not now', now() - interval '3 hours') RETURNING id", ws, wa_number)[0][0]
+        admin(urls, "INSERT INTO whatsapp_messages (workspace_id, chat_id, direction, author, kind, body, status, at,"
+                    " template) VALUES (%s, %s, 'out', 'ai', 'template', 'Dear Dr. Rao, thank you.', 'read', now() -"
+                    " interval '4 hours', 'placement_college_brochure'), (%s, %s, 'in', 'customer', 'button', 'Not now',"
+                    " 'received', now() - interval '3 hours', '')", ws, rao_chat, ws, rao_chat)
+        quiet = admin(urls, "INSERT INTO whatsapp_chats (workspace_id, number_id, user_id, phone, last_at, last_text)"
+                            " VALUES (%s, %s, 'IN.702', '+919800000702', now() - interval '5 hours', 'Hello') RETURNING id",
+                      ws, wa_number)[0][0]
+        admin(urls, "INSERT INTO whatsapp_messages (workspace_id, chat_id, direction, author, kind, body, status, at,"
+                    " template) VALUES (%s, %s, 'out', 'ai', 'template', 'Hello, thank you for calling.', 'delivered',"
+                    " now() - interval '5 hours', 'placement_student_brochure')", ws, quiet)
+        outsider = admin(urls, "INSERT INTO whatsapp_chats (workspace_id, number_id, user_id, phone, last_at, last_text,"
+                               " name) VALUES (%s, %s, 'IN.555', '+919800000555', now(), 'A shop customer', 'Shop Customer')"
+                               " RETURNING id", ws, wa_number)[0][0]
+
+        html = owner.get("/pipeline/whatsapp").text
+        chats = wa_chats(html)
+        check("cards: sent (today), replied (share), YES (resumes), NO",
+              kpi(html, "Messages sent")[1] == "3" and kpi(html, "Replied")[1:] == ("2", "67% of the people messaged, 7 days")
+              and kpi(html, "Interested (YES)")[1] == "1" and kpi(html, "Not interested (NO)")[1] == "1",
+              [kpi(html, k) for k in ("Messages sent", "Replied", "Interested (YES)", "Not interested (NO)")])
+        check("the list: people on the lists only, newest first, with stage, unread and needs reply",
+              list(chats) == ["Ravi", "Dr. Rao", "+91 98••• ••702"] and "Shop Customer" not in html
+              and 'aria-label="2 unread"' in chats["Ravi"] and "Needs reply" in chats["Ravi"]
+              and "Needs reply" in chats["Dr. Rao"] and "Needs reply" not in chats["+91 98••• ••702"], list(chats))
+        check("  nothing opened: the two empty columns", "Choose a chat" in html and "Contact details" in html)
+        nav = html.split('<nav class="plx-wa-filters"', 1)[1].split("</nav>", 1)[0]
+        counts = {k: nav.split(f'?show={k}"', 1)[1].split("<span>", 1)[1].split("<", 1)[0] for k in
+                  ("unread", "needs_reply", "interested", "no")}
+        check("filters with their counts", counts == {"unread": "1", "needs_reply": "2", "interested": "1", "no": "1"},
+              counts)
+        check("  Unread / Needs reply / Interested / Not interested",
+              list(wa_chats(owner.get("/pipeline/whatsapp?show=unread").text)) == ["Ravi"]
+              and list(wa_chats(owner.get("/pipeline/whatsapp?show=needs_reply").text)) == ["Ravi", "Dr. Rao"]
+              and list(wa_chats(owner.get("/pipeline/whatsapp?show=interested").text)) == ["Ravi"]
+              and list(wa_chats(owner.get("/pipeline/whatsapp?show=no").text)) == ["Dr. Rao"],
+              [list(wa_chats(owner.get(f"/pipeline/whatsapp?show={k}").text)) for k in ("unread", "needs_reply", "interested", "no")])
+        check("search by college, by number (spaces ignored), nothing found",
+              list(wa_chats(owner.get("/pipeline/whatsapp?q=RISE").text)) == ["Dr. Rao"]
+              and list(wa_chats(owner.get("/pipeline/whatsapp?q=98000%2000702").text)) == ["+91 98••• ••702"]
+              and "No chats here" in owner.get("/pipeline/whatsapp?q=nobody").text)
+        check("  a filter kept in the search and the chat links",
+              '<input type="hidden" name="show" value="no">' in owner.get("/pipeline/whatsapp?show=no").text
+              and f'href="/pipeline/whatsapp?show=no&amp;chat={rao_chat}"' in owner.get("/pipeline/whatsapp?show=no").text,
+              re.findall(r'href="/pipeline/whatsapp\?[^"]*chat=[^"]*"', owner.get("/pipeline/whatsapp?show=no").text))
+
+        html = owner.get(f"/pipeline/whatsapp?chat={chat}").text
+        thread = html.split('<div class="plx-wa-thread">', 1)[1].split('<aside class="plx-wa-person"', 1)[0]
+        side = html.split('<aside class="plx-wa-person"', 1)[1].split("</aside>", 1)[0]
+        check("a chat opened: the brochure message, the YES tap, the resume kept, the composer", "Here is the brochure"
+              in thread and 'plx-wa-tap plx-wa-tap-ok' in thread and "Yes, interested" in thread
+              and "ravi-cv.pdf" in thread and "Kept as their resume" in thread
+              and "During the pilot, messages go only to the test numbers." in thread, re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", thread))[:900])
+        check("  read by opening it", admin(urls, "SELECT unread FROM whatsapp_chats WHERE id = %s", chat) == [(0,)]
+              and 'aria-label="2 unread"' not in html)
+        check("  the person: masked phone, type, college, WhatsApp yes, documents, quick actions back here",
+              "+919800000701" not in side and "+91 98" in side and "Student" in side and "Said yes on the call" in side
+              and "priya-cv.pdf" not in side and 'name="back" value="whatsapp"' in side and "Call now" in side
+              and "Mark enrolled" in side and "Stop contact" in side and "Set meeting" not in side, side[:400])
+        html = owner.get(f"/pipeline/whatsapp?chat={rao_chat}").text
+        side = html.split('<aside class="plx-wa-person"', 1)[1].split("</aside>", 1)[0]
+        check("an HOD: Set meeting, no Mark enrolled; the NO tap in red", "Set meeting" in side and "Mark enrolled" not in side
+              and "plx-wa-tap plx-wa-tap-no" in html and "approved message" in html)
+        for ref in (outsider, "not-a-chat", stranger):
+            r = owner.get(f"/pipeline/whatsapp?chat={ref}")
+            check(f"  {str(ref)[:12]}…: opens nothing (not on the lists, unknown, another workspace's)",
+                  r.status_code == 200 and "Choose a chat" in r.text and "A shop customer" not in r.text.split(
+                      '<div class="plx-wa-thread">', 1)[1])
+
+        where = f"http://testserver/pipeline/whatsapp?show=needs_reply&chat={chat}"
+        r = post(owner, f"/pipeline/whatsapp/{chat}/reply", {"text": "Thanks Ravi, we'll call you."}, where)
+        check("not a test number: refused, the same chat still open", r.status_code == 400
+              and "only to the test numbers" in r.text and "<h2>Ravi</h2>" in r.text and not graph.texts(),
+              (r.status_code, re.findall(r'alert-error" role="alert">([^<]*)', r.text), graph.texts()))
+        admin(urls, "UPDATE workspaces SET pilot_numbers = ARRAY['+919800000701', '+919800000706', '+919800000702']"
+                    " WHERE id = %s", ws)
+        r = post(owner, f"/pipeline/whatsapp/{chat}/reply", {"text": "Thanks Ravi, we'll call you."}, where)
+        sent = graph.texts()
+        check("a test number who said yes, inside 24 hours: sent through WhatsApp, back to the same chat",
+              r.status_code == 303 and r.headers["location"] == f"/pipeline/whatsapp?show=needs_reply&chat={chat}&done=sent"
+              and len(sent) == 1 and sent[0]["text"]["body"] == "Thanks Ravi, we'll call you.", (r.headers.get("location"), sent))
+        check("  kept as the team's, the AI paused, no longer needs a reply",
+              admin(urls, "SELECT author, status, sent_by FROM whatsapp_messages WHERE chat_id = %s AND direction = 'out'"
+                          " ORDER BY at DESC LIMIT 1", chat) == [("team", "sent", me)]
+              and admin(urls, "SELECT paused_why FROM whatsapp_chats WHERE id = %s", chat) == [("team",)]
+              and "Ravi" not in wa_chats(owner.get("/pipeline/whatsapp?show=needs_reply").text))
+        r = post(owner, f"/pipeline/whatsapp/{quiet}/reply", {"text": "Hello?"}, f"http://testserver/pipeline/whatsapp?chat={quiet}")
+        check("no reply from them in 24 hours: refused (approved messages only)", r.status_code == 400
+              and "within 24 hours" in r.text and len(graph.texts()) == 1)
+        html = owner.get(f"/pipeline/whatsapp?chat={quiet}").text
+        check("  and said so instead of the composer", "WhatsApp lets you write only within 24 hours" in html
+              and f'action="/pipeline/whatsapp/{quiet}/reply"' not in html)
+        admin(urls, "UPDATE pipeline_people SET whatsapp_ok = false WHERE id = %s", rao)
+        r = post(owner, f"/pipeline/whatsapp/{rao_chat}/reply", {"text": "Hello sir"})
+        check("said no to WhatsApp on the call: refused", r.status_code == 400 and "said no to WhatsApp" in r.text
+              and len(graph.texts()) == 1)
+        r = post(owner, f"/pipeline/whatsapp/{outsider}/reply", {"text": "Hi"})
+        check("a chat with someone not on the lists: refused here", r.status_code == 400
+              and "isn&#39;t with someone on your lists" in r.text and len(graph.texts()) == 1)
+
+        r = post(owner, f"/pipeline/whatsapp/{chat}/hand-back", {}, f"http://testserver/pipeline/whatsapp?chat={chat}")
+        check("hand back to the AI: back to the chat", r.headers.get("location") == f"/pipeline/whatsapp?chat={chat}&done=hand_back"
+              and admin(urls, "SELECT ai_paused_until FROM whatsapp_chats WHERE id = %s", chat) == [(None,)])
+        r = post(owner, f"/pipeline/whatsapp/{chat}/take-over", {}, f"http://testserver/pipeline/whatsapp?chat={chat}")
+        check("  take over", r.status_code == 303 and admin(urls, "SELECT paused_why FROM whatsapp_chats WHERE id = %s",
+                                                            chat) == [("team",)])
+        check("  any other word: refused", post(owner, f"/pipeline/whatsapp/{chat}/delete", {}).status_code == 403)
+        r = post(owner, f"/pipeline/people/{ravi}", {"what": "note", "note": "Asked about fees on WhatsApp", "back": "whatsapp"},
+                 f"http://testserver/pipeline/whatsapp?chat={chat}&done=sent")
+        check("a quick action from the person column: back to the same chat (one notice)",
+              r.headers.get("location") == f"/pipeline/whatsapp?chat={chat}&done=note")
+        r = post(owner, f"/pipeline/people/{ravi}/call", {"step": "nonsense", "back": "whatsapp"},
+                 f"http://testserver/pipeline/whatsapp?chat={chat}")
+        check("  refused: said on the WhatsApp page, the chat still open", r.status_code == 400
+              and "Choose which call" in r.text and f'action="/pipeline/whatsapp/{chat}/reply"' in r.text)
+
+        admin(urls, "UPDATE memberships SET role = 'viewer' WHERE user_id = %s", mgr)
+        html = manager.get(f"/pipeline/whatsapp?chat={chat}").text
+        r = post(manager, f"/pipeline/whatsapp/{chat}/reply", {"text": "Hi"})
+        check("someone who can't change things: reads the chat; no composer, take over or actions; sending refused",
+              "Here is the brochure" in html and "/reply" not in html and "take-over" not in html and "hand-back" not in html
+              and 'name="back" value="whatsapp"' not in html and "Upload PDF" not in html
+              and r.status_code == 400 and len(graph.texts()) == 1)
+        admin(urls, "UPDATE memberships SET role = 'manager' WHERE user_id = %s", mgr)
+        admin(urls, "UPDATE workspaces SET pilot_numbers = '{}' WHERE id = %s", ws)
 
         admin(urls, "UPDATE workspaces SET pipeline = false WHERE id = %s", ws)
         r = seen(owner)

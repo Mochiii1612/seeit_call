@@ -1598,7 +1598,11 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         try:
             await pipeline.act(db, session, person_id, fields.get("what", ""), fields, client_ip(request))
         except pipeline.Refused as exc:
+            if fields.get("back") == "whatsapp":
+                return await wa_page(request, session, {"error": str(exc)}, 400)
             return await person_page(request, session, person_id, {"error": str(exc)}, 400)
+        if fields.get("back") == "whatsapp":  # the person column on the WhatsApp page
+            return wa_back(request, fields.get("what", "")[:12])
         if fields.get("back") == "list":  # a row's menu on People: back to the same list, filters and page kept
             back = urlsplit(request.headers.get("referer", ""))
             if back.path == "/pipeline/people":
@@ -1765,7 +1769,11 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         except pipeline.Refused as exc:
             if fields.get("back") == "calls":
                 return await calls_page(request, session, {"error": str(exc)}, 400)
+            if fields.get("back") == "whatsapp":
+                return await wa_page(request, session, {"error": str(exc)}, 400)
             return await person_page(request, session, person_id, {"error": str(exc)}, 400)
+        if fields.get("back") == "whatsapp":
+            return wa_back(request, "call")
         if fields.get("back") == "calls":
             back = todo_back(request, "/pipeline/calls")
             return RedirectResponse(back + ("&" if "?" in back else "?") + "done=call", status_code=303)
@@ -1776,8 +1784,51 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     async def wa_page(request: Request, session: auth.Session, extra: dict | None = None, status: int = 200) -> Response:
         if not await pipeline_on(session):
             return RedirectResponse("/", status_code=303)
+        qp = request.query_params
+        if request.method == "POST":  # refused: the same chat, filter and search as the page it was sent from
+            ref = urlsplit(request.headers.get("referer", ""))
+            qp = dict(parse_qsl(ref.query)) if ref.path == "/pipeline/whatsapp" else {}
         view = await pipeline_whatsapp.templates_view(db, session, settings.dashboard_url)
-        return await pipeline_view(request, session, "pipeline_whatsapp.html", view, extra, status)
+        view |= await pipeline_whatsapp.inbox(db, session, show=qp.get("show", ""), search=qp.get("q", "")[:80],
+                                             opened=qp.get("chat", ""))
+        query = {k: v for k, v in (("show", "" if view["show"] == "all" else view["show"]), ("q", view["search"])) if v}
+        return await pipeline_view(request, session, "pipeline_whatsapp.html", {**view, "query": query},
+                                   {"outbound_mode": settings.outbound, **(extra or {})}, status)
+
+    def wa_back(request: Request, done: str) -> RedirectResponse:
+        back = todo_back(request, "/pipeline/whatsapp")
+        return RedirectResponse(back + ("&" if "?" in back else "?") + f"done={done}", status_code=303)
+
+    @app.post("/pipeline/whatsapp/{chat_id}/reply")
+    async def pipeline_wa_reply(request: Request, chat_id: str) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        if not await pipeline_on(session):
+            return RedirectResponse("/", status_code=303)
+        error = await pipeline_whatsapp.team_message(db, wa_graph, settings.secret, session, chat_id,
+                                                     fields.get("text", ""), client_ip(request))
+        if error:
+            return await wa_page(request, session, {"error": error, "draft": fields.get("text", "")[:4096]}, 400)
+        return wa_back(request, "sent")
+
+    @app.post("/pipeline/whatsapp/{chat_id}/{how}")
+    async def pipeline_wa_hand(request: Request, chat_id: str, how: str) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        if how not in ("take-over", "hand-back") or not await pipeline_on(session):
+            return refused("Not allowed", 403)
+        change = whatsapp.take_over if how == "take-over" else whatsapp.hand_back
+        if not await change(db, session, chat_id, client_ip(request)):
+            return refused("Not allowed", 403)
+        return wa_back(request, how.replace("-", "_"))
 
     @app.get("/pipeline/whatsapp")
     async def pipeline_wa(request: Request) -> Response:
