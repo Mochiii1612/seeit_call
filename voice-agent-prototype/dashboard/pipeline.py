@@ -729,39 +729,108 @@ async def home(db: Database, session: Session, now: datetime, funnel_range: str 
             "total": sum(counts.values()), "can_edit": can_edit(session)}
 
 
-async def people(db: Database, session: Session, list_key: str, search: str, page: int) -> dict:
-    list_key = list_key if list_key in SEGMENTS or list_key in ("", "students", "hods") else ""
+PEOPLE_SINCE = {"today": ("Today", 0), "7": ("Last 7 days", 7), "30": ("Last 30 days", 30)}
+PEOPLE_MORE = {"resume": "Sent a resume", "whatsapp": "WhatsApp allowed", "stopped": "Contact stopped"}
+
+
+async def people(db: Database, session: Session, list_key: str, search: str, page: int, kind: str = "",
+                 since: str = "", more: tuple[str, ...] = (), now: datetime | None = None) -> dict:
+    """People, filtered by list (stage), kind, last activity and the "More filters" (resume, WhatsApp allowed,
+    contact stopped), searched by name, number (spaces and +91 ignored) or college."""
+    if list_key in ("students", "hods"):  # the old list links: a kind
+        kind, list_key = list_key[:-1], ""
+    list_key = list_key if list_key in SEGMENTS else ""
+    kind = kind if kind in ("student", "hod") else ""
+    since = since if since in PEOPLE_SINCE else ""
+    more = tuple(m for m in PEOPLE_MORE if m in more)
     search = _text(search)[:60]
+    now = now or datetime.now(INDIA)
     async with db.workspace(session.workspace_id, session.user_id) as q:
-        await _on(q)
+        ws = await _on(q)
+        tz = ZoneInfo(ws["timezone"] or "Asia/Kolkata")
         where = " WHERE p.workspace_id = %(ws)s"
-        if list_key == "students":
-            where += " AND p.kind = 'student'"
-        elif list_key == "hods":
-            where += " AND p.kind = 'hod'"
-        elif list_key:
+        if kind:
+            where += " AND p.kind = %(kind)s"
+        if list_key:
             where += " AND p.segment = %(seg)s"
+        if since:
+            where += " AND p.updated_at >= %(from)s"
+        if "resume" in more:
+            where += (" AND EXISTS (SELECT 1 FROM pipeline_files f WHERE f.workspace_id = %(ws)s AND f.person_id = p.id"
+                      " AND f.kind = 'resume')")
+        if "whatsapp" in more:
+            where += " AND p.whatsapp_ok"
+        if "stopped" in more:
+            where += " AND p.no_contact"
+        digits = "".join(ch for ch in search if ch.isdigit())
         if search:
-            where += " AND (p.name ILIKE %(like)s OR p.phone LIKE %(like)s OR p.college ILIKE %(like)s)"
+            where += (" AND (p.name ILIKE %(like)s OR p.college ILIKE %(like)s OR p.phone LIKE %(like)s"
+                      + (" OR p.phone LIKE %(digits)s" if len(digits) >= 4 else "") + ")")
         like = "%" + search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-        total = (await q.one("SELECT count(*) AS n FROM pipeline_people p" + where, seg=list_key, like=like))["n"]
+        days = PEOPLE_SINCE[since][1] if since else 0
+        start = datetime.combine((now.astimezone(tz) - timedelta(days=days)).date(), time(0), tz)
+        args = {"kind": kind, "seg": list_key, "from": start, "like": like, "digits": f"%{digits[-10:]}%"}
+        total = (await q.one("SELECT count(*) AS n FROM pipeline_people p" + where, **args))["n"]
         rows = await q.all(
-            "SELECT p.*, (SELECT t.title FROM pipeline_tasks t WHERE t.person_id = p.id AND t.status = 'open'"
-            " ORDER BY t.due_at NULLS LAST LIMIT 1) AS next_task FROM pipeline_people p" + where
-            + " ORDER BY p.updated_at DESC LIMIT %(n)s OFFSET %(off)s", seg=list_key, like=like, n=PAGE_SIZE,
+            "SELECT p.id, p.name, p.phone, p.kind, p.college, p.segment, p.no_contact, p.whatsapp_ok, p.summary,"
+            " p.updated_at, t.title AS next_task, t.owner AS next_owner, t.due_at AS next_due,"
+            " e.at AS last_at, e.kind AS last_kind,"
+            " EXISTS (SELECT 1 FROM pipeline_files f WHERE f.workspace_id = %(ws)s AND f.person_id = p.id"
+            " AND f.kind = 'resume') AS has_resume,"
+            " (SELECT c.id FROM whatsapp_chats c WHERE c.workspace_id = %(ws)s AND c.phone = p.phone"
+            " ORDER BY c.last_at DESC LIMIT 1) AS chat_id"
+            " FROM pipeline_people p"
+            " LEFT JOIN LATERAL (SELECT title, owner, due_at FROM pipeline_tasks WHERE workspace_id = %(ws)s"
+            " AND person_id = p.id AND status = 'open' ORDER BY due_at NULLS LAST LIMIT 1) t ON true"
+            " LEFT JOIN LATERAL (SELECT at, kind FROM pipeline_events WHERE workspace_id = %(ws)s"
+            " AND person_id = p.id ORDER BY at DESC LIMIT 1) e ON true" + where
+            + " ORDER BY coalesce(e.at, p.updated_at) DESC, p.id LIMIT %(n)s OFFSET %(off)s", **args, n=PAGE_SIZE,
             off=max(0, page - 1) * PAGE_SIZE)
         counts = {r["segment"]: r["n"] for r in await q.all(
             "SELECT segment, count(*) AS n FROM pipeline_people WHERE workspace_id = %(ws)s GROUP BY segment")}
+        kinds = {r["kind"]: r["n"] for r in await q.all(
+            "SELECT kind, count(*) AS n FROM pipeline_people WHERE workspace_id = %(ws)s GROUP BY kind")}
     for r in rows:
         r["segment_label"] = _label(r["segment"])
-    return {"rows": rows, "total": total, "list": list_key, "search": search, "page": max(1, page),
-            "pages": max(1, -(-total // PAGE_SIZE)), "counts": counts,
-            "tabs": [("", "Everyone", sum(counts.values()))]
-            + [(k, _label(k), counts.get(k, 0)) for k in STUDENT_LISTS if k != "new" or counts.get(k)]
-            + [(k, _label(k), counts.get(k, 0)) for k in HOD_LISTS], "can_edit": can_edit(session)}
+        r["last_text"] = ago(r["last_at"] or r["updated_at"], now)
+    stages = [(k, _label(k), counts.get(k, 0)) for k in STUDENT_LISTS if k != "new" or counts.get(k)] \
+        + [(k, _label(k), counts.get(k, 0)) for k in HOD_LISTS] \
+        + ([("wrong_number", _label("wrong_number"), counts["wrong_number"])] if counts.get("wrong_number") else [])
+    filtered = bool(list_key or kind or since or more or search)
+    return {"rows": rows, "total": total, "list": list_key, "kind": kind, "since": since, "more": more,
+            "search": search, "page": max(1, page), "pages": max(1, -(-total // PAGE_SIZE)), "counts": counts,
+            "stages": stages, "since_options": PEOPLE_SINCE, "more_options": PEOPLE_MORE, "filtered": filtered,
+            "kpi": {"total": sum(counts.values()), "students": kinds.get("student", 0), "hods": kinds.get("hod", 0)},
+            "query": {k: v for k, v in (("list", list_key), ("kind", kind), ("since", since), ("q", search))
+                      if v} | ({"more": list(more)} if more else {}),
+            "can_edit": can_edit(session)}
 
 
-async def person(db: Database, session: Session, person_id: str) -> dict | None:
+def ago(at: datetime | None, now: datetime) -> str:
+    """"Just now", "25 min ago", "3 h ago", "Yesterday", "4 days ago", then the date."""
+    if at is None:
+        return ""
+    seconds = max(0, (now - at).total_seconds())
+    if seconds < 60:
+        return "Just now"
+    if seconds < 3600:
+        return f"{int(seconds // 60)} min ago"
+    if seconds < 86400:
+        return f"{int(seconds // 3600)} h ago"
+    days = int(seconds // 86400)
+    if days == 1:
+        return "Yesterday"
+    if days < 7:
+        return f"{days} days ago"
+    local = at.astimezone(now.tzinfo or INDIA)
+    return f"{local.day} {local:%b}" + (f" {local.year}" if local.year != now.year else "")
+
+
+TIMELINE_SHOW = {"calls": ("Calls", ("call", "rule")), "whatsapp": ("WhatsApp", ("whatsapp", "resume")),
+                 "team": ("Team", ("team",))}
+
+
+async def person(db: Database, session: Session, person_id: str, show: str = "") -> dict | None:
     async with db.workspace(session.workspace_id, session.user_id) as q:
         ws = await _on(q)
         pid = _uuid(person_id)
@@ -781,6 +850,20 @@ async def person(db: Database, session: Session, person_id: str) -> dict | None:
                             " WHERE workspace_id = %(ws)s AND person_id = %(id)s ORDER BY created_at DESC", id=pid)
         chat = await q.one("SELECT id FROM whatsapp_chats WHERE workspace_id = %(ws)s AND phone = %(p)s"
                            " ORDER BY last_at DESC LIMIT 1", p=found["phone"])
+        messages = list(reversed(await q.all(
+            "SELECT direction, author, kind, body, status, at FROM whatsapp_messages WHERE workspace_id = %(ws)s"
+            " AND chat_id = %(c)s ORDER BY at DESC, created_at DESC LIMIT 5", c=chat["id"]))) if chat else []
+        call_ids = [e["call_id"] for e in events if e["call_id"]]
+        calls = {r["id"]: r for r in await q.all(
+            "SELECT id, duration_s, recording_path <> '' AS recorded, direction FROM calls"
+            " WHERE workspace_id = %(ws)s AND id = ANY(%(ids)s)", ids=call_ids)} if call_ids else {}
+    show = show if show in TIMELINE_SHOW else ""
+    counts = {k: sum(1 for e in events if e["kind"] in kinds) for k, (_, kinds) in TIMELINE_SHOW.items()}
+    for e in events:
+        call = calls.get(e["call_id"]) if e["call_id"] else None
+        e["recorded"] = bool(call and call["recorded"])
+        e["length"] = duration_text(call["duration_s"]) if call and call["duration_s"] is not None else ""
+    shown = [e for e in events if not show or e["kind"] in TIMELINE_SHOW[show][1]]
     found["segment_label"] = _label(found["segment"])
     if found["meeting_at"]:
         at = found["meeting_at"].astimezone(ZoneInfo(ws["timezone"] or "Asia/Kolkata"))
@@ -790,8 +873,12 @@ async def person(db: Database, session: Session, person_id: str) -> dict | None:
              if (k != "batch_reminder" or found["batch_id"]) and (k != "meeting_reminder" or found["meeting_at"])
              and (k not in ("batch_reminder", "feedback", "resume_chase") or found["kind"] == "student")
              and (k != "meeting_reminder" or found["kind"] == "hod")]
-    return {"person": found, "events": events, "tasks": tasks, "batches": batches, "can_edit": can_edit(session),
-            "files": files, "chat": chat, "call_steps": steps,
+    open_tasks = [t for t in tasks if t["status"] == "open"]
+    return {"person": found, "events": shown, "all_events": len(events), "tasks": tasks, "open_count": len(open_tasks),
+            "batches": batches, "can_edit": can_edit(session), "files": files, "chat": chat, "messages": messages,
+            "call_steps": steps, "show": show, "timeline_tabs": [(k, v[0], counts[k]) for k, v in TIMELINE_SHOW.items()],
+            "last_at": events[0]["at"] if events else found["updated_at"],
+            "recordings": sum(1 for e in events if e["recorded"]),
             "details": [(label, found[key]) for key, label in (("college", "College"), ("branch", "Branch or department"),
                                                                 ("year_of_passing", "Year of passing"),
                                                                 ("interest", "What they want")) if found[key]]

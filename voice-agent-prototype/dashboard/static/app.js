@@ -343,7 +343,7 @@ for (const form of document.querySelectorAll("form[data-autosubmit]")) {
 }
 
 // An employee card's ⋮ menu: one open at a time; closes on a click outside it or on Escape.
-const cardMenus = Array.from(document.querySelectorAll(".card-menu, .cal-menu"));  // and the Calendar's Show menu
+const cardMenus = Array.from(document.querySelectorAll(".card-menu, .cal-menu, .plx-menu, .plx-more"));  // and the Calendar's Show menu, People's row menus and More filters
 if (cardMenus.length) {
   for (const menu of cardMenus) {
     menu.addEventListener("toggle", () => {

@@ -1546,7 +1546,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             number = max(1, int(qp.get("page", "1")))
         except ValueError:
             number = 1
-        view = await pipeline.people(db, session, qp.get("list", ""), qp.get("q", ""), number)
+        view = await pipeline.people(db, session, qp.get("list", ""), qp.get("q", ""), number, qp.get("kind", ""),
+                                     qp.get("since", ""), tuple(qp.getlist("more")), datetime.now(pipeline_tz()))
         return await pipeline_view(request, session, "pipeline_people.html", view, {"typed": {}, **(extra or {})}, status)
 
     @app.get("/pipeline/people")
@@ -1574,7 +1575,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                           status: int = 200) -> Response:
         if not await pipeline_on(session):
             return RedirectResponse("/", status_code=303)
-        view = await pipeline.person(db, session, person_id)
+        view = await pipeline.person(db, session, person_id, request.query_params.get("show", ""))
         if view is None:
             return RedirectResponse("/pipeline/people", status_code=303)
         return await pipeline_view(request, session, "pipeline_person.html", view, extra, status)
@@ -1598,6 +1599,11 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             await pipeline.act(db, session, person_id, fields.get("what", ""), fields, client_ip(request))
         except pipeline.Refused as exc:
             return await person_page(request, session, person_id, {"error": str(exc)}, 400)
+        if fields.get("back") == "list":  # a row's menu on People: back to the same list, filters and page kept
+            back = urlsplit(request.headers.get("referer", ""))
+            if back.path == "/pipeline/people":
+                return RedirectResponse(back.path + (f"?{back.query}" if back.query else ""), status_code=303)
+            return RedirectResponse("/pipeline/people", status_code=303)
         return RedirectResponse(f"/pipeline/people/{person_id}?done={fields.get('what', '')[:12]}", status_code=303)
 
     @app.post("/pipeline/people/{person_id}/task")

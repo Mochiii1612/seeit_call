@@ -4,63 +4,136 @@
 {% block main %}
 {% import "_pipeline_ui.html" as ui with context %}
 {% call ui.head("people", "People", "Students and college HODs, each on one list, with what happens next.") %}
-  <a class="btn btn-primary" href="#add">{{ icon("plus", 16) }}Add a person</a>
+  {% if can_edit %}<a class="btn btn-primary" href="#add" data-open-modal="add">{{ icon("plus", 16) }}Add a person</a>{% endif %}
 {% endcall %}
-{% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+{% if error and not typed %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
 
-<nav class="pl-lists" aria-label="Lists">
-  {% for key, label, n in tabs %}
-  <a href="/pipeline/people{{ '?list=' + key if key else '' }}"{% if list == key %} class="is-on" aria-current="page"{% endif %}>{{ label }} <span>{{ n }}</span></a>
-  {% endfor %}
-</nav>
+<div class="plx-kpis">
+  {{ ui.kpi("violet", "users", "Total people", kpi.total, kpi.students ~ " students · " ~ kpi.hods ~ " HODs", "/pipeline/people") }}
+  {{ ui.kpi("blue", "spark", "Interested", counts.get("interested", 0), "Want a course or a job", "/pipeline/people?list=interested") }}
+  {{ ui.kpi("amber", "clock", "Waiting for reply", counts.get("waiting_reply", 0), "Asked YES or NO on WhatsApp", "/pipeline/people?list=waiting_reply") }}
+  {{ ui.kpi("pink", "trophy", "Enrolled", counts.get("enrolled", 0), counts.get("resume_received", 0) ~ (" resume" if counts.get("resume_received", 0) == 1 else " resumes") ~ " received", "/pipeline/people?list=enrolled") }}
+</div>
 
-<section class="card">
-  <form method="get" action="/pipeline/people" class="pl-search" role="search">
-    {% if list %}<input type="hidden" name="list" value="{{ list }}">{% endif %}
-    <label for="pl-q" class="sr-only">Search by name, number or college</label>
-    <input id="pl-q" type="search" name="q" value="{{ search }}" placeholder="Name, number or college">
-    <button class="btn btn-quiet" type="submit">Search</button>
+<section class="plx-card plx-people" aria-label="People">
+  <form method="get" action="/pipeline/people" class="plx-filters" role="search" data-autosubmit>
+    <label class="plx-filter-search"><span class="sr-only">Search by name, number or college</span>
+      {{ icon("search", 16) }}<input type="search" name="q" value="{{ search }}" placeholder="Search name, number or college"></label>
+    <label><span class="sr-only">Type</span>
+      <select name="kind">
+        <option value="">All types</option>
+        <option value="student"{% if kind == "student" %} selected{% endif %}>Students</option>
+        <option value="hod"{% if kind == "hod" %} selected{% endif %}>College HODs</option>
+      </select></label>
+    <label><span class="sr-only">Stage</span>
+      <select name="list">
+        <option value="">All stages</option>
+        {% for key, label, n in stages %}<option value="{{ key }}"{% if list == key %} selected{% endif %}>{{ label }} ({{ n }})</option>{% endfor %}
+      </select></label>
+    <label><span class="sr-only">Last activity</span>
+      <select name="since">
+        <option value="">Any time</option>
+        {% for key, (label, _) in since_options.items() %}<option value="{{ key }}"{% if since == key %} selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select></label>
+    <details class="plx-more"{% if more %} open{% endif %}>
+      <summary>{{ icon("sliders", 15) }}More filters{% if more %} <span class="plx-more-n">{{ more | count }}</span>{% endif %}</summary>
+      <div class="plx-more-menu">
+        {% for key, label in more_options.items() %}
+        <label class="plx-check"><input type="checkbox" name="more" value="{{ key }}"{% if key in more %} checked{% endif %}> {{ label }}</label>
+        {% endfor %}
+      </div>
+    </details>
+    <button class="btn btn-quiet" type="submit">Apply</button>
+    {% if filtered %}<a class="plx-clear" href="/pipeline/people">Clear</a>{% endif %}
   </form>
+
+  <p class="plx-count">{{ total }} {{ "person" if total == 1 else "people" }}{% if filtered %} match{% endif %}</p>
+
   {% if rows %}
-  <table class="table pl-table">
-    <thead><tr><th scope="col">Who</th><th scope="col">List</th><th scope="col">Summary</th><th scope="col">Next</th></tr></thead>
+  <div class="plx-table-wrap">
+  <table class="plx-table plx-people-table">
+    <thead><tr>
+      <th scope="col">Person</th><th scope="col">Type</th><th scope="col">College</th><th scope="col">Contact</th>
+      <th scope="col">Stage</th><th scope="col">Owner</th><th scope="col">Last activity</th><th scope="col">Next action</th>
+      <th scope="col"><span class="sr-only">Actions</span></th>
+    </tr></thead>
     <tbody>
     {% for p in rows %}
       <tr>
-        <td><a href="/pipeline/people/{{ p.id }}"><strong>{{ p.name or "No name yet" }}</strong></a><br>
-          <span class="pl-muted">{{ p.phone | mask }} · {{ "HOD" if p.kind == "hod" else "Student" }}{% if p.college %} · {{ p.college }}{% endif %}</span></td>
-        <td><span class="pl-chip pl-seg-{{ p.segment }}">{{ p.segment_label }}</span>{% if p.no_contact %} <span class="pl-chip pl-seg-no">No contact</span>{% endif %}</td>
-        <td class="pl-sum">{{ p.summary }}</td>
-        <td>{{ p.next_task or "" }}</td>
+        <td><a class="plx-who" href="/pipeline/people/{{ p.id }}">{{ ui.avatar(p.name) }}
+          <span><strong>{{ p.name or "No name yet" }}</strong>{% if p.summary %}<small>{{ p.summary | truncate(70) }}</small>{% endif %}</span></a></td>
+        <td>{{ "HOD" if p.kind == "hod" else "Student" }}</td>
+        <td>{{ p.college or "—" }}</td>
+        <td class="plx-contact"><span>{{ p.phone | mask }}</span>
+          <span class="plx-marks">
+            {% if p.whatsapp_ok %}<span class="plx-mark plx-mark-wa" title="WhatsApp allowed">{{ icon("whatsapp", 14) }}<span class="sr-only">WhatsApp allowed</span></span>{% endif %}
+            {% if p.has_resume %}<span class="plx-mark" title="Resume received">{{ icon("file", 14) }}<span class="sr-only">Resume received</span></span>{% endif %}
+          </span></td>
+        <td>{{ ui.badge(p.segment, p.segment_label) }}{% if p.no_contact %} {{ ui.badge("no", "No contact") }}{% endif %}</td>
+        <td>{% if p.next_owner == "ai" %}<span class="plx-owner plx-owner-ai">{{ icon("sparkles", 13) }}AI</span>
+          {% elif p.next_owner %}<span class="plx-owner">{{ icon("users", 13) }}Team</span>{% else %}<span class="pl-muted">—</span>{% endif %}</td>
+        <td class="plx-last">{% if p.last_kind %}{{ icon({"call": "phone", "whatsapp": "whatsapp", "resume": "file", "rule": "phone", "team": "users"}.get(p.last_kind, "clock"), 14) }}{% endif %}{{ p.last_text }}</td>
+        <td class="plx-next">{% if p.next_task %}{{ p.next_task | truncate(48) }}{% if p.next_due %}<small>{{ p.next_due.astimezone(tz).strftime("%-d %b, %-I:%M %p") }}</small>{% endif %}{% else %}<span class="pl-muted">Nothing planned</span>{% endif %}</td>
+        <td class="plx-row-menu">
+          <details class="plx-menu">
+            <summary aria-label="Actions for {{ p.name or 'this person' }}">{{ icon("more", 18) }}</summary>
+            <div class="plx-menu-list">
+              <a href="/pipeline/people/{{ p.id }}">{{ icon("user", 15) }}Open</a>
+              {% if p.chat_id %}<a href="/whatsapp/chats/{{ p.chat_id }}">{{ icon("whatsapp", 15) }}WhatsApp chat</a>{% endif %}
+              {% if can_edit %}
+              <a href="/pipeline/people/{{ p.id }}#todo">{{ icon("clipboard", 15) }}Add a to-do</a>
+              {% if p.segment not in ("no", "hod_no") %}
+              <form method="post" action="/pipeline/people/{{ p.id }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="list">
+                <button type="submit" name="what" value="no">{{ icon("close", 15) }}Mark no</button></form>
+              {% endif %}
+              {% if not p.no_contact %}
+              <form method="post" action="/pipeline/people/{{ p.id }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="list">
+                <button class="is-danger" type="submit" name="what" value="stop" data-confirm="Stop all contact with {{ p.name or 'this person' }}? No more calls or WhatsApp messages, and the number goes on the do-not-call list.">{{ icon("x-circle", 15) }}Stop all contact</button></form>
+              {% endif %}
+              {% endif %}
+            </div>
+          </details>
+        </td>
       </tr>
     {% endfor %}
     </tbody>
   </table>
-  {% if pages > 1 %}
-  <nav class="pager" aria-label="Pages of people">
-    {% if page > 1 %}<a class="pager-step" href="?{{ {'list': list, 'q': search, 'page': page - 1} | urlencode }}" rel="prev">Previous</a>{% endif %}
-    <span class="pager-n is-on">{{ page }} of {{ pages }}</span>
-    {% if page < pages %}<a class="pager-step" href="?{{ {'list': list, 'q': search, 'page': page + 1} | urlencode }}" rel="next">Next</a>{% endif %}
-  </nav>
+  </div>
+  {% set base = "/pipeline/people" ~ ("?" ~ (query | urlencode) if query else "") %}
+  <div class="plx-foot">
+    <span class="pl-muted">Showing {{ (page - 1) * 25 + 1 }}–{{ (page - 1) * 25 + (rows | count) }} of {{ total }}</span>
+    {{ ui.pager(page, pages, base) }}
+  </div>
+  {% elif filtered %}
+  {{ ui.empty("Nobody matches" ~ (' "' ~ search ~ '"' if search else " these filters") ~ ".", "Try fewer filters, or clear them to see everyone.") }}
+  {% else %}
+  {{ ui.empty("Nobody here yet.", "People appear after their first call, or add a student or an HOD yourself.") }}
   {% endif %}
-  {% else %}<p class="empty-note">{% if search %}Nobody matches "{{ search }}".{% else %}Nobody on this list yet.{% endif %}</p>{% endif %}
 </section>
 
 {% if can_edit %}
-<section class="card" aria-labelledby="add-heading" id="add">
-  <div>
-    <h2 id="add-heading">Add a person</h2>
-    <p class="card-sub">A student or an HOD who hasn't called. The AI makes the first call (the automatic calls come in a later part of the pilot).</p>
-  </div>
-  <form method="post" action="/pipeline/people" class="pl-add">
+<div class="lp-modal{% if error and typed %} is-open{% endif %}" id="add" role="dialog" aria-modal="true" aria-labelledby="add-title">
+  <a class="lp-modal-back" href="#" aria-label="Close" data-close-modal></a>
+  <form class="lp-modal-card plx-modal-card" method="post" action="/pipeline/people">
     <input type="hidden" name="csrf" value="{{ csrf }}">
-    <label>Mobile number <input name="phone" inputmode="tel" required value="{{ typed.phone or '' }}"></label>
-    <label>Name <input name="name" maxlength="120" value="{{ typed.name or '' }}"></label>
-    <label>Student or HOD
-      <select name="kind"><option value="student">Student</option><option value="hod"{% if typed.kind == "hod" %} selected{% endif %}>College HOD</option></select></label>
-    <label>College <input name="college" maxlength="160" value="{{ typed.college or '' }}"></label>
-    <button class="btn btn-primary" type="submit">Add</button>
+    <div class="lp-modal-head">
+      <h2 id="add-title">Add a person</h2>
+      <a class="lp-p-close" href="#" data-close-modal title="Close">{{ icon("close", 21) }}<span class="sr-only">Close</span></a>
+    </div>
+    <p class="lp-modal-sub">A student or an HOD who hasn't called. The AI makes the first call, in calling hours; during the pilot only a test number can be added.</p>
+    {% if error and typed %}<p class="alert alert-error" role="alert">{{ error }}</p>{% endif %}
+    <div class="lp-modal-grid">
+      <label class="field-label">Name<input class="field" name="name" maxlength="120" autocomplete="off" value="{{ typed.name or '' }}"></label>
+      <label class="field-label">Mobile number<input class="field" name="phone" type="tel" inputmode="tel" maxlength="20" placeholder="98765 43210" required autocomplete="off" value="{{ typed.phone or '' }}"></label>
+      <label class="field-label">Student or HOD
+        <select class="field" name="kind"><option value="student">Student</option><option value="hod"{% if typed.kind == "hod" %} selected{% endif %}>College HOD</option></select></label>
+      <label class="field-label">College<input class="field" name="college" maxlength="160" autocomplete="off" value="{{ typed.college or '' }}"></label>
+    </div>
+    <div class="lp-modal-foot">
+      <a class="btn btn-quiet" href="#" data-close-modal>Cancel</a>
+      <button class="btn btn-primary" type="submit">{{ icon("plus", 16) }}Add</button>
+    </div>
   </form>
-</section>
+</div>
 {% endif %}
 {% endblock %}

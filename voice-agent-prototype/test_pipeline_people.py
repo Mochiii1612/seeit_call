@@ -355,9 +355,10 @@ def flow(urls) -> None:
         r = post(client, "/pipeline/people", {"phone": "9800000201", "name": "Again"})
         check("  not twice", r.status_code == 400 and "on the list already" in r.text)
         admin(urls, "UPDATE workspaces SET pilot_numbers = '{}' WHERE id = %s", ws)
-        r = post(client, "/pipeline/people", {"phone": "9800000103", "name": "Rao"})
+        admin(urls, "INSERT INTO do_not_call (workspace_id, number, source) VALUES (%s, '+919800000304', 'caller')", ws)
+        r = post(client, "/pipeline/people", {"phone": "9800000304", "name": "Rao"})
         check("  a number that asked not to be called: refused", r.status_code == 400 and "asked not to be called"
-              in r.text)
+              in r.text and person(urls, "+919800000304") is None, (r.status_code, r.text.split('role="alert">', 1)[-1][:120]))
 
         print("\nthe 9 AM summary")
         mail = Mail()
