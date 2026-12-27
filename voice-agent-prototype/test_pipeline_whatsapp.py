@@ -333,6 +333,28 @@ def flow(urls) -> None:
         check("Sita taps NO: No, no contact from then on", person(urls, "+919800000401")[1:] == ("no", True)
               and w.graph.texts()[-1]["text"]["body"] == pw.AFTER_NO)
 
+        print("\na real number beside the test number")
+        admin(urls, "UPDATE workspaces SET name = 'Tester''s workspace' WHERE id = %s", ws)
+        karthik = admin(urls, "INSERT INTO employees (workspace_id, name, status, job_type, business_name) VALUES"
+                              " (%s, 'Karthik', 'live', 'education_placement', 'Example Placements') RETURNING id", ws)[0][0]
+        sealed = admin(urls, "SELECT token FROM whatsapp_numbers WHERE workspace_id = %s", ws)[0][0]
+        admin(urls, "INSERT INTO whatsapp_numbers (workspace_id, phone_number_id, waba_id, display_number, verified_name,"
+                    " token, connected_via, employee_id) VALUES (%s, '987654321098', '876543210987', '+91 79953 00000',"
+                    " 'Callvilo', %s, 'admin', %s)", ws, sealed, karthik)
+
+        async def pick(database):
+            async with database.workspace(ws, None) as q:
+                return (await pw._number(q))["phone_number_id"], await pw.business_name(q)
+        picked = w.run(pick)
+        check("the Pipeline's number: its placement employee's, not the older test number",
+              picked[0] == "987654321098", picked)
+        check("  its messages name the employee's business, never a made-up workspace name",
+              picked[1] == "Example Placements", picked)
+        text = client.get("/pipeline/whatsapp").text
+        check("  the page: sent from that number, its five messages still to send for review, no workspace name",
+              "Sent from <strong>Callvilo</strong> (+91 79953 00000)" in text and text.count("Not sent for review") == 5
+              and "Tester&#39;s workspace" not in text.split("Message approval", 1)[-1])
+
         print("\nanother workspace")
         with psycopg.connect(urls.dashboard, autocommit=False) as conn:
             conn.execute("SELECT set_config('app.workspace_id', %s, true)", ("00000000-0000-0000-0000-00000000abcd",))

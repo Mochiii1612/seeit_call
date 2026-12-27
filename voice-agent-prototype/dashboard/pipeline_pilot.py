@@ -47,8 +47,8 @@ async def checklist(db: Database, session: Session, flags: Flags) -> list[Item]:
                               " count(*) FILTER (WHERE starts_on >= current_date) AS coming"
                               " FROM pipeline_batches WHERE workspace_id = %(ws)s")
         credit = await q.one("SELECT coalesce(sum(amount_paise), 0) AS paise FROM credit_ledger WHERE workspace_id = %(ws)s")
-        number = await q.one("SELECT id, status, verified_name FROM whatsapp_numbers WHERE workspace_id = %(ws)s"
-                             " ORDER BY (status = 'connected') DESC LIMIT 1")
+        number = await pipeline_whatsapp._number(q) or await q.one(
+            "SELECT id, status, verified_name FROM whatsapp_numbers WHERE workspace_id = %(ws)s ORDER BY created_at LIMIT 1")
         names = [t.name for t in pipeline_whatsapp.TEMPLATES]
         approved = (await q.one("SELECT count(DISTINCT name) AS n FROM pipeline_templates WHERE workspace_id = %(ws)s"
                                 " AND number_id = %(n)s AND language = %(l)s AND status = 'APPROVED'"

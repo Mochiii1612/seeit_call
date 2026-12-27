@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from dashboard import activity, ai_skip, pipeline, simple_pdf, whatsapp
+from dashboard import activity, ai_skip, pipeline, pipeline_train, simple_pdf, whatsapp
 from dashboard.auth import Session
 from dashboard.db import Database
 from dashboard.whatsapp_api import MetaError, unseal
@@ -271,8 +271,9 @@ async def public_brochure(db: Database, token: str, which: str, today) -> tuple[
     async with db.workspace(row["workspace_id"], None) as q:
         batches = await q.all("SELECT course, starts_on, timing, seats_total, seats_left FROM pipeline_batches"
                               " WHERE workspace_id = %(ws)s ORDER BY starts_on, course")
-    safe = re.sub(r"[^\w -]", "", row["name"]).strip() or "Brochure"
-    return f"{safe} brochure (sample).pdf", sample_brochure(row["name"], batches, which, today)
+        name = await business_name(q) or "Our training"
+    safe = re.sub(r"[^\w -]", "", name).strip() or "Brochure"
+    return f"{safe} brochure (sample).pdf", sample_brochure(name, batches, which, today)
 
 
 async def person_file(db: Database, session: Session, file_id: str) -> dict | None:
@@ -289,9 +290,21 @@ async def person_file(db: Database, session: Session, file_id: str) -> dict | No
 
 
 async def _number(q, employee_id=None) -> dict | None:
-    """The workspace's connected WhatsApp number: the one on the Pipeline's employee if there are several."""
-    return await q.one("SELECT * FROM whatsapp_numbers WHERE workspace_id = %(ws)s AND status = 'connected'"
-                       " ORDER BY (employee_id IS NOT DISTINCT FROM %(e)s) DESC, created_at LIMIT 1", e=employee_id)
+    """The workspace's connected WhatsApp number. With several: the one on the given employee, else the one on the
+    Pipeline's employee (the placement script's), else the first connected (a workspace may keep a test number)."""
+    return await q.one("SELECT n.* FROM whatsapp_numbers n LEFT JOIN employees e ON e.workspace_id = n.workspace_id"
+                       " AND e.id = n.employee_id WHERE n.workspace_id = %(ws)s AND n.status = 'connected'"
+                       " ORDER BY (n.employee_id = %(e)s) IS TRUE DESC, (e.job_type = %(job)s) IS TRUE DESC, n.created_at"
+                       " LIMIT 1", e=employee_id, job=pipeline_train.PLACEMENT_JOB)
+
+
+async def business_name(q) -> str:
+    """The business's name in the Pipeline's messages and brochures: the placement employee's own business name,
+    else the workspace's unless it is one sign-up made up ("Parthiv's workspace"); "" for neither."""
+    row = await q.one("SELECT w.name, (SELECT e.business_name FROM employees e WHERE e.workspace_id = w.id"
+                      " AND e.job_type = %(job)s ORDER BY e.created_at LIMIT 1) AS business FROM workspaces w"
+                      " WHERE w.id = %(ws)s", job=pipeline_train.PLACEMENT_JOB)
+    return pipeline_train._business({"business_name": row["business"]}, {"name": row["name"]}) if row else ""
 
 
 async def _chat_for(q, number_id, phone: str) -> dict:
@@ -320,7 +333,7 @@ async def templates_view(db: Database, session: Session, base_url: str) -> dict:
     """The Pipeline's WhatsApp page: the number, the brochures, our templates and their review."""
     async with db.workspace(session.workspace_id, session.user_id) as q:
         ws = await pipeline._on(q)
-        ws = {**ws, "name": (await q.one("SELECT name FROM workspaces WHERE id = %(ws)s"))["name"]}
+        business = await business_name(q) or "your business"
         number = await _number(q)
         rows = await q.all("SELECT name, status, reason, submitted_at, checked_at FROM pipeline_templates"
                            " WHERE workspace_id = %(ws)s AND number_id = %(n)s AND language = %(l)s",
@@ -334,7 +347,6 @@ async def templates_view(db: Database, session: Session, base_url: str) -> dict:
             " JOIN pipeline_people p ON p.id = t.person_id WHERE t.workspace_id = %(ws)s AND t.status = 'open'"
             " AND t.owner = 'ai' AND t.kind = ANY(%(k)s) ORDER BY t.due_at NULLS LAST LIMIT 30", k=list(FOR_TASK))
     status = {r["name"]: r for r in rows}
-    business = ws["name"] or "your business"
     shown = [{"name": t.name, "category": t.category, "yes": t.yes, "no": t.no,
               "body": filled(t, tuple(v or business for v in t.shown)),
               "brochure": t.brochure, "status": status.get(t.name)} for t in TEMPLATES]
@@ -487,6 +499,7 @@ async def send_task(db: Database, graph, secret: bytes, base_url: str, ws_id, ta
         template = FOR_TASK[task["kind"]]
         ws = await q.one("SELECT name, timezone, pilot_numbers FROM workspaces WHERE id = %(ws)s")
         tz = ZoneInfo(ws["timezone"] or "Asia/Kolkata")
+        business = await business_name(q) or "our team"
         person = await q.one("SELECT * FROM pipeline_people WHERE workspace_id = %(ws)s AND id = %(id)s",
                              id=task["person_id"])
         why = await _blocked(q, person, ws)
@@ -523,7 +536,7 @@ async def send_task(db: Database, graph, secret: bytes, base_url: str, ws_id, ta
                             r="Not sent: the batch or meeting it was for has changed", id=task_id)
             return f"{task['kind']} for {pipeline.mask(person['phone'])}: not sent (its batch or meeting changed)"
     meta_token = unseal(secret, ws_id, number["token"])
-    values = (greeting_name(person["name"], person["kind"]), ws["name"]) + extra
+    values = (greeting_name(person["name"], person["kind"]), business) + extra
     try:
         if meta_token is None:
             raise MetaError("the number's access can't be read: connect it again", code=190)
@@ -612,11 +625,11 @@ async def handle_reply(db: Database, graph, secret: bytes, base_url: str, ws_id,
                              p=m["chat_phone"])
         number = await q.one("SELECT * FROM whatsapp_numbers WHERE workspace_id = %(ws)s AND id = %(id)s",
                              id=chat["number_id"])
-        ws = await q.one("SELECT name FROM workspaces WHERE id = %(ws)s")
+        named = await business_name(q)
         token = await ensure_token(q)
     meta_token = unseal(secret, ws_id, number["token"]) if number and number["status"] == "connected" else None
     who = pipeline.mask(person["phone"])
-    business = re.sub(r"[^\w -]", "", ws["name"]).strip() or "Our"
+    business = re.sub(r"[^\w -]", "", named).strip() or "Our"
     pid = person["id"]
 
     if m["kind"] in ("button", "interactive"):
