@@ -1428,7 +1428,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                                      outbound_on=settings.outbound != "off", google_on=settings.google_enabled)
         sheet["pilot_items"] = await pilot_checklist.checklist(db, session, flags)
         return await pipeline_view(request, session, "pipeline_home.html",
-                                   await pipeline.home(db, session, datetime.now(pipeline_tz())),
+                                   await pipeline.home(db, session, datetime.now(pipeline_tz()),
+                                                       request.query_params.get("range", "7")),
                                    {**sheet, **(extra or {})}, status)
 
     @app.post("/pipeline/notifications/seen")
@@ -1532,7 +1533,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             if not await pipeline_on(session):
                 return RedirectResponse("/", status_code=303)
             return await pipeline_view(request, session, "pipeline_home.html",
-                                       await pipeline.home(db, session, datetime.now(pipeline_tz())), {"error": str(exc)}, 400)
+                                       await pipeline.home(db, session, datetime.now(pipeline_tz()),
+                                                       request.query_params.get("range", "7")), {"error": str(exc)}, 400)
         query = urlencode({"done": "pilot", **({"bad": ", ".join(bad)[:200]} if bad else {})})
         return RedirectResponse(f"/pipeline?{query}#pilot", status_code=303)
 

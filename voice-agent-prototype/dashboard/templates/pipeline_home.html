@@ -9,33 +9,130 @@
 {% endcall %}
 {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
 {% if done == "pilot" %}<div class="alert alert-notice" role="status">Test numbers saved{% if bad %}; not numbers: {{ bad }}{% endif %}.</div>{% endif %}
-{% include "_pipeline_pilot.html" %}
 
-<section class="card" aria-labelledby="lists-heading">
-  <div>
-    <h2 id="lists-heading">The lists</h2>
-    <p class="card-sub">{{ total }} {{ "person" if total == 1 else "people" }} in all; {{ today.calls }} call{{ "" if today.calls == 1 else "s" }} sorted today.</p>
-  </div>
-  <h3 class="pl-group">Students</h3>
-  <div class="pl-counts">
-    {% for key, label, n in students %}{% if key != "new" or n %}
-    <a class="pl-count pl-seg-{{ key }}" href="/pipeline/people?list={{ key }}"><span class="pl-n">{{ n }}</span><span>{{ label }}</span></a>
-    {% endif %}{% endfor %}
-  </div>
-  <h3 class="pl-group">College HODs</h3>
-  <div class="pl-counts">
-    {% for key, label, n in hods %}
-    <a class="pl-count pl-seg-{{ key }}" href="/pipeline/people?list={{ key }}"><span class="pl-n">{{ n }}</span><span>{{ label }}</span></a>
-    {% endfor %}
-  </div>
-</section>
+<div class="plx-kpis">
+  {{ ui.kpi("violet", "users", "Total people", total, "+" ~ kpi.new7 ~ " in the last 7 days", "/pipeline/people") }}
+  {{ ui.kpi("blue", "phone", "Calls today", today.calls, kpi.calls_yesterday ~ " yesterday", "/pipeline/calls") }}
+  {{ ui.kpi("amber", "spark", "Interested", counts.get("interested", 0), counts.get("waiting_reply", 0) ~ " waiting for a reply", "/pipeline/people?list=interested") }}
+  {{ ui.kpi("pink", "trophy", "Enrolled", counts.get("enrolled", 0), counts.get("resume_received", 0) ~ " resume" ~ ("" if counts.get("resume_received", 0) == 1 else "s") ~ " received", "/pipeline/people?list=enrolled") }}
+</div>
 
-{% if google %}
-<section class="card" id="sheet" aria-labelledby="sheet-heading">
-  <div>
-    <h2 id="sheet-heading">Google Sheet</h2>
-    <p class="card-sub">The lists, the to-dos and the calls in a Google Sheet in your Drive, kept up to date every minute. It's a copy: what you type into it is replaced at the next update.</p>
+<div class="plx-grid plx-ov-main">
+  <section class="plx-card plx-a-funnel" aria-labelledby="funnel-heading">
+    <div class="plx-card-head">
+      <div><h2 id="funnel-heading">{{ icon("funnel", 19) }}Pipeline funnel</h2><p>From the first call to enrolment</p></div>
+      <nav class="plx-range" aria-label="Period">
+        {% for key, label in funnel.ranges %}<a href="/pipeline?range={{ key }}"{% if key == funnel.range %} class="is-on" aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}
+      </nav>
+    </div>
+    <ol class="plx-funnel">
+      <li class="plx-f1"><span>{{ icon("phone", 18) }}</span><strong>{{ funnel.talked }}</strong> people on calls</li>
+      <li class="plx-f2"><span>{{ icon("spark", 18) }}</span><strong>{{ funnel.interested }}</strong> interested<small>{{ funnel.interested_pct }}% of them</small></li>
+      <li class="plx-f3"><span>{{ icon("trophy", 18) }}</span><strong>{{ funnel.enrolled }}</strong> enrolled<small>{{ funnel.enrolled_pct }}% of interested</small></li>
+    </ol>
+  </section>
+
+  <section class="plx-card plx-a-lists" aria-labelledby="lists-heading">
+    <div class="plx-card-head">
+      <div><h2 id="lists-heading">{{ icon("layers", 19) }}The lists</h2>
+        <p>{{ total }} {{ "person" if total == 1 else "people" }} · {{ today.calls }} call{{ "" if today.calls == 1 else "s" }} sorted today</p></div>
+      <a class="plx-link" href="/pipeline/people">View all people {{ icon("chev-right", 15) }}</a>
+    </div>
+    <h3 class="plx-group">{{ icon("users", 16) }}Students</h3>
+    <div class="plx-tiles">
+      {% for key, label, n in students %}{% if key not in ("new", "no_response") or n %}
+      <a class="plx-tile plx-seg-{{ key }}" href="/pipeline/people?list={{ key }}"><strong>{{ n }}</strong><span>{{ label }}</span></a>
+      {% endif %}{% endfor %}
+    </div>
+    <h3 class="plx-group">{{ icon("building", 16) }}College HODs</h3>
+    <div class="plx-tiles">
+      {% for key, label, n in hods %}
+      <a class="plx-tile plx-seg-{{ key }}" href="/pipeline/people?list={{ key }}"><strong>{{ n }}</strong><span>{{ label }}</span></a>
+      {% endfor %}
+    </div>
+  </section>
+
+  <div class="plx-stack plx-a-side">
+    {% include "_pipeline_pilot.html" %}
+    <section class="plx-card" aria-labelledby="team-heading">
+      <div class="plx-card-head">
+        <div><h2 id="team-heading">{{ icon("clipboard", 19) }}Today for the team</h2><p>Fee questions, meetings, resumes to read</p></div>
+        <a class="plx-link" href="/pipeline/todo">All to-dos {{ icon("chev-right", 15) }}</a>
+      </div>
+      {% if team_tasks %}
+      <ul class="plx-feed">
+        {% for t in team_tasks[:6] %}
+        <li><span class="plx-feed-icon{% if t.due_at and t.due_at < now %} plx-feed-late{% endif %}">{{ icon("alert" if t.due_at and t.due_at < now else "check", 16) }}</span>
+          <span class="plx-feed-text"><a href="/pipeline/people/{{ t.person_id }}"><strong>{{ t.name or (t.phone | mask) }}</strong></a><span>{{ t.title }}</span></span>
+          {% if t.due_at %}<time class="{{ 'is-late' if t.due_at < now }}" datetime="{{ t.due_at.isoformat() }}">{{ t.due_at.astimezone(tz).strftime("%-I:%M %p") if t.due_at.astimezone(tz).date() == now.date() else t.due_at.astimezone(tz).strftime("%-d %b") }}</time>{% endif %}</li>
+        {% endfor %}
+      </ul>
+      {% else %}{{ ui.empty("Nothing for the team today") }}{% endif %}
+    </section>
+    <section class="plx-card" aria-labelledby="quick-heading">
+      <div class="plx-card-head"><h2 id="quick-heading">{{ icon("bolt", 19) }}Quick actions</h2></div>
+      <div class="plx-quick">
+        <a href="/pipeline/people#add">{{ icon("user", 17) }}Add a person</a>
+        <a href="/pipeline/whatsapp#brochures">{{ icon("upload", 17) }}Upload brochure</a>
+        {% if sheet and sheet.url and sheet.status != "broken" %}
+        <a href="{{ sheet.url }}" target="_blank" rel="noopener">{{ icon("external", 17) }}Open Google Sheet</a>
+        {% else %}<a href="#sheet">{{ icon("list", 17) }}Google Sheet</a>{% endif %}
+        <a href="/performance">{{ icon("chart", 17) }}View reports</a>
+      </div>
+    </section>
   </div>
+  <section class="plx-card plx-a-recent" aria-labelledby="recent-heading">
+    <div class="plx-card-head"><div><h2 id="recent-heading">{{ icon("activity", 19) }}Recent activity</h2><p>Calls, WhatsApp and changes, newest first</p></div></div>
+    {% if recent %}
+    <ul class="plx-feed">
+      {% for e in recent[:7] %}
+      <li><span class="plx-feed-icon plx-feed-{{ e.kind }}">{{ icon({"call": "phone", "whatsapp": "whatsapp", "resume": "file", "team": "user", "rule": "clock"}.get(e.kind, "info"), 16) }}</span>
+        <span class="plx-feed-text"><a href="/pipeline/people/{{ e.person_id }}"><strong>{{ e.name or (e.phone | mask) }}</strong></a><span>{{ e.summary }}</span></span>
+        <time datetime="{{ e.at.isoformat() }}">{{ e.at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }}</time></li>
+      {% endfor %}
+    </ul>
+    {% else %}{{ ui.empty("No calls sorted yet", "Each call to your number shows up here a few seconds after it ends.") }}{% endif %}
+  </section>
+  <section class="plx-card plx-a-upcoming" aria-labelledby="upcoming-heading">
+    <div class="plx-card-head">
+      <div><h2 id="upcoming-heading">{{ icon("calendar", 19) }}Up next for the AI</h2><p>Calls it makes by rule, in the calling hours, and WhatsApp messages it sends</p></div>
+      <a class="plx-link" href="/pipeline/todo?show=ai">Full schedule {{ icon("chev-right", 15) }}</a>
+    </div>
+    {% if upcoming %}
+    <ul class="plx-feed">
+      {% for u in upcoming %}
+      <li><span class="plx-feed-icon {{ 'plx-feed-call' if u.is_call else 'plx-feed-whatsapp' }}">{{ icon("phone" if u.is_call else "whatsapp", 16) }}</span>
+        <span class="plx-feed-text"><a href="/pipeline/people/{{ u.person_id }}"><strong>{{ u.name or (u.phone | mask) }}</strong></a>
+          <span>{{ u.step }}{% if u.due_at %} · {{ u.due_at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }}{% endif %}</span></span>
+        {% if not u.is_call %}{{ ui.badge("ok", "WhatsApp") }}{% elif u.queue == "calling" %}{{ ui.badge("ok", "Calling") }}{% elif u.queue == "queued" %}{{ ui.badge("info", "In queue") }}{% else %}{{ ui.badge("quiet", "Scheduled") }}{% endif %}</li>
+      {% endfor %}
+    </ul>
+    {% else %}{{ ui.empty("Nothing planned for the AI", "Calls back, follow-ups, reminders and WhatsApp messages appear here when a rule plans one.") }}{% endif %}
+  </section>
+</div>
+
+
+<div class="plx-grid plx-ov-settings">
+  <section class="plx-card" aria-labelledby="pilot-heading" id="pilot">
+    <div class="plx-card-head"><div><h2 id="pilot-heading">{{ icon("shield", 19) }}Test numbers</h2>
+      <p>While the pilot runs, only these numbers get WhatsApp messages or AI calls. With none, nobody is messaged or called; anyone can still be added by hand, and calls to your number are still answered and sorted.</p></div></div>
+  {% if can_edit %}
+  <form method="post" action="/pipeline/pilot" class="pl-pilot">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label for="pilot-numbers">One number a line (at most 50)</label>
+    <textarea id="pilot-numbers" name="numbers" rows="5">{% for n in pilot_numbers %}{{ n }}
+{% endfor %}</textarea>
+    <button class="btn btn-primary" type="submit">Save the test numbers</button>
+  </form>
+  {% else %}
+  <p>{{ pilot_numbers | count }} test number{{ "" if pilot_numbers | count == 1 else "s" }}.</p>
+  {% endif %}
+  </section>
+
+  {% if google %}
+  <section class="plx-card" id="sheet" aria-labelledby="sheet-heading">
+    <div class="plx-card-head"><div><h2 id="sheet-heading">{{ icon("list", 19) }}Google Sheet</h2>
+      <p>The lists, the to-dos and the calls in a Google Sheet in your Drive, kept up to date every minute. It's a copy: what you type into it is replaced at the next update.</p></div></div>
   {% if sheet_error %}<div class="alert alert-error" role="alert">{{ sheet_error }}</div>{% endif %}
   {% if done == "sheet" %}<div class="alert alert-notice" role="status">Connected: the sheet is ready.</div>{% endif %}
   {% if done == "sheet_off" %}<div class="alert alert-notice" role="status">Disconnected. The sheet stays in your Drive, no longer updated.</div>{% endif %}
@@ -67,56 +164,12 @@
     <p class="pl-muted">Google asks you to let Callvilo make one sheet in your Drive. Callvilo can open only the files it makes, never the rest of your Drive.</p>
   </form>
   {% else %}<p class="empty-note">Only the workspace's owner or a manager can connect a Google Sheet.</p>{% endif %}
-</section>
-{% endif %}
+  </section>
+  {% endif %}
+</div>
 
-<section class="card" aria-labelledby="team-heading">
-  <div>
-    <h2 id="team-heading">Your to-do today</h2>
-    <p class="card-sub">What the team does: fee questions, meetings, people without WhatsApp.</p>
-  </div>
-  {% if team_tasks %}
-  <ul class="pl-tasks">
-    {% for t in team_tasks %}
-    <li><a href="/pipeline/people/{{ t.person_id }}"><strong>{{ t.name or (t.phone | mask) }}</strong></a>: {{ t.title }}
-      {% if t.due_at %}<span class="pl-due{% if t.due_at < now %} is-late{% endif %}">{{ t.due_at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }}</span>{% endif %}</li>
-    {% endfor %}
-  </ul>
-  <a class="btn btn-quiet" href="/pipeline/todo">The whole to-do list</a>
-  {% else %}<p class="empty-note">Nothing for the team today.</p>{% endif %}
-</section>
-
-<section class="card" aria-labelledby="ai-heading">
-  <div>
-    <h2 id="ai-heading">Planned for the AI</h2>
-    <p class="card-sub">Brochures and reminders the AI sends on WhatsApp, and the calls it makes by rule (see Calls).</p>
-  </div>
-  {% if ai_tasks %}
-  <ul class="pl-tasks">
-    {% for t in ai_tasks %}
-    <li><a href="/pipeline/people/{{ t.person_id }}"><strong>{{ t.name or (t.phone | mask) }}</strong></a>: {{ t.title }}
-      {% if t.due_at %}<span class="pl-due">{{ t.due_at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }}</span>{% endif %}</li>
-    {% endfor %}
-  </ul>
-  {% else %}<p class="empty-note">Nothing planned.</p>{% endif %}
-</section>
-
-<section class="card" aria-labelledby="recent-heading">
-  <div><h2 id="recent-heading">Latest</h2></div>
-  {% if recent %}
-  <ul class="pl-timeline">
-    {% for e in recent %}
-    <li><span class="pl-when">{{ e.at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }}</span>
-      <a href="/pipeline/people/{{ e.person_id }}"><strong>{{ e.name or (e.phone | mask) }}</strong></a>: {{ e.summary }}</li>
-    {% endfor %}
-  </ul>
-  {% else %}<p class="empty-note">No calls sorted yet. Each call to your number shows up here a few seconds after it ends.</p>{% endif %}
-</section>
-
-<section class="card" aria-labelledby="how-heading">
-  <div>
-    <h2 id="how-heading">How calls are sorted</h2>
-  </div>
+<details class="plx-card plx-how">
+  <summary><h2>{{ icon("info", 19) }}How calls are sorted</h2></summary>
   <ul class="pl-rules">
     <li><strong>Under 30 seconds:</strong> Call again. The AI calls back once, the next morning. Short again after that: No response.</li>
     <li><strong>A student who wants a course or a job:</strong> Interested. The AI sends the brochure and asks for their resume.</li>
@@ -125,23 +178,5 @@
     <li><strong>A college HOD:</strong> HOD yes (the team fixes a meeting), Meeting booked (the team confirms it), or HOD no.</li>
     <li><strong>Asked about the fee:</strong> a to-do for the team. The AI never says a fee.</li>
   </ul>
-</section>
-
-<section class="card" aria-labelledby="pilot-heading" id="pilot">
-  <div>
-    <h2 id="pilot-heading">Test numbers</h2>
-    <p class="card-sub">While the pilot runs, only these numbers can be added by hand, sent WhatsApp messages or called by the AI. Calls to your number from anyone are still answered and sorted. Empty: no limit.</p>
-  </div>
-  {% if can_edit %}
-  <form method="post" action="/pipeline/pilot" class="pl-pilot">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
-    <label for="pilot-numbers">One number a line (at most 50)</label>
-    <textarea id="pilot-numbers" name="numbers" rows="5">{% for n in pilot_numbers %}{{ n }}
-{% endfor %}</textarea>
-    <button class="btn btn-primary" type="submit">Save the test numbers</button>
-  </form>
-  {% else %}
-  <p>{{ pilot_numbers | count }} test number{{ "" if pilot_numbers | count == 1 else "s" }}.</p>
-  {% endif %}
-</section>
+</details>
 {% endblock %}

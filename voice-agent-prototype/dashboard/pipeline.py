@@ -666,7 +666,12 @@ def _label(segment: str) -> str:
     return SEGMENTS.get(segment, (segment,))[0]
 
 
-async def home(db: Database, session: Session, now: datetime) -> dict:
+FUNNEL_RANGES = {"7": ("Last 7 days", 7), "30": ("Last 30 days", 30), "all": ("All time", None)}
+FURTHER_ON = ("interested", "resume_received", "enrolled", "hod_yes", "hod_meeting")
+
+
+async def home(db: Database, session: Session, now: datetime, funnel_range: str = "7") -> dict:
+    funnel_range = funnel_range if funnel_range in FUNNEL_RANGES else "7"
     async with db.workspace(session.workspace_id, session.user_id) as q:
         ws = await _on(q)
         tz = ZoneInfo(ws["timezone"] or "Asia/Kolkata")
@@ -689,7 +694,35 @@ async def home(db: Database, session: Session, now: datetime) -> dict:
             "SELECT count(*) FILTER (WHERE kind = 'call') AS calls, count(DISTINCT person_id) AS people"
             " FROM pipeline_events WHERE workspace_id = %(ws)s AND at >= %(start)s",
             start=end_of_day - timedelta(days=1))
+        day_start = end_of_day - timedelta(days=1)
+        kpi = await q.one(
+            "SELECT (SELECT count(*) FROM pipeline_people WHERE workspace_id = %(ws)s AND created_at >= %(week)s) AS new7,"
+            " (SELECT count(*) FROM pipeline_events WHERE workspace_id = %(ws)s AND kind = 'call'"
+            "  AND at >= %(y)s AND at < %(d)s) AS calls_yesterday",
+            week=now - timedelta(days=7), y=day_start - timedelta(days=1), d=day_start)
+        days = FUNNEL_RANGES[funnel_range][1]
+        funnel = await q.one(
+            "SELECT count(*) AS talked, count(*) FILTER (WHERE p.segment = ANY(%(further)s)) AS interested,"
+            " count(*) FILTER (WHERE p.segment = 'enrolled') AS enrolled FROM pipeline_people p"
+            " WHERE p.workspace_id = %(ws)s AND EXISTS (SELECT 1 FROM pipeline_events e WHERE e.workspace_id = %(ws)s"
+            " AND e.person_id = p.id AND e.kind = 'call' AND (%(since)s::timestamptz IS NULL OR e.at >= %(since)s))",
+            further=list(FURTHER_ON), since=(now - timedelta(days=days)) if days else None)
+        upcoming = await q.all(
+            "SELECT t.id, t.title, t.kind, t.due_at, p.id AS person_id, p.name, p.phone, o.status AS queue"
+            " FROM pipeline_tasks t JOIN pipeline_people p ON p.workspace_id = t.workspace_id AND p.id = t.person_id"
+            " LEFT JOIN outbound_calls o ON o.workspace_id = t.workspace_id AND o.pipeline_task_id = t.id"
+            " WHERE t.workspace_id = %(ws)s AND t.owner = 'ai' AND t.status = 'open'"
+            " ORDER BY t.due_at NULLS LAST LIMIT 6")
+    for u in upcoming:
+        u["is_call"] = u["kind"] in STEP_LABELS
+        u["step"] = STEP_LABELS.get(u["kind"], u["title"])
+    pct = lambda part, whole: round(100 * part / whole) if whole else 0  # noqa: E731
+    funnel_view = {"range": funnel_range, "ranges": [(k, v[0]) for k, v in FUNNEL_RANGES.items()],
+                   "talked": funnel["talked"], "interested": funnel["interested"], "enrolled": funnel["enrolled"],
+                   "interested_pct": pct(funnel["interested"], funnel["talked"]),
+                   "enrolled_pct": pct(funnel["enrolled"], funnel["interested"])}
     return {"counts": counts, "team_tasks": team, "ai_tasks": ai, "recent": recent, "today": today,
+            "kpi": kpi, "funnel": funnel_view, "upcoming": upcoming,
             "pilot_numbers": ws["pilot_numbers"], "tz": tz, "now": now,
             "students": [(k, _label(k), counts.get(k, 0)) for k in STUDENT_LISTS],
             "hods": [(k, _label(k), counts.get(k, 0)) for k in HOD_LISTS],

@@ -1,10 +1,12 @@
-"""The Pipeline redesign, phase 1 (27 Dec 2026): the shared header and the bell.
+"""The Pipeline redesign (27 Dec 2026): phase 1, the shared header and the bell; phase 2, the Overview.
 
 Against a throwaway database (nothing sent anywhere): every Pipeline page (the six tabs and a person's page) has the
 breadcrumb, the search (to People), the bell and the six tabs with the right one marked; the bell lists calls, WhatsApp
 messages and resumes of the last 7 days and the team's late to-dos, newest first, never the team's own changes, the
 AI's planning notes, older events or another workspace's; it counts what is new to each person; "Mark all as read"
-(CSRF checked) clears the count for that person only, back on the page it was pressed on; something newer counts again.
+(CSRF checked) clears the count for that person only, back on the page it was pressed on; something newer counts again. The Overview: the four cards (total, +new in 7 days, calls today, interested,
+enrolled, each linking to its list), the funnel for 7 days, 30 days or all time, what is up next for the AI (rule calls
+and WhatsApp messages), the lists, quick actions and the test numbers saying nobody is messaged or called while there are none.
 
     python test_pipeline_ui.py
 """
@@ -47,6 +49,20 @@ def bell_count(html: str) -> int:
     if start < 0:
         return 0
     return int(html[start + len('class="plx-bell-dot">'):].split("<", 1)[0].replace("+", ""))
+
+
+def kpi(html: str, label: str) -> tuple[str, str, str]:
+    """One coloured card: (where it links, its number, its note)."""
+    part = html.split(f'<span class="plx-kpi-label">{label}</span>', 1)[1]
+    head = html.split(f'<span class="plx-kpi-label">{label}</span>', 1)[0].rsplit('<a class="plx-kpi', 1)[1]
+    value = part.split('<span class="plx-kpi-value">', 1)[1].split("<", 1)[0].strip()
+    note = part.split('<span class="plx-kpi-note">', 1)[1].split("<", 1)[0].strip()
+    return head.split('href="', 1)[1].split('"', 1)[0], value, note
+
+
+def funnel(html: str) -> list[str]:
+    block = html.split('<ol class="plx-funnel">', 1)[1].split("</ol>", 1)[0]
+    return [b.split("</strong>", 1)[0] for b in block.split("<strong>")[1:]]
 
 
 def seen(client, referer: str = ""):
@@ -144,6 +160,44 @@ def flow(urls) -> None:
         check("  the manager's still 4", bell_count(manager.get("/pipeline").text) == 4)
         admin(urls, ev, ws, priya, "0 minutes", "whatsapp", "Tapped NO.")
         check("something newer counts again: 1", bell_count(owner.get("/pipeline").text) == 1)
+
+        print("\nthe Overview")
+        anil = admin(urls, "INSERT INTO pipeline_people (workspace_id, phone, name, segment, created_at) VALUES"
+                           " (%s, '+919800000704', 'Anil', 'enrolled', now() - interval '10 days') RETURNING id", ws)[0][0]
+        old_one = admin(urls, "INSERT INTO pipeline_people (workspace_id, phone, name, segment, created_at) VALUES"
+                              " (%s, '+919800000705', 'Old', 'no', now() - interval '20 days') RETURNING id", ws)[0][0]
+        admin(urls, ev, ws, anil, "2 days", "call", "Joined the CAD batch.")
+        admin(urls, ev, ws, old_one, "9 days", "call", "Said no.")
+        admin(urls, ev, ws, ravi, "1 minute", "call", "Called again today.")
+        admin(urls, task, ws, anil, "batch_reminder", "Batch reminder call", "ai", "20 hours")
+        admin(urls, task, ws, anil, "wa_batch_reminder", "Batch reminder on WhatsApp", "ai", "20 hours")
+        html = owner.get("/pipeline").text
+        check("the cards: total 4 (+2 in 7 days) to People", kpi(html, "Total people")
+              == ("/pipeline/people", "4", "+2 in the last 7 days"), kpi(html, "Total people"))
+        today_calls = admin(urls, "SELECT count(*) FROM pipeline_events WHERE workspace_id = %s AND kind = 'call'"
+                                  " AND at >= date_trunc('day', now() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata'",
+                            ws)[0][0]
+        check("  calls today, to Calls", kpi(html, "Calls today")[:2] == ("/pipeline/calls", str(today_calls)),
+              (kpi(html, "Calls today"), today_calls))
+        check("  interested 2, to that list", kpi(html, "Interested")[:2] == ("/pipeline/people?list=interested", "2"))
+        check("  enrolled 1, to that list", kpi(html, "Enrolled")[:2] == ("/pipeline/people?list=enrolled", "1"))
+        check("the funnel, 7 days: 2 on calls, 2 interested, 1 enrolled", funnel(html) == ["2", "2", "1"], funnel(html))
+        check("  all time: the old caller too, 3", funnel(owner.get("/pipeline?range=all").text) == ["3", "2", "1"])
+        check("  an unknown period: 7 days", funnel(owner.get("/pipeline?range=bogus").text) == ["2", "2", "1"]
+              and 'href="/pipeline?range=7" class="is-on"' in owner.get("/pipeline?range=bogus").text)
+        upcoming = html.split('id="upcoming-heading"', 1)[1].split("</section>", 1)[0]
+        check("up next for the AI: the batch reminder call (scheduled) and the WhatsApp one; the team's not",
+              "Batch reminder" in upcoming and "Scheduled" in upcoming and "Batch reminder on WhatsApp" in upcoming
+              and ">WhatsApp</span>" in upcoming and "Review resume" not in upcoming, upcoming[:500])
+        lists = html.split('id="lists-heading"', 1)[1].split("</section>", 1)[0]
+        check("the lists link to People", 'href="/pipeline/people?list=interested"' in lists
+              and 'href="/pipeline/people?list=hod_meeting"' in lists)
+        check("quick actions: add, brochure, sheet, reports", all(h in html for h in (
+            'href="/pipeline/people#add"', 'href="/pipeline/whatsapp#brochures"', 'href="/performance"')))
+        check("test numbers: with none, nobody is messaged or called", "With none, nobody is messaged or called" in html
+              and 'action="/pipeline/pilot"' in html)
+        check("how calls are sorted, folded", '<details class="plx-card plx-how">' in html and "Under 30 seconds" in html)
+
         admin(urls, "UPDATE workspaces SET pipeline = false WHERE id = %s", ws)
         r = seen(owner)
         check("with the Pipeline off: back home", r.status_code == 303 and r.headers["location"] == "/")
