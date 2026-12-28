@@ -169,8 +169,9 @@ def check(employee: dict, fields: list[dict], workspace: dict, facts: int, *, to
         missing.append("a language")
     if not any(clean_line(s.get("title", "") or s.get("body", ""), 400) for s in employee.get("steps") or []):
         missing.append("at least one step in the call script")
-    if not facts:
-        missing.append("at least one fact it may use")
+    # The owner's own instructions (the Pipeline's Train page) are knowledge it may use too.
+    if not facts and not instructions_block(employee.get("instructions") or ""):
+        missing.append("at least one fact it may use, or your own instructions")
     if topics is not None:
         missing += [what for topic, _, what in FACT_TOPICS if topic not in topics]
         if not any(f.get("required") for f in fields):
@@ -259,7 +260,7 @@ def compose(employee: dict, fields: list[dict], workspace: dict, facts: int = 1,
     something; ValueError if its template is broken. The owner's own instructions
     (employees.instructions) and the workspace's `batches` (pipeline_batches rows), if any, are its
     "# Business" and "# Batches" sections (the Pipeline's Train the AI page, 25 Dec 2026)."""
-    missing = check(employee, fields, workspace, facts, topics=topics, tested=tested)
+    missing = check(employee, fields, workspace, facts + len(batches or []), topics=topics, tested=tested)
     if missing:
         raise NotReady("Before it can go live, it needs " + ", ".join(missing) + ".")
     job = catalogue.job(employee["job_type"])

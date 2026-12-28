@@ -107,6 +107,18 @@ def offline() -> None:
     check("  and the rule for closed batches, from today's date in the time note",
           "start date has passed is closed" in parts["Batches"])
     check("  too long: cut at the limit", len(compose.instructions_block("x" * 20000)) == compose.INSTRUCTIONS_MAX)
+    no_fact = "at least one fact it may use, or your own instructions"
+    check("no facts, no words, no batches: not ready", no_fact in compose.check(employee, fields, workspace, 0))
+    check("  its own words are knowledge enough (a placement employee with its solar facts off)",
+          no_fact not in compose.check({**employee, "instructions": "We place students."}, fields, workspace, 0))
+    check("  only blank words: still not ready",
+          no_fact in compose.check({**employee, "instructions": " \n\n "}, fields, workspace, 0))
+    try:
+        compose.compose(employee, fields, workspace, 0, batches=batches)
+        batches_ok = True
+    except compose.NotReady:
+        batches_ok = False
+    check("  the batches are knowledge enough too", batches_ok)
 
     agent = from_version(load_settings(), {"settings": settings_, "system_prompt": prompt, "greeting_clip": ""},
                          [fact_from_row({"id": "00000000-0000-0000-0000-000000000001", "fact_key": "", "topic": "",
