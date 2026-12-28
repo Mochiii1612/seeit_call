@@ -488,6 +488,68 @@ FIRST_CALL_WHY = {
             "kn": "ನಿಮ್ಮ ವಿದ್ಯಾರ್ಥಿಗಳಿಗಾಗಿ ಕ್ಯಾಂಪಸ್ ಟ್ರೈನಿಂಗ್ ಬಗ್ಗೆ ಕಾಲ್ ಮಾಡಿದೆ.",
             "ml": "നിങ്ങളുടെ വിദ്യാർത്ഥികൾക്കുള്ള ക്യാമ്പസ് ട്രെയിനിംഗിനെക്കുറിച്ച് വിളിച്ചതാണ്."},
 }
+# A college contact's role (pipeline_people.role, P5 28 Dec 2026) changes why we call.
+FIRST_CALL_WHY["placement_officer"] = {
+    "en": "I'm calling about placement training for your college's students.",
+    "te": "మీ కాలేజీ విద్యార్థుల కోసం ప్లేస్‌మెంట్ ట్రైనింగ్ గురించి కాల్ చేశాను.",
+    "hi": "आपके कॉलेज के छात्रों के लिए प्लेसमेंट ट्रेनिंग के बारे में कॉल किया है।",
+    "ta": "உங்க காலேஜ் மாணவர்களுக்கான ப்ளேஸ்மென்ட் ட்ரெயினிங் பத்தி கால் பண்ணேன்.",
+    "kn": "ನಿಮ್ಮ ಕಾಲೇಜಿನ ವಿದ್ಯಾರ್ಥಿಗಳಿಗಾಗಿ ಪ್ಲೇಸ್ಮೆಂಟ್ ಟ್ರೈನಿಂಗ್ ಬಗ್ಗೆ ಕಾಲ್ ಮಾಡಿದೆ.",
+    "ml": "നിങ്ങളുടെ കോളേജിലെ വിദ്യാർത്ഥികൾക്കുള്ള പ്ലേസ്മെന്റ് ട്രെയിനിംഗിനെക്കുറിച്ച് വിളിച്ചതാണ്."}
+FIRST_CALL_WHY["principal"] = {
+    "en": "I'm calling about a training partnership with your college.",
+    "te": "మీ కాలేజీతో ట్రైనింగ్ భాగస్వామ్యం గురించి కాల్ చేశాను.",
+    "hi": "आपके कॉलेज के साथ ट्रेनिंग पार्टनरशिप के बारे में कॉल किया है।",
+    "ta": "உங்க காலேஜோட ட்ரெயினிங் பார்ட்னர்ஷிப் பத்தி கால் பண்ணேன்.",
+    "kn": "ನಿಮ್ಮ ಕಾಲೇಜಿನ ಜೊತೆ ಟ್ರೈನಿಂಗ್ ಪಾರ್ಟ್ನರ್‌ಶಿಪ್ ಬಗ್ಗೆ ಕಾಲ್ ಮಾಡಿದೆ.",
+    "ml": "നിങ്ങളുടെ കോളേജുമായുള്ള ട്രെയിനിംഗ് പങ്കാളിത്തത്തെക്കുറിച്ച് വിളിച്ചതാണ്."}
+ROLES = ("hod", "placement_officer", "principal")
+ROLE_WHO = {"hod": "the head of a department (HOD) at a college", "placement_officer": "the placement officer of a college",
+            "principal": "the principal of a college"}
+
+# The first-call scripts (P5): what the AI does once they say it's a good time. The business changes them on the
+# Train page (workspaces.pipeline_scripts); empty means these. One for students; one for college contacts that
+# adapts to their role.
+FIRST_CALL_SCRIPTS = {
+    "student": (
+        "1. Check you are speaking to the student. Ask which college they study at, their branch and their year of "
+        "passing (skip what we already know).\n"
+        "2. Ask which course or kind of job they are looking for. If they name a course we teach, tell them its next "
+        "batch from the facts you have: when it starts, the timings and the seats left.\n"
+        "3. Explain how our training and placement support works, from the facts you have.\n"
+        "4. Ask whether you may send the course details on WhatsApp to this number. If they don't name a course, "
+        "offer to send our course list so they can pick one.\n"
+        "5. Thank them and end the call."),
+    "college": (
+        "1. Check you are speaking to the right person at the college. Confirm their department if we don't know it.\n"
+        "2. An HOD: offer campus training for their department's students. Ask how many students are in the final "
+        "and pre-final years, and offer a meeting with our team.\n"
+        "3. A placement officer: offer placement training for their students. Ask about their coming placement "
+        "drives, and offer a meeting with our team.\n"
+        "4. A principal: offer a training partnership for the whole college, and offer a meeting with our team.\n"
+        "5. Ask whether you may send our college brochure on WhatsApp to this number.\n"
+        "6. Thank them and end the call."),
+}
+MAX_SCRIPT = 3000
+SCRIPT_STEPS = ("first_call", "agreed_callback")  # the calls that follow the script (a call back goes on from it)
+
+
+def clean_script(text: str) -> str:
+    """The business's script as the note carries it: printable lines, no headings of its own (a line starting with
+    #), no end-call marker, at most MAX_SCRIPT characters."""
+    lines = []
+    for line in str(text or "").replace("\r", "").split("\n"):
+        line = "".join(ch for ch in line if ch.isprintable()).strip()
+        line = line.lstrip("#").strip() if line.startswith("#") else line
+        lines.append(line.replace(END_CALL, ""))
+    return "\n".join(lines).strip()[:MAX_SCRIPT]
+
+
+def script_for(person: dict) -> str:
+    own = clean_script(person.get("script") or "")
+    return own or FIRST_CALL_SCRIPTS["college" if person.get("kind") == "hod" else "student"]
+
+
 NO_COURSE = {"en": "training", "te": "ట్రైనింగ్", "hi": "ट्रेनिंग", "ta": "ட்ரெயினிங்", "kn": "ಟ್ರೈನಿಂಗ್", "ml": "ട്രെയിനിംഗ്"}
 
 
@@ -520,6 +582,8 @@ def pipeline_opening(ctx: Outbound, agent: str, business: str, lang: str, name_q
     lang = lang if lang in lines else "en"
     person = _person(ctx)
     kind = "hod" if person.get("kind") == "hod" else "student"
+    if kind == "hod" and person.get("role") in FIRST_CALL_WHY:
+        kind = person["role"]
     meeting = _meeting(ctx)
     text = lines[lang].format(name_q=name_q, agent=agent, business=business, why=FIRST_CALL_WHY[kind][lang],
                               course=str(person.get("course") or "")[:60] or NO_COURSE[lang],
@@ -570,8 +634,8 @@ PIPELINE_STEPS = {
 def pipeline_note(ctx: Outbound, business: str) -> str:
     person = _person(ctx)
     what, steps = PIPELINE_STEPS[ctx.step]
-    kind = "the head of a department or the placement officer of a college" if person.get("kind") == "hod" \
-        else "a student"
+    kind = (ROLE_WHO.get(person.get("role"), "the head of a department or the placement officer of a college")
+            if person.get("kind") == "hod" else "a student")
     bits = [b for b in (person.get("college"), person.get("branch"),
                         f"wants {person['interest']}" if person.get("interest") else "") if b]
     batch = ", ".join(b for b in (str(person.get("course") or ""), f"starting {_day(person.get('starts_on'))}"
@@ -580,7 +644,15 @@ def pipeline_note(ctx: Outbound, business: str) -> str:
     meeting = _meeting(ctx)
     meeting_text = (f"{meeting.astimezone(INDIA):%A %d %B} at {clock_words(meeting)}" if meeting else "not noted")
     known = f" ({', '.join(str(b)[:80] for b in bits)})" if bits else ""
+    if person.get("students_count"):
+        known += f". Students: {str(person['students_count'])[:20]}"
     if ctx.summary:
         known += f". What we know about them: {ctx.summary[:600].rstrip('.')}"
+    steps = steps.format(batch=batch, meeting=meeting_text)
+    if ctx.step in SCRIPT_STEPS:
+        script = "\n".join("  " + line for line in script_for(person).split("\n") if line)
+        steps = ("- Otherwise follow the business's script for this call, in your own words, in the language of the "
+                 "call, one\n  question at a time, and ask whether you may send the details on WhatsApp to this "
+                 "number:\n" + script)
     return PIPELINE_NOTE.format(what=what, who=ctx.name or "This person", kind=kind, known=known,
-                                steps=steps.format(batch=batch, meeting=meeting_text), marker=END_CALL)
+                                steps=steps, marker=END_CALL)

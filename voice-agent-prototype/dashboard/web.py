@@ -1354,6 +1354,24 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                                                                     "typed": fields.get("instructions", "")[:20000]}, 400)
         return train_back(employee_id, "saved" if changed else "same", "instructions")
 
+    @app.post("/pipeline/train/call-script")
+    async def pipeline_train_call_script(request: Request) -> Response:
+        """A first-call script (P5): saved, or Callvilo's wording again; used from the next call."""
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        kind, employee_id = fields.get("kind", ""), fields.get("employee", "")
+        text = "" if fields.get("reset") else fields.get("script", "")
+        try:
+            done = await pipeline_train.save_script(db, session, kind, text, client_ip(request))
+        except pipeline_train.Refused as exc:
+            return await train_page(request, session, employee_id or None,
+                                    {"error": str(exc), "script_typed": {kind: text[:4000]}}, 400)
+        return train_back(employee_id, done, f"script-{kind}")
+
     @app.post("/pipeline/train/publish")
     async def pipeline_train_publish(request: Request) -> Response:
         """Publish from Train the AI, after its confirmation: the employee's own publishing (the same checks,

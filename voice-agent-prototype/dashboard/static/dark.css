@@ -2783,3 +2783,4 @@ html[data-theme="dark"] .crs-btn-main { background: #2B55E6; color: #fff; }
 html[data-theme="dark"] .crs-small { color: #A7AFC9; }
 html[data-theme="dark"] .plx-list-box { border: 1px solid var(--v3-line); }
 html[data-theme="dark"] .plx-list-ready { border-top: 1px dashed var(--v3-line); }
+html[data-theme="dark"] .plx-script { border: 1px solid var(--v3-line); }

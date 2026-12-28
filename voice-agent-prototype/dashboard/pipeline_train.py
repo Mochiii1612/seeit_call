@@ -23,6 +23,7 @@ from datetime import date, timedelta
 from dashboard import activity, catalogue, compose, onboarding
 from dashboard.auth import Session
 from dashboard.db import Database
+from voice_agent import outbound
 
 PLACEMENT_JOB = "education_placement"
 HISTORY_SHOWN = 10
@@ -118,6 +119,7 @@ async def page(db: Database, session: Session, employee_id: str | None, today: d
                                   " WHERE v.workspace_id = %(ws)s AND v.id = %(v)s",
                                   v=chosen["live_version_id"]) if chosen and chosen["live_version_id"] else None
         batches = await q.all("SELECT * FROM pipeline_batches WHERE workspace_id = %(ws)s ORDER BY starts_on, course")
+        call_scripts = await scripts(q)
         facts = (await q.one("SELECT count(*) AS n FROM facts WHERE workspace_id = %(ws)s AND employee_id = %(e)s"
                              " AND enabled", e=chosen["id"]))["n"] if chosen else 0
         pilot_calls = (await q.one("SELECT count(DISTINCT call_id) AS n FROM pipeline_events WHERE workspace_id = %(ws)s"
@@ -151,7 +153,48 @@ async def page(db: Database, session: Session, employee_id: str | None, today: d
             "placement": bool(chosen and chosen["job_type"] == PLACEMENT_JOB),
             "live": live_prompt, "in_live": in_live,
             "starter": starter_text(_business(chosen, workspace), compose.clean_line(workspace["city"] or "", 80)),
-            "can_edit": can_edit(session), "sample_count": sum(1 for b in batches if b["sample"])}
+            "can_edit": can_edit(session), "sample_count": sum(1 for b in batches if b["sample"]),
+            "call_scripts": call_scripts, "max_script": outbound.MAX_SCRIPT}
+
+
+SCRIPT_KINDS = {"student": "Students", "college": "Colleges"}
+
+
+async def scripts(q) -> list[dict]:
+    """The first-call scripts (P5, migrations/0063): each the business's own words, or Callvilo's."""
+    row = await q.one("SELECT pipeline_scripts FROM workspaces WHERE id = %(ws)s")
+    own = (row or {}).get("pipeline_scripts") or {}
+    return [{"kind": k, "title": title, "text": own.get(k) or outbound.FIRST_CALL_SCRIPTS[k], "own": bool(own.get(k)),
+             "original": outbound.FIRST_CALL_SCRIPTS[k]} for k, title in SCRIPT_KINDS.items()]
+
+
+async def save_script(db: Database, session: Session, kind: str, text: str, ip: str | None) -> str:
+    """Keeps a first-call script; Callvilo's again when emptied or reset. Used from the next call (no publish).
+    Returns "script_saved", "script_reset" or "same"."""
+    if not can_edit(session):
+        raise Refused("Only the workspace's owner or a manager can change the call scripts.")
+    if kind not in SCRIPT_KINDS:
+        raise Refused("Choose the students' or the colleges' script.")
+    clean = outbound.clean_script(text)
+    if len(str(text or "").strip()) > outbound.MAX_SCRIPT:
+        raise Refused(f"Keep the script under {outbound.MAX_SCRIPT:,} characters: a short script makes a better call.")
+    if clean == outbound.FIRST_CALL_SCRIPTS[kind]:
+        clean = ""
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        if not await enabled(q):
+            raise Refused("The Pipeline is off for this workspace.")
+        row = await q.one("SELECT pipeline_scripts FROM workspaces WHERE id = %(ws)s")
+        own = dict((row or {}).get("pipeline_scripts") or {})
+        if (own.get(kind) or "") == clean:
+            return "same"
+        if clean:
+            own[kind] = clean
+        else:
+            own.pop(kind, None)
+        await q.execute("UPDATE workspaces SET pipeline_scripts = %(s)s::jsonb WHERE id = %(ws)s", s=json.dumps(own))
+        await activity.add(q, session, "pipeline.call_script", target=f"The {SCRIPT_KINDS[kind].lower()}' first-call"
+                           " script", after="Callvilo's wording" if not clean else f"{len(clean)} characters", ip=ip)
+    return "script_saved" if clean else "script_reset"
 
 
 async def _editable(q, session: Session, employee_id: str) -> dict:

@@ -71,6 +71,28 @@ def offline() -> None:
           "training and placement" in text and "cut short" not in text, text)
     text, _ = outbound.opening(ctx("first_call", {"kind": "hod"}, name="Dr. K. Rao"), "Swathi", "MayInKrish", "en")
     check("a first call to an HOD: about campus training", "campus training" in text and "Dr. K. Rao" in text, text)
+    officer = {"kind": "hod", "role": "placement_officer", "college": "ABC College", "students_count": "300"}
+    text, _ = outbound.opening(ctx("first_call", officer, name="Mr. Prasad"), "Swathi", "MayInKrish", "te")
+    check("P5: a placement officer's first call: about placement training (Telugu)", "ప్లేస్‌మెంట్ ట్రైనింగ్" in text,
+          text)
+    text, _ = outbound.opening(ctx("first_call", {"kind": "hod", "role": "principal"}), "Swathi", "M", "en")
+    check("  a principal's: a training partnership with the college", "training partnership with your college" in text,
+          text)
+    check("  every role's reason in all six languages", all(set(outbound.FIRST_CALL_WHY[r]) == set(
+          outbound.FIRST_CALL_WHY["student"]) for r in ("placement_officer", "principal")))
+    note = outbound.note(ctx("first_call", officer, name="Mr. Prasad"), "MayInKrish")
+    check("  its note: who they are, the students, Callvilo's college script (it fits the role), never a fee after it",
+          "the placement officer of a college (ABC College). Students: 300" in note
+          and "A placement officer: offer placement training" in note
+          and note.index("A placement officer") < note.index("Never say a fee"), note)
+    note = outbound.note(ctx("first_call", {"kind": "student", "script": "## Mine\n1. Ask about <<END_CALL>> Java.\x07"}),
+                         "MayInKrish")
+    check("  the business's own script instead: no heading, no end marker, no control characters",
+          "  Mine\n  1. Ask about  Java." in note and note.count(outbound.END_CALL) == 2
+          and "Check you are speaking to the student" not in note, note)
+    check("  only the first call and the agreed call back follow it", "Mine" not in outbound.note(
+          ctx("interest_followup", {"kind": "student", "script": "Mine"}), "M") and "Mine" in outbound.note(
+          ctx("agreed_callback", {"kind": "student", "script": "Mine"}), "M"))
     text, _ = outbound.opening(ctx("batch_reminder", batch), "Swathi", "MayInKrish", "en")
     check("a batch reminder names the course and 'tomorrow'", "Full Stack Java batch starts tomorrow" in text, text)
     meeting = {"kind": "hod", "meeting_at": "2027-01-05T11:30:00+05:30"}

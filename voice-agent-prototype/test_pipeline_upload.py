@@ -8,17 +8,21 @@ box, a heading missing, too many rows).
 Then against a throwaway database: the sheet downloads; an upload adds people waiting to be called and says which
 rows weren't added and why (already on the list, asked not to be called); nothing is called until Start calling,
 which opens the first call of the test numbers only (the rest keep waiting during the pilot); a college contact's
-role is kept and shown; the ones not called can be taken off again; another workspace sees none of it.
+role is kept and shown; the ones not called can be taken off again; another workspace sees none of it. P5: the
+first-call scripts on Train the AI (saved, reset), and a placement officer's first call carrying the role and the
+business's college script to the agent.
 
 No network, no API key, no paid request, nobody dialled. Needs the laptop's Postgres (dev/compose.yaml).
 
     python test_pipeline_upload.py
 """
 
+import asyncio
 import io
 import sys
 import warnings
 import zipfile
+from datetime import datetime, timedelta, timezone
 
 from call_fakes import FakeLLM  # noqa: F401,E402  (sets fake keys first)
 
@@ -27,7 +31,10 @@ import psycopg  # noqa: E402
 warnings.filterwarnings("ignore", message="Using `httpx` with `starlette.testclient`")
 from fastapi.testclient import TestClient  # noqa: E402
 
-from dashboard import campaigns, pipeline, pipeline_upload as pu  # noqa: E402
+from dashboard import campaigns, pipeline, pipeline_calls as pc, pipeline_upload as pu  # noqa: E402
+from dashboard.db import Database  # noqa: E402
+from test_pipeline_calls import weekday_at  # noqa: E402
+from voice_agent import outbound  # noqa: E402
 from dashboard.otp import FakeSender  # noqa: E402
 from dashboard.testdb import throwaway_database  # noqa: E402
 from dashboard.web import create_app  # noqa: E402
@@ -132,6 +139,17 @@ def admin(urls, sql: str, *args):
         return cur.fetchall() if cur.description else []
 
 
+def run(urls, step):
+    async def go():
+        database = Database(urls.dashboard)
+        await database.open()
+        try:
+            return await step(database)
+        finally:
+            await database.close()
+    return asyncio.run(go())
+
+
 def upload(client, which: str, name: str, data: bytes):
     return client.post("/pipeline/upload", data={"csrf": client.cookies.get("cv_csrf"), "which": which},
                        files={"file": (name, data, "application/octet-stream")})
@@ -225,6 +243,42 @@ def flow(urls) -> None:
         check("  the department kept as the HOD's department", rao == "Mechanical")
         text = client.get("/pipeline/people?kind=hod").text
         check("  the People list: Placement officer and HOD", "Placement officer</td>" in text and ">HOD</td>" in text)
+
+        print("\nP5: the first-call scripts")
+        emp = admin(urls, "INSERT INTO employees (workspace_id, name, status) VALUES (%s, 'Karthik', 'live') RETURNING id",
+                    ws)[0][0]
+        admin(urls, "INSERT INTO phone_numbers (workspace_id, e164, employee_id) VALUES (%s, '+918000000001', %s)", ws, emp)
+        text = client.get("/pipeline/train").text
+        check("Train the AI: both scripts, Callvilo's wording in each", "First-call scripts" in text
+              and text.count("Callvilo&#39;s wording</span>") == 2 and "A placement officer: offer placement training"
+              in text, text[:0])
+        mine = "1. Ask which branches they head.\n2. Offer a free demo class for their students."
+        r = post(client, "/pipeline/train/call-script", {"kind": "college", "script": mine})
+        check("the colleges' script changed: saved, no publish needed", r.status_code == 303
+              and "done=script_saved" in r.headers["location"] and admin(
+                  urls, "SELECT pipeline_scripts->>'college' FROM workspaces WHERE id = %s", ws)[0][0] == mine,
+              r.headers.get("location"))
+        check("  the same again: nothing changed", "done=same" in post(
+              client, "/pipeline/train/call-script", {"kind": "college", "script": mine}).headers["location"])
+        check("  too long: refused, the text kept", post(client, "/pipeline/train/call-script",
+              {"kind": "student", "script": "x" * 3100}).status_code == 400)
+
+        async def calls(d):
+            return await pc.calls_once(d, weekday_at(datetime.now(timezone.utc) + timedelta(days=1), 11))
+        queued = run(urls, calls)
+        oid = (admin(urls, "SELECT id FROM outbound_calls WHERE to_number = '+919800000603'") or [[queued]])[0][0]
+        admin(urls, "UPDATE outbound_calls SET status = 'calling' WHERE id = %s", oid)
+        got = asyncio.run(outbound.answered(urls.agent, str(oid), "CALL-P5"))
+        note = outbound.note(got, "Example Placements")
+        text, _ = outbound.opening(got, "Karthik", "Example Placements", "en")
+        check("the placement officer's first call: the role reaches the agent; its opening and note fit it; the "
+              "business's college script", got.person.get("role") == "placement_officer"
+              and "placement training for your college's students" in text
+              and "the placement officer of a college" in note and "Offer a free demo class" in note
+              and "Students: 300" in note, (got.person, note))
+        r = post(client, "/pipeline/train/call-script", {"kind": "college", "reset": "1", "script": mine})
+        check("  Use Callvilo's wording: back to it", "done=script_reset" in r.headers["location"] and admin(
+              urls, "SELECT pipeline_scripts FROM workspaces WHERE id = %s", ws)[0][0] == {})
 
         print("\nthe wrong file")
         r = post(client, "/pipeline/upload/clear", {"which": "students"})
