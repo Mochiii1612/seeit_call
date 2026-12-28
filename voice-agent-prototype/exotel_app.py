@@ -3429,6 +3429,11 @@ def build_app(mode: str = "loopback") -> FastAPI:
             log.info("Vobiz answer webhook: call %s from %s to %s refused, busy: the caller is on the business's "
                      "list the AI doesn't answer", call.call_uuid, skip_list.masked(call.from_number), call.to_number)
             return Response(content=vobiz.busy_xml(), media_type="application/xml")
+        if call.direction != "outbound" and vobiz.calls_itself(call.from_number, call.to_number):
+            log.warning("Vobiz answer webhook: call %s from %s to itself refused, busy: a call we placed came back "
+                        "to us (forwarded by the phone we rang), and the agent would talk to itself",
+                        call.call_uuid, call.to_number)
+            return Response(content=vobiz.busy_xml(), media_type="application/xml")
         state["vobiz_pending"].add(call)
         host = request.headers.get("host", "")
         log.info("Vobiz answer webhook from %s: %s call %s from %s to %s -> wss://%s%s/<secret>?call=%s",

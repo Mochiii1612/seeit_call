@@ -397,6 +397,36 @@ def only_presence_check(text: str) -> bool:
     return found
 
 
+# "Go on" words: over a reply they ask the agent to keep talking, so they never stop it. On 28 Dec
+# 2026 a caller's "ఆ చెప్పండి.", "చెప్పండి Sir." and "చెప్పండి." (each "go on, tell me") stopped
+# the first four replies one after another, and the caller heard nothing for 28 s. Only over a
+# reply: said while the agent is quiet, "చెప్పండి" is a turn of its own and gets an answer, so these
+# are not acknowledgements (only_acknowledgement). NATIVE REVIEW NEEDED.
+GO_AHEADS: tuple[str, ...] = (
+    "go ahead", "go on", "tell me", "please tell", "continue", "sir", "madam", "mam", "ma'am",
+    "boliye", "बोलिए", "bolo", "बोलो", "batao", "बताओ", "bataiye", "बताइए", "सर",
+    "cheppandi", "chepandi", "cheppu", "చెప్పండి", "చెప్పు", "సార్", "మేడం",
+    "sollunga", "sollu", "சொல்லுங்க", "சொல்லு", "சார்",
+    "heli", "ಹೇಳಿ", "ಸರ್",
+    "parayu", "പറയൂ", "സർ",
+)
+GO_AHEAD_MAX_MS = 3500  # longer is real speech, whatever Sarvam's words (LONG_SPEECH_MS's 9 Dec 4.4 s)
+
+
+def only_go_ahead(text: str) -> bool:
+    """`text` is only "go on" words ("చెప్పండి Sir.", "Haan, boliye"), perhaps with acknowledgements,
+    and holds at least one of them."""
+    said, aheads = words(text), {tuple(words(p)) for p in GO_AHEADS}
+    phrases = sorted(aheads | {tuple(words(p)) for p in CORE_ACKNOWLEDGEMENTS}, key=len, reverse=True)
+    i, found = 0, False
+    while i < len(said):
+        match = next((p for p in phrases if tuple(said[i:i + len(p)]) == p), None)
+        if match is None:
+            return False
+        found, i = found or match in aheads, i + len(match)
+    return found
+
+
 def sounds_like_echo(text: str, ours: str) -> bool:
     """Most of `text`'s words are words of what the agent itself is saying. One word is never
     judged this way: "no" or "wait" may well be in our reply and still be the caller's."""
@@ -433,6 +463,8 @@ def verdict(text: str, *, languages: tuple[str, ...], paused: bool, heard_ms: in
         return Verdict(True, "an end-call phrase")
     if only_acknowledgement(text, languages):
         return Verdict(False, "an acknowledgement")
+    if spoke_ms < GO_AHEAD_MAX_MS and only_go_ahead(text):
+        return Verdict(False, "a \"go on\" (the caller asks the agent to keep talking)")
     if nothing_heard and spoke_ms < PRESENCE_MAX_MS and only_presence_check(text):
         return Verdict(False, "a \"hello?\" before any of the reply was heard (the reply answers it)")
     if paused:

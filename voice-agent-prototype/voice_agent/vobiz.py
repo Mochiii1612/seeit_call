@@ -49,6 +49,7 @@ import base64
 import binascii
 import hmac
 import json
+import re
 import time
 from dataclasses import dataclass
 from urllib.parse import quote
@@ -126,6 +127,16 @@ def busy_xml() -> str:
     """The reply to the answer webhook that refuses an inbound call before it is answered: the caller hears
     busy, and Vobiz bills nothing (vobiz.ai/docs/xml/hangup: Hangup first, reason="busy")."""
     return '<?xml version="1.0" encoding="UTF-8"?>\n<Response>\n    <Hangup reason="busy"/>\n</Response>\n'
+
+
+def calls_itself(from_number: str, to_number: str) -> bool:
+    """An incoming call whose caller is the dialled number itself: a call we placed that the person's
+    phone forwarded back to us (busy, declined or unanswered). On 28 Dec 2026 a test call to the owner
+    went unanswered, their phone forwarded it to the business's own number, and the agent talked to
+    itself for 3 min 47 s, on both legs. Compared on the last 10 digits: Vobiz sends 918064265528 in
+    one field and +918064265528 in the other."""
+    a, b = (re.sub(r"\D", "", n or "")[-10:] for n in (from_number, to_number))
+    return len(a) == 10 and a == b
 
 
 def stream_url(host: str, path: str, secret: str, call_uuid: str) -> str:

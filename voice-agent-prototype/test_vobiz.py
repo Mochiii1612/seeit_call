@@ -568,6 +568,21 @@ def app() -> None:
         finally:
             client.app.state.agent["skips"] = None
 
+        print("\na call from our own number to itself (28 Dec: a test call forwarded back, the agent talked to itself)")
+        check("calls_itself: 918064265528 -> +918064265528", vobiz.calls_itself("918064265528", "+918064265528"))
+        check("  09000000001 -> +919000000001 too", vobiz.calls_itself("09000000001", "+919000000001"))
+        check("  another caller: no", not vobiz.calls_itself("919000000009", "+919000000001"))
+        check("  no caller number: no", not vobiz.calls_itself("", "+919000000001")
+              and not vobiz.calls_itself("anonymous", "anonymous"))
+        r = client.post(f"/vobiz/answer/{SECRET}", data={**form, "CallUUID": "CALL-40", "From": "918000000002",
+                                                        "To": "+918000000002"})
+        hangup = ET.fromstring(r.text).find("Hangup")
+        check("  refused before answering, busy, no stream", hangup is not None and hangup.get("reason") == "busy"
+              and ET.fromstring(r.text).find("Stream") is None, r.text)
+        r = client.post(f"/vobiz/answer/{SECRET}", data={**form, "CallUUID": "CALL-41", "From": "918000000002",
+                                                        "To": "+918000000002", "Direction": "outbound"})
+        check("  our own outbound leg is not refused", ET.fromstring(r.text).find("Stream") is not None, r.text)
+
         rejected = False
         try:
             with client.websocket_connect("/vobiz/stream/wrong-secret"):

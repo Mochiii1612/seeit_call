@@ -57,6 +57,10 @@ def memory_note() -> None:
     check("the call back that is due", "due to call them back today (Fri 11 Dec) at 6:00 pm" in text, text)
     check("and how to use it: greet them, do not ask again, someone else on the phone", "greet them as someone" in text
           and "Do not ask again for anything already known" in text and "someone else using this phone" in text)
+    check("their details are never said back, as a check or as a statement (28 Dec: 'you are in Mechanical branch')",
+          "never say their own details back to them" in text and "not as a statement either" in text, text)
+    check("  but the call carries on from what they asked last time, that exact thing",
+          "Carry on from the last call" in text and "not a similar one" in text, text)
     check("a first call: no note", caller_memory.note(None, DETAILS, "Example Solar", NOW) == "")
     check("a call back is due: no 'none booked' line", "No call back is booked" not in text, text)
     none = caller_memory.note(replace(past, callback_at=None), DETAILS, "X", NOW)

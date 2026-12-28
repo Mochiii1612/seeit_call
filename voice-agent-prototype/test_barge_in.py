@@ -662,6 +662,24 @@ def long_speech_rule() -> None:
     check("no voice on our side of the line: still not the caller's", not said.stop, said)
 
 
+def go_ahead_rule() -> None:
+    print("\n'go on' words never stop a reply (28 Dec: 'ఆ చెప్పండి.', 'చెప్పండి Sir.' stopped four replies in a row)")
+    te = barge_in.lists_for("te")
+    for text, ms in (("ఆ చెప్పండి.", 2900), ("చెప్పండి Sir.", 1800), ("చెప్పండి.", 900), ("Cheppandi sir", 1200),
+                     ("Haan ji, boliye.", 1500), ("Go ahead.", 700), ("சொல்லுங்க", 800), ("Sir.", 500)):
+        said = barge_in.verdict(text, languages=te, paused=True, heard_ms=ms, ours=REPLY, spoke_ms=ms)
+        check(f"{text!r} ({ms / 1000:.1f} s) over a reply: it carries on", not said.stop and "go on" in said.why, said)
+    for text, ms, why in (("Cheppandi, fee entha?", 1800, "a question after it"), ("తెలుగు.", 900, "not a go-on word"),
+                          ("చెప్పండి.", 4000, "4 s of speech is real speech"), ("Wait, sir.", 900, "a stop word")):
+        said = barge_in.verdict(text, languages=te, paused=True, heard_ms=ms, ours=REPLY, spoke_ms=ms)
+        check(f"  {text!r} ({ms / 1000:.1f} s) still stops it: {why}", said.stop, said)
+    check("  'చెప్పండి' said while the agent is quiet is still a turn, not an acknowledgement",
+          not barge_in.only_acknowledgement("చెప్పండి", te))
+    check("  no go-on word is a stop word",
+          not {tuple(barge_in.words(p)) for p in barge_in.GO_AHEADS}
+          & {tuple(barge_in.words(p)) for p in barge_in.CORE_STOP_WORDS})
+
+
 def noisy_line_rules() -> None:
     print("\nNOISY_LINE (10 Dec 14:18: background under the caller, and 'Hello.' threw away a reply not yet heard)")
     en = ("en",)
@@ -922,6 +940,7 @@ async def hang_up_mid_reply() -> None:
 async def main() -> None:
     rules()
     long_speech_rule()
+    go_ahead_rule()
     noisy_line_rules()
     for scenario in (talk_over, talk_over_after_a_sentence, blip, echo_noise, acknowledgements, stop_words, over_the_greeting,
                      echo_and_language, loud_own_words, heard_nothing, goodbye, exotel,

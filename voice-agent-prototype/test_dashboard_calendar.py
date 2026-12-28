@@ -272,6 +272,9 @@ def run() -> None:
             note = asyncio.run(hours_for(ws))
             check("no calling hours saved: the defaults, Mon-Sat 10 am to 7 pm",
                   "Mon–Sat, 10:00 am to 7:00 pm" in note and "Never agree a time outside them" in note, note)
+            check("  'any time' is the team's to pick, offered once and agreed on a yes (28 Dec: 'you call any time')",
+                  "never they you" in note and "ask once if it suits them" in note
+                  and "agree it only after they say yes" in note, note)
             with psycopg.connect(urls.admin, autocommit=True) as admin:
                 admin.execute("INSERT INTO callout_settings (workspace_id, from_time, to_time, days)"
                               " VALUES (%s, '11:00', '18:30', '{1,3,5}')", (ws,))

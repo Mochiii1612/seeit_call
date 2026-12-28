@@ -219,7 +219,11 @@ def call_hours_note(days: tuple[int, ...], start: time, end: time) -> str:
     return (f"CALL BACK TIMES: the team makes calls {day_ranges(days)}, {clock(start)} to {clock(end)}, India time. "
             "If the caller wants a call back, agree only a day and time inside these. If they ask for one outside "
             "them (too early, too late, or a day off), say kindly when the team calls and offer the nearest time "
-            "inside them. Never agree a time outside them.")
+            "inside them. Never agree a time outside them. If they say any time is fine (\"any time\", "
+            "\"ఎప్పుడైనా okay\", \"you decide\"), the team calls them, never they you: offer one time inside the "
+            "hours yourself (the next calling day, late morning) and ask once if it suits them. A vague or "
+            "tentative time (\"maybe 11\", \"evening\") is only a proposal: say the exact day and time back once "
+            "and agree it only after they say yes. Say you have noted it for the team, never that it is booked.")
 
 
 async def read_call_hours(conn, workspace_id) -> str:
