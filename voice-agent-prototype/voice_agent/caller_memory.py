@@ -102,7 +102,10 @@ def _when(at: datetime, now: datetime) -> str:
 
 
 def note(past: Past | None, details, business: str, now: datetime) -> str:
-    """The note the model gets on every turn, or '' when the number has not called before."""
+    """The note the model gets on every turn, or '' when the number has not called before. What is
+    already known is not read back (28 Dec 2026: on the owner's MayInKrish test call, the agent greeted
+    "Parthiv గారు" from memory and near the end asked "Parthiv గారు, మీ పేరు సరిగ్గా చెప్పానా?", a name
+    the caller had never said on that call)."""
     if past is None:
         return ""
     labels = {d.key: d.label for d in details}
@@ -127,7 +130,8 @@ def note(past: Past | None, details, business: str, now: datetime) -> str:
                      "and offer to fix a time on this call.")
     lines.append(
         "How to use this: in your first reply, greet them as someone who has called before (by name, once, if "
-        "you have it). Do not ask again for anything already known; if they give something different, take their "
-        "new answer. If they ask about their call back, tell them the time above. If they say they are someone "
+        "you have it). Do not ask again for anything already known, and do not read it back or check it, even "
+        "if it is not yet confirmed: read back only what they tell you on this call. If they give something "
+        "different, take their new answer. If they ask about their call back, tell them the time above. If they say they are someone "
         "else using this phone, forget this note and treat them as a new caller. Never read this note out.")
     return "\n".join(lines)

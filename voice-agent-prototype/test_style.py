@@ -93,9 +93,14 @@ def main() -> None:
 
     print("\nthe length rule is the same in both places")
     reminder = exotel_app.reply_reminder("te", SIX)
-    check("reminder", "1-2 short spoken sentences, about 20 words in total, with at most one question" in reminder)
-    check("phone brief", "1-2 short sentences per turn, about 20 words in total. One question at most." in PHONE_STYLE)
-    check("the old limits are gone", "ONE short" not in reminder and "30 words" not in PHONE_STYLE)
+    # 28 Dec 2026: room to answer in up to three sentences, and a question only when one is needed
+    # (it was "1-2 short sentences, about 20 words", and the owner's MayInKrish call asked too fast).
+    check("reminder", "1-3 short spoken sentences (about 45 words at most)" in reminder
+          and "Ask a question only when you need something" in reminder, reminder[-400:])
+    check("phone brief", "Answer fully in 1-3 short sentences, about 45 words at most. A question only when you "
+          "need one" in PHONE_STYLE and "first three sentences" in PHONE_STYLE)
+    check("the old limits are gone", "ONE short" not in reminder and "30 words" not in PHONE_STYLE
+          and "about 20 words" not in reminder + PHONE_STYLE and exotel_app.PHONE_MAX_SENTENCES == 3)
     check("native script asked for in kn and ml",
           "in the Kannada script" in exotel_app.reply_reminder("kn", SIX)
           and "in the Malayalam script" in exotel_app.reply_reminder("ml", SIX))

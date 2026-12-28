@@ -160,6 +160,12 @@ SHUTDOWN_GRACE_S = 5  # how long a restart waits for open connections (an /ops p
 #     first one, and the rest are lost. The 7 Dec solar rerun asked two or three in one turn.
 
 
+LENGTH_RULE = ("Answer what the caller asked first, fully, in 1-3 short spoken sentences (about 45 words at "
+               "most); explain the benefit to them, not only the feature. Ask a question only when you need "
+               "something from them, at most one, at the end: many replies need none. Never ask whether they "
+               "want to know anything else while they are still asking. No lists.")
+
+
 def reply_reminder(language: str, languages: tuple[str, ...] = tuple(LANGUAGE_NAMES), lost: bool = False,
                    follow: bool = False) -> str:
     """The last thing the model reads before it answers, so it lands on both rules.
@@ -208,17 +214,21 @@ def reply_reminder(language: str, languages: tuple[str, ...] = tuple(LANGUAGE_NA
         return (f"The caller is speaking {name}. Reply in {name}{script}.{mix} Do not switch language on your "
                 f"own: a greeting such as \"good morning\" or a few English words don't mean the caller wants "
                 f"English.{romanised} You can speak {can_speak}: if the caller asks for one of them, or keeps "
-                f"speaking one, reply in that language, in its own script. 1-2 short spoken sentences, about 20 "
-                f"words in total, with at most one question. No lists.")
+                f"speaking one, reply in that language, in its own script. {LENGTH_RULE}")
     return (f"This call is in {name}. Reply in {name}{script}, even if the caller speaks another language or "
             f"English.{mix}{romanised} You can speak {can_speak}: change language only if the caller asks you to "
-            f"speak one of them; then reply in it, in its own script. 1-2 short spoken sentences, about 20 words "
-            f"in total, with at most one question. No lists.")
+            f"speak one of them; then reply in it, in its own script. {LENGTH_RULE}")
 
-PHONE_MAX_SENTENCES = 2
+# How long a reply is (28 Dec 2026). It was "1-2 short spoken sentences, about 20 words", cut at 2
+# sentences or 90 characters, and the owner rated a MayInKrish call 2-3 out of 5 on trust and objection
+# handling: "it asks the questions very fast" before it has finished its answer. 8 of its 17 replies were
+# cut at 2 sentences, so every answer was one sentence and a question ("why should I take it?" got one
+# line and "when should the team call you?"). A reply now has room to answer in up to three sentences,
+# and a question only when one is needed.
+PHONE_MAX_SENTENCES = 3
 # Requests for one turn's reply while they come back with nothing to say; then the say-again line.
 EMPTY_REPLY_TRIES = 2
-PHONE_SOFT_MAX_CHARS = 90
+PHONE_SOFT_MAX_CHARS = 220
 PHONE_TAIL_CHARS = 60
 PHONE_END_AT_QUESTION = True
 
@@ -1954,10 +1964,10 @@ class LoopbackCall:
         what is left of it): that, and a question that leaves the next step to the caller
         (style.MOVE_ON), never "say that again" to a caller who answered clearly. The opening
         "okay" only when nothing is left; the question only while the caller has heard it fewer
-        than questions.MAX_ASKS times."""
+        than it may be (questions.most_asks: once, for "anything else?")."""
         okay, question = MOVE_ON.get(language, MOVE_ON[FALLBACK_LANGUAGE])
         parts = [kept or okay]
-        if self.asked.times(question) < questions.MAX_ASKS:
+        if self.asked.times(question) < questions.most_asks(question):
             parts.append(question)
         line = " ".join(parts)
         self.say(f"QUESTION GUARD: no question left in the reply; saying {line!r} instead")

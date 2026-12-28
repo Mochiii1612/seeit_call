@@ -187,8 +187,9 @@ def _shared(x: set[str], y: set[str]) -> int:
 
 def same_question(a: str, b: str) -> bool:
     """`a` and `b` ask the same thing (see the module's note). Every "anything else?" is one
-    question, in whatever words (anything_else)."""
-    if anything_else(a) and anything_else(b):
+    question, in whatever words (anything_else), and so is every "when should the team call you
+    back?" (callback_time)."""
+    if (anything_else(a) and anything_else(b)) or (callback_time(a) and callback_time(b)):
         return True
     x, y = content_words(a), content_words(b)
     if not x or not y:
@@ -353,6 +354,35 @@ def anything_else(question: str) -> bool:
     return _has_phrase(question, ANYTHING_ELSE)
 
 
+# Asked at most once a call (28 Dec 2026): on the owner's MayInKrish test call the agent asked
+# "మీ team callback ఎప్పుడు కావాలి?" and "మీకు ఇంకా ఏదైనా అడగాలని ఉందా?" again and again, at the end
+# of answers to "why should I take this course?", and the caller said "every time you ask whether I
+# want to ask". Every other question may be asked MAX_ASKS times. NATIVE REVIEW NEEDED.
+CALLBACK_WORDS = (
+    "callback", "call back", "call you", "call చేయ*", "కాల్ చేయ*", "call చేస్త*", "కాల్ చేస్త*",
+    "call kar*", "कॉल कर*", "call कर*", "call பண்ண*", "கால் பண்ண*",
+)
+WHEN_WORDS = (
+    "when", "what time", "which time", "good time", "ఎప్పుడు", "ఏ సమయం", "ఏ time", "ఏ టైం", "eppudu",
+    "कब", "किस समय", "kab", "எப்போ*", "எந்த நேர*", "எந்த time",
+)
+ONCE_ASKS = 1
+
+
+def callback_time(question: str) -> bool:
+    """`question` asks when the team should call the caller back."""
+    return _has_phrase(question, CALLBACK_WORDS) and _has_phrase(question, WHEN_WORDS)
+
+
+def most_asks(question: str) -> int:
+    """How many times the caller may hear `question` in one call."""
+    return ONCE_ASKS if anything_else(question) or callback_time(question) else MAX_ASKS
+
+
+def asked_times(n: int) -> str:
+    return "once" if n == 1 else f"{n} times"
+
+
 # The caller asks to hear something again. On the 18 Dec 2026 09:44 call the caller asked
 # "ఒకసారి నేను చెప్పేది repeat చేస్తావా?" twice; the repeat guard stopped the read-back both times,
 # after up to three requests to the LLM (5.4 s of silence), and the second time the caller heard
@@ -455,7 +485,7 @@ class Guard:
             elif self.repeat and word_for_word(q, self.repeat):
                 found.append((q, "the same words as the last question, after only an acknowledgement"))
             elif any(same_question(q, old) for old in self.exhausted):
-                found.append((q, f"asked {MAX_ASKS} times already"))
+                found.append((q, f"asked {asked_times(most_asks(q))} already"))
         return found
 
     def strip(self, text: str) -> str:
@@ -471,9 +501,11 @@ class Guard:
             return (f"Your reply asked {listed}. Do not ask whether they want anything else, in any words. If "
                     "they are about to say or ask something, just say \"please, go ahead\" and ask nothing. If "
                     "they have nothing more, thank them and say goodbye.")
+        # Not "or ask if they have any other question" (until 28 Dec 2026): the retry then asked
+        # exactly that, on turn after turn of the owner's MayInKrish test call.
         return (f"Your reply asked {listed}. Do not ask that. Say your reply again without that question: "
                 "ask it in clearly different, simpler words, or move on to the next thing you need to know, "
-                "or ask if they have any other question.")
+                "or just answer and ask nothing.")
 
     def __bool__(self) -> bool:
         return bool(self.repeat or self.exhausted or self.answered or self.put_off or self.no_check)
@@ -513,10 +545,10 @@ class AskedQuestions:
         return sum(same_question(question, q) for q in self.heard)
 
     def exhausted(self) -> list[str]:
-        """One wording of each question the caller has heard MAX_ASKS times or more."""
+        """One wording of each question the caller has heard as often as it may be (most_asks)."""
         out: list[str] = []
         for q in self.heard:
-            if self.times(q) >= MAX_ASKS and not any(same_question(q, o) for o in out):
+            if self.times(q) >= most_asks(q) and not any(same_question(q, o) for o in out):
                 out.append(q)
         return out
 
@@ -529,7 +561,7 @@ class AskedQuestions:
             return
         if heard is None or question in heard:
             self.heard.append(question)
-        elif self.times(question) < MAX_ASKS:
+        elif self.times(question) < most_asks(question):
             self.cut = question
 
     def said_yes_to(self, acknowledged: bool) -> str:
@@ -577,8 +609,8 @@ class AskedQuestions:
                        "their version from now on, say it once, and go on to the next thing you need to know. "
                        "Do not check it again.")
         for q in self.exhausted():
-            out.append(f'You have asked "{q}" {MAX_ASKS} times already. Do not ask it again, in any words: '
-                       "move on to something else.")
+            out.append(f'You have asked "{q}" {asked_times(most_asks(q))} already. Do not ask it again, in any '
+                       "words: move on to something else, or just answer and ask nothing.")
         return out
 
     def guard(self, acknowledged: bool) -> Guard:

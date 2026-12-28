@@ -179,8 +179,9 @@ PLACEMENT_STEPS = (
     ("A college", "Ask the college, the department and roughly how many students. Explain campus training from what "
                   "you know, and offer a meeting with the team."),
     ("WhatsApp", "Ask whether you may send the details and the brochure on WhatsApp to this number."),
-    ("Read back and close", "Read back their name and college once and ask if that is correct. Thank them and say "
-                            "what happens next."),
+    ("Read back and close", "Read back the name and college they told you on this call, once, and ask if that is "
+                            "correct (never one you already knew from an earlier call). Thank them and say what "
+                            "happens next."),
 )
 LOCAL_STEPS = (
     ("Greet and listen", "Say who you are and ask how you can help. Let them say why they called."),

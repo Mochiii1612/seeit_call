@@ -571,8 +571,39 @@ async def other_languages() -> None:
         await end_call(call)
 
 
+def once_a_call_rules() -> None:
+    """28 Dec 2026, the owner's MayInKrish test call: "when should the team call you back?" and
+    "anything else you'd like to ask?" came back turn after turn. Each is asked once a call."""
+    print("\n'when should the team call?' and 'anything else?': once a call (28 Dec)")
+    callback = "మీ team callback ఎప్పుడు కావాలి?"
+    callback_2 = "మీకు callback ఎప్పుడు కావాలి?"
+    more = "మీకు ఇంకా ఏదైనా అడగాలని ఉందా?"
+    check("a callback-time question is one, in Telugu and English",
+          questions.callback_time(callback) and questions.callback_time("When should our team call you back?")
+          and questions.callback_time(WHEN), [questions.callback_time(q) for q in (callback, WHEN)])
+    check("  a question that only mentions a call is not", not questions.callback_time("Did you call us before?")
+          and not questions.callback_time("మీ పేరు ఏంటి?"))
+    check("  both callback wordings are the same question", same_question(callback, callback_2))
+    check("  they may be asked once; other questions twice",
+          questions.most_asks(callback) == 1 and questions.most_asks(more) == 1
+          and questions.most_asks(TYPE) == questions.MAX_ASKS)
+    asked = AskedQuestions()
+    asked.finished("మేము practical projects నేర్పిస్తాము. " + callback, None)
+    guard = asked.guard(acknowledged=False)
+    check("  heard once: the next reply may not ask it again, in other words",
+          bool(guard.broken("సరే అండి. " + callback_2)), guard)
+    notes = asked.notes(acknowledged=False)
+    check("  and the model is told so", any("once already" in n and "in any" in n for n in notes), notes)
+    asked.finished("సరే అండి. " + more, None)
+    check("  'anything else?' heard once is not asked again either",
+          bool(asked.guard(acknowledged=False).broken("ఇంకేమైనా తెలుసుకోవాలా?")))
+    check("the retry note no longer suggests asking 'any other question'",
+          "any other question" not in Guard(exhausted=[TYPE]).retry_note("Okay. " + TYPE))
+
+
 async def main() -> None:
     rules()
+    once_a_call_rules()
     tamil_call_rules()
     telugu_style()
     no_repeat_rules()
