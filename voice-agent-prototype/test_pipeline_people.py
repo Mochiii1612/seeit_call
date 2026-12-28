@@ -398,8 +398,63 @@ def flow(urls) -> None:
         check("sees no people, no timeline, no to-dos", seen == (0, 0, 0), seen)
 
 
+COURSES = ("Full Stack Java", "Python and Data Analytics", "CAD: AutoCAD, CATIA and SolidWorks", "CAE with ANSYS",
+           "Embedded Systems and IoT", "PCB Design")
+
+
+def asked_checks() -> None:
+    print("\n28 Dec: the WhatsApp follows what the student asked for")
+    p = pipeline
+    check("a course's own words, not the common ones",
+          p.course_words("Python and Data Analytics") == {"python", "analytics"}
+          and p.course_words("CAD: AutoCAD, CATIA and SolidWorks") == {"cad", "autocad", "catia", "solidworks"}
+          and p.course_words("Full Stack Java") == {"java"} and p.course_words("PCB Design") == {"pcb"},
+          [p.course_words(c) for c in COURSES])
+    for said, want in (
+            ("నాకు వచ్చి Python కోసం ఏమైనా offer చేయగలుగుతావా?", ["Python and Data Analytics"]),  # the 28 Dec test call
+            ("I want python data science", ["Python and Data Analytics"]),
+            ("Java and also AutoCAD please", ["Full Stack Java", "CAD: AutoCAD, CATIA and SolidWorks"]),
+            ("first PCB, then maybe embedded", ["PCB Design", "Embedded Systems and IoT"]),
+            ("javascript? typescript?", []),  # whole words only
+            ("what courses do you have", []),
+            ("I'm in the design department, data entry", [])):
+        got = p.courses_asked(said, COURSES)
+        check(f"{said!r} names {want}", got == want, got)
+    check("timings: 'batch details' and 'ఎప్పుడు' ask for them; 'good time' doesn't",
+          p.asked_timings("WhatsApp-లో message చేయగలుగుతావా batch details-ని?") and p.asked_timings("class ఎప్పుడు?")
+          and not p.asked_timings("not a good time now"))
+    check("a resume: 'I'll send my resume', 'CV'", p.will_send_resume("I'll send my resume")
+          and p.will_send_resume("my CV is ready") and not p.will_send_resume("resumption"))
+
+    def plan(said="", fields=None, outcome="", courses=COURSES):
+        return [(t.kind, t.detail) for t in pipeline.decide(facts(60, outcome, {"whatsapp_ok": "yes", **(fields or {})},
+                                                                  said), None, NOW, INDIA, False, courses).tasks]
+    check("a course named, interest unclear: its details", plan("Python course details please")
+          == [("send_course", "Python and Data Analytics")], plan("Python course details please"))
+    check("a course and its timings: the batch timings", plan("Java batch timings?")
+          == [("send_timings", "Full Stack Java")], plan("Java batch timings?"))
+    check("no course named: the course list (the AI offers it on the call)", plan("what do you teach?")
+          == [("send_course_list", "")], plan("what do you teach?"))
+    three = plan("Java, Python and PCB")
+    check("three courses: the first two, one message each", three == [("send_course", "Full Stack Java"),
+                                                                     ("send_course", "Python and Data Analytics")], three)
+    both = plan("Java and Python", {"interest": "Java course"})
+    check("interested, two courses: one course and the resume request (two messages at most)",
+          both == [("send_course", "Full Stack Java"), ("ask_resume", "")], both)
+    check("'I'll send my resume' without a yes: the resume request too",
+          plan("python, I will send my resume") == [("send_course", "Python and Data Analytics"), ("ask_resume", "")])
+    check("the course they wanted, from the call's notes, counts too",
+          plan("okay", {"interest": "PCB Design course"}) == [("send_course", "PCB Design"), ("ask_resume", "")])
+    check("no batches in the workspace: the brochure, as before", plan("Python please", courses=()) == [
+          ("send_brochure", "")] and plan("ok", {"interest": "Java"}, courses=()) == [("ask_resume", "")])
+    check("said no: nothing", plan("Python", {"interest": "no"}) == [])
+    check("no WhatsApp: no messages", [t.kind for t in pipeline.decide(facts(60, "", {"whatsapp_ok": "no"},
+          "Python"), None, NOW, INDIA, False, COURSES).tasks] == ["follow_up_phone"])
+
+
 def main() -> None:
     offline()
+    asked_checks()
     with throwaway_database() as urls:
         flow(urls)
     print(f"\n{'all passed' if not failures else f'{failures} FAILED'}")

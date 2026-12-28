@@ -100,6 +100,7 @@ class TaskPlan:
     title: str
     owner: str  # 'ai' or 'team'
     due_at: datetime | None = None
+    detail: str = ""  # what it is about, where one kind has several: the course of a send_course (migrations/0059)
 
 
 @dataclass
@@ -159,13 +160,77 @@ def asked_price(caller_text: str) -> bool:
     return _words(caller_text, PRICE_WORDS)
 
 
+# What a student asked for on the call decides the WhatsApp after it (28 Dec 2026, the owner: "I asked for Python,
+# so send me that course"). Read from the caller's own words, matched against the workspace's courses (its batches):
+# the AI's words would match every course it listed.
+MAX_COURSES = 2  # one message per course they named, at most this many
+MAX_MESSAGES = 2  # WhatsApps after one call
+TIMING_WORDS = ("timing", "timings", "batch", "batches", "schedule", "start date", "starting date", "when does",
+                "when will", "when is", "class time", "ఎప్పుడు", "టైమింగ్", "బ్యాచ్", "कब", "टाइमिंग", "बैच",
+                "எப்போ", "டைமிங்", "பேட்ச்")
+RESUME_WORDS = ("resume", "resumes", "cv", "biodata", "bio data", "రెజ్యూమ్", "రెస్యూమ్", "रिज्यूम", "रेज़्यूमे",
+                "ரெஸ்யூம்")
+# Words of a course's name that don't tell one course from another.
+COMMON_COURSE_WORDS = frozenset(("and", "the", "of", "for", "with", "in", "to", "course", "courses", "training",
+                                 "program", "programme", "basics", "advanced", "systems", "system", "design",
+                                 "development", "full", "stack", "data", "batch", "online", "offline", "class",
+                                 "engineering", "technology", "certification"))
+
+
+def course_words(course: str) -> set[str]:
+    """The words that name this course: "Python and Data Analytics" -> python, analytics;
+    "CAD: AutoCAD, CATIA and SolidWorks" -> cad, autocad, catia, solidworks."""
+    words = re.findall(r"[a-z0-9+#]+", (course or "").lower())
+    return {w for w in words if w not in COMMON_COURSE_WORDS and (len(w) >= 3 or w in ("c", "c++", "ai", "ml", "r"))
+            and not w.isdigit()}
+
+
+def courses_asked(text: str, courses) -> list[str]:
+    """The courses named in `text`, in the order first named (each course once)."""
+    text = (text or "").lower()
+    found = []
+    for course in dict.fromkeys(c for c in courses if c):
+        at = [m.start() for w in course_words(course)
+              for m in re.finditer(r"(?<![a-z0-9])" + re.escape(w) + r"(?![a-z0-9])", text)]
+        if at:
+            found.append((min(at), course))
+    return [c for _, c in sorted(found)]
+
+
+def asked_timings(caller_text: str) -> bool:
+    return _words(caller_text, TIMING_WORDS)
+
+
+def will_send_resume(caller_text: str) -> bool:
+    return _words(caller_text, RESUME_WORDS)
+
+
+def student_messages(call: CallFacts, courses, interest: str, now: datetime) -> list[TaskPlan]:
+    """The WhatsApps for what a student asked (the owner, 28 Dec 2026): a course they named, its details (its batch
+    timings if they asked for timings), one message per course; no course named, the course list (the AI offers it
+    on the call). Interested, or they said they'd send a resume: the resume request. At most MAX_MESSAGES."""
+    asked = courses_asked(" ".join((call.caller_text, _text(call.fields.get("interest")))), courses)[:MAX_COURSES]
+    timings = asked_timings(call.caller_text)
+    plans = [TaskPlan("send_timings", f"Send the {c} batch timings on WhatsApp", "ai", now, c) if timings else
+             TaskPlan("send_course", f"Send the {c} course details on WhatsApp", "ai", now, c) for c in asked]
+    if not plans:
+        plans.append(TaskPlan("send_course_list", "Send the course list on WhatsApp so they can pick a course", "ai",
+                              now))
+    if interest == "yes" or will_send_resume(call.caller_text):
+        plans = plans[:MAX_MESSAGES - 1] + [TaskPlan("ask_resume", "Ask for their resume on WhatsApp", "ai", now)]
+    return plans[:MAX_MESSAGES]
+
+
 def next_morning(now: datetime, tz: ZoneInfo) -> datetime:
     local = now.astimezone(tz)
     return datetime.combine(local.date() + timedelta(days=1), CALL_AGAIN_AT, tzinfo=tz)
 
 
-def decide(call: CallFacts, person: dict | None, now: datetime, tz: ZoneInfo, had_short_callback: bool) -> Decision:
-    """Where this call puts its person, and what is to be done next."""
+def decide(call: CallFacts, person: dict | None, now: datetime, tz: ZoneInfo, had_short_callback: bool,
+           courses: tuple[str, ...] = ()) -> Decision:
+    """Where this call puts its person, and what is to be done next. `courses`: the workspace's courses (its
+    batches); with them a student's WhatsApps follow what they asked for (student_messages), without them the
+    brochure goes as before."""
     current = (person or {}).get("segment") or "new"
     kind = kind_of(call.fields, call.summary, (person or {}).get("kind") or "student")
     no_contact = bool((person or {}).get("no_contact"))
@@ -226,7 +291,8 @@ def decide(call: CallFacts, person: dict | None, now: datetime, tz: ZoneInfo, ha
             if whatsapp is False:
                 tasks.append(TaskPlan("follow_up_phone", "No WhatsApp: ask for the resume by phone", "team", now))
             elif not no_contact:
-                tasks.append(TaskPlan("ask_resume", "Send the brochure on WhatsApp and ask for their resume", "ai", now))
+                tasks += student_messages(call, courses, interest, now) if courses else [
+                    TaskPlan("ask_resume", "Send the brochure on WhatsApp and ask for their resume", "ai", now)]
         return Decision(segment, kind, tasks, cancel=cancel, note="Interested")
     segment = current if current in FURTHER or current == "waiting_reply" else "waiting_reply"
     if segment == "waiting_reply":
@@ -234,8 +300,8 @@ def decide(call: CallFacts, person: dict | None, now: datetime, tz: ZoneInfo, ha
             tasks.append(TaskPlan("follow_up_phone", "No WhatsApp: call to ask whether they're interested", "team",
                                   now + timedelta(days=1)))
         elif not no_contact:
-            tasks.append(TaskPlan("send_brochure", "Send the brochure on WhatsApp and ask: interested? YES or NO",
-                                  "ai", now))
+            tasks += student_messages(call, courses, interest, now) if courses else [
+                TaskPlan("send_brochure", "Send the brochure on WhatsApp and ask: interested? YES or NO", "ai", now)]
     return Decision(segment, kind, tasks, cancel=cancel, note="Didn't say yes or no")
 
 
@@ -300,10 +366,10 @@ async def refresh_summary(q, person_id) -> None:
 
 
 async def _open_task(q, person_id, plan: TaskPlan) -> None:
-    await q.execute("INSERT INTO pipeline_tasks (workspace_id, person_id, kind, title, owner, due_at)"
-                    " VALUES (%(ws)s, %(p)s, %(k)s, %(t)s, %(o)s, %(d)s)"
-                    " ON CONFLICT (person_id, kind) WHERE status = 'open' DO NOTHING",
-                    p=person_id, k=plan.kind, t=plan.title[:200], o=plan.owner, d=plan.due_at)
+    await q.execute("INSERT INTO pipeline_tasks (workspace_id, person_id, kind, title, owner, due_at, detail)"
+                    " VALUES (%(ws)s, %(p)s, %(k)s, %(t)s, %(o)s, %(d)s, %(x)s)"
+                    " ON CONFLICT (person_id, kind, detail) WHERE status = 'open' DO NOTHING",
+                    p=person_id, k=plan.kind, t=plan.title[:200], o=plan.owner, d=plan.due_at, x=plan.detail[:120])
 
 
 async def _cancel(q, person_id, why: str, *, ai_only: bool = False, kinds: tuple[str, ...] = ()) -> None:
@@ -351,7 +417,9 @@ async def sort_call(q, call_id, now: datetime) -> str:
     had = bool(person) and (await q.one("SELECT count(*) AS n FROM pipeline_tasks WHERE workspace_id = %(ws)s"
                                         " AND person_id = %(p)s AND kind = 'short_callback' AND status = 'done'",
                                         p=person["id"]))["n"] > 0
-    d = decide(facts, person, now, tz, had)
+    courses = tuple(r["course"] for r in await q.all(
+        "SELECT course FROM pipeline_batches WHERE workspace_id = %(ws)s GROUP BY course ORDER BY min(starts_on), course"))
+    d = decide(facts, person, now, tz, had, courses)
     f = facts.fields
     if person is None:
         person = await q.one("INSERT INTO pipeline_people (workspace_id, phone, kind, segment) VALUES (%(ws)s, %(p)s,"
@@ -382,8 +450,9 @@ async def sort_call(q, call_id, now: datetime) -> str:
     for plan in d.tasks:
         if plan.kind in SENT_ONCE and await q.one(
                 "SELECT 1 AS yes FROM pipeline_tasks WHERE workspace_id = %(ws)s AND person_id = %(p)s"
-                " AND kind = %(k)s AND status = 'done'", p=person["id"], k=plan.kind):
-            continue  # that WhatsApp went already: not sent twice
+                " AND kind = %(k)s AND detail = %(x)s AND status = 'done'", p=person["id"], k=plan.kind,
+                x=plan.detail[:120]):
+            continue  # that WhatsApp (about that course) went already: not sent twice
         await _open_task(q, person["id"], plan)
     way = "Incoming" if facts.direction == "inbound" else "Outgoing"
     if placed is not None:
@@ -394,6 +463,9 @@ async def sort_call(q, call_id, now: datetime) -> str:
     said = facts.summary.strip().rstrip(".") + "." if facts.summary.strip() else "No summary."
     line = f"{way}, {duration_text(facts.duration_s)}: {said} Sorted: {label}" \
            + (f" ({d.note})." if d.note and d.note.lower() != label.lower() else ".")
+    named = [p.detail for p in d.tasks if p.kind in ("send_course", "send_timings")]
+    if named:
+        line += f" Asked about: {', '.join(named)}{' (timings)' if any(p.kind == 'send_timings' for p in d.tasks) else ''}."
     await _event(q, person["id"], call_id, facts.started_at, line)
     return f"call {str(call_id)[:8]} ({mask(phone)}): {SEGMENTS[d.segment][0]}, {len(d.tasks)} to-do(s)"
 
@@ -404,7 +476,7 @@ STEP_LABELS = {"first_call": "First call", "short_callback": "Call again", "inte
                "resume_chase": "Resume reminder", "batch_reminder": "Batch reminder", "feedback": "Feedback call",
                "meeting_reminder": "Meeting reminder", "agreed_callback": "Call back as asked"}
 CONVERSATION_STEPS = ("first_call", "short_callback", "interest_followup", "agreed_callback")
-SENT_ONCE = ("send_brochure", "ask_resume", "send_college_brochure")
+SENT_ONCE = ("send_brochure", "ask_resume", "send_college_brochure", "send_course", "send_timings", "send_course_list")
 CHANGE_ASKED = {"batch_reminder": "They may not join the batch: call them",
                 "meeting_reminder": "The HOD wants another time or to cancel: call them"}
 
@@ -920,7 +992,8 @@ TASK_TYPE_SQL = (
     " WHEN t.kind IN ('review_resume', 'review_file', 'ask_resume', 'resume_chase') THEN 'resume'"
     " WHEN t.kind IN ('fix_meeting', 'confirm_meeting', 'meeting_reminder', 'wa_meeting_reminder') THEN 'meeting'"
     " WHEN t.kind IN ('batch_reminder', 'wa_batch_reminder', 'feedback') THEN 'batch'"
-    " WHEN t.kind IN ('send_brochure', 'send_college_brochure') THEN 'brochure'"
+    " WHEN t.kind IN ('send_brochure', 'send_college_brochure', 'send_course', 'send_timings', 'send_course_list')"
+    " THEN 'brochure'"
     " WHEN t.kind IN ('first_call', 'short_callback', 'interest_followup') THEN 'ai_call'"
     " ELSE 'other' END")
 # Priority, from when it is due (no column of its own): late is high, due within a day medium, later or undated low.

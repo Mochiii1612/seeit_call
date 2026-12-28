@@ -113,7 +113,7 @@ async def _make(q, person: dict, kind: str, title: str, due: datetime, ref: str)
         return False
     made = await q.one("INSERT INTO pipeline_tasks (workspace_id, person_id, kind, title, owner, due_at, ref)"
                        " VALUES (%(ws)s, %(p)s, %(k)s, %(t)s, 'ai', %(d)s, %(r)s)"
-                       " ON CONFLICT (person_id, kind) WHERE status = 'open' DO NOTHING RETURNING id",
+                       " ON CONFLICT (person_id, kind, detail) WHERE status = 'open' DO NOTHING RETURNING id",
                        p=person["id"], k=kind, t=title[:200], d=due, r=ref)
     if made is None:
         return False

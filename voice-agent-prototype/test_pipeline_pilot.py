@@ -3,7 +3,7 @@
 Against a throwaway database (nothing sent anywhere): a new Pipeline workspace's Overview opens the checklist with
 what is still to do (test numbers, the AI employee, the instructions, batches, WhatsApp, the Meta messages); each
 item turns ready as it's done (a live Placement employee with a number, saved instructions, batches, a connected
-WhatsApp number, the five messages approved); sample batches and brochures are only notes; a rule switched off is
+WhatsApp number, the eight messages approved); sample batches and brochures are only notes; a rule switched off is
 named; low credit is a to-do when credits are on; with everything done the card says ready and is folded.
 
     python test_pipeline_pilot.py
@@ -119,8 +119,8 @@ def flow(urls) -> None:
         got = items(urls, ws, user)
         check("WhatsApp connected, by its name", got["WhatsApp number"].state == "ok"
               and got["WhatsApp number"].detail == "MayInKrish", got["WhatsApp number"])
-        check("3 of 5 approved (another language doesn't count)", got["Messages approved by Meta"].state == "todo"
-              and "3 of 5" in got["Messages approved by Meta"].detail, got["Messages approved by Meta"])
+        check("3 of 8 approved (another language doesn't count)", got["Messages approved by Meta"].state == "todo"
+              and "3 of 8" in got["Messages approved by Meta"].detail, got["Messages approved by Meta"])
         for t in pipeline_whatsapp.TEMPLATES[3:]:
             admin(urls, "INSERT INTO pipeline_templates (workspace_id, number_id, name, language, status)"
                         " VALUES (%s, %s, %s, %s, 'APPROVED')", ws, num, t.name, pipeline_whatsapp.LANGUAGE)

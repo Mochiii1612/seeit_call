@@ -10,6 +10,10 @@ What is sent, and when (the user's decisions, 25 Dec 2026):
   - After a call (dashboard/pipeline.py plans it): a student who didn't say yes or no gets STUDENT_BROCHURE (the
     brochure, "Are you interested?" with YES / NO buttons); one who said yes gets RESUME_REQUEST (the brochure and
     "send your resume here"); a college HOD gets COLLEGE_BROCHURE ("may our team call to fix a meeting?").
+    Since 28 Dec 2026 (the owner), in a workspace with batches, a student's messages follow what they asked for
+    (pipeline.student_messages): COURSE_DETAILS for each course they named (its next batch), BATCH_TIMINGS instead
+    when they asked for timings (every upcoming batch of it), COURSE_LIST when they named none; RESUME_REQUEST when
+    interested or they said they'd send a resume; two at most. All three ask "interested?" with YES / NO.
   - Only to someone who said yes to WhatsApp on the call, whose number is one of the pilot's test numbers
     (workspaces.pilot_numbers: none there, nothing is sent), who hasn't asked not to be contacted (the person, the
     do-not-call list, WhatsApp's STOP, the list the AI doesn't answer), between SEND_FROM and SEND_UNTIL their time,
@@ -99,10 +103,40 @@ MEETING_REMINDER = Template(
     "Dear {{1}}, this is a reminder of your meeting with {{2}} on {{3}}. Reply here if you need to change the "
     "time.", example=("Dr. Rao", "MayInKrish", "Monday 4 January at 11 am"),
     shown=("[their name]", "", "[date and time]"))
-TEMPLATES = (STUDENT_BROCHURE, RESUME_REQUEST, COLLEGE_BROCHURE, BATCH_REMINDER, MEETING_REMINDER)
+# What a student asked for on the call (28 Dec 2026, the owner): a course they named, its batch timings, or the list.
+COURSE_DETAILS = Template(
+    "placement_course_details", "MARKETING",
+    "Hello {{1}}, thank you for asking {{2}} about {{3}}.\n\nNext batch: {{4}}.\n\nTap View brochure for the "
+    "full details. Are you interested in joining?",
+    yes="Yes, interested", no="No, thanks", brochure="students",
+    example=("Ravi", "MayInKrish", "Python and Data Analytics",
+             "starts Wednesday 6 January, Monday to Friday, 2 pm to 5 pm, online or in class, 11 seats left"),
+    shown=("[their name]", "", "[the course]", "[its next batch]"))
+BATCH_TIMINGS = Template(
+    "placement_batch_timings", "MARKETING",
+    "Hello {{1}}, here are the upcoming {{3}} batches at {{2}}: {{4}}.\n\nTap View brochure for the course "
+    "details. Would you like to join one of these batches?",
+    yes="Yes, interested", no="No, thanks", brochure="students",
+    example=("Ravi", "MayInKrish", "Full Stack Java",
+             "Saturday 9 January, Monday to Saturday, 10 am to 1 pm, in class, 7 seats left; Monday 8 February, "
+             "Monday to Saturday, 2 pm to 5 pm, online, 20 seats left"),
+    shown=("[their name]", "", "[the course]", "[its upcoming batches]"))
+COURSE_LIST = Template(
+    "placement_course_list", "MARKETING",
+    "Hello {{1}}, thank you for calling {{2}}. Our courses: {{3}}.\n\nTap View brochure for the batches and "
+    "timings, and reply with the course you would like. Are you interested?",
+    yes="Yes, interested", no="No, thanks", brochure="students",
+    example=("Ravi", "MayInKrish", "Full Stack Java, Python and Data Analytics, CAD, PCB Design"),
+    shown=("[their name]", "", "[our courses]"))
+TEMPLATES = (STUDENT_BROCHURE, RESUME_REQUEST, COLLEGE_BROCHURE, BATCH_REMINDER, MEETING_REMINDER, COURSE_DETAILS,
+             BATCH_TIMINGS, COURSE_LIST)
 FOR_TASK = {"send_brochure": STUDENT_BROCHURE, "ask_resume": RESUME_REQUEST, "send_college_brochure": COLLEGE_BROCHURE,
-            "wa_batch_reminder": BATCH_REMINDER, "wa_meeting_reminder": MEETING_REMINDER}
-SENT_LINE = {"send_brochure": "Sent the brochure on WhatsApp, asking: interested? YES or NO",
+            "wa_batch_reminder": BATCH_REMINDER, "wa_meeting_reminder": MEETING_REMINDER,
+            "send_course": COURSE_DETAILS, "send_timings": BATCH_TIMINGS, "send_course_list": COURSE_LIST}
+SENT_LINE = {"send_course": "Sent the course details on WhatsApp",
+             "send_timings": "Sent the batch timings on WhatsApp",
+             "send_course_list": "Sent the course list on WhatsApp",
+             "send_brochure": "Sent the brochure on WhatsApp, asking: interested? YES or NO",
              "ask_resume": "Sent the brochure on WhatsApp and asked for their resume",
              "send_college_brochure": "Sent the college brochure on WhatsApp, offering a meeting",
              "wa_batch_reminder": "Sent the batch reminder on WhatsApp",
@@ -466,12 +500,44 @@ async def _blocked(q, person: dict, ws: dict) -> str:
     return ""
 
 
-BROCHURES = ("send_brochure", "ask_resume", "send_college_brochure")
+BROCHURES = ("send_brochure", "ask_resume", "send_college_brochure", "send_course", "send_timings", "send_course_list")
+MODE_WORDS = {"offline": "in class", "online": "online", "both": "online or in class"}
+LATER = "new batch dates will be announced soon"
 
 
-async def _extra_values(q, kind: str, person: dict, tz: ZoneInfo) -> tuple[str, ...] | None:
-    """A reminder's own values ({{3}}, {{4}}): the course and its start, or the meeting's time; () for the others.
-    None when what it was for is gone (no batch, no meeting, or it has passed)."""
+def batch_words(b: dict) -> str:
+    """One batch as a WhatsApp variable: "starts Wednesday 6 January, Monday to Friday, 2 pm to 5 pm, online or in
+    class, 11 seats left" (no line breaks: Meta refuses them in a variable)."""
+    day = b["starts_on"]
+    parts = [f"{day:%A} {day.day} {day:%B}"]
+    if (b.get("timing") or "").strip():
+        parts.append(" ".join(b["timing"].split())[:80])
+    parts.append(MODE_WORDS.get(b.get("mode") or "", "in class"))
+    if b.get("seats_total"):
+        parts.append(f"{b['seats_left']} seats left" if b.get("seats_left") else "full")
+    return ", ".join(parts)
+
+
+async def _extra_values(q, kind: str, person: dict, tz: ZoneInfo, detail: str = "") -> tuple[str, ...] | None:
+    """A message's own values ({{3}}, {{4}}): a reminder's course and its start, or the meeting's time; a course's
+    next batch, its upcoming batches, or the course list; () for the others. None when what it was for is gone (no
+    batch, no meeting, it has passed, or no such course any more)."""
+    if kind in ("send_course", "send_timings", "send_course_list"):
+        today = datetime.now(tz).date()
+        if kind == "send_course_list":
+            rows = await q.all("SELECT course FROM pipeline_batches WHERE workspace_id = %(ws)s GROUP BY course"
+                               " ORDER BY min(starts_on), course")
+            names = ", ".join(" ".join(r["course"].split()) for r in rows)
+            return (names[:600],) if names else None
+        rows = await q.all("SELECT course, starts_on, timing, mode, seats_total, seats_left FROM pipeline_batches"
+                           " WHERE workspace_id = %(ws)s AND lower(course) = lower(%(c)s) ORDER BY starts_on", c=detail)
+        if not rows:
+            return None
+        coming = [b for b in rows if b["starts_on"] > today]
+        course = " ".join(rows[0]["course"].split())[:80]
+        if kind == "send_course":
+            return (course, f"starts {batch_words(coming[0])}" if coming else LATER)
+        return (course, "; ".join(batch_words(b) for b in coming[:3]) if coming else LATER)
     if kind == "wa_batch_reminder":
         batch = await q.one("SELECT course, starts_on, timing FROM pipeline_batches WHERE workspace_id = %(ws)s"
                             " AND id = %(id)s", id=person["batch_id"]) if person["batch_id"] else None
@@ -529,7 +595,7 @@ async def send_task(db: Database, graph, secret: bytes, base_url: str, ws_id, ta
             return await wait(f"Waiting: Meta hasn't approved the message yet ({state})", now + WAIT_AFTER)
         token = await ensure_token(q)
         chat = await _chat_for(q, number["id"], person["phone"])
-        extra = await _extra_values(q, task["kind"], person, tz)
+        extra = await _extra_values(q, task["kind"], person, tz, task["detail"])
         if extra is None:
             await q.execute("UPDATE pipeline_tasks SET status = 'cancelled', result = %(r)s, done_at = now()"
                             " WHERE workspace_id = %(ws)s AND id = %(id)s",
@@ -596,7 +662,7 @@ async def delivery_failed(q, wamid: str, why: str, now: datetime) -> str:
                         " WHERE workspace_id = %(ws)s AND id = %(id)s", d=task["done_at"], id=task["person_id"])
     again = tries < MAX_TRIES and not await q.one(
         "SELECT 1 AS yes FROM pipeline_tasks WHERE workspace_id = %(ws)s AND person_id = %(p)s AND kind = %(k)s"
-        " AND status = 'open'", p=task["person_id"], k=task["kind"])
+        " AND detail = %(x)s AND status = 'open'", p=task["person_id"], k=task["kind"], x=task["detail"])
     if again:
         await q.execute("UPDATE pipeline_tasks SET status = 'open', result = '', done_at = NULL, wamid = '',"
                         " tries = %(n)s, last_error = %(e)s, due_at = %(d)s WHERE workspace_id = %(ws)s AND id = %(id)s",

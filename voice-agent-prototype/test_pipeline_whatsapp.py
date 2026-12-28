@@ -185,9 +185,9 @@ def flow(urls) -> None:
 
         print("\nthe WhatsApp page, no number yet")
         text = client.get("/pipeline/whatsapp").text
-        check("the rules, the two brochures (samples), the five messages not sent for review",
+        check("the rules, the two brochures (samples), the eight messages not sent for review",
               "No WhatsApp number is connected" in text and text.count("Sample in use") == 2
-              and text.count("Not sent for review") == 5 and "Connect a WhatsApp number first" in text, text[:0])
+              and text.count("Not sent for review") == 8 and "Connect a WhatsApp number first" in text, text[:0])
         r = post(client, "/pipeline/templates", {})
         check("  sending them for review: refused without a number", r.status_code == 400 and "Connect a WhatsApp"
               in r.text)
@@ -219,12 +219,12 @@ def flow(urls) -> None:
         print("\ntemplates")
         r = post(client, "/pipeline/templates", {})
         made = w.sent("create_template")
-        check("sent to Meta for review: all five, under the number's WhatsApp account", r.status_code == 303
-              and len(made) == 5 and all(m["waba_id"] == WABA for m in made)
-              and admin(urls, "SELECT count(*) FROM pipeline_templates WHERE status = 'PENDING'")[0][0] == 5,
+        check("sent to Meta for review: all eight, under the number's WhatsApp account", r.status_code == 303
+              and len(made) == 8 and all(m["waba_id"] == WABA for m in made)
+              and admin(urls, "SELECT count(*) FROM pipeline_templates WHERE status = 'PENDING'")[0][0] == 8,
               r.headers.get("location"))
         check("  the brochure link is this dashboard's", made[0]["components"][1]["buttons"][2]["url"] == f"{BASE}/b/{{{{1}}}}")
-        check("  the page shows them pending", client.get("/pipeline/whatsapp").text.count(">Pending</span>") == 5)
+        check("  the page shows them pending", client.get("/pipeline/whatsapp").text.count(">Pending</span>") == 8)
 
         print("\nafter the calls")
         sita = call(urls, ws, "+919800000401", 70, "just_asking", fields={"name": "Sita Devi", "caller_type": "Student",
@@ -255,7 +255,7 @@ def flow(urls) -> None:
         check("Meta's review read back: approved, and a rejection with its reason", admin(
               urls, "SELECT status, reason FROM pipeline_templates WHERE name = 'placement_meeting_reminder'")
               == [("REJECTED", "Invalid format")] and admin(urls, "SELECT count(*) FROM pipeline_templates WHERE"
-                                                                  " status = 'APPROVED'")[0][0] == 4)
+                                                                  " status = 'APPROVED'")[0][0] == 7)
         lines = w.send(eleven.replace(hour=21))
         check("9 PM: nothing sent; waits for 9 AM", not w.sent("template") and admin(
               urls, "SELECT count(*) FROM pipeline_tasks WHERE status = 'open' AND owner = 'ai' AND due_at = %s",
@@ -392,6 +392,64 @@ def flow(urls) -> None:
         check("Sita taps NO: No, no contact from then on", person(urls, "+919800000401")[1:] == ("no", True)
               and w.graph.texts()[-1]["text"]["body"] == pw.AFTER_NO)
 
+        print("\n28 Dec: what the student asked for on the call decides the WhatsApp")
+        today = datetime.now(INDIA).date()
+        for course, days, timing, mode, total, left in (
+                ("Full Stack Java", -5, "Monday to Saturday, 10 am to 1 pm", "offline", 30, 0),
+                ("Python and Data Analytics", 9, "Monday to Friday, 2 pm to 5 pm", "both", 25, 11),
+                ("Full Stack Java", 12, "Monday to Saturday, 10 am to 1 pm", "offline", 30, 7),
+                ("Full Stack Java", 40, "", "online", 0, 0),
+                ("PCB Design", 37, "Weekends, 10 am to 1 pm", "online", 20, 14)):
+            admin(urls, "INSERT INTO pipeline_batches (workspace_id, course, starts_on, timing, mode, seats_total,"
+                        " seats_left) VALUES (%s, %s, %s, %s, %s, %s, %s)", ws, course, today + timedelta(days=days),
+                  timing, mode, total, left)
+        admin(urls, "UPDATE workspaces SET pilot_numbers = pilot_numbers || '{+919800000411,+919800000412,"
+                    "+919800000413}' WHERE id = %s", ws)
+        call(urls, ws, "+919800000411", 60, "", fields={"name": "Kiran", "whatsapp_ok": "yes"},
+             said=("నాకు వచ్చి Python కోసం ఏమైనా offer చేయగలుగుతావా?",))
+        call(urls, ws, "+919800000412", 60, "", fields={"name": "Latha", "whatsapp_ok": "yes"},
+             said=("Java batch timings enti?",))
+        call(urls, ws, "+919800000413", 60, "", fields={"name": "Mani", "whatsapp_ok": "yes"},
+             said=("What courses do you have?",))
+        w.sort()
+        admin(urls, "UPDATE pipeline_tasks SET due_at = now() WHERE status = 'open' AND owner = 'ai'"
+                    " AND kind LIKE 'send\\_%%'")
+        before = len(w.sent("template"))
+        lines = w.send(eleven)
+        new = {d["to"]: d["template"] for d in w.sent("template")[before:]}
+
+        def values(t):
+            return [x["text"] for x in t["components"][0]["parameters"]]
+        kiran = new.get("+919800000411", {})
+        day = today + timedelta(days=9)
+        check("asked about Python (the 28 Dec test call's words): that course's details and its next batch",
+              kiran.get("name") == "placement_course_details" and values(kiran) == [
+                  "Kiran", "Example Placements", "Python and Data Analytics",
+                  f"starts {day:%A} {day.day} {day:%B}, Monday to Friday, 2 pm to 5 pm, online or in class, 11 seats left"],
+              (kiran, lines))
+        latha = new.get("+919800000412", {})
+        later = today + timedelta(days=12)
+        check("asked for Java's timings: every upcoming Java batch, not the one that started",
+              latha.get("name") == "placement_batch_timings" and values(latha)[2:] == [
+                  "Full Stack Java", f"{later:%A} {later.day} {later:%B}, Monday to Saturday, 10 am to 1 pm, in class, "
+                  f"7 seats left; {(today + timedelta(days=40)):%A} {(today + timedelta(days=40)).day} "
+                  f"{(today + timedelta(days=40)):%B}, online"], latha)
+        mani = new.get("+919800000413", {})
+        check("named no course: the course list", mani.get("name") == "placement_course_list"
+              and values(mani)[2] == "Full Stack Java, Python and Data Analytics, PCB Design", mani)
+        kiran_p = person(urls, "+919800000411")
+        check("  on the timeline: what they asked about; the follow-up clock started", admin(
+              urls, "SELECT count(*) FROM pipeline_events WHERE person_id = %s AND summary LIKE"
+                    " '%%Asked about: Python and Data Analytics.'", kiran_p[0])[0][0] == 1 and admin(
+              urls, "SELECT brochure_sent_at IS NOT NULL FROM pipeline_people WHERE id = %s", kiran_p[0])[0][0])
+        call(urls, ws, "+919800000411", 60, "", fields={"whatsapp_ok": "yes"},
+             said=("Python again, and PCB?",))
+        w.sort()
+        open_now = admin(urls, "SELECT kind, detail FROM pipeline_tasks WHERE person_id = %s AND status = 'open'"
+                               " ORDER BY detail", kiran_p[0])
+        check("  a later call: Python's details aren't sent twice; PCB's are", open_now == [("send_course", "PCB Design")],
+              open_now)
+
         print("\na real number beside the test number")
         admin(urls, "UPDATE workspaces SET name = 'Tester''s workspace' WHERE id = %s", ws)
         karthik = admin(urls, "INSERT INTO employees (workspace_id, name, status, job_type, business_name) VALUES"
@@ -410,8 +468,8 @@ def flow(urls) -> None:
         check("  its messages name the employee's business, never a made-up workspace name",
               picked[1] == "Example Placements", picked)
         text = client.get("/pipeline/whatsapp").text
-        check("  the page: sent from that number, its five messages still to send for review, no workspace name",
-              "Sent from <strong>Callvilo</strong> (+91 79953 00000)" in text and text.count("Not sent for review") == 5
+        check("  the page: sent from that number, its eight messages still to send for review, no workspace name",
+              "Sent from <strong>Callvilo</strong> (+91 79953 00000)" in text and text.count("Not sent for review") == 8
               and "Tester&#39;s workspace" not in text.split("Message approval", 1)[-1])
         text = client.get("/whatsapp").text
         check("  the WhatsApp page: one + on each number, Meta's real one (with its +) and its test one (without)",

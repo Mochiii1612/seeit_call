@@ -212,7 +212,9 @@ BUSINESS_LEAD = ("What the business has told you about itself and how to talk to
                  "Guardrails, and take it as part of what you know:")
 BATCHES_LEAD = ("The courses and batches you may speak of. Today's date is in your time note: a batch whose start date "
                 "has passed is closed, so say so and offer the next batch of that course. Say the seats left only as "
-                "given here, and never promise a seat.")
+                "given here, and never promise a seat. If a student doesn't name a course, ask whether you may "
+                "send them our course list on WhatsApp so they can pick one; if they name one, you may say you'll "
+                "send its details on WhatsApp.")
 MODES = {"offline": "in class", "online": "online", "both": "in class or online"}
 
 
