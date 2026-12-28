@@ -97,6 +97,25 @@ def offline() -> None:
           and b"7 of 30 seats left" in data and b"Old batch" not in data)
 
 
+def course_link_checks() -> None:
+    print("\n28 Dec (P3): each course's page")
+    check("a course's link: its name made safe", pw.course_slug("CAD: AutoCAD, CATIA and SolidWorks")
+          == "cad-autocad-catia-and-solidworks" and pw.course_slug("  ") == "course")
+    check("Course details / Batch timings open the course's page; the Course list the page of all",
+          pw.link_end(pw.COURSE_DETAILS, "T", "Python and Data Analytics") == "T/c-python-and-data-analytics"
+          and pw.link_end(pw.BATCH_TIMINGS, "T", "Full Stack Java") == "T/c-full-stack-java"
+          and pw.link_end(pw.COURSE_LIST, "T") == "T/courses" and pw.link_end(pw.STUDENT_BROCHURE, "T") == "T/students")
+    body = pw.create_body(pw.COURSE_DETAILS, "https://app.callvilo.tech")
+    button = body["components"][1]["buttons"][2]
+    check("  the button says View course, its example a course's page", button["text"] == "View course"
+          and button["example"] == ["https://app.callvilo.tech/b/Sample0Token0For0Review/c-python-and-data-analytics"]
+          and "Tap View course for" in pw.COURSE_DETAILS.body, button)
+    check("  the Course list's button: View courses", pw.create_body(pw.COURSE_LIST, "https://x")["components"][1]
+          ["buttons"][2]["text"] == "View courses" and "Tap View courses" in pw.COURSE_LIST.body)
+    parts = pw.send_components(pw.COURSE_DETAILS, ("a", "b", "c", "d"), "TOK", "PCB Design")
+    check("  a send: the link ends at that course", parts[1]["parameters"][0]["text"] == "TOK/c-pcb-design", parts)
+
+
 def wording_checks() -> None:
     print("\n28 Dec (P2): the business's own wording")
     t = pw.COURSE_DETAILS
@@ -486,6 +505,49 @@ def flow(urls) -> None:
         check("  a later call: Python's details aren't sent twice; PCB's are", open_now == [("send_course", "PCB Design")],
               open_now)
 
+        check("  the course messages' buttons open the course's page, the list's the page of all",
+              kiran["components"][1]["parameters"][0]["text"] == f"{token}/c-python-and-data-analytics"
+              and latha["components"][1]["parameters"][0]["text"] == f"{token}/c-full-stack-java"
+              and mani["components"][1]["parameters"][0]["text"] == f"{token}/courses", (kiran, mani))
+        r = client.get(f"/b/{token}/c-full-stack-java")
+        later2 = today + timedelta(days=40)
+        check("the course's page: public, its upcoming batches, seats, never the started one, never a fee",
+              r.status_code == 200 and "Full Stack Java" in r.text and f"Starts {later:%A} {later.day} {later:%B %Y}" in r.text
+              and "7 seats left" in r.text and f"{later2:%A} {later2.day} {later2:%B %Y}" in r.text
+              and f"{(today - timedelta(days=5)):%A} {(today - timedelta(days=5)).day} " not in r.text
+              and "₹" not in r.text and "noindex" in r.headers.get("x-robots-tag", ""), r.status_code)
+        check("  a WhatsApp chat link to the number, naming the course", "https://wa.me/15550000000?text=I%20am%20"
+              "interested%20in%20Full%20Stack%20Java" in r.text, r.text[-1500:])
+        r = client.get(f"/b/{token}/courses")
+        check("the page of all courses: each to its page", r.status_code == 200
+              and f"/b/{token}/c-python-and-data-analytics" in r.text and f"/b/{token}/c-pcb-design" in r.text)
+        check("  an unknown course, a PDF it hasn't, a wrong link: not found", client.get(
+              f"/b/{token}/c-welding").status_code == 404 and client.get(f"/b/{token}/c-pcb-design.pdf").status_code == 404
+              and client.get("/b/" + "y" * 32 + "/courses").status_code == 404)
+        text = client.get("/pipeline/whatsapp").text
+        check("the WhatsApp page: a Course pages section with each course and its preview",
+              "Course pages" in text and f"/b/{token}/c-pcb-design" in text and "View course</span>" in text)
+        r = client.post("/pipeline/course-pdf", data={"csrf": client.cookies.get("cv_csrf"), "course": "pcb design"},
+                        files={"file": ("PCB.pdf", b"%PDF-1.4 PCB syllabus", "application/pdf")})
+        check("a PDF for PCB Design (named any case): saved", r.status_code == 303 and "done=course_pdf" in
+              r.headers["location"], r.status_code)
+        r = client.get(f"/b/{token}/c-pcb-design")
+        check("  its page links it; the PDF is served", f"/b/{token}/c-pcb-design.pdf" in r.text and client.get(
+              f"/b/{token}/c-pcb-design.pdf").content == b"%PDF-1.4 PCB syllabus")
+        client.post("/pipeline/course-pdf", data={"csrf": client.cookies.get("cv_csrf"), "course": "PCB Design"},
+                    files={"file": ("PCB v2.pdf", b"%PDF-1.4 PCB v2", "application/pdf")})
+        check("  replaced: one PDF for the course", admin(urls, "SELECT count(*), max(filename) FROM pipeline_files"
+              " WHERE kind = 'brochure_course'")[0] == (1, "PCB v2.pdf"))
+        r = client.post("/pipeline/course-pdf", data={"csrf": client.cookies.get("cv_csrf"), "course": "Welding"},
+                        files={"file": ("W.pdf", b"%PDF-1.4 w", "application/pdf")})
+        check("  a course with no batch: refused", r.status_code == 400 and "Add a batch of that course first" in r.text)
+        r = client.post("/pipeline/course-pdf", data={"csrf": client.cookies.get("cv_csrf"), "course": "PCB Design"},
+                        files={"file": ("x.pdf", b"not a pdf", "application/pdf")})
+        check("  not a PDF: refused", r.status_code == 400 and "must be a PDF" in r.text)
+        r = post(client, "/pipeline/course-pdf/remove", {"course": "PCB Design"})
+        check("  removed: the page has no PDF again", r.status_code == 303 and client.get(
+              f"/b/{token}/c-pcb-design.pdf").status_code == 404)
+
         print("\n28 Dec (P2): the business changes a message's wording and publishes it")
         text = client.get("/pipeline/whatsapp").text
         check("each message can be changed: its form, the placeholders, Callvilo's wording",
@@ -588,6 +650,7 @@ def flow(urls) -> None:
 
 def main() -> None:
     offline()
+    course_link_checks()
     wording_checks()
     with throwaway_database() as urls:
         flow(urls)

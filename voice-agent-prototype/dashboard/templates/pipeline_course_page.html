@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{# A Pipeline course page: public, by the workspace's link (/b/<token>/courses and /b/<token>/c-<course>), opened from
+   the WhatsApp messages' View course(s) button. Made from the batches; never a fee. #}
+{% block title %}{{ course.name ~ " · " if course }}{{ business }}{% endblock %}
+{% block body %}
+<div class="crs">
+  <header class="crs-head">
+    <p class="crs-business">{{ business }}</p>
+    {% if course %}
+    <h1>{{ course.name }}</h1>
+    {% else %}
+    <h1>Our courses</h1>
+    <p class="crs-sub">Tap a course for its batches and timings.</p>
+    {% endif %}
+  </header>
+  <main class="crs-body">
+  {% if course %}
+    <h2>Upcoming batches</h2>
+    {% if course.coming %}
+    <ul class="crs-batches">
+      {% for b in course.coming %}
+      <li>
+        <strong>Starts {{ b.when }}</strong>
+        {% if b.timing %}<span>{{ b.timing }}</span>{% endif %}
+        <span>{{ b.mode | capitalize }}</span>
+        {% if b.seats %}<span class="crs-seats{{ ' crs-full' if b.seats == 'Full' }}">{{ b.seats }}</span>{% endif %}
+        {% if b.note %}<span class="crs-note">{{ b.note }}</span>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p>No new batch is planned yet. Message us and we'll tell you when the next one starts.</p>
+    {% endif %}
+    {% if course.pdf %}<p><a class="crs-btn" href="/b/{{ token }}/c-{{ course.slug }}.pdf" target="_blank" rel="noopener">Course details (PDF)</a></p>{% endif %}
+    {% if whatsapp %}<p><a class="crs-btn crs-btn-main" href="https://wa.me/{{ whatsapp }}?text={{ ('I am interested in ' ~ course.name) | urlencode }}">Ask us on WhatsApp</a></p>{% endif %}
+    {% if courses | count > 1 %}<p><a href="/b/{{ token }}/courses">See all our courses</a></p>{% endif %}
+  {% else %}
+    {% if courses %}
+    <ul class="crs-list">
+      {% for c in courses %}
+      <li><a href="/b/{{ token }}/c-{{ c.slug }}"><strong>{{ c.name }}</strong>
+        <span>{% if c.coming %}Next batch {{ c.coming[0].when }}{% else %}Next batch to be announced{% endif %}</span></a></li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p>Our course list is being updated. Message us and we'll send it.</p>
+    {% endif %}
+    {% if whatsapp %}<p><a class="crs-btn crs-btn-main" href="https://wa.me/{{ whatsapp }}">Ask us on WhatsApp</a></p>{% endif %}
+  {% endif %}
+    <p class="crs-small">Dates and seats can change: message us to confirm before you join.</p>
+  </main>
+</div>
+{% endblock %}

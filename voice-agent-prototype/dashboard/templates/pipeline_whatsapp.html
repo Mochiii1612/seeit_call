@@ -17,6 +17,8 @@
                   "stop": "All contact stopped: no more calls or WhatsApp messages.",
                   "brochure": "Brochure saved. The same link now opens it.",
                   "sample": "Brochure removed: the sample is used again.",
+                  "course_pdf": "PDF saved: the course's page now shows it.",
+                  "course_pdf_removed": "PDF removed from the course's page.",
                   "submitted": "Sent to Meta for review. Approval usually takes from a few minutes to a day; this page shows it.",
                   "published": "Your wording is with Meta for review. The message before it keeps going out until Meta approves it."} %}
 {% if done in notices %}<div class="alert alert-notice" role="status">{{ notices[done] }}</div>{% endif %}
@@ -219,6 +221,40 @@
   </div>
 </section>
 
+<section class="plx-card" aria-labelledby="courses-heading" id="courses">
+  <h2 id="courses-heading">{{ icon("file", 18) }}Course pages</h2>
+  <p class="card-sub">The Course details and Batch timings messages open the page of the course the person asked about; the Course list opens the page of all your courses. They are made from your batches on the Train page (upcoming batches only, never a fee). You can add a PDF of at most 10 MB to a course's page.</p>
+  {% if courses %}
+  <ul class="plx-wa-courses">
+  {% for c in courses %}
+    <li>
+      <div class="plx-wa-course-top"><strong>{{ c.name }}</strong>
+        {% if c.file %}{{ ui.badge("ok", "PDF added") }} <span class="pl-muted">{{ c.file.filename }} · {{ [(c.file.size_bytes / 1024) | round | int, 1] | max }} KB</span>{% else %}<span class="pl-muted">No PDF</span>{% endif %}</div>
+      <div class="plx-wa-brochure-actions">
+        {% if token %}<a class="btn btn-quiet" href="{{ base_url }}/b/{{ token }}/c-{{ c.slug }}" target="_blank" rel="noopener">{{ icon("external", 15) }}Preview</a>{% endif %}
+        {% if can_edit and c.file %}
+        <form method="post" action="/pipeline/course-pdf/remove">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="course" value="{{ c.name }}">
+          <button class="btn btn-quiet" type="submit">Remove the PDF</button>
+        </form>
+        {% endif %}
+        {% if can_edit %}
+        <form method="post" action="/pipeline/course-pdf" enctype="multipart/form-data" class="plx-wa-upload">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="course" value="{{ c.name }}">
+          <label class="field-label">{{ "Replace the PDF" if c.file else "Add a PDF" }} <input class="field" type="file" name="file" accept="application/pdf,.pdf" required></label>
+          <button class="btn btn-primary" type="submit">Upload PDF</button>
+        </form>
+        {% endif %}
+      </div>
+    </li>
+  {% endfor %}
+  </ul>
+  {% if token %}<p><a class="btn btn-quiet" href="{{ base_url }}/b/{{ token }}/courses" target="_blank" rel="noopener">{{ icon("external", 15) }}Preview the page of all courses</a></p>{% else %}<p class="pl-muted">The pages' links are made with the first message sent or brochure uploaded.</p>{% endif %}
+  {% else %}
+  <p class="pl-muted">Add your batches on the Train page first: each course gets its page.</p>
+  {% endif %}
+</section>
+
 <section class="plx-card" aria-labelledby="templates-heading" id="templates">
   <h2 id="templates-heading">{{ icon("check", 18) }}Message approval</h2>
   <p class="card-sub">WhatsApp lets a business start a chat only with messages Meta has approved. Once someone replies, the AI can answer freely for 24 hours, and sends the brochure PDF when they tap Yes. Meta charges for each message it delivers.</p>
@@ -231,7 +267,7 @@
         {% if t.version and t.version > 1 %}<span class="pl-muted">your version {{ t.version }}</span>{% endif %}
         {% if t.status and t.status.reason %}<span class="pl-muted">{{ t.status.reason }}</span>{% endif %}</div>
       <blockquote class="pl-quote">{{ t.body }}
-        {%- if t.yes or t.brochure %}<span class="pl-buttons">{% if t.yes %}<span>{{ t.yes }}</span><span>{{ t.no }}</span>{% endif %}{% if t.brochure %}<span>View brochure</span>{% endif %}</span>{% endif %}</blockquote>
+        {%- if t.yes or t.brochure %}<span class="pl-buttons">{% if t.yes %}<span>{{ t.yes }}</span><span>{{ t.no }}</span>{% endif %}{% if t.brochure %}<span>{{ t.button }}</span>{% endif %}</span>{% endif %}</blockquote>
       {% if t.pending %}
         {% set pst = t.pending.status %}
         <p class="pl-muted">Your version {{ t.pending.version }}:

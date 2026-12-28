@@ -6765,3 +6765,28 @@ html[data-theme="dark"] .plx-ready-list li.is-note > .icon { background: #2A2416
 .plx-edit textarea { width: 100%; font: inherit; font-size: 14px; padding: 10px 12px; border: 1px solid var(--v3-line); border-radius: 10px; resize: vertical; }
 .plx-edit code { font-size: 12.5px; }
 .plx-edit .btn { align-self: flex-start; }
+
+/* Pipeline course pages (public, /b/<token>/courses and /b/<token>/c-<course>; 28 Dec 2026) */
+.plx-wa-courses { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.plx-wa-courses > li { border: 1px solid var(--v3-line); border-radius: 14px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+.plx-wa-course-top { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; overflow-wrap: anywhere; }
+.plx-wa-courses .plx-wa-upload { flex-basis: 100%; }
+.crs { min-height: 100vh; background: #F6F8FD; color: #121A33; }
+.crs-head { background: #2B55E6; color: #fff; padding: 28px 20px 24px; }
+.crs-head > * { max-width: 640px; margin-left: auto; margin-right: auto; }
+.crs-business { margin-top: 0; margin-bottom: 6px; font-size: 14px; opacity: .85; }
+.crs-head h1 { margin-top: 0; margin-bottom: 0; font-size: 26px; line-height: 1.25; overflow-wrap: anywhere; }
+.crs-sub { margin-top: 6px; margin-bottom: 0; font-size: 15px; opacity: .9; }
+.crs-body { max-width: 640px; margin: 0 auto; padding: 20px 20px 48px; font-size: 15.5px; line-height: 1.55; }
+.crs-body h2 { font-size: 18px; margin: 4px 0 12px; }
+.crs-batches, .crs-list { list-style: none; padding: 0; margin: 0 0 18px; display: flex; flex-direction: column; gap: 10px; }
+.crs-batches li { background: #fff; border: 1px solid #DCE3F3; border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 2px; }
+.crs-seats { color: #1B7A43; font-weight: 600; font-size: 14px; }
+.crs-full { color: #B42318; }
+.crs-note { color: #4A5578; font-size: 14px; }
+.crs-list a { display: flex; flex-direction: column; gap: 2px; background: #fff; border: 1px solid #DCE3F3; border-radius: 12px; padding: 12px 14px; color: inherit; text-decoration: none; }
+.crs-list a span { color: #4A5578; font-size: 14px; }
+.crs-list a:hover, .crs-list a:focus-visible { border-color: #2B55E6; }
+.crs-btn { display: inline-block; padding: 10px 16px; border-radius: 10px; border: 1px solid #2B55E6; color: #2B55E6; font-weight: 600; text-decoration: none; }
+.crs-btn-main { background: #2B55E6; color: #fff; }
+.crs-small { color: #4A5578; font-size: 13px; margin-top: 24px; }

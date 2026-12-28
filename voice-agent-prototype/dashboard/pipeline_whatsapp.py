@@ -74,6 +74,8 @@ class Template:
     example: tuple[str, ...] = ("Ravi", "MayInKrish")
     shown: tuple[str, ...] = ("[their name]", "")  # how the page shows {{1}}, {{2}}...: "" is the business's name
     tokens: tuple[str, ...] = ("name", "business")  # how the business writes {{1}}, {{2}}... when editing: {name}
+    page: str = ""  # "course": its button opens the course's page; "courses": the page of all of them (P3)
+    button: str = "View brochure"
 
 
 STUDENT_BROCHURE = Template(
@@ -109,31 +111,31 @@ MEETING_REMINDER = Template(
 # What a student asked for on the call (28 Dec 2026, the owner): a course they named, its batch timings, or the list.
 COURSE_DETAILS = Template(
     "placement_course_details", "MARKETING",
-    "Hello {{1}}, thank you for asking {{2}} about {{3}}.\n\nNext batch: {{4}}.\n\nTap View brochure for the "
-    "full details. Are you interested in joining?",
+    "Hello {{1}}, thank you for asking {{2}} about {{3}}.\n\nNext batch: {{4}}.\n\nTap View course for all its "
+    "batches and details. Are you interested in joining?",
     yes="Yes, interested", no="No, thanks", brochure="students",
     example=("Ravi", "MayInKrish", "Python and Data Analytics",
              "starts Wednesday 6 January, Monday to Friday, 2 pm to 5 pm, online or in class, 11 seats left"),
     shown=("[their name]", "", "[the course]", "[its next batch]"),
-    tokens=("name", "business", "course", "batch"))
+    tokens=("name", "business", "course", "batch"), page="course", button="View course")
 BATCH_TIMINGS = Template(
     "placement_batch_timings", "MARKETING",
-    "Hello {{1}}, here are the upcoming {{3}} batches at {{2}}: {{4}}.\n\nTap View brochure for the course "
+    "Hello {{1}}, here are the upcoming {{3}} batches at {{2}}: {{4}}.\n\nTap View course for the course "
     "details. Would you like to join one of these batches?",
     yes="Yes, interested", no="No, thanks", brochure="students",
     example=("Ravi", "MayInKrish", "Full Stack Java",
              "Saturday 9 January, Monday to Saturday, 10 am to 1 pm, in class, 7 seats left; Monday 8 February, "
              "Monday to Saturday, 2 pm to 5 pm, online, 20 seats left"),
     shown=("[their name]", "", "[the course]", "[its upcoming batches]"),
-    tokens=("name", "business", "course", "batches"))
+    tokens=("name", "business", "course", "batches"), page="course", button="View course")
 COURSE_LIST = Template(
     "placement_course_list", "MARKETING",
-    "Hello {{1}}, thank you for calling {{2}}. Our courses: {{3}}.\n\nTap View brochure for the batches and "
+    "Hello {{1}}, thank you for calling {{2}}. Our courses: {{3}}.\n\nTap View courses for the batches and "
     "timings, and reply with the course you would like. Are you interested?",
     yes="Yes, interested", no="No, thanks", brochure="students",
     example=("Ravi", "MayInKrish", "Full Stack Java, Python and Data Analytics, CAD, PCB Design"),
     shown=("[their name]", "", "[our courses]"),
-    tokens=("name", "business", "courses"))
+    tokens=("name", "business", "courses"), page="courses", button="View courses")
 TEMPLATES = (STUDENT_BROCHURE, RESUME_REQUEST, COLLEGE_BROCHURE, BATCH_REMINDER, MEETING_REMINDER, COURSE_DETAILS,
              BATCH_TIMINGS, COURSE_LIST)
 FOR_TASK = {"send_brochure": STUDENT_BROCHURE, "ask_resume": RESUME_REQUEST, "send_college_brochure": COLLEGE_BROCHURE,
@@ -183,6 +185,20 @@ def greeting_name(name: str, kind: str) -> str:
 
 def brochure_url(base_url: str, token: str, which: str) -> str:
     return f"{base_url.rstrip('/')}/b/{token}/{which}"
+
+
+def course_slug(course: str) -> str:
+    """A course's part of its page's link: "CAD: AutoCAD, CATIA and SolidWorks" -> "cad-autocad-catia-and-solidworks"."""
+    return re.sub(r"[^a-z0-9]+", "-", (course or "").lower()).strip("-")[:60] or "course"
+
+
+def link_end(template: Template, token: str, detail: str = "") -> str:
+    """The end of a message's button link: the course's page, the courses page, or the brochure."""
+    if template.page == "course" and detail:
+        return f"{token}/c-{course_slug(detail)}"
+    if template.page in ("course", "courses"):
+        return f"{token}/courses"
+    return f"{token}/{template.brochure}"
 
 
 # ------------------------------------------------------------------ the business's own wording (migrations/0060)
@@ -316,20 +332,22 @@ def create_body(template: Template, base_url: str) -> dict:
     if template.yes:
         buttons += [{"type": "QUICK_REPLY", "text": template.yes}, {"type": "QUICK_REPLY", "text": template.no}]
     if template.brochure:
-        buttons.append({"type": "URL", "text": "View brochure", "url": f"{base_url.rstrip('/')}/b/{{{{1}}}}",
-                        "example": [brochure_url(base_url, "Sample0Token0For0Review", template.brochure)]})
+        example = link_end(template, "Sample0Token0For0Review", "Python and Data Analytics")
+        buttons.append({"type": "URL", "text": template.button, "url": f"{base_url.rstrip('/')}/b/{{{{1}}}}",
+                        "example": [f"{base_url.rstrip('/')}/b/{example}"]})
     if buttons:
         components.append({"type": "BUTTONS", "buttons": buttons})
     return {"name": template.name, "language": LANGUAGE, "category": template.category, "components": components}
 
 
-def send_components(template: Template, values: tuple[str, ...], token: str) -> list[dict]:
-    """The parameters of one send: the body's values, and the brochure button's end of its link."""
+def send_components(template: Template, values: tuple[str, ...], token: str, detail: str = "") -> list[dict]:
+    """The parameters of one send: the body's values, and the end of the button's link (the course's page for a
+    course's message, `detail` naming the course)."""
     parts = [{"type": "body", "parameters": [{"type": "text", "text": v} for v in values]}]
     if template.brochure:
         index = 2 if template.yes else 0
         parts.append({"type": "button", "sub_type": "url", "index": str(index),
-                      "parameters": [{"type": "text", "text": f"{token}/{template.brochure}"}]})
+                      "parameters": [{"type": "text", "text": link_end(template, token, detail)}]})
     return parts
 
 
@@ -440,6 +458,93 @@ async def public_brochure(db: Database, token: str, which: str, today) -> tuple[
     return f"{safe} brochure (sample).pdf", sample_brochure(name, batches, which, today)
 
 
+# ------------------------------------------------------------------ a page for each course (P3, migrations/0061)
+
+
+async def course_pages(db: Database, token: str, which: str, today) -> dict | None:
+    """What a public course link shows: `which` "courses" (every course, each to its page), "c-<course>" (its
+    upcoming batches, its PDF if it has one, a WhatsApp chat link), or "c-<course>.pdf" (that PDF). None: no such
+    link. Made from the batches, as the AI speaks of them; never a fee."""
+    if not TOKEN_RE.fullmatch(token or "") or not (which == "courses" or which.startswith("c-")):
+        return None
+    async with db.identity() as q:
+        ws = (await q.one("SELECT pipeline_by_token(%(t)s) AS id", t=token))["id"]
+    if ws is None:
+        return None
+    async with db.workspace(ws, None) as q:
+        batches = await q.all("SELECT course, starts_on, timing, mode, seats_total, seats_left, note FROM pipeline_batches"
+                              " WHERE workspace_id = %(ws)s ORDER BY starts_on, course")
+        files = {r["course"].lower(): r for r in await q.all(
+            "SELECT course, filename, size_bytes, data FROM pipeline_files WHERE workspace_id = %(ws)s"
+            " AND kind = 'brochure_course'")}
+        business = await business_name(q) or "Our training"
+        number = await _number(q)
+    courses: dict[str, dict] = {}
+    for b in batches:
+        c = courses.setdefault(course_slug(b["course"]), {"name": " ".join(b["course"].split()), "coming": [],
+                                                          "slug": course_slug(b["course"])})
+        if b["starts_on"] > today:
+            c["coming"].append({"when": f"{b['starts_on']:%A} {b['starts_on'].day} {b['starts_on']:%B %Y}",
+                                "timing": " ".join((b["timing"] or "").split()),
+                                "mode": MODE_WORDS.get(b["mode"], "in class"),
+                                "seats": (f"{b['seats_left']} seats left" if b["seats_left"] else "Full")
+                                if b["seats_total"] else "", "note": " ".join((b["note"] or "").split())})
+    for c in courses.values():
+        c["pdf"] = files.get(c["name"].lower())
+    digits = re.sub(r"\D", "", whatsapp.shown_number((number or {}).get("display_number")))
+    page = {"business": business, "token": token, "courses": list(courses.values()), "whatsapp": digits}
+    if which == "courses":
+        return page
+    slug, pdf = which[2:], False
+    if slug.endswith(".pdf"):
+        slug, pdf = slug[:-4], True
+    course = courses.get(slug)
+    if course is None:
+        return None
+    if pdf:
+        return {"pdf": course["pdf"]} if course["pdf"] else None
+    return {**page, "course": course}
+
+
+async def save_course_pdf(db: Database, session: Session, course: str, filename: str, data: bytes,
+                          ip: str | None) -> None:
+    """A course's own PDF, shown on its page (replacing the one before)."""
+    if not session.can("owner", "manager"):
+        raise Refused("Only the workspace's owner or a manager can change the course PDFs.")
+    if not data:
+        raise Refused("Choose a PDF file first.")
+    if len(data) > MAX_FILE:
+        raise Refused("That file is over 10 MB.")
+    if not data.startswith(b"%PDF-"):
+        raise Refused("The course file must be a PDF.")
+    name = re.sub(r"[^\w .()-]", "", (filename or "").rsplit("/", 1)[-1].rsplit("\\", 1)[-1]).strip()[:120]
+    name = name if name.lower().endswith(".pdf") else f"{name or 'course'}.pdf"
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        await pipeline._on(q)
+        row = await q.one("SELECT course FROM pipeline_batches WHERE workspace_id = %(ws)s AND lower(course) = lower(%(c)s)"
+                          " LIMIT 1", c=(course or "")[:80])
+        if row is None:
+            raise Refused("Add a batch of that course first: the PDF belongs to a course on the Train page.")
+        await ensure_token(q)
+        await q.execute("DELETE FROM pipeline_files WHERE workspace_id = %(ws)s AND kind = 'brochure_course'"
+                        " AND lower(course) = lower(%(c)s)", c=row["course"])
+        await q.execute("INSERT INTO pipeline_files (workspace_id, kind, course, filename, mime, size_bytes, data, token,"
+                        " uploaded_by) VALUES (%(ws)s, 'brochure_course', %(c)s, %(f)s, 'application/pdf', %(n)s, %(d)s,"
+                        " %(t)s, %(u)s)", c=row["course"], f=name, n=len(data), d=data, t=secrets.token_urlsafe(24),
+                        u=session.user_id)
+        await activity.add(q, session, "pipeline.course_pdf", target=row["course"], after=name, ip=ip)
+
+
+async def remove_course_pdf(db: Database, session: Session, course: str, ip: str | None) -> None:
+    if not session.can("owner", "manager"):
+        raise Refused("Only the workspace's owner or a manager can change the course PDFs.")
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        await pipeline._on(q)
+        await q.execute("DELETE FROM pipeline_files WHERE workspace_id = %(ws)s AND kind = 'brochure_course'"
+                        " AND lower(course) = lower(%(c)s)", c=(course or "")[:80])
+        await activity.add(q, session, "pipeline.course_pdf", target=(course or "")[:80], after="removed", ip=ip)
+
+
 async def person_file(db: Database, session: Session, file_id: str) -> dict | None:
     """A resume (or another file someone sent) for the team, by its id."""
     fid = pipeline._uuid(file_id)
@@ -506,6 +611,11 @@ async def templates_view(db: Database, session: Session, base_url: str) -> dict:
             "SELECT kind, filename, size_bytes, created_at FROM pipeline_files WHERE workspace_id = %(ws)s"
             " AND kind LIKE 'brochure_%%'")}
         token = (await q.one("SELECT brochure_token FROM workspaces WHERE id = %(ws)s"))["brochure_token"]
+        course_rows = await q.all("SELECT course FROM pipeline_batches WHERE workspace_id = %(ws)s"
+                                  " GROUP BY course ORDER BY min(starts_on), course")
+        course_files = {r["course"].lower(): r for r in await q.all(
+            "SELECT course, filename, size_bytes FROM pipeline_files WHERE workspace_id = %(ws)s"
+            " AND kind = 'brochure_course'")}
         waiting = await q.all(
             "SELECT t.title, t.last_error, p.name, p.phone, p.id AS person_id FROM pipeline_tasks t"
             " JOIN pipeline_people p ON p.id = t.person_id WHERE t.workspace_id = %(ws)s AND t.status = 'open'"
@@ -518,7 +628,7 @@ async def templates_view(db: Database, session: Session, base_url: str) -> dict:
         on_show = as_version(t, live) if live else as_version(t, newest) if newest else t
         params = (live or newest or {}).get("params") or ()
         shown.append({
-            "name": t.name, "category": t.category, "yes": t.yes, "no": t.no, "brochure": t.brochure,
+            "name": t.name, "category": t.category, "yes": t.yes, "no": t.no, "brochure": t.brochure, "button": t.button,
             "title": TITLES_SHOWN.get(t.name, t.name), "tokens": t.tokens,
             "body": filled(on_show, in_order(t, tuple(v or business for v in t.shown), params)),
             "status": live or newest, "version": (live or newest or {}).get("version"),
@@ -531,7 +641,9 @@ async def templates_view(db: Database, session: Session, base_url: str) -> dict:
             "brochures": [(which, files.get(kind)) for which, kind in BROCHURE_KINDS.items()],
             "pilot_numbers": ws["pilot_numbers"], "waiting": waiting,
             "unsent": [t.name for t in TEMPLATES if t.name not in status], "can_edit": session.can("owner", "manager"),
-            "max_body": MAX_BODY}
+            "max_body": MAX_BODY,
+            "courses": [{"name": r["course"], "slug": course_slug(r["course"]), "file": course_files.get(r["course"].lower())}
+                        for r in course_rows]}
 
 
 async def submit_templates(db: Database, graph, secret: bytes, session: Session, base_url: str,
@@ -755,7 +867,8 @@ async def send_task(db: Database, graph, secret: bytes, base_url: str, ws_id, ta
         if meta_token is None:
             raise MetaError("the number's access can't be read: connect it again", code=190)
         wamid = await graph.send_template(meta_token, number["phone_number_id"], template.name, LANGUAGE,
-                                          send_components(template, values, token), phone=person["phone"])
+                                          send_components(template, values, token, task["detail"]),
+                                          phone=person["phone"])
         error = ""
     except MetaError as exc:
         wamid, error = None, str(exc)

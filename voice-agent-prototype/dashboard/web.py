@@ -1893,6 +1893,36 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return await wa_page(request, session, {"error": str(exc)}, 400)
         return RedirectResponse("/pipeline/whatsapp?done=sample#brochures", status_code=303)
 
+    @app.post("/pipeline/course-pdf")
+    async def pipeline_course_pdf(request: Request) -> Response:
+        sent = await upload(request)
+        if sent is None:
+            return refused("That file is over 20 MB, or this form has expired. Go back, reload the page and try again.", 413)
+        fields, filename, data = sent
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        try:
+            await pipeline_whatsapp.save_course_pdf(db, session, fields.get("course", ""), filename, data,
+                                                    client_ip(request))
+        except (pipeline_whatsapp.Refused, pipeline.Refused) as exc:
+            return await wa_page(request, session, {"error": str(exc)}, 400)
+        return RedirectResponse("/pipeline/whatsapp?done=course_pdf#courses", status_code=303)
+
+    @app.post("/pipeline/course-pdf/remove")
+    async def pipeline_course_pdf_remove(request: Request) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        try:
+            await pipeline_whatsapp.remove_course_pdf(db, session, fields.get("course", ""), client_ip(request))
+        except (pipeline_whatsapp.Refused, pipeline.Refused) as exc:
+            return await wa_page(request, session, {"error": str(exc)}, 400)
+        return RedirectResponse("/pipeline/whatsapp?done=course_pdf_removed#courses", status_code=303)
+
     @app.post("/pipeline/templates")
     async def pipeline_templates_submit(request: Request) -> Response:
         fields = await form(request)
@@ -1929,10 +1959,24 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         return RedirectResponse(f"/pipeline/whatsapp?done=published#msg-{base[:100]}", status_code=303)
 
     @app.get("/b/{token}/{which}")
-    async def public_brochure(token: str, which: str) -> Response:
+    async def public_brochure(request: Request, token: str, which: str) -> Response:
         """A Pipeline brochure by its workspace's link: for Meta (which fetches it to send) and the message's
         View brochure button. No sign-in; never a resume."""
-        found = await pipeline_whatsapp.public_brochure(db, token, which, datetime.now(ZoneInfo("Asia/Kolkata")).date())
+        today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+        if which == "courses" or which.startswith("c-"):  # the course messages' pages (P3)
+            shown = await pipeline_whatsapp.course_pages(db, token, which, today)
+            if shown is None:
+                return Response("Not found\n", status_code=404, media_type="text/plain")
+            if "pdf" in shown:
+                pdf = shown["pdf"]
+                return Response(bytes(pdf["data"]), media_type="application/pdf",
+                                headers={"Content-Disposition": f"inline; filename*=UTF-8''{quote(pdf['filename'])}",
+                                         "Cache-Control": "public, max-age=300", "X-Content-Type-Options": "nosniff"})
+            response = render(request, "pipeline_course_page.html", shown)
+            response.headers["Cache-Control"] = "public, max-age=300"
+            response.headers["X-Robots-Tag"] = "noindex"
+            return response
+        found = await pipeline_whatsapp.public_brochure(db, token, which, today)
         if found is None:
             return Response("Not found\n", status_code=404, media_type="text/plain")
         name, data = found
