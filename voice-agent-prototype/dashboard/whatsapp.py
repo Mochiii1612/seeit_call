@@ -277,6 +277,11 @@ async def _messages(db: Database, value: dict, now: datetime, out: Ingested) -> 
                     billable=pricing.get("billable") if isinstance(pricing.get("billable"), bool) else None,
                     why=clip(why, 300), wamid=str(s["id"])[:200])
                 out.statuses += n
+                if n and s["status"] == "failed":
+                    # One of the Pipeline's, accepted and then failed: its to-do is tried again (migrations/0058).
+                    from dashboard import pipeline_whatsapp  # here: it imports this module
+                    if line := await pipeline_whatsapp.delivery_failed(q, str(s["id"]), why, now):
+                        out.notes.append(line)
 
 
 async def _echoes(db: Database, value: dict, now: datetime, out: Ingested) -> None:

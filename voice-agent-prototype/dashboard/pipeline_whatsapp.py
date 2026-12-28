@@ -550,7 +550,8 @@ async def send_task(db: Database, graph, secret: bytes, base_url: str, ws_id, ta
                     status="sent" if wamid else "failed", error=error, template=template.name)
         if wamid:
             await q.execute("UPDATE pipeline_tasks SET status = 'done', result = 'Sent on WhatsApp', done_at = now(),"
-                            " last_error = '' WHERE workspace_id = %(ws)s AND id = %(id)s", id=task_id)
+                            " last_error = '', wamid = %(w)s WHERE workspace_id = %(ws)s AND id = %(id)s",
+                            id=task_id, w=str(wamid)[:200])
             if task["kind"] in BROCHURES:  # the clocks of the follow-up rules (pipeline_calls)
                 await q.execute("UPDATE pipeline_people SET brochure_sent_at = now(),"
                                 " resume_asked_at = CASE WHEN %(asked)s THEN now() ELSE resume_asked_at END"
@@ -573,6 +574,45 @@ async def send_task(db: Database, graph, secret: bytes, base_url: str, ws_id, ta
                             " WHERE workspace_id = %(ws)s AND id = %(id)s", n=tries, e=error[:300],
                             d=now + RETRY_AFTER, id=task_id)
     return f"{task['kind']} for {pipeline.mask(person['phone'])}: failed ({error[:120]})"
+
+
+async def delivery_failed(q, wamid: str, why: str, now: datetime) -> str:
+    """Meta accepted one of the Pipeline's messages, then its status webhook said it failed (in the webhook's
+    workspace transaction, dashboard/whatsapp.py). Its to-do, done when Meta accepted it, becomes a failed try
+    (migrations/0058): sent again after RETRY_AFTER, or after MAX_TRIES given to the team, as when Meta refuses
+    it at once; the follow-up clocks it started are stopped. On 28 Dec 2026 the resume request to the owner's
+    phone failed so with 131042 (no payment method on the WhatsApp account) and stayed "Sent on WhatsApp"."""
+    task = await q.one("SELECT * FROM pipeline_tasks WHERE workspace_id = %(ws)s AND wamid = %(w)s AND status = 'done'"
+                       " FOR UPDATE", w=wamid[:200])
+    if task is None:
+        return ""
+    person = await q.one("SELECT * FROM pipeline_people WHERE workspace_id = %(ws)s AND id = %(id)s", id=task["person_id"])
+    why = (why or "Meta said it failed")[:250]
+    tries = task["tries"] + 1
+    if task["kind"] in BROCHURES:  # it never arrived: no interest follow-up or resume chase from it
+        await q.execute("UPDATE pipeline_people SET"
+                        " brochure_sent_at = CASE WHEN brochure_sent_at = %(d)s THEN NULL ELSE brochure_sent_at END,"
+                        " resume_asked_at = CASE WHEN resume_asked_at = %(d)s THEN NULL ELSE resume_asked_at END"
+                        " WHERE workspace_id = %(ws)s AND id = %(id)s", d=task["done_at"], id=task["person_id"])
+    again = tries < MAX_TRIES and not await q.one(
+        "SELECT 1 AS yes FROM pipeline_tasks WHERE workspace_id = %(ws)s AND person_id = %(p)s AND kind = %(k)s"
+        " AND status = 'open'", p=task["person_id"], k=task["kind"])
+    if again:
+        await q.execute("UPDATE pipeline_tasks SET status = 'open', result = '', done_at = NULL, wamid = '',"
+                        " tries = %(n)s, last_error = %(e)s, due_at = %(d)s WHERE workspace_id = %(ws)s AND id = %(id)s",
+                        n=tries, e=why[:300], d=now + RETRY_AFTER, id=task["id"])
+        line = f"WhatsApp didn't arrive ({why}); the AI tries again"
+    else:
+        await q.execute("UPDATE pipeline_tasks SET status = 'cancelled', tries = %(n)s, last_error = %(e)s,"
+                        " result = %(r)s WHERE workspace_id = %(ws)s AND id = %(id)s",
+                        n=tries, e=why[:300], r=f"WhatsApp failed {tries} times: {why}"[:400], id=task["id"])
+        await pipeline._open_task(q, task["person_id"], pipeline.TaskPlan(
+            "follow_up_phone", "WhatsApp failed: send the details another way", "team", now))
+        line = f"WhatsApp didn't arrive ({why}); the team sends the details another way"
+    await q.execute("INSERT INTO pipeline_events (workspace_id, person_id, kind, summary) VALUES (%(ws)s, %(p)s,"
+                    " 'whatsapp', %(s)s)", p=task["person_id"], s=f"{line}."[:600])
+    await pipeline.refresh_summary(q, task["person_id"])
+    return f"{task['kind']} for {pipeline.mask(person['phone']) if person else '?'}: failed after sending ({why[:120]})"
 
 
 async def send_once(db: Database, graph, secret: bytes, base_url: str, now: datetime | None = None) -> list[str]:

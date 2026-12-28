@@ -141,6 +141,16 @@ class World:
         body, headers = signed_post(APP_SECRET, payload)
         return self.client.post("/whatsapp/webhook", content=body, headers=headers)
 
+    def status(self, wamid: str, status: str, phone: str, error: dict | None = None):
+        """Meta's status webhook for one of our messages."""
+        payload = {"object": "whatsapp_business_account", "entry": [{"id": WABA, "changes": [{"field": "messages", "value": {
+            "messaging_product": "whatsapp", "metadata": {"display_phone_number": "15550000000", "phone_number_id": PHONE_ID},
+            "statuses": [{"id": wamid, "status": status, "recipient_id": phone.lstrip("+"),
+                          "timestamp": str(int(datetime.now(timezone.utc).timestamp())),
+                          **({"errors": [error]} if error else {})}]}}]}]}
+        body, headers = signed_post(APP_SECRET, payload)
+        return self.client.post("/whatsapp/webhook", content=body, headers=headers)
+
     def tap(self, phone: str, user: str, label: str):
         return self.hook({"type": "button", "button": {"text": label, "payload": label},
                           "context": {"from": "15550000000", "id": "wamid.whatever"}}, phone, user)
@@ -286,6 +296,55 @@ def flow(urls) -> None:
         check("  three failures: given up, the team sends it another way",
               tasks(urls, person(urls, "+919800000406")[0]) == [("send_brochure", "ai", "cancelled"),
                                                                ("follow_up_phone", "team", "open")])
+
+        print("\naccepted by Meta, then failed (28 Dec 2026: 131042, no payment method on the WhatsApp account)")
+        ravi_p = person(urls, "+919800000402")
+        (wamid,), = admin(urls, "SELECT wamid FROM pipeline_tasks WHERE person_id = %s AND kind = 'ask_resume'", ravi_p[0])
+        (rao_wamid,), = admin(urls, "SELECT t.wamid FROM pipeline_tasks t JOIN pipeline_people p ON p.id = t.person_id"
+                                    " WHERE p.phone = '+919800000405' AND t.kind = 'send_college_brochure'")
+        check("a sent to-do keeps the message it sent", wamid.startswith("wamid.") and rao_wamid.startswith("wamid."),
+              (wamid, rao_wamid))
+        r = w.status(rao_wamid, "delivered", "+919800000405")
+        rao_task = admin(urls, "SELECT status FROM pipeline_tasks WHERE wamid = %s", rao_wamid)
+        check("  delivered: the to-do stays done", r.status_code == 200 and rao_task == [("done",)], rao_task)
+        r = w.status(wamid, "failed", "+919800000402", {"code": 131042, "title": "Business eligibility payment issue"})
+        row = admin(urls, "SELECT status, tries, last_error, result, wamid FROM pipeline_tasks WHERE person_id = %s"
+                          " AND kind = 'ask_resume'", ravi_p[0])
+        check("  failed: the to-do is open again, a try used, Meta's reason kept, tried again in 30 minutes",
+              r.status_code == 200 and row == [("open", 1, "Business eligibility payment issue (code 131042)", "", "")],
+              row)
+        clocks = admin(urls, "SELECT brochure_sent_at, resume_asked_at FROM pipeline_people WHERE id = %s", ravi_p[0])
+        check("  its follow-up clocks stopped (no interest follow-up or resume chase from a message never received)",
+              clocks == [(None, None)], clocks)
+        check("  on the timeline", admin(urls, "SELECT count(*) FROM pipeline_events WHERE person_id = %s AND summary"
+                                               " LIKE 'WhatsApp didn''t arrive%%tries again.'", ravi_p[0])[0][0] == 1)
+        check("  the chat shows the message failed", admin(urls, "SELECT status FROM whatsapp_messages WHERE wamid = %s",
+                                                           wamid) == [("failed",)])
+        r = w.status(wamid, "failed", "+919800000402", {"code": 131042, "title": "Business eligibility payment issue"})
+        check("  the same webhook again changes nothing", admin(urls, "SELECT status, tries FROM pipeline_tasks WHERE"
+              " person_id = %s AND kind = 'ask_resume'", ravi_p[0]) == [("open", 1)])
+        admin(urls, "UPDATE pipeline_tasks SET due_at = now() WHERE person_id = %s AND kind = 'ask_resume'", ravi_p[0])
+        before = len(w.sent("template"))
+        w.send(eleven)
+        check("  then sent again, and done", len(w.sent("template")) == before + 1 and admin(
+              urls, "SELECT status, tries FROM pipeline_tasks WHERE person_id = %s AND kind = 'ask_resume'",
+              ravi_p[0]) == [("done", 1)])
+        for n in (2, 3):
+            (again,), = admin(urls, "SELECT wamid FROM pipeline_tasks WHERE person_id = %s AND kind = 'ask_resume'",
+                              ravi_p[0])
+            w.status(again, "failed", "+919800000402", {"code": 131042, "title": "Business eligibility payment issue"})
+            if n == 2:
+                admin(urls, "UPDATE pipeline_tasks SET due_at = now() WHERE person_id = %s AND kind = 'ask_resume'"
+                            " AND status = 'open'", ravi_p[0])
+                w.send(eleven)
+        row = tasks(urls, ravi_p[0])
+        check("  failed a third time: given up, the team sends it another way",
+              ("ask_resume", "ai", "cancelled") in row and ("follow_up_phone", "team", "open") in row, row)
+        # Ravi's resume request as it was, for what comes back below.
+        admin(urls, "UPDATE pipeline_tasks SET status = 'done', result = 'Sent on WhatsApp' WHERE person_id = %s"
+                    " AND kind = 'ask_resume'", ravi_p[0])
+        admin(urls, "DELETE FROM pipeline_tasks WHERE person_id = %s AND kind = 'follow_up_phone'", ravi_p[0])
+        admin(urls, "UPDATE pipeline_people SET brochure_sent_at = now(), resume_asked_at = now() WHERE id = %s", ravi_p[0])
 
         print("\nwhat comes back")
         r = w.tap("+919800000401", "IN.401", "Yes, interested")
