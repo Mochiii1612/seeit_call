@@ -12,10 +12,14 @@ once ("Make a Call", https://www.vobiz.ai/docs/call/make-call.md, read 13 Dec 20
     POST /Account/{auth_id}/Call/  {"from": "<our number, digits>", "to": "<theirs>",
                                     "answer_url": OUTBOUND_ANSWER_URL + "?oc=<queue id>",
                                     "hangup_url": DASHBOARD_URL/vobiz/outbound-hangup/<id>/<token>",
-                                    "machine_detection": "hangup", "time_limit": ..., "ring_timeout": ...}
+                                    "time_limit": ..., "ring_timeout": ...}
+
+  No "machine_detection" (since 28 Dec 2026): Vobiz's guess hung up on a real person who said a short "hello"
+  and waited ("Machine Detected" 5 s after the answer, a test call to a student). Voicemail is rare on Indian
+  mobiles; if one answers, the agent's silence handling ends the call within about a minute.
 
   - answered: the agent takes the call (voice_agent/outbound.py), and its record closes the queue row;
-  - not answered (busy, no answer, a voicemail Vobiz hung up on): Vobiz's hang-up callback reaches
+  - not answered (busy, no answer): Vobiz's hang-up callback reaches
     outbound_hangup_page, and the try is used: queued again after the gap, or given up after the last;
   - refused by Vobiz: 402 (our Vobiz wallet), 429 (too many calls) and "from number not owned" are
     ours, so the call goes back in the queue and the try is not counted (and we are alerted); any
@@ -138,7 +142,7 @@ def token_ok(secret: bytes, outbound_id: str, given: str) -> bool:
 
 def request_body(*, from_e164: str, to_e164: str, answer_url: str, hangup_url: str) -> dict:
     return {"from": digits(from_e164), "to": digits(to_e164), "answer_url": answer_url, "answer_method": "POST",
-            "hangup_url": hangup_url, "hangup_method": "POST", "machine_detection": "hangup",
+            "hangup_url": hangup_url, "hangup_method": "POST",
             "time_limit": TIME_LIMIT_S, "ring_timeout": RING_LIMIT_S}
 
 
