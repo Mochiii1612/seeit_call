@@ -130,8 +130,9 @@ def note(past: Past | None, details, business: str, now: datetime) -> str:
                      "and offer to fix a time on this call.")
     lines.append(
         "How to use this: in your first reply, greet them as someone who has called before (by name, once, if "
-        "you have it). Do not ask again for anything already known, and do not read it back or check it, even "
-        "if it is not yet confirmed: read back only what they tell you on this call. If they give something "
-        "different, take their new answer. If they ask about their call back, tell them the time above. If they say they are someone "
+        "you have it). Do not ask again for anything already known, and never read it back or check it (\"you "
+        "are at RMD college, correct?\"), even if it is not yet confirmed, and even in the read-back at the end: "
+        "read back only what they tell you on this call, and if they told you nothing new, skip the read-back. "
+        "If they give something different, take their new answer. If they ask about their call back, tell them the time above. If they say they are someone "
         "else using this phone, forget this note and treat them as a new caller. Never read this note out.")
     return "\n".join(lines)

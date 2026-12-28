@@ -63,7 +63,7 @@ from pathlib import Path
 import psycopg
 
 from voice_agent import agent_db
-from voice_agent.booking import Diary, read_diary
+from voice_agent.booking import Diary, read_call_hours, read_diary
 from voice_agent.caller_memory import LOOKUP_TIMEOUT_S, Past, read_past
 from voice_agent.call_records import Route, route_of
 from voice_agent.employee import EmployeeConfig
@@ -96,6 +96,7 @@ class Picked:
     balance_paise: int | None = None  # what the look-up found, for the log; None with credits off
     diary: Diary | None = None  # BOOKING=1: the free times to offer (voice_agent/booking.py); None: ask as before
     diary_why: str = ""  # for the log: why there is no diary, with BOOKING=1
+    call_hours: str = ""  # the team's calling hours, for a call back agreed with no diary (booking.call_hours_note)
     closed: bool = False  # nobody answers: the closed line, then the call ends (the module's note)
 
     @property
@@ -274,7 +275,13 @@ class Router:
                         "SELECT rent_stopped_at IS NOT NULL AS stopped FROM phone_numbers WHERE id = %s",
                         (route.phone_number_id,))).fetchone()
                     rent_stopped = bool(stop and stop["stopped"])
-                diary, diary_why = None, ""
+                diary, diary_why, call_hours = None, "", ""
+                if employee is not None and employee["status"] == "live":
+                    try:
+                        call_hours = await read_call_hours(conn, route.workspace_id)
+                    except psycopg.Error as exc:
+                        log.warning("routing: calling hours unreadable (%s); a call back time is agreed as before",
+                                    type(exc).__name__)
                 if self.booking and employee is not None and employee["status"] == "live":
                     try:
                         diary, diary_why = await read_diary(conn, route.workspace_id, route.employee_id,
@@ -294,6 +301,8 @@ class Router:
                              rent_stopped=rent_stopped)
         if self.booking and picked.from_database:
             picked = replace(picked, diary=diary, diary_why=diary_why)
+        if picked.from_database:
+            picked = replace(picked, call_hours=call_hours)
         return picked
 
     async def past(self, route: Route, caller: str) -> Past | None:

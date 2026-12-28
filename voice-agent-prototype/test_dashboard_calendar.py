@@ -33,7 +33,7 @@ from dashboard.seed import seed  # noqa: E402
 from dashboard.testdb import throwaway_database  # noqa: E402
 from dashboard.web import create_app  # noqa: E402
 from test_dashboard_auth import post, sign_in  # noqa: E402
-from voice_agent.booking import read_diary  # noqa: E402
+from voice_agent.booking import read_call_hours, read_diary  # noqa: E402
 
 failures = 0
 SECRET = "s" * 40
@@ -258,6 +258,29 @@ def run() -> None:
                   diary is not None and tomorrow not in diary.free(datetime.now(timezone.utc)))
             diary, why = asyncio.run(diary_for(uuid.uuid4()))
             check("another workspace: nothing (row-level security)", diary is None and why == "no calendar connected", why)
+
+            # 28 Dec 2026: with no free times, the agent agrees a call back only inside the calling hours.
+            async def hours_for(workspace):
+                conn = await psycopg.AsyncConnection.connect(urls.agent, row_factory=dict_row)
+                try:
+                    async with conn.transaction():
+                        await conn.execute("SELECT set_config('app.workspace_id', %s, true)", (str(workspace),))
+                        return await read_call_hours(conn, workspace)
+                finally:
+                    await conn.close()
+
+            note = asyncio.run(hours_for(ws))
+            check("no calling hours saved: the defaults, Mon-Sat 10 am to 7 pm",
+                  "Mon–Sat, 10:00 am to 7:00 pm" in note and "Never agree a time outside them" in note, note)
+            with psycopg.connect(urls.admin, autocommit=True) as admin:
+                admin.execute("INSERT INTO callout_settings (workspace_id, from_time, to_time, days)"
+                              " VALUES (%s, '11:00', '18:30', '{1,3,5}')", (ws,))
+            note = asyncio.run(hours_for(ws))
+            check("the agent reads the workspace's own calling hours", "Mon, Wed, Fri, 11:00 am to 6:30 pm" in note, note)
+            check("  not another workspace's (row-level security): it gets the defaults",
+                  "Mon–Sat, 10:00 am" in asyncio.run(hours_for(uuid.uuid4())))
+            with psycopg.connect(urls.admin, autocommit=True) as admin:
+                admin.execute("DELETE FROM callout_settings WHERE workspace_id = %s", (ws,))
 
             print("\nagreed callbacks become events")
 

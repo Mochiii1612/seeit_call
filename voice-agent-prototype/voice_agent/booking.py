@@ -208,6 +208,33 @@ def booking_note(free: list[datetime], hours: Hours, now: datetime) -> str:
             "caller's language, keeping the time words in English as people do on the phone.")
 
 
+# The team's calling hours when there are no free times to offer (28 Dec 2026): the calendar is not
+# connected, or booking is off. The dialler calls only inside them (callout_settings), so a call back agreed
+# outside them ("tomorrow at 9 o'clock" on the owner's MayInKrish test call) is a promise the team breaks.
+CALL_HOURS_DEFAULT = ((0, 1, 2, 3, 4, 5), time(10, 0), time(19, 0))  # callout_settings' defaults
+
+
+def call_hours_note(days: tuple[int, ...], start: time, end: time) -> str:
+    """The note for agreeing a call back with no calendar: `days` 0 = Monday."""
+    return (f"CALL BACK TIMES: the team makes calls {day_ranges(days)}, {clock(start)} to {clock(end)}, India time. "
+            "If the caller wants a call back, agree only a day and time inside these. If they ask for one outside "
+            "them (too early, too late, or a day off), say kindly when the team calls and offer the nearest time "
+            "inside them. Never agree a time outside them.")
+
+
+async def read_call_hours(conn, workspace_id) -> str:
+    """call_hours_note for the workspace's callout_settings (their defaults when it has none), read inside
+    routing's workspace transaction, in a savepoint: a failure costs the note, never the call."""
+    async with conn.transaction():
+        row = await (await conn.execute(
+            "SELECT from_time, to_time, days FROM callout_settings WHERE workspace_id = %s",
+            (workspace_id,))).fetchone()
+    if row is None:
+        return call_hours_note(*CALL_HOURS_DEFAULT)
+    days = tuple(sorted(d - 1 for d in row["days"] if 1 <= d <= 7)) or CALL_HOURS_DEFAULT[0]
+    return call_hours_note(days, row["from_time"], row["to_time"])
+
+
 @dataclass(frozen=True)
 class Diary:
     """What routing found for a call's workspace and employee (voice_agent/routing.py): its

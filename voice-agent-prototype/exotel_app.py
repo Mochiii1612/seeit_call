@@ -731,6 +731,7 @@ class LoopbackCall:
         # none, or it cannot be found): the closed line plays instead of the greeting and the call ends.
         self.closed = False
         self.diary = None  # BOOKING=1: the owner's free times to offer (voice_agent/booking.py); None: ask as before
+        self.call_hours = ""  # with no diary: the team's calling hours, for a call back (booking.call_hours_note)
         self.routed = False  # True: an employee version from Postgres answered, not EMPLOYEE
         self.max_seconds: int | None = None  # a test call's own limit (voice_agent/test_calls.py)
         self.credit_limit_s: int | None = None  # billing at cost: how long the credit left lasts (credit_limit)
@@ -894,7 +895,7 @@ class LoopbackCall:
                        f"they say now. Do not repeat what they heard."
                        + ("" if self.asked.cut else " Say the rest only if it still matters.")
                        if cut else "")
-        diary = self.diary.note(india_now()) if self.diary is not None else ""
+        diary = self.diary.note(india_now()) if self.diary is not None else self.call_hours
         if self._wrap_up:  # MAX_CALL_MINUTES: no question rules, the reply ends the call
             return "\n\n".join(note for note in (time_note(), interrupted, WRAP_UP_NOTE) if note)
         return "\n\n".join(note for note in (time_note(), self.location.prompt(), self.search.note(), diary,
@@ -1207,6 +1208,7 @@ class LoopbackCall:
             self.routed = True
             self.no_credit = picked.no_credit
             self.diary = picked.diary
+            self.call_hours = picked.call_hours
             if self.router.booking and not picked.no_credit:
                 free = picked.diary.free(india_now()) if picked.diary else []
                 self.say(f"booking: {len(free)} free slot(s) to offer, the first {free[0]:%a %d %b %H:%M} (BOOKING)"
