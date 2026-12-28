@@ -70,6 +70,17 @@ def offline() -> None:
     check("  someone Interested who calls briefly stays Interested, no call back", d.segment == "interested" and not d.tasks)
     d = decide(facts(200, "closed"), None, NOW, INDIA, False)
     check("  the line closed (they never talked to the AI): Call again too", d.segment == "call_again")
+    six = datetime(2026, 12, 26, 18, 0, tzinfo=INDIA)
+    d = decide(facts(14, "call_back", callback_at=six), None, NOW, INDIA, False)
+    check("28 Dec: 'not now, call me at six': the AI calls back at six (not tomorrow at 10), on Call again",
+          d.segment == "call_again" and kinds(d) == [("agreed_callback", "ai")] and d.tasks[0].due_at == six
+          and "short_callback" in d.cancel, (d.segment, kinds(d)))
+    d = decide(facts(14, "call_back", callback_at=NOW - timedelta(hours=1)), None, NOW, INDIA, False)
+    check("  a time already gone: no call back planned for it (the 30-second rule as before)",
+          kinds(d) == [("short_callback", "ai")], kinds(d))
+    d = decide(facts(60, "call_back", callback_at=six), {"segment": "new", "kind": "student", "no_contact": True},
+               NOW, INDIA, False)
+    check("  someone who asked not to be contacted: never", not any(k == "agreed_callback" for k, _ in kinds(d)), kinds(d))
 
     d = decide(facts(60, "call_back", {"caller_type": "College student", "interest": "Java course",
                                        "whatsapp_ok": "yes"}, "What is the fee for this?", callback_at=NOW), None,
@@ -247,8 +258,8 @@ def flow(urls) -> None:
 
         p = person(urls, "+919800000101")
         check("Ravi: Interested, a student, his details kept", p[1:5] == ("interested", "student", "Ravi", "QIS College"), p)
-        check("  the AI asks for his resume; the team calls about the fee and calls back",
-              sorted(tasks(urls, p[0])) == [("ask_resume", "ai", "open"), ("call_back", "team", "open"),
+        check("  the AI asks for his resume and calls back at the time he asked (28 Dec); the team calls about the fee",
+              sorted(tasks(urls, p[0])) == [("agreed_callback", "ai", "open"), ("ask_resume", "ai", "open"),
                                             ("price_callback", "team", "open")], tasks(urls, p[0]))
         check("  his summary", p[6].startswith("Student: Ravi, QIS College, ECE, passing 2026. Wants: Full Stack Java."
                                                " Now: Interested. Latest: Incoming call, 45 s:"), p[6])

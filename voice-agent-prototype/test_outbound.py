@@ -122,15 +122,29 @@ def pure() -> None:
     text, _ = outbound.opening(outbound.Outbound(**{**ctx.__dict__, "name": ""}), "", "Example Solar", "en")
     check("  no name, no agent name: plain hello, 'the assistant'",
           text.startswith("Hello? This is the assistant from Example Solar."), text)
-    check("  Telugu and Hindi too; any other language: English",
+    check("  Telugu, Hindi, and (28 Dec) Tamil, Kannada and Malayalam too, each asking if it's a good time",
           outbound.opening(ctx, "Swathi", "Example Solar", "te")[1] == "te"
           and "రవి" not in outbound.opening(ctx, "Swathi", "Example Solar", "te")[0]
           and "Ravi గారితో" in outbound.opening(ctx, "Swathi", "Example Solar", "te")[0]
           and outbound.opening(ctx, "Swathi", "Example Solar", "hi")[1] == "hi"
-          and outbound.opening(ctx, "Swathi", "Example Solar", "ta")[1] == "en")
-    check("the language: theirs if the employee speaks it, else the employee's first",
-          outbound.language_of(ctx, ("en", "te")) == "te" and outbound.language_of(ctx, ("hi", "en")) == "hi"
-          and outbound.language_of(ctx, ()) == "en")
+          and outbound.opening(ctx, "Swathi", "Example Solar", "ta")[1] == "ta"
+          and "பேச வசதியா இருக்குமா" in outbound.opening(ctx, "Swathi", "Example Solar", "ta")[0]
+          and outbound.opening(ctx, "Swathi", "Example Solar", "kn")[1] == "kn"
+          and outbound.opening(ctx, "Swathi", "Example Solar", "ml")[1] == "ml"
+          and outbound.opening(ctx, "Swathi", "Example Solar", "bn")[1] == "en")
+    check("the language: theirs, any of the six (28 Dec), else the employee's first ('Opens in')",
+          outbound.language_of(ctx, ("en", "te")) == "te" and outbound.language_of(ctx, ("hi", "en")) == "te"
+          and outbound.language_of(outbound.Outbound(**{**ctx.__dict__, "language": ""}), ("hi", "en")) == "hi"
+          and outbound.language_of(outbound.Outbound(**{**ctx.__dict__, "language": "bn"}), ("kn",)) == "kn"
+          and outbound.language_of(outbound.Outbound(**{**ctx.__dict__, "language": ""}), ()) == "en")
+    for lang in ("en", "te", "hi", "ta", "kn", "ml"):
+        for step, lines in outbound.PIPELINE_OPENING.items():
+            if "{" in lines[lang].replace("{name_q}", "").replace("{agent}", "").replace("{business}", "").replace(
+                    "{why}", "").replace("{course}", "").replace("{at}", ""):
+                check(f"  Pipeline {step} in {lang}: only the known slots", False, lines[lang])
+    check("every outbound note: a wrong number or the wrong person gets a sorry, no offer, and the call ends",
+          all("wrong number, or they are not the person you meant to call" in text
+              for text in (outbound.NOTE, outbound.REMINDER_NOTE, outbound.PIPELINE_NOTE, outbound.campaign_script.NOTE)))
     check("a noted name said aloud only if it looks like one",
           [outbound._name(x) for x in ("Ravi Kumar", "  Asha  ", "9800000201", "R2D2", "<b>", "x" * 40)]
           == ["Ravi Kumar", "Asha", "", "", "", "x" * 30])

@@ -305,6 +305,18 @@ def main() -> None:
             urls, "SELECT status FROM outbound_calls WHERE to_number = '+919800000111'") == [("queued",)]
               and not db(urls, "SELECT 1 FROM do_not_call WHERE number = '+919800000111'"))
 
+        wrong = record_from({"id": "CALL-WRONG", "caller": "919800000112", "callee": "08000000001", "started": t0,
+                             "ended": t0 + 20, "turns": [{"n": 1, "at": t0 + 5, "transcript": "Wrong number, there's no Kiran here.",
+                                                          "language": "en", "reply": "Sorry for the trouble."}]},
+                            provider="vobiz", greeting="Hello.", language="en", end_reason="caller hung up",
+                            summary="A wrong number.", outcome="wrong_number", route=Route(ws), wrong_number=True)
+        said = asyncio.run(call_records.write(urls.agent, wrong))
+        check("28 Dec: a call we made that reached a wrong number: on the list as one, never called again",
+              "do-not-call list (a wrong number)" in said and db(
+                  urls, "SELECT source FROM do_not_call WHERE number = '+919800000112'") == [("wrong_number",)], said)
+        check("  and it doesn't count as someone asking not to be called (campaigns don't pause on it)",
+              db(urls, "SELECT count(*) FROM do_not_call WHERE source = 'caller'")[0][0] == 1)
+
         print("\nwhat is kept, and for how long")
         db(urls, "UPDATE calls SET started_at = now() - interval '100 days' WHERE id = %s", call_id)
         db(urls, "UPDATE leads SET created_at = now() - interval '100 days' WHERE call_id = %s", call_id)

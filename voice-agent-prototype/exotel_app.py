@@ -72,7 +72,7 @@ from voice_agent.goodbye import (FALLBACK_LANGUAGE, GOODBYES, clips_voice, load_
                                  pick_language)
 from voice_agent.location import CITY_ANSWER, CallerLocation
 from voice_agent.ops import bus, mount_ops
-from voice_agent.language import SCRIPTS, LanguageTracker, base_language, script_of, voice_language
+from voice_agent.language import SCRIPTS, SUPPORTED, LanguageTracker, base_language, script_of, voice_language
 from voice_agent.search import TOOL_NAME, CallSearch, SearchOutcome, search_provider, tool_messages
 from voice_agent.style import (BUSY, CALL_BACK, LANGUAGE_NAMES, MOVE_ON, NUDGE_TEXTS, SAY_AGAIN, SEARCH_FAILED, SEARCH_FILLER,
                                english_fallbacks, fix_telugu, language_note)
@@ -160,7 +160,7 @@ SHUTDOWN_GRACE_S = 5  # how long a restart waits for open connections (an /ops p
 #     first one, and the rest are lost. The 7 Dec solar rerun asked two or three in one turn.
 
 
-def reply_reminder(language: str, languages: tuple[str, ...] = tuple(LANGUAGE_NAMES)) -> str:
+def reply_reminder(language: str, languages: tuple[str, ...] = tuple(LANGUAGE_NAMES), lost: bool = False) -> str:
     """The last thing the model reads before it answers, so it lands on both rules.
 
     Naming the language matters more than it looks. The pipeline already decides which
@@ -170,10 +170,14 @@ def reply_reminder(language: str, languages: tuple[str, ...] = tuple(LANGUAGE_NA
     Hindi, word for word from the Hindi example in the honesty rule. Naming the language
     removes the guess.
 
-    A caller who asks for another of the agent's languages gets it. The rule used to be
-    "never answer in another language", and on a real Vobiz call on 3 Dec "Can you speak
-    in Tamil?" got "I'm not able to do that yet." (10 of 10 replays refused). The voice
-    already follows the reply's script (voice_language), so a Tamil reply is spoken in Tamil.
+    A caller who asks for another language gets it. The rule used to be "never answer in another
+    language", and on a real Vobiz call on 3 Dec "Can you speak in Tamil?" got "I'm not able to do
+    that yet." (10 of 10 replays refused). The voice already follows the reply's script
+    (voice_language), so a Tamil reply is spoken in Tamil. Since 28 Dec 2026 every employee can be
+    asked for any of the six (the owner: "let it speak in their language"; this replaced the 18 Dec
+    rule that an employee with one language spoke only that one), and its English is mixed in as the
+    caller mixes theirs (Tenglish, Tanglish, Hinglish). `lost`: the caller says they don't understand
+    the call's language (LanguageTracker.lost): the reply asks which language they are comfortable in.
     """
     name = LANGUAGE_NAMES.get(language, "the caller's language")
     script = f", in the {name} script" if language in {code for code, _, _ in SCRIPTS} else ""
@@ -186,18 +190,19 @@ def reply_reminder(language: str, languages: tuple[str, ...] = tuple(LANGUAGE_NA
     romanised = (f" The caller's words may be {' or '.join(indian)} written in English letters "
                  f"(\"meeru ekkada unnaru\", \"aapka naam kya hai\"): if they are, the caller is speaking "
                  f"that language, so reply in it, in its own script." if language == "en" and indian else "")
-    if len(offered) == 1 and language in languages:
-        # One language chosen for the employee (18 Dec 2026: "when I keep Telugu it should speak only
-        # that"): it is the only one spoken, whatever the caller speaks or asks for.
-        return (f"Reply only in {name}{script}, keeping the English words people normally mix in, even if "
-                f"the caller speaks another language or asks for one: {name} is the only language on this "
-                f"line. 1-2 short spoken sentences, about 20 words in total, with at most one question. "
-                f"No lists.")
-    return (f"The caller is speaking {name}. Reply in {name}{script}, keeping the English words "
-            f"people normally mix in. Do not switch language on your own.{romanised} You can speak "
-            f"{can_speak}: if the caller asks you to speak one of them, reply in that language, "
-            f"in its own script. 1-2 short spoken sentences, about 20 words in total, with at "
-            f"most one question. No lists.")
+    mix = ("" if language == "en" else
+           f" Mix in English words the way the caller does: if they mix a lot of English into their {name}, so do "
+           f"you; if they speak plain {name}, keep to the English words everyone uses (call, details, time, course, "
+           f"price). Correct, everyday spoken {name}, never bookish.")
+    if lost:
+        return (f"The caller says they don't understand. In {name}{script}, say sorry in a few words and ask which "
+                f"language they are comfortable with, naming a few you speak ({can_speak}). Only that one short "
+                f"question; nothing else in this reply.")
+    return (f"The caller is speaking {name}. Reply in {name}{script}.{mix} Do not switch language on your "
+            f"own: a greeting such as \"good morning\" or a few English words don't mean the caller wants "
+            f"English.{romanised} You can speak {can_speak}: if the caller asks for one of them, or keeps "
+            f"speaking one, reply in that language, in its own script. 1-2 short spoken sentences, about 20 words "
+            f"in total, with at most one question. No lists.")
 
 PHONE_MAX_SENTENCES = 2
 # Requests for one turn's reply while they come back with nothing to say; then the say-again line.
@@ -249,13 +254,14 @@ def call_notes(store, hits, language: str, style=language_note) -> list[str]:
     return [note for note in (*stable, style(language)) if note]
 
 
-def turn_instructions(store, hits, language: str, languages: tuple[str, ...], context: str = "") -> list[dict]:
+def turn_instructions(store, hits, language: str, languages: tuple[str, ...], context: str = "",
+                      lost: bool = False) -> list[dict]:
     """The system messages that go after the caller's words, on this request only: the facts
     picked for this question and the honesty rule (only when the store is too big to be sent
     whole; otherwise they are in call_notes), this moment (the time in India, the caller's
     city, searches left), and the reminder, read last."""
     picked = () if store.gives_all else facts_and_honesty(store, hits, language)
-    notes = (*picked, context, reply_reminder(language, languages))
+    notes = (*picked, context, reply_reminder(language, languages, lost))
     return [{"role": "system", "content": note} for note in notes if note]
 
 
@@ -718,6 +724,7 @@ class LoopbackCall:
         self.outcome = ""
         self.callback_at: float | None = None  # the agreed callback, for the Calendar (details.CALLBACK)
         self.do_not_call = False  # the caller asked not to be called (details.DO_NOT_CALL)
+        self.wrong_number = False  # a call we made reached a wrong number: never called again (28 Dec 2026)
         # A callback we placed (Phase 9c, voice_agent/outbound.py): who and why, and its opening line.
         self.placed: outbound.Outbound | None = None
         self.opening_text = ""
@@ -734,8 +741,9 @@ class LoopbackCall:
         self.t0 = time.monotonic()
         self._stt_queue: asyncio.Queue[bytes | None] = asyncio.Queue()
         self.finals: list[tuple[float, str, str]] = []
-        self.languages = LanguageTracker(supported=employee.languages,
-                                         default=(employee.languages or ('en',))[0])
+        # It opens in its first language (the owner's "Opens in") and follows the caller into any of the six
+        # (28 Dec 2026): every voice speaks them all (dashboard/catalogue.py VOICE_LANGUAGES).
+        self.languages = LanguageTracker(supported=SUPPORTED, default=(employee.languages or ('en',))[0])
         self.errors: list[str] = []
         self.first_audio_out: float | None = None
         # agent mode only
@@ -1189,8 +1197,7 @@ class LoopbackCall:
             self._prompt_24k = picked.prompt
             if picked.nudge:  # its own voice's nudges; without them it keeps EMPLOYEE's
                 self._nudge_24k, self._nudges_24k = picked.nudge, picked.nudges
-            self.languages = LanguageTracker(supported=self.employee.languages,
-                                             default=(self.employee.languages or ('en',))[0])
+            self.languages = LanguageTracker(supported=SUPPORTED, default=(self.employee.languages or ('en',))[0])
             self.location = CallerLocation(private=not self.employee.keeps_locality)
         self.say(f"routing: {self.employee.id} answers ({picked.how})")
 
@@ -2084,6 +2091,8 @@ class LoopbackCall:
             label = f"{event.language}"
             if base_language(event.language) != settled:
                 label += f" -> answering in {settled}"
+            if self.languages.lost:
+                label += ", they don't understand: asking which language they prefer"
             idx = getattr(event, "utterance_idx", None)
             self.say(f"STT FINAL #{len(self.finals)} [{label}]" + (f" (utterance {idx})" if idx is not None else "")
                      + f"{gap}: {self.shown(text)}")
@@ -2280,8 +2289,8 @@ class LoopbackCall:
         if read_back_on():
             notes.append(caller_details.read_back_note(self.employee.details))
         messages = self.conversation.messages(transcript, notes) \
-            + turn_instructions(self.facts, hits, language, self.employee.languages,
-                                self.turn_context(acknowledged))
+            + turn_instructions(self.facts, hits, language, SUPPORTED,
+                                self.turn_context(acknowledged), lost=self.languages.lost)
         self.say(f"LLM request: {self.conversation.turns} earlier turns of this call in context "
                  f"(~{self.conversation.history_tokens} tokens)"
                  + (f"; web search offered ({self.search.left} left in this call)" if tools else ""))
@@ -2524,7 +2533,7 @@ class LoopbackCall:
         first = await anext(text, None)
         if first is None:
             return
-        speak_in = voice_language(first, language, self.employee.languages)
+        speak_in = voice_language(first, language, SUPPORTED)
         if speak_in != language:
             self.say(f"TTS: the reply is in {speak_in}, not {language}; speaking it as {speak_in}")
             marks["spoken_language"] = speak_in
@@ -2871,7 +2880,8 @@ class LoopbackCall:
                 failure=self.failure.headline if self.failure else "", callback_at=self.callback_at,
                 voice_backend=self.employee.voice.backend, charge=self.credits_on, no_credit=self.no_credit,
                 closed=self.closed,
-                do_not_call=self.do_not_call, direction="outbound" if self.placed else "inbound",
+                do_not_call=self.do_not_call, wrong_number=self.wrong_number,
+                direction="outbound" if self.placed else "inbound",
                 outbound_id=self.placed.id if self.placed else "",
                 outbound_purpose=self.placed.purpose if self.placed else "",
                 outbound_lead=self.placed.writes_lead if self.placed else True))
@@ -2901,6 +2911,9 @@ class LoopbackCall:
                 if notes.do_not_call:
                     self.do_not_call = True
                     self.say("details: the caller asked not to be called; their number goes on the do-not-call list")
+                elif self.placed is not None and notes.outcome == "wrong_number":
+                    self.wrong_number = True
+                    self.say("details: a wrong number; it goes on the do-not-call list and is never called again")
         else:
             notes = await caller_details.extract_checked(self.llm, wanted, self.employee.business,
                                                          call, greeting=self.first_line)

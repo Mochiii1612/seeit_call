@@ -672,15 +672,16 @@ def flow(urls) -> None:
         admin(urls, "UPDATE workspaces SET pilot_numbers = '{}' WHERE id = %s", ws)
 
         html = owner.get("/pipeline/calls").text
-        check("the rules: 7 switches, all on", html.count('class="plx-switch"') == 7 and "7 of 7 on" in html)
+        check("the rules: 8 switches (28 Dec: call back as asked), all on",
+              html.count('class="plx-switch"') == 8 and "8 of 8 on" in html)
         r = post(owner, "/pipeline/calls/rules", {k: "on" for k in ("on_first_call", "on_short_callback")})
         html = owner.get("/pipeline/calls?done=rules").text
-        check("saving rules: back to them, 2 of 7 on", r.headers.get("location") == "/pipeline/calls?done=rules#rules"
-              and "2 of 7 on" in html and "The call rules are saved." in html, r.headers.get("location"))
+        check("saving rules: back to them, 2 of 8 on", r.headers.get("location") == "/pipeline/calls?done=rules#rules"
+              and "2 of 8 on" in html and "The call rules are saved." in html, r.headers.get("location"))
         post(owner, "/pipeline/calls/rules", {f"on_{k}": "on" for k in ("first_call", "short_callback", "interest_followup",
                                                                          "resume_chase", "batch_reminder", "feedback",
-                                                                         "meeting_reminder")})
-        check("  all on again", "7 of 7 on" in owner.get("/pipeline/calls").text)
+                                                                         "meeting_reminder", "agreed_callback")})
+        check("  all on again", "8 of 8 on" in owner.get("/pipeline/calls").text)
 
         admin(urls, "UPDATE memberships SET role = 'viewer' WHERE user_id = %s", mgr)
         html = manager.get(f"/pipeline/calls?call=c-{cid}").text

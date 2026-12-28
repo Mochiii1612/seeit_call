@@ -8,7 +8,8 @@ Bengali in the middle of an English conversation.
 
 import sys
 
-from voice_agent.language import MIN_WORDS_TO_SWITCH, LanguageTracker, base_language, requested_language
+from voice_agent.language import (MIN_WORDS_TO_SWITCH, LanguageTracker, base_language, not_understood,
+                                   requested_language)
 
 failures = 0
 
@@ -64,7 +65,7 @@ def main() -> None:
           tracker.observe("hi-IN", "हाँ जी") == "en")
     check("...but the same language stays, however short", tracker.observe("en-IN", "Okay.") == "en")
     check(f"a {MIN_WORDS_TO_SWITCH}-word turn is long enough to switch",
-          tracker.observe("hi-IN", "हाँ जी बिल्कुल") == "hi")
+          tracker.observe("hi-IN", "हाँ बिल्कुल ठीक") == "hi")
 
     print("\na label needs its script in the text (the Vobiz call, 3 Dec)")
     tracker = LanguageTracker()
@@ -83,7 +84,10 @@ def main() -> None:
     check("a hi label on all-English text does not switch", got == "en", got)
     tracker = LanguageTracker()
     check("the first turn needs it too", tracker.observe("hi-IN", "Hello, is this the right number?") == "en")
-    check("...but a first turn in Devanagari is believed", tracker.observe("hi-IN", "नमस्ते") == "hi")
+    check("a first-turn greeting in Devanagari doesn't move the call (28 Dec: a greeting says no language)",
+          tracker.observe("hi-IN", "नमस्ते") == "en")
+    check("...a first sentence in Devanagari does",
+          tracker.observe("hi-IN", "नमस्ते, मुझे फ्लैट के बारे में जानना है") == "hi")
     tracker = LanguageTracker()
     tracker.observe("ta-IN", "உனக்கு தல பற்றி விஜய் தெரியுமா?")
     check("staying in a language needs no script check",
@@ -92,7 +96,7 @@ def main() -> None:
     print("\nedges")
     tracker = LanguageTracker()
     check("no turns yet -> the default", tracker.language == "en")
-    check("the first label is believed even if short", tracker.observe("te-IN", "సరే") == "te")
+    check("a short first label no longer moves the call (28 Dec)", tracker.observe("te-IN", "సరే") == "en")
     check("an unsupported language never becomes the call's language",
           LanguageTracker().observe("bn-IN", "একটি সম্পূর্ণ বাক্য যা যথেষ্ট দীর্ঘ") == "en")
     tracker = LanguageTracker()
@@ -100,6 +104,7 @@ def main() -> None:
     check("a missing label is not counted as a rejected language", tracker.ignored == [])
 
     request_checks()
+    start_checks()
     voice_checks()
     print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")
     sys.exit(1 if failures else 0)
@@ -115,14 +120,62 @@ REQUESTS = [
     # 9 Dec 21:05: "Telugulo matladagalara?" came back en-IN with the name misheard
     ("Hello, Delhulo matladagalara?", "te"), ("Hmm. What is Hello, Delhulo matladagalara?", "te"),
     ("Tamizh la pesuveengala?", "ta"),
+    ("not Hindi, Telugu lo cheppandi", "te"),  # 28 Dec: the "not" is Hindi's alone (NEGATIONS)
+    ("Hindi nahi, Telugu lo cheppandi", "te"),
 ]
 NOT_REQUESTS = [
     "I'm from Tamil Nadu.", "My Telugu is not very good but okay", "I watch Telugu movies",
     "Hi, I'm thinking of getting solar for my house.", "మా ఇంటికి సోలార్ పెట్టాలి, సబ్సిడీ ఎంత వస్తుంది?",
     "I studied in an English medium school", "Okay Okay आप Okay cut the call.",
-    "not Hindi, Telugu lo cheppandi",  # two languages: ambiguous, nothing switched
     "Haan bolo, what is the price?",  # "bolo" ("tell me") alone is no request
 ]
+
+
+def start_checks() -> None:
+    print("\n28 Dec: the call starts in the owner's language; a greeting doesn't move it")
+    for greeting in ("Hello, good morning sir", "Hello?", "Hi, who is this?", "Good evening madam, tell me",
+                     "Namaskaram andi", "Yes, hello, speaking"):
+        tracker = LanguageTracker(default="te")
+        got = tracker.observe("en-IN", greeting)
+        check(f"a Telugu-start call stays Telugu after {greeting!r}", got == "te", got)
+    tracker = LanguageTracker(default="te")
+    tracker.observe("en-IN", "Hello, good morning")
+    got = tracker.observe("en-IN", "I want to know about the Java course timings")
+    check("...and follows a caller who really speaks English", got == "en", got)
+    tracker = LanguageTracker(default="te", supported=("en", "hi", "te", "ta", "kn", "ml"))
+    got = tracker.observe("kn-IN", "ನನಗೆ ಕೋರ್ಸ್ ಬಗ್ಗೆ ಮಾಹಿತಿ ಬೇಕು")
+    check("a Kannada caller is followed into Kannada (any of the six)", got == "kn", got)
+
+    print("\n28 Dec: a caller who doesn't understand is asked which language they prefer")
+    for text in ("I don't understand", "Sorry I didn't understand what you are saying", "ardham kaledu",
+                 "అర్థం కాలేదు", "samajh nahi aaya", "हिंदी में बोलो, समझ नहीं आया", "புரியல", "Telugu raadu",
+                 "I don't know Telugu", "ಅರ್ಥ ಆಗ್ತಿಲ್ಲ", "മനസ്സിലായില്ല"):
+        check(f"{text!r} says they don't understand", not_understood(text), text)
+    for text in ("I understand, thank you", "Okay understood", "Telugu lo cheppandi", "What is the fee?"):
+        check(f"{text!r} doesn't", not not_understood(text), text)
+    for text in ("I don't understand Telugu", "Telugu raadu", "హిందీ రాదు", "मुझे तमिल नहीं आती", "I can't speak Hindi"):
+        check(f"{text!r} is not a request for the language it names", requested_language(text) is None,
+              requested_language(text))
+    tracker = LanguageTracker(default="te")
+    got = tracker.observe("en-IN", "Sorry, I don't understand")
+    check("on a Telugu call, 'I don't understand' in English: this reply is in English, and asks", got == "en"
+          and tracker.lost, (got, tracker.lost))
+    got = tracker.observe("en-IN", "Hindi")
+    check("...the answer 'Hindi' moves the call to Hindi", got == "hi" and not tracker.lost, got)
+    tracker = LanguageTracker(default="en")
+    got = tracker.observe("te-IN", "అర్థం కాలేదు అండి")
+    check("on an English call, 'అర్థం కాలేదు': answered in Telugu, and asked", got == "te" and tracker.lost, got)
+    tracker = LanguageTracker(default="en")
+    got = tracker.observe("en-IN", "Sorry, I didn't understand that")
+    check("on an English call, 'I didn't understand' in English is about what was said: no ask",
+          got == "en" and not tracker.lost, (got, tracker.lost))
+    tracker = LanguageTracker(default="te")
+    got = tracker.observe("te-IN", "అర్థం కాలేదు, మళ్ళీ చెప్పండి")
+    check("on a Telugu call, Telugu 'అర్థం కాలేదు' is about what was said: stays Telugu, no ask",
+          got == "te" and not tracker.lost, (got, tracker.lost))
+    tracker = LanguageTracker(default="te")
+    got = tracker.observe("en-IN", "Telugu raadu")
+    check("'Telugu raadu' on a Telugu call: answered in English, and asked", got == "en" and tracker.lost, got)
 
 
 def request_checks() -> None:

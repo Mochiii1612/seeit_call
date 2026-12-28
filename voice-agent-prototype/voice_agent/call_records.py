@@ -157,6 +157,7 @@ class CallRecord:
     no_credit: bool = False  # the workspace had no credit: the busy line played, the call ended
     closed: bool = False  # nobody answered (the employee paused): the closed line played, the call ended
     do_not_call: bool = False  # the caller asked not to be called: their number goes on the list (0024)
+    wrong_number: bool = False  # an outbound call reached a wrong number: on the list too, as one (0057)
     outbound_id: str = ""  # a callback we placed: its queue row, closed with this record (0025)
     outbound_purpose: str = ""  # its purpose: "callback", or "reminder" (0027: no lead written)
     outbound_lead: bool = True  # whether a call we placed may write a lead (a Pipeline reminder may not: 0052)
@@ -166,7 +167,7 @@ def record_from(call: dict, *, provider: str, greeting: str, language: str, end_
                 recording_path: str = "", summary: str = "", outcome: str = "", route: Route | None = None,
                 version_used: bool = False, direction: str = "inbound", usage: tuple = (),
                 failure: str = "", callback_at: float | None = None, voice_backend: str = "",
-                charge: bool = False, no_credit: bool = False, do_not_call: bool = False,
+                charge: bool = False, no_credit: bool = False, do_not_call: bool = False, wrong_number: bool = False,
                 outbound_id: str = "", outbound_purpose: str = "", closed: bool = False,
                 outbound_lead: bool = True) -> CallRecord:
     """The record of a finished call, from its ops dict (OpsBus.calls[call_id])."""
@@ -210,7 +211,7 @@ def record_from(call: dict, *, provider: str, greeting: str, language: str, end_
         checks=checks,
         caller_spoke=any(t.speaker == "caller" for t in turns), questions=tuple(questions), route=route,
         version_used=version_used, usage=tuple(usage), failure=failure[:80], callback_at=callback_at,
-        voice_backend=voice_backend, charge=charge, no_credit=no_credit, do_not_call=do_not_call,
+        voice_backend=voice_backend, charge=charge, no_credit=no_credit, do_not_call=do_not_call, wrong_number=wrong_number,
         outbound_id=outbound_id, outbound_purpose=outbound_purpose, closed=closed, outbound_lead=outbound_lead)
 
 
@@ -343,11 +344,12 @@ async def write(url: str, record: CallRecord) -> str:
                     " interrupted, guards) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                     [(route.workspace_id, call_id, n, t.speaker, t.text, t.language, t.at_ms, t.interrupted,
                       json.dumps(list(t.guards), ensure_ascii=False)) for n, t in enumerate(record.turns)])
-                blocked = record.do_not_call and bool(PHONE.match(record.from_number))
+                blocked = (record.do_not_call or record.wrong_number) and bool(PHONE.match(record.from_number))
                 if blocked:  # before the lead, so its callback is never queued (migrations/0024)
                     await cur.execute(
-                        "INSERT INTO do_not_call (workspace_id, number, source, call_id) VALUES (%s,%s,'caller',%s)"
-                        " ON CONFLICT DO NOTHING", (route.workspace_id, record.from_number, call_id))
+                        "INSERT INTO do_not_call (workspace_id, number, source, call_id) VALUES (%s,%s,%s,%s)"
+                        " ON CONFLICT DO NOTHING", (route.workspace_id, record.from_number,
+                                                    "caller" if record.do_not_call else "wrong_number", call_id))
                 closed = None
                 if record.outbound_id:  # before the lead: "call me later" on it queues a new callback
                     await cur.execute("SELECT outbound_finished(%s, %s, %s, %s) AS s",
@@ -394,7 +396,8 @@ async def write(url: str, record: CallRecord) -> str:
         return (f"written: {len(record.turns)} turn(s), "
                 f"{'no lead (closed: the employee is paused)' if record.closed else 'a lead (missed: no credit)' if record.no_credit else 'a lead' if lead else 'no lead' + why}, "
                 f"{len(record.questions)} unanswered question(s), {len(record.usage)} usage row(s)"
-                + (", their number on the do-not-call list (they asked)" if blocked else "")
+                + ((", their number on the do-not-call list (they asked)" if record.do_not_call
+                    else ", their number on the do-not-call list (a wrong number)") if blocked else "")
                 + (f"; the callback is now {closed or 'unchanged (no longer being called)'}" if record.outbound_id else "")
                 + (f", charged {rupees(charge)} ({charged_for})" if charge > 0 else "")
                 + (f"; cost {finance.paise_text(money.cost_paise)} with GST, margin {finance.paise_text(money.margin_paise)}"

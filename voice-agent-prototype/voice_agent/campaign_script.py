@@ -337,6 +337,7 @@ NOTE = "\n".join((
     'Your goal: {goal}.',
     'How to run the call:',
     '- If it is not a good time: ask when to call back, thank them and end the call.',
+    "- If they say it's a wrong number, or they are not the person you meant to call: say sorry for the trouble, tell them about nothing, and end the call.",
     '- If they did not expect this call or do not want calls: say sorry, say they will not be called again, and end the call.',
     '- Keep each reply short: one or two sentences, then at most one question. Listen more than you talk.{questions}',
     '- Tie what you say to what they told you, using only the facts you have. Never make up a price, discount, offer, amount or date.',

@@ -31,6 +31,7 @@ import exotel_app  # noqa: E402
 from dashboard import import_employee  # noqa: E402
 from dashboard.testdb import throwaway_database  # noqa: E402
 from test_employee_import import example_employee  # noqa: E402
+from voice_agent.language import SUPPORTED
 from voice_agent.config import load_settings  # noqa: E402
 from voice_agent.employee import load_employee  # noqa: E402
 from voice_agent import agent_db, goodbye, resample, routing  # noqa: E402
@@ -213,9 +214,10 @@ async def main_async(urls, ids, settings, trana) -> None:
     call, wire = phone_call(FakeLLM(), employee=trana)
     call.router = router()
     await call.pick_employee(NUMBER)
-    check("the call takes the routed employee, its greeting, languages and locality rule",
+    check("the call takes the routed employee, its greeting, opening language (any of the six after it, 28 Dec) "
+          "and locality rule",
           call.routed and call.employee.business == "Example Solar" and call._prompt_24k != b""
-          and call.languages.supported == call.employee.languages
+          and call.languages.default == call.employee.languages[0] and call.languages.supported == SUPPORTED
           and call.location.private == (not call.employee.keeps_locality), call.employee.id)
     call2, _ = phone_call(FakeLLM(), employee=trana)
     call2.router = down

@@ -147,7 +147,7 @@
     {% for b in blocked %}
     <tr>
       <td class="cell-phone">{{ b.shown }}</td>
-      <td>{% if b.source == "caller" %}{% if b.call_id %}<a class="btn-link" href="/conversations/{{ b.call_id }}">They asked on a call</a>{% else %}They asked on a call{% endif %}{% else %}Added by your team{% endif %}</td>
+      <td>{% if b.source == "caller" %}{% if b.call_id %}<a class="btn-link" href="/conversations/{{ b.call_id }}">They asked on a call</a>{% else %}They asked on a call{% endif %}{% elif b.source == "wrong_number" %}{% if b.call_id %}<a class="btn-link" href="/conversations/{{ b.call_id }}">A wrong number</a>{% else %}A wrong number{% endif %}{% else %}Added by your team{% endif %}</td>
       <td class="cell-when">{{ b.added_text }}</td>
       {% if can_edit %}<td>
         <form method="post" action="/calls-out/unblock">

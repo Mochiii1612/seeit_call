@@ -75,8 +75,8 @@ def offline() -> None:
     check("a batch reminder names the course and 'tomorrow'", "Full Stack Java batch starts tomorrow" in text, text)
     meeting = {"kind": "hod", "meeting_at": "2027-01-05T11:30:00+05:30"}
     text, _ = outbound.opening(ctx("meeting_reminder", meeting), "Swathi", "MayInKrish", "hi")
-    check("a meeting reminder: the time in English words; Hindi opens in English (not a pilot language)",
-          "tomorrow at eleven thirty AM" in text, text)
+    check("a meeting reminder: the time in English words; in Hindi since 28 Dec (every language opens in its own)",
+          "कल eleven thirty AM पर" in text and _ == "hi" and text.endswith("क्या वह समय अब भी ठीक है?"), text)
     text, _ = outbound.opening(ctx("feedback", {"kind": "student"}), "", "MayInKrish", "en")
     check("  no course noted: 'training'; no agent name: 'the assistant'", "Your training batch" in text
           and "the assistant" in text, text)
@@ -91,9 +91,9 @@ def offline() -> None:
     check("  a meeting reminder's note: its time; never book another one", "Tuesday 05 January at eleven thirty AM"
           in note and "do not offer or book a time" in note and "head of a department" in note, note)
     check("may book: the conversations only (an HOD's meeting); never the reminders or the feedback call",
-          [ctx(s).books for s in pc.STEPS] == [True, True, True, False, False, False, False])
+          [ctx(s).books for s in pc.STEPS] == [True, True, True, False, False, False, False, True])
     check("writes a lead: the conversations only", [ctx(s).writes_lead for s in pc.STEPS]
-          == [True, True, True, False, False, False, False])
+          == [True, True, True, False, False, False, False, True])
     other = outbound.Outbound(id="x", workspace_id=None, employee_id=None, to_number="+1", purpose="callback",
                               consent_at=None)
     check("  a callback is as it was: books, writes a lead, not a Pipeline call", other.books and other.writes_lead
@@ -268,8 +268,8 @@ def flow(urls) -> None:
               and tasks(urls, p[4], "interest_followup")[0][1] == "cancelled", tasks(urls, p[4]))
 
         page = client.get("/pipeline/calls").text
-        check("the Calls page: the seven rules, all on; what waits; what was made",
-              page.count('type="checkbox"') == 7 and page.count(" checked") == 7 and "Waiting" in page
+        check("the Calls page: the eight rules (28 Dec: call back as asked), all on; what waits; what was made",
+              page.count('type="checkbox"') == 8 and page.count(" checked") == 8 and "Waiting" in page
               and "Not reached" in page and "Mohan" in page, page[:0])
         r = post(client, "/pipeline/calls/rules", {f"on_{k}": "1" for k in pc.STEPS if k != "interest_followup"})
         check("  a rule switched off, logged", r.status_code == 303 and admin(

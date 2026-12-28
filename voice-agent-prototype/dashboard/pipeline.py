@@ -177,6 +177,14 @@ def decide(call: CallFacts, person: dict | None, now: datetime, tz: ZoneInfo, ha
     tasks: list[TaskPlan] = []
     if asked_price(call.caller_text):
         tasks.append(TaskPlan("price_callback", "Asked about the fee: call back with the fee details", "team", now))
+    # Not a good time, and they named one (28 Dec 2026, the owner: "book the call back automatically"): the AI calls
+    # them then, in calling hours, instead of a to-do for the team. Before the 30-second rule: "call me at six" is short.
+    if call.outcome == "call_back" and call.callback_at is not None and call.callback_at > now and not no_contact:
+        tasks.append(TaskPlan("agreed_callback", "Call back at the time they asked for", "ai", call.callback_at))
+        if current in EARLY and (call.duration_s < SHORT_S or not _text(call.fields.get("interest"))):
+            # They didn't get to talk: on Call again, with the AI's call at their time, not the next-morning one.
+            return Decision("call_again", kind, tasks, cancel=("short_callback",),
+                            note="Not a good time: the AI calls back when they asked")
     if call.duration_s < SHORT_S or call.outcome in NOT_TALKED:
         if current not in EARLY:
             return Decision(current, kind, tasks, note="A short call; their list stays as it was")
@@ -211,7 +219,8 @@ def decide(call: CallFacts, person: dict | None, now: datetime, tz: ZoneInfo, ha
         return Decision("no", kind, tasks, cancel_ai=True, cancel=cancel, note="Said no")
     if interest == "yes":
         segment = current if current in ("resume_received", "enrolled") else "interested"
-        if call.outcome == "call_back" and call.callback_at:
+        if (call.outcome == "call_back" and call.callback_at
+                and not any(t.kind == "agreed_callback" for t in tasks)):  # a time already passed, or no contact
             tasks.append(TaskPlan("call_back", "Call back as agreed on the call", "team", call.callback_at))
         if segment == "interested":
             if whatsapp is False:
@@ -390,8 +399,8 @@ async def sort_call(q, call_id, now: datetime) -> str:
 # they made; the reminders and the feedback call only add to the timeline (and what they asked for).
 STEP_LABELS = {"first_call": "First call", "short_callback": "Call again", "interest_followup": "Interest follow-up",
                "resume_chase": "Resume reminder", "batch_reminder": "Batch reminder", "feedback": "Feedback call",
-               "meeting_reminder": "Meeting reminder"}
-CONVERSATION_STEPS = ("first_call", "short_callback", "interest_followup")
+               "meeting_reminder": "Meeting reminder", "agreed_callback": "Call back as asked"}
+CONVERSATION_STEPS = ("first_call", "short_callback", "interest_followup", "agreed_callback")
 SENT_ONCE = ("send_brochure", "ask_resume", "send_college_brochure")
 CHANGE_ASKED = {"batch_reminder": "They may not join the batch: call them",
                 "meeting_reminder": "The HOD wants another time or to cancel: call them"}

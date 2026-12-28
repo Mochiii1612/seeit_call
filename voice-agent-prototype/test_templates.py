@@ -300,8 +300,9 @@ async def a_call() -> None:
           and content[4].startswith("Hello, this is the AI assistant"), content[4])
     check("  the caller's words", content[5] == "My name is Ravi, I live in Vedayapalem and I want solar for my house.")
     check("  the time in India", content[6] == time_note() and content[6].startswith("RIGHT NOW in India"))
-    check("  the reminder, last: English, and its four languages",
-          content[7] == exotel_app.reply_reminder("en", e.languages) and "English, Telugu, Hindi and Tamil" in content[7])
+    check("  the reminder, last: English, and all six languages (28 Dec: any of them, the caller's)",
+          content[7] == exotel_app.reply_reminder("en", exotel_app.SUPPORTED)
+          and "English, Hindi, Telugu, Tamil, Kannada and Malayalam" in content[7], content[7])
     check("  no second honesty rule, no Trana, no search tool",
           not any("FACTUAL HONESTY" in c or NO_INFO["en"] in c or "Trana" in c for c in content) and not first["tools"])
     record = bus.calls[call.call_id]
@@ -352,7 +353,7 @@ async def a_call() -> None:
     check("  the greeting, then the caller's Telugu words", content[4] == e.greeting_text and content[5] == question)
     check("  the time, then the reply they cut short", content[6].startswith(time_note())
           and 'they heard only: "Sure, our team can help."' in content[6], content[6])
-    check("  the reminder: Telugu, in the Telugu script", content[7] == exotel_app.reply_reminder("te", e.languages)
+    check("  the reminder: Telugu, in the Telugu script", content[7] == exotel_app.reply_reminder("te", exotel_app.SUPPORTED)
           and "Reply in Telugu, in the Telugu script" in content[7])
     check("  no second honesty rule, no Trana", not any("FACTUAL HONESTY" in c or NO_INFO["te"] in c or "Trana" in c
                                                        for c in content))

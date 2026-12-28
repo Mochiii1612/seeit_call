@@ -26,7 +26,11 @@ call the person spoke on is always a lead (voice_agent/call_records.py is_lead).
 campaign is started (Phase 10c, CAMPAIGN_CALLS); the browser practice call is one too
 (voice_agent/test_calls.py).
 
-The openings in Hindi and Telugu want a native speaker's check before real calls.
+Every opening greets in the call's language and asks whether now is a good time (28 Dec 2026: in all six
+languages, and in the language the person spoke on their last call with us, even one the employee isn't set
+for). A person who says it's a wrong number, or isn't who we meant to call, is told sorry, hears no offer, and
+is never called again (exotel_app: their number goes on the do-not-call list as a wrong number). The
+openings in Hindi, Telugu, Tamil, Kannada and Malayalam want a native speaker's check before real calls.
 """
 
 from __future__ import annotations
@@ -39,6 +43,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from voice_agent import agent_db, campaign_script
+from voice_agent.language import SUPPORTED
 from voice_agent.details import Detail
 from voice_agent.spoken_times import english_times
 
@@ -225,8 +230,9 @@ def _name(name: str) -> str:
 
 
 def language_of(ctx: Outbound, languages: tuple[str, ...]) -> str:
-    """The language to open in: the one they asked in, if the employee speaks it; else its first."""
-    return ctx.language if ctx.language in languages else (languages[0] if languages else "en")
+    """The language to open in: the one they spoke on their last call with us (any of the six, 28 Dec 2026);
+    else the employee's first (its "Opens in")."""
+    return ctx.language if ctx.language in SUPPORTED else (languages[0] if languages else "en")
 
 
 # The opening, per language. {hello} is the greeting with their name if known; {agent} its name, or
@@ -238,10 +244,18 @@ OPENING = {
            "करने को कहा था। क्या अभी बात करने का सही समय है?"),
     "te": ("నమస్కారం{name_q}? నేను {business} నుండి {agent}, ఒక AI అసిస్టెంట్. మీరు మాకు కాల్ చేసినప్పుడు "
            "తిరిగి కాల్ చేయమని అడిగారు. ఇప్పుడు మాట్లాడటానికి వీలవుతుందా?"),
+    "ta": ("வணக்கம்{name_q}? நான் {business} இலிருந்து {agent}, ஒரு AI அசிஸ்டன்ட். நீங்க எங்களுக்கு கால் "
+           "பண்ணப்போ திரும்ப கால் பண்ண சொன்னீங்க. இப்போ பேச வசதியா இருக்குமா?"),
+    "kn": ("ನಮಸ್ಕಾರ{name_q}? ನಾನು {business} ಇಂದ {agent}, ಒಂದು AI ಅಸಿಸ್ಟೆಂಟ್. ನೀವು ನಮಗೆ ಕಾಲ್ ಮಾಡಿದಾಗ ಮತ್ತೆ "
+           "ಕಾಲ್ ಮಾಡೋಕೆ ಹೇಳಿದ್ರಿ. ಈಗ ಮಾತಾಡೋಕೆ ಸಮಯ ಇದೆಯಾ?"),
+    "ml": ("നമസ്കാരം{name_q}? ഞാൻ {business} ൽ നിന്ന് {agent}, ഒരു AI അസിസ്റ്റന്റ്. നിങ്ങൾ ഞങ്ങളെ "
+           "വിളിച്ചപ്പോൾ തിരിച്ചു വിളിക്കാൻ പറഞ്ഞിരുന്നു. ഇപ്പോൾ സംസാരിക്കാൻ സമയമുണ്ടോ?"),
 }
 NAME_QUESTION = {"en": ", am I speaking with {name}", "hi": ", क्या मेरी बात {name} जी से हो रही है",
-                 "te": ", {name} గారితో మాట్లాడుతున్నానా"}
-NO_AGENT_NAME = {"en": "the assistant", "hi": "असिस्टेंट", "te": "అసిస్టెంట్"}
+                 "te": ", {name} గారితో మాట్లాడుతున్నానా", "ta": ", {name} அவங்க கிட்ட பேசுறேனா",
+                 "kn": ", {name} ಅವರ ಜೊತೆ ಮಾತಾಡ್ತಿದೀನಾ", "ml": ", {name} ആണോ സംസാരിക്കുന്നത്"}
+NO_AGENT_NAME = {"en": "the assistant", "hi": "असिस्टेंट", "te": "అసిస్టెంట్", "ta": "அசிஸ்டன்ட்",
+                 "kn": "ಅಸಿಸ್ಟೆಂಟ್", "ml": "അസിസ്റ്റന്റ്"}
 
 
 # A reminder (Phase 9d), the day before a booked visit. {at} is the time in English words
@@ -253,6 +267,13 @@ REMINDER_OPENING = {
            "कि कल {at} पर हमारे साथ आपका अपॉइंटमेंट है। क्या वह समय अब भी ठीक है?"),
     "te": ("నమస్కారం{name_q}? నేను {business} నుండి {agent}, ఒక AI అసిస్టెంట్. రేపు {at} కి మాతో మీ "
            "అపాయింట్‌మెంట్ ఉందని గుర్తు చేయడానికి కాల్ చేశాను. ఆ సమయం మీకు ఇంకా వీలవుతుందా?"),
+    "ta": ("வணக்கம்{name_q}? நான் {business} இலிருந்து {agent}, ஒரு AI அசிஸ்டன்ட். நாளைக்கு {at} க்கு "
+           "எங்களோட உங்க அப்பாயின்ட்மென்ட் இருக்குனு ஞாபகப்படுத்த கால் பண்ணேன். அந்த நேரம் இன்னும் உங்களுக்கு "
+           "சரியா இருக்குமா?"),
+    "kn": ("ನಮಸ್ಕಾರ{name_q}? ನಾನು {business} ಇಂದ {agent}, ಒಂದು AI ಅಸಿಸ್ಟೆಂಟ್. ನಾಳೆ {at} ಗೆ ನಮ್ಮ ಜೊತೆ ನಿಮ್ಮ "
+           "ಅಪಾಯಿಂಟ್ಮೆಂಟ್ ಇದೆ ಅಂತ ನೆನಪಿಸೋಕೆ ಕಾಲ್ ಮಾಡಿದೆ. ಆ ಸಮಯ ಇನ್ನೂ ನಿಮಗೆ ಸರಿ ಆಗುತ್ತಾ?"),
+    "ml": ("നമസ്കാരം{name_q}? ഞാൻ {business} ൽ നിന്ന് {agent}, ഒരു AI അസിസ്റ്റന്റ്. നാളെ {at} ന് ഞങ്ങളുമായി "
+           "നിങ്ങളുടെ അപ്പോയിന്റ്മെന്റ് ഉണ്ടെന്ന് ഓർമ്മിപ്പിക്കാൻ വിളിച്ചതാണ്. ആ സമയം ഇപ്പോഴും നിങ്ങൾക്ക് ശരിയാകുമോ?"),
 }
 
 
@@ -284,6 +305,8 @@ NOTE = """This is a call you are making, not one you received. {who} called {bus
 to be called back{said}.{wanted} You have already said who you are, that you are an AI, and why you are
 calling, and asked if it is a good time.
 - If it is not a good time: ask when to call back, thank them and end the call.
+- If they say it's a wrong number, or they are not the person you meant to call: say sorry for the
+  trouble, tell them about nothing, and end the call. They will not be called again.
 - If they did not ask for a call, or do not want calls: say sorry, say you will not call them again,
   and end the call.
 - Otherwise help them as you would on a call they made, from the facts you have, and take the
@@ -298,6 +321,8 @@ you are an AI, and why you are calling, and asked if the time still works.
 - If it still works: thank them, say they will be expected, and end the call.
 - If they want another time, or to cancel: do not book or offer any time yourself. Say the team will
   call them to arrange it, thank them and end the call.
+- If they say it's a wrong number, or they are not the person you meant to call: say sorry for the
+  trouble, tell them about nothing, and end the call. They will not be called again.
 - If they did not book anything, or do not want calls: say sorry, say you will not call them again,
   and end the call.
 - Answer a short question from the facts you have; keep the call short.
@@ -333,10 +358,11 @@ def wants_to_end(raw_reply: str) -> bool:
 # ------------------------------------------------------------------ Pipeline calls (the MayInKrish pilot)
 # The AI's follow-up calls by rule (dashboard/pipeline_calls.py, migrations/0052): who it is and why it calls, by step.
 # {course}, {day} (the batch's start: "Monday 4 January"), {at} (a meeting's time in English words, as the voice
-# says times). English and Telugu (the pilot's languages); another language opens in English. The Telugu wants a
-# native speaker's check before real calls.
+# says times). In all six languages (Hindi, Tamil, Kannada and Malayalam since 28 Dec 2026, made from INTRO, the
+# step's reason and GOOD_TIME). Everything but English wants a native speaker's check before real calls.
+# agreed_callback (28 Dec 2026): they said on a call that it wasn't a good time and named a time; the AI calls then.
 
-PIPELINE_CONVERSATIONS = ("first_call", "short_callback", "interest_followup")
+PIPELINE_CONVERSATIONS = ("first_call", "short_callback", "interest_followup", "agreed_callback")
 
 PIPELINE_OPENING = {
     "first_call": {
@@ -382,14 +408,87 @@ PIPELINE_OPENING = {
         "te": ("నమస్కారం{name_q}? నేను {business} నుండి {agent}, ఒక AI అసిస్టెంట్. రేపు {at} కి మాతో మీ మీటింగ్ "
                "ఉందని గుర్తు చేయడానికి కాల్ చేశాను. ఆ సమయం మీకు ఇంకా వీలవుతుందా?"),
     },
+    "agreed_callback": {
+        "en": ("Hello{name_q}? This is {agent} from {business}, an AI assistant. You asked me to call you back at this "
+               "time, so I'm calling now. Is this a good time to talk?"),
+        "te": ("నమస్కారం{name_q}? నేను {business} నుండి {agent}, ఒక AI అసిస్టెంట్. ఈ సమయానికి తిరిగి కాల్ చేయమని "
+               "మీరు చెప్పారు, అందుకే ఇప్పుడు కాల్ చేస్తున్నాను. ఇప్పుడు మాట్లాడటానికి వీలవుతుందా?"),
+    },
 }
+INTRO = {"hi": "नमस्ते{name_q}? मैं {business} से {agent}, एक AI असिस्टेंट। ",
+         "ta": "வணக்கம்{name_q}? நான் {business} இலிருந்து {agent}, ஒரு AI அசிஸ்டன்ட். ",
+         "kn": "ನಮಸ್ಕಾರ{name_q}? ನಾನು {business} ಇಂದ {agent}, ಒಂದು AI ಅಸಿಸ್ಟೆಂಟ್. ",
+         "ml": "നമസ്കാരം{name_q}? ഞാൻ {business} ൽ നിന്ന് {agent}, ഒരു AI അസിസ്റ്റന്റ്. "}
+GOOD_TIME = {"hi": "क्या अभी बात करने का सही समय है?", "ta": "இப்போ பேச வசதியா இருக்குமா?",
+             "kn": "ಈಗ ಮಾತಾಡೋಕೆ ಸಮಯ ಇದೆಯಾ?", "ml": "ഇപ്പോൾ സംസാരിക്കാൻ സമയമുണ്ടോ?"}
+# Each step's reason, and its own closing question where it isn't "is this a good time?" (None: GOOD_TIME).
+_REASONS = {
+    "first_call": {lang: ("{why} ", None) for lang in INTRO},
+    "short_callback": {
+        "hi": ("आपने हमें कॉल किया था, पर कॉल बीच में कट गई, इसलिए वापस कॉल कर रहे हैं। ", None),
+        "ta": ("நீங்க எங்களுக்கு கால் பண்ணப்போ கால் நடுவுல கட் ஆயிடுச்சு, அதான் திரும்ப கால் பண்றேன். ", None),
+        "kn": ("ನೀವು ನಮಗೆ ಕಾಲ್ ಮಾಡಿದಾಗ ಕಾಲ್ ಮಧ್ಯದಲ್ಲಿ ಕಟ್ ಆಯ್ತು, ಅದಕ್ಕೆ ಮತ್ತೆ ಕಾಲ್ ಮಾಡ್ತಿದೀನಿ. ", None),
+        "ml": ("നിങ്ങൾ ഞങ്ങളെ വിളിച്ചപ്പോൾ കോൾ ഇടയ്ക്ക് കട്ടായി, അതുകൊണ്ട് തിരിച്ചു വിളിക്കുകയാണ്. ", None)},
+    "interest_followup": {
+        "hi": ("हमने आपको WhatsApp पर अपना ब्रोशर भेजा था, आपने देखा क्या, यह पूछने के लिए कॉल किया है। ", None),
+        "ta": ("உங்களுக்கு WhatsApp ல எங்க ப்ரோஷர் அனுப்பினோம், பார்த்தீங்களானு கேட்க கால் பண்ணேன். ", None),
+        "kn": ("ನಿಮಗೆ WhatsApp ಅಲ್ಲಿ ನಮ್ಮ ಬ್ರೋಷರ್ ಕಳಿಸಿದ್ವಿ, ನೋಡಿದ್ರಾ ಅಂತ ಕೇಳೋಕೆ ಕಾಲ್ ಮಾಡಿದೆ. ", None),
+        "ml": ("ഞങ്ങൾ WhatsApp ൽ ബ്രോഷർ അയച്ചിരുന്നു, നിങ്ങൾ നോക്കിയോ എന്ന് ചോദിക്കാൻ വിളിച്ചതാണ്. ", None)},
+    "resume_chase": {
+        "hi": ("हमारी ट्रेनिंग में रुचि के लिए धन्यवाद। अपना रिज़्यूमे WhatsApp पर भेजने की याद दिलाने के लिए कॉल किया "
+               "है, ताकि हमारी टीम आपके लिए सही बैच ढूंढ सके। ", None),
+        "ta": ("எங்க ட்ரெயினிங் மேல ஆர்வம் காட்டினதுக்கு நன்றி. உங்க ரெஸ்யூமை WhatsApp ல அனுப்ப ஞாபகப்படுத்த கால் "
+               "பண்ணேன், அப்போ எங்க டீம் உங்களுக்கு சரியான பேட்ச் பார்க்கும். ", None),
+        "kn": ("ನಮ್ಮ ಟ್ರೈನಿಂಗ್ ಬಗ್ಗೆ ಆಸಕ್ತಿ ತೋರಿಸಿದ್ದಕ್ಕೆ ಧನ್ಯವಾದ. ನಿಮ್ಮ ರೆಸ್ಯೂಮ್ ಅನ್ನು WhatsApp ಅಲ್ಲಿ ಕಳಿಸೋಕೆ "
+               "ನೆನಪಿಸೋಕೆ ಕಾಲ್ ಮಾಡಿದೆ, ಆಗ ನಮ್ಮ ಟೀಮ್ ನಿಮಗೆ ಸರಿಯಾದ ಬ್ಯಾಚ್ ನೋಡುತ್ತೆ. ", None),
+        "ml": ("ഞങ്ങളുടെ ട്രെയിനിംഗിൽ താല്പര്യം കാണിച്ചതിന് നന്ദി. നിങ്ങളുടെ റെസ്യൂമെ WhatsApp ൽ അയയ്ക്കാൻ "
+               "ഓർമ്മിപ്പിക്കാൻ വിളിച്ചതാണ്, അപ്പോൾ ഞങ്ങളുടെ ടീം നിങ്ങൾക്ക് പറ്റിയ ബാച്ച് കണ്ടെത്തും. ", None)},
+    "batch_reminder": {
+        "hi": ("आपका {course} बैच कल शुरू हो रहा है, यह याद दिलाने के लिए कॉल किया है। ", "क्या आप जॉइन कर पाएंगे?"),
+        "ta": ("உங்க {course} பேட்ச் நாளைக்கு ஆரம்பிக்குதுனு ஞாபகப்படுத்த கால் பண்ணேன். ", "நீங்க ஜாயின் பண்ண முடியுமா?"),
+        "kn": ("ನಿಮ್ಮ {course} ಬ್ಯಾಚ್ ನಾಳೆ ಶುರು ಆಗುತ್ತೆ ಅಂತ ನೆನಪಿಸೋಕೆ ಕಾಲ್ ಮಾಡಿದೆ. ", "ನೀವು ಜಾಯಿನ್ ಆಗೋಕೆ ಆಗುತ್ತಾ?"),
+        "ml": ("നിങ്ങളുടെ {course} ബാച്ച് നാളെ തുടങ്ങുമെന്ന് ഓർമ്മിപ്പിക്കാൻ വിളിച്ചതാണ്. ",
+               "നിങ്ങൾക്ക് ജോയിൻ ചെയ്യാൻ പറ്റുമോ?")},
+    "feedback": {
+        "hi": ("आपका {course} बैच पिछले हफ्ते शुरू हुआ, कैसा चल रहा है यह पूछने के लिए कॉल किया है। ",
+               "क्या दो मिनट बात कर सकते हैं?"),
+        "ta": ("உங்க {course} பேட்ச் போன வாரம் ஆரம்பிச்சது, எப்படி போகுதுனு கேட்க கால் பண்ணேன். ",
+               "ரெண்டு நிமிஷம் பேச முடியுமா?"),
+        "kn": ("ನಿಮ್ಮ {course} ಬ್ಯಾಚ್ ಕಳೆದ ವಾರ ಶುರು ಆಯ್ತು, ಹೇಗೆ ನಡೀತಿದೆ ಅಂತ ಕೇಳೋಕೆ ಕಾಲ್ ಮಾಡಿದೆ. ",
+               "ಎರಡು ನಿಮಿಷ ಮಾತಾಡಬಹುದಾ?"),
+        "ml": ("നിങ്ങളുടെ {course} ബാച്ച് കഴിഞ്ഞ ആഴ്ച തുടങ്ങി, എങ്ങനെ പോകുന്നു എന്ന് ചോദിക്കാൻ വിളിച്ചതാണ്. ",
+               "രണ്ട് മിനിറ്റ് സംസാരിക്കാമോ?")},
+    "meeting_reminder": {
+        "hi": ("कल {at} पर हमारे साथ आपकी मीटिंग है, यह याद दिलाने के लिए कॉल किया है। ", "क्या वह समय अब भी ठीक है?"),
+        "ta": ("நாளைக்கு {at} க்கு எங்களோட உங்க மீட்டிங் இருக்குனு ஞாபகப்படுத்த கால் பண்ணேன். ",
+               "அந்த நேரம் இன்னும் உங்களுக்கு சரியா இருக்குமா?"),
+        "kn": ("ನಾಳೆ {at} ಗೆ ನಮ್ಮ ಜೊತೆ ನಿಮ್ಮ ಮೀಟಿಂಗ್ ಇದೆ ಅಂತ ನೆನಪಿಸೋಕೆ ಕಾಲ್ ಮಾಡಿದೆ. ", "ಆ ಸಮಯ ಇನ್ನೂ ನಿಮಗೆ ಸರಿ ಆಗುತ್ತಾ?"),
+        "ml": ("നാളെ {at} ന് ഞങ്ങളുമായി നിങ്ങളുടെ മീറ്റിംഗ് ഉണ്ടെന്ന് ഓർമ്മിപ്പിക്കാൻ വിളിച്ചതാണ്. ",
+               "ആ സമയം ഇപ്പോഴും നിങ്ങൾക്ക് ശരിയാകുമോ?")},
+    "agreed_callback": {
+        "hi": ("आपने इस समय वापस कॉल करने को कहा था, इसलिए अभी कॉल किया है। ", None),
+        "ta": ("இந்த நேரத்துக்கு திரும்ப கால் பண்ண சொன்னீங்க, அதான் இப்போ கால் பண்றேன். ", None),
+        "kn": ("ಈ ಸಮಯಕ್ಕೆ ಮತ್ತೆ ಕಾಲ್ ಮಾಡೋಕೆ ಹೇಳಿದ್ರಿ, ಅದಕ್ಕೆ ಈಗ ಕಾಲ್ ಮಾಡ್ತಿದೀನಿ. ", None),
+        "ml": ("ഈ സമയത്ത് തിരിച്ചു വിളിക്കാൻ നിങ്ങൾ പറഞ്ഞിരുന്നു, അതുകൊണ്ട് ഇപ്പോൾ വിളിക്കുകയാണ്. ", None)},
+}
+for _step, _by_lang in _REASONS.items():
+    for _lang, (_reason, _ask) in _by_lang.items():
+        PIPELINE_OPENING[_step][_lang] = INTRO[_lang] + _reason + (_ask or GOOD_TIME[_lang])
 FIRST_CALL_WHY = {
     "student": {"en": "I'm calling about our training and placement programmes for students.",
-                "te": "విద్యార్థుల కోసం మా ట్రైనింగ్ మరియు ప్లేస్‌మెంట్ ప్రోగ్రామ్‌ల గురించి కాల్ చేశాను."},
+                "te": "విద్యార్థుల కోసం మా ట్రైనింగ్ మరియు ప్లేస్‌మెంట్ ప్రోగ్రామ్‌ల గురించి కాల్ చేశాను.",
+                "hi": "छात्रों के लिए हमारे ट्रेनिंग और प्लेसमेंट प्रोग्राम के बारे में कॉल किया है।",
+                "ta": "மாணவர்களுக்கான எங்க ட்ரெயினிங் மற்றும் ப்ளேஸ்மென்ட் ப்ரோக்ராம் பத்தி கால் பண்ணேன்.",
+                "kn": "ವಿದ್ಯಾರ್ಥಿಗಳಿಗಾಗಿ ನಮ್ಮ ಟ್ರೈನಿಂಗ್ ಮತ್ತು ಪ್ಲೇಸ್ಮೆಂಟ್ ಪ್ರೋಗ್ರಾಮ್ ಬಗ್ಗೆ ಕಾಲ್ ಮಾಡಿದೆ.",
+                "ml": "വിദ്യാർത്ഥികൾക്കുള്ള ഞങ്ങളുടെ ട്രെയിനിംഗ്, പ്ലേസ്മെന്റ് പ്രോഗ്രാമുകളെക്കുറിച്ച് വിളിച്ചതാണ്."},
     "hod": {"en": "I'm calling about campus training for your students.",
-            "te": "మీ విద్యార్థుల కోసం క్యాంపస్ ట్రైనింగ్ గురించి కాల్ చేశాను."},
+            "te": "మీ విద్యార్థుల కోసం క్యాంపస్ ట్రైనింగ్ గురించి కాల్ చేశాను.",
+            "hi": "आपके छात्रों के लिए कैंपस ट्रेनिंग के बारे में कॉल किया है।",
+            "ta": "உங்க மாணவர்களுக்கான கேம்பஸ் ட்ரெயினிங் பத்தி கால் பண்ணேன்.",
+            "kn": "ನಿಮ್ಮ ವಿದ್ಯಾರ್ಥಿಗಳಿಗಾಗಿ ಕ್ಯಾಂಪಸ್ ಟ್ರೈನಿಂಗ್ ಬಗ್ಗೆ ಕಾಲ್ ಮಾಡಿದೆ.",
+            "ml": "നിങ്ങളുടെ വിദ്യാർത്ഥികൾക്കുള്ള ക്യാമ്പസ് ട്രെയിനിംഗിനെക്കുറിച്ച് വിളിച്ചതാണ്."},
 }
-NO_COURSE = {"en": "training", "te": "ట్రైనింగ్"}
+NO_COURSE = {"en": "training", "te": "ట్రైనింగ్", "hi": "ट्रेनिंग", "ta": "ட்ரெயினிங்", "kn": "ಟ್ರೈನಿಂಗ್", "ml": "ട്രെയിനിംഗ്"}
 
 
 def _person(ctx: Outbound) -> dict:
@@ -430,7 +529,9 @@ def pipeline_opening(ctx: Outbound, agent: str, business: str, lang: str, name_q
 
 PIPELINE_NOTE = """This is a call you are making, not one you received: {what}. {who} is {kind}{known}.
 You have already said who you are, that you are an AI, and why you are calling, and asked if it is a good time.
-- If it is not a good time: ask when to call back, thank them and end the call.
+- If it is not a good time: ask when to call back, thank them and end the call. The AI calls them then.
+- If they say it's a wrong number, or they are not the person you meant to call: say sorry for the
+  trouble, tell them about nothing, and end the call. They will not be called again.
 - If they do not want calls: say sorry, say you will not call them again, and end the call.
 {steps}
 - Never say a fee or any price: if they ask, say the team will call them with the details.
@@ -456,6 +557,9 @@ PIPELINE_STEPS = {
     "feedback": ("a feedback call: their batch started a week ago",
                  "- Their batch: {batch}. Ask how happy they are with the training so far, from 0 to 10, and why.\n"
                  "  Then ask whether anything could be better. Thank them and end the call. Promise nothing."),
+    "agreed_callback": ("a call back at the time they asked for: on their last call it wasn't a good time",
+                        "- Otherwise go on from where you left off: your usual steps, the details your team needs, and\n"
+                        "  ask whether you may send the details on WhatsApp to this number, if not asked before."),
     "meeting_reminder": ("a reminder: they have a meeting with us tomorrow",
                          "- The meeting: {meeting}. If it still works: thank them, say the team will be expecting them,\n"
                          "  and end the call. If they want another time or to cancel: do not offer or book a time\n"

@@ -60,10 +60,12 @@ RULES = (
          "7 days after their batch started: the AI asks how it's going (0 to 10, and why)."),
     Rule("meeting_reminder", "Meeting reminder",
          "The day before an HOD's meeting: a reminder call and a WhatsApp reminder."),
+    Rule("agreed_callback", "Call back as asked",
+         "It wasn't a good time and they named one: the AI calls them back then, in calling hours."),
 )
 STEPS = {r.key: r for r in RULES}
 CALL_KINDS = tuple(STEPS)
-CONVERSATION = ("first_call", "short_callback", "interest_followup")  # sorted like any call they make
+CONVERSATION = ("first_call", "short_callback", "interest_followup", "agreed_callback")  # sorted like any call they make
 FOLLOWUP_AFTER = timedelta(hours=24)
 RESUME_AFTER = timedelta(hours=48)
 FEEDBACK_FROM_DAYS, FEEDBACK_UNTIL_DAYS = 7, 14

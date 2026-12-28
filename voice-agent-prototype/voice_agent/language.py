@@ -38,6 +38,17 @@ Telugu call, so now only another request, or 3+ words of another Indian language
 script, move it. The same holds without a request when the turn's words are romanised Telugu
 (ROMANISED). HOLD_LANGUAGE=off brings back the rules as they were before.
 
+The call starts in the language its owner chose (the employee's "Opens in", 28 Dec 2026), and a greeting
+cannot move it: "Hello, good morning" says nothing of the language a caller speaks, and is said in English
+by callers of every language. So greeting words (GREETING_WORDS) are not counted towards the 3 words a
+switch needs, and the first turn is held to the same 3 words as every other (before, the first label was
+believed whatever it was). A caller is followed into any of the six languages, not only the employee's
+own: the voices speak all six. A caller who says they don't understand ("I don't understand",
+"Telugu raadu", "అర్థం కాలేదు") in another language than the call's is asked which language they are
+comfortable in (not_understood, LanguageTracker.lost): the agent says it in theirs when their words show
+an Indian language, else in English, and their answer, a language's name, is a request. "I don't
+understand Telugu" is no longer a request for Telugu (NEGATIONS).
+
 The language of a turn decides the TTS voice and the goodbye clip, so a wrong label is
 audible: the agent answers in a language the caller does not speak.
 """
@@ -51,6 +62,48 @@ import re
 SUPPORTED = ("en", "hi", "te", "ta", "kn", "ml")
 MIN_WORDS_TO_SWITCH = 3
 MIN_SCRIPT_SHARE = 1 / 3  # of a turn's words, in the labelled language's own script
+
+# Words that say nothing of the language a caller speaks: greetings, fillers and "who is this?", said
+# in English (or as a greeting) by callers of every language. Not counted towards MIN_WORDS_TO_SWITCH.
+GREETING_WORDS = frozenset((
+    "hello", "helo", "hallo", "hi", "hii", "hey", "good", "morning", "afternoon", "evening", "night", "gm",
+    "sir", "madam", "mam", "maam", "ma'am", "bro", "brother", "anna", "akka", "ji", "garu", "andi",
+    "namaste", "namaskar", "namaskaram", "namaskaaram", "vanakkam", "namaskara", "yes", "yeah", "yep", "no",
+    "ok", "okay", "okk", "haa", "haan", "ha", "hmm", "hm", "aa", "ah", "oh", "uh", "um", "who", "is", "this",
+    "speaking", "there", "please", "thank", "thanks", "you", "tell", "me", "say", "what",
+    "హలో", "నమస్తే", "నమస్కారం", "నమస్కారమండి", "నమస్కారం.", "हेलो", "हैलो", "नमस्ते", "नमस्कार", "जी",
+    "ஹலோ", "வணக்கம்", "ಹಲೋ", "ನಮಸ್ಕಾರ", "ഹലോ", "നമസ്കാരം",
+))
+
+# A language named with a "not" is not asked for: "I don't understand Telugu", "not Hindi", "Telugu raadu",
+# "हिंदी नहीं आती", "தமிழ் தெரியாது". English ones count before the name, the others after it (where those
+# languages put them). NATIVE REVIEW NEEDED for the Indian-language ones.
+NEGATIONS_BEFORE = frozenset(("not", "don't", "dont", "didn't", "didnt", "can't", "cant", "cannot", "never",
+                              "doesn't", "doesnt", "won't"))  # not "no" ("No, Telugu please") nor "do" ("do you speak")
+NEGATIONS_AFTER = frozenset((
+    "not", "no", "raadu", "radu", "raadhu", "radhu", "rademo", "ledu", "kaadu", "teliyadu", "theliyadu", "teliyatledu",
+    "nahi", "nahin", "nahee", "nai", "theriyadhu", "theriyathu", "teriyadhu", "theriyaadhu", "therila", "theriyala",
+    "baralla", "baradu", "gottilla", "ariyilla", "ariyila", "ariyathilla",
+    "రాదు", "లేదు", "తెలియదు", "కాదు", "नहीं", "नही", "ना", "தெரியாது", "தெரியல", "வராது", "ಬರಲ್ಲ", "ಬರೋದಿಲ್ಲ",
+    "ಗೊತ್ತಿಲ್ಲ", "അറിയില്ല", "അറിയൂല്ല",
+))
+
+# "I don't understand" in each language: said in another language than the call's, the caller is lost in
+# the call's language (LanguageTracker.lost). Lower case; matched on the turn's words joined by spaces.
+# NATIVE REVIEW NEEDED for the Indian-language ones.
+NOT_UNDERSTOOD = (
+    "don't understand", "dont understand", "do not understand", "didn't understand", "didnt understand",
+    "did not understand", "can't understand", "cant understand", "cannot understand", "not understanding",
+    "not able to understand", "what are you saying", "what you are saying", "what language",
+    "ardham kaledu", "ardam kaledu", "artham kaledu", "ardham kavatledu", "ardham kaavatledu", "ardham avvatledu",
+    "ardham kaaledu", "emi ardham kaledu", "అర్థం కాలేదు", "అర్థం కావట్లేదు", "అర్ధం కాలేదు", "అర్థం అవ్వట్లేదు",
+    "అర్ధం కావట్లేదు",
+    "samajh nahi", "samajh nahin", "samaj nahi", "samjha nahi", "samjhi nahi", "samajh me nahi", "samajh mein nahi",
+    "समझ नहीं", "समझ में नहीं", "समझा नहीं", "समझी नहीं",
+    "puriyala", "puriyalai", "puriyavillai", "puriyale", "புரியல", "புரியலை", "புரியவில்லை",
+    "artha aagilla", "artha agilla", "artha aagtilla", "artha agtilla", "ಅರ್ಥ ಆಗಿಲ್ಲ", "ಅರ್ಥ ಆಗ್ತಿಲ್ಲ", "ಅರ್ಥ ಆಗುತ್ತಿಲ್ಲ",
+    "manassilayilla", "manasilayilla", "manassilakunnilla", "മനസ്സിലായില്ല", "മനസിലായില്ല", "മനസ്സിലാകുന്നില്ല",
+)
 
 
 SCRIPTS = (("hi", "\u0900", "\u097f"), ("te", "\u0c00", "\u0c7f"), ("ta", "\u0b80", "\u0bff"),
@@ -150,6 +203,39 @@ MAX_REQUEST_WORDS = 12  # a longer turn is about something else, even if it name
 _WORD_EDGES = ".,!?;:'\"“”‘’()।॥…-"
 
 
+def _names_language(word: str) -> bool:
+    return any(word.startswith(n) for names in LANGUAGE_WORDS.values() for n in names)
+
+
+def negated(words: list[str], i: int) -> bool:
+    """Whether the language named by words[i] is said with a "not": an English negation in the 3 words
+    before it (up to another language's name: "not Hindi, Telugu please" negates only Hindi), or one of
+    NEGATIONS_AFTER in the 2 words after it ("Telugu raadu", "हिंदी नहीं आती")."""
+    for word in reversed(words[max(0, i - REQUEST_WINDOW):i]):
+        if _names_language(word):
+            break
+        if word in NEGATIONS_BEFORE:
+            return True
+    return any(word in NEGATIONS_AFTER for word in words[i + 1:i + 3])
+
+
+def not_understood(text: str) -> bool:
+    """Whether `text` says the caller doesn't understand (NOT_UNDERSTOOD), or names a language with a
+    "not" ("I don't know Telugu", "Telugu raadu")."""
+    words = [w.strip(_WORD_EDGES).lower() for w in text.replace("-", " - ").split()]
+    words = [w for w in words if w]
+    said = " ".join(words)
+    if any(phrase in said for phrase in NOT_UNDERSTOOD):
+        return True
+    return any(_names_language(w) and negated(words, i) for i, w in enumerate(words))
+
+
+def substantive_words(text: str) -> int:
+    """How many of `text`'s words are not greetings or fillers (GREETING_WORDS)."""
+    words = [w.strip(_WORD_EDGES).lower() for w in text.split()]
+    return sum(1 for w in words if any(c.isalpha() for c in w) and w not in GREETING_WORDS)
+
+
 def requested_language(text: str, supported: tuple[str, ...] = SUPPORTED, speaks: bool = True) -> str | None:
     """The language `text` asks the agent to speak, if it is an explicit request for one of
     `supported`; else None. "Telugu lo cheppandi" -> "te", "Can you speak in Hindi?" -> "hi",
@@ -175,6 +261,8 @@ def requested_language(text: str, supported: tuple[str, ...] = SUPPORTED, speaks
             if name is None:
                 continue
             if i + 1 < len(words) and words[i + 1] in _NOT_A_LANGUAGE:
+                continue
+            if negated(words, i):  # "I don't understand Telugu", "Telugu raadu": not a request for it
                 continue
             suffix = word[len(name):].replace("\u200c", "").replace("\u200d", "")  # "ఇంగ్లీష్‌లో"
             glued = 0 < len(suffix) <= MAX_SUFFIX and suffix.endswith(_REQUEST_SUFFIX)
@@ -242,6 +330,8 @@ class LanguageTracker:
         self.current: str | None = None
         self.ignored: list[tuple[str, str]] = []  # (rejected label, the text it came with)
         self.requested: list[tuple[str, str]] = []  # (language asked for, the words that asked)
+        self.lost = False  # this turn: the caller doesn't understand the call's language (ask which they prefer)
+        self.lost_turns: list[tuple[str, str]] = []  # (the language they were asked in, the words that said so)
 
     @property
     def language(self) -> str:
@@ -249,6 +339,7 @@ class LanguageTracker:
 
     def observe(self, detected: str | None, text: str) -> str:
         """Take Sarvam's label for one turn; return the language to actually use."""
+        self.lost = False
         if asked := requested_language(text, self.supported, speaks=self.hold):
             # The caller's request beats the label: "Telugu lo cheppandi" comes back en-IN.
             self.requested.append((asked, text))
@@ -257,30 +348,48 @@ class LanguageTracker:
 
         base = base_language(detected)
 
+        if not_understood(text) and self._lost_in(base, text):
+            return self.language
+
         if base not in self.supported:
             if base:
                 self.ignored.append((base, text))
             return self.language
 
-        if (self.hold and base == "en" and self.current not in (None, "en")
-                and (self.asked == self.current or romanised_share(text, self.current) >= MIN_SCRIPT_SHARE)):
+        if (self.hold and base == "en" and self.language != "en"
+                and (self.asked == self.language or romanised_share(text, self.language) >= MIN_SCRIPT_SHARE)):
             # Latin letters on a call the caller asked to have in Telugu, or romanised Telugu words:
             # not English (HOLD_LANGUAGE).
             self.ignored.append((base, text))
-            return self.current
+            return self.language
 
         native = any(code == base for code, _, _ in SCRIPTS)
         if native and base != self.language and script_share(text, base) < MIN_SCRIPT_SHARE:
             self.ignored.append((base, text))
             return self.language
 
-        if self.current is None:  # nothing to contradict yet, so believe it
-            self.current = base
-            return self.current
-
-        if base != self.current and len(text.split()) < MIN_WORDS_TO_SWITCH:
+        # The language the owner chose holds until the caller really speaks another: a greeting or a
+        # few words ("Hello, good morning", "Who is this?") don't count (GREETING_WORDS).
+        if base != self.language and substantive_words(text) < MIN_WORDS_TO_SWITCH:
             self.ignored.append((base, text))
-            return self.current
+            return self.language
 
         self.current = base
         return self.current
+
+    def _lost_in(self, base: str, text: str) -> bool:
+        """The caller says they don't understand. In the call's own language that is about what was said,
+        so it changes nothing (False). In another, they don't follow the call's language: this turn is
+        answered in theirs if their words are in an Indian language's script, else in English (or the
+        start language, on an English call), and the agent asks which language they are comfortable in
+        (self.lost). The answer, a language's name, is a request (requested_language)."""
+        native = any(code == base for code, _, _ in SCRIPTS)
+        theirs = base if base in self.supported and native and script_share(text, base) >= MIN_SCRIPT_SHARE else ""
+        named = any(_names_language(w.strip(_WORD_EDGES)) for w in text.lower().split())
+        if (theirs or base) == self.language and not named:
+            return False  # "I didn't understand" in the call's own language: the reply says it again, more simply
+        target = theirs or ("en" if self.language != "en" else self.default if self.default != "en" else "en")
+        self.lost = True
+        self.lost_turns.append((target, text))
+        self.current = target
+        return True

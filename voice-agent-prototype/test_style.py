@@ -99,15 +99,19 @@ def main() -> None:
     check("native script asked for in kn and ml",
           "in the Kannada script" in exotel_app.reply_reminder("kn", SIX)
           and "in the Malayalam script" in exotel_app.reply_reminder("ml", SIX))
-    only = exotel_app.reply_reminder("te", ("te",))
-    check("one language chosen (Telugu only): reply only in it, whatever the caller speaks or asks (18 Dec 2026)",
-          "Reply only in Telugu, in the Telugu script" in only and "even if the caller speaks another language" in only
-          and "You can speak" not in only and "1-2 short spoken sentences" in only, only)
+    # 28 Dec 2026 (the owner): every employee follows the caller and can be asked for any of the six; this
+    # replaced the 18 Dec rule that an employee with one language chosen spoke only that one.
     from voice_agent.language import LanguageTracker
-    tracker = LanguageTracker(supported=("te",), default="te")
-    check("  and an English or Hindi turn leaves it in Telugu", tracker.observe("en-IN", "Hello, what is the price?") == "te"
-          and tracker.observe("hi-IN", "मुझे हिंदी में बताइए कीमत क्या है") == "te"
-          and tracker.observe("en-IN", "Can you speak in English please?") == "te", tracker.language)
+    tracker = LanguageTracker(default="te")
+    check("a Telugu employee opens in Telugu and a greeting leaves it there",
+          tracker.observe("en-IN", "Hello, good morning") == "te", tracker.language)
+    check("  but a caller asking for English gets it", tracker.observe("en-IN", "Can you speak in English please?") == "en",
+          tracker.language)
+    check("  the reminder offers all six, and mixing follows the caller",
+          "English, Hindi, Telugu, Tamil, Kannada and Malayalam" in reminder and "the way the caller does" in reminder)
+    lost = exotel_app.reply_reminder("en", SIX, lost=True)
+    check("  a lost caller is asked which language they are comfortable with",
+          "which language they are comfortable with" in lost and "Only that one short question" in lost, lost)
     employee = default_employee(Settings(sarvam_api_key="x", groq_api_key="x", cartesia_api_key="",
                                          tts_backend="sarvam"))
     check("the phone system prompt carries no English fixed line to copy",
