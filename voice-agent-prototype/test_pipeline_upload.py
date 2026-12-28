@@ -1,0 +1,252 @@
+"""The Pipeline's lists from Excel (P4, 28 Dec 2026; dashboard/pipeline_upload.py).
+
+Offline: the Students and Colleges sheets to download (a real .xlsx: headings, an example row that is ignored, every
+cell text), reading them back (other headings people use, numbers written every way, the example row, rows without a
+name or a mobile number, a number twice, a college contact's role), and the files refused whole (the wrong sheet in a
+box, a heading missing, too many rows).
+
+Then against a throwaway database: the sheet downloads; an upload adds people waiting to be called and says which
+rows weren't added and why (already on the list, asked not to be called); nothing is called until Start calling,
+which opens the first call of the test numbers only (the rest keep waiting during the pilot); a college contact's
+role is kept and shown; the ones not called can be taken off again; another workspace sees none of it.
+
+No network, no API key, no paid request, nobody dialled. Needs the laptop's Postgres (dev/compose.yaml).
+
+    python test_pipeline_upload.py
+"""
+
+import io
+import sys
+import warnings
+import zipfile
+
+from call_fakes import FakeLLM  # noqa: F401,E402  (sets fake keys first)
+
+import psycopg  # noqa: E402
+
+warnings.filterwarnings("ignore", message="Using `httpx` with `starlette.testclient`")
+from fastapi.testclient import TestClient  # noqa: E402
+
+from dashboard import campaigns, pipeline, pipeline_upload as pu  # noqa: E402
+from dashboard.otp import FakeSender  # noqa: E402
+from dashboard.testdb import throwaway_database  # noqa: E402
+from dashboard.web import create_app  # noqa: E402
+from test_dashboard_auth import post, settings, sign_in  # noqa: E402
+
+failures = 0
+
+
+def check(label: str, ok: bool, detail: object = "") -> None:
+    global failures
+    failures += not ok
+    print(f"  {'ok  ' if ok else 'FAIL'} {label}" + (f"  {str(detail)[:400]}" if detail != "" and not ok else ""))
+
+
+def xlsx(which: str, rows: list[list[str]]) -> bytes:
+    """The downloaded sheet with these rows typed under the example row (as the team fills it)."""
+    _, data = pu.sheet_file(which)
+    head = [(c.header + (" *" if c.required else ""), 1) for c in pu.SHEETS[which]]
+    example = [(c.example, 2) for c in pu.SHEETS[which]]
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(data)) as src, zipfile.ZipFile(out, "w") as dst:
+        for info in src.infolist():
+            text = src.read(info.filename)
+            if info.filename == "xl/worksheets/sheet1.xml":
+                text = pu._sheet_xml([head, example] + [[(cell, 0) for cell in row] for row in rows],
+                                     [20] * len(head), True).encode()
+            dst.writestr(info.filename, text)
+    return out.getvalue()
+
+
+def refused(which: str, name: str, data: bytes) -> str:
+    try:
+        pu.read_sheet(which, name, data)
+    except pipeline.Refused as exc:
+        return str(exc)
+    return ""
+
+
+def offline() -> None:
+    print("the sheets to download")
+    for which in ("students", "colleges"):
+        name, data = pu.sheet_file(which)
+        header, rows = campaigns.read_table(name, data)
+        check(f"the {which} sheet: an .xlsx with its headings (* must be filled) and one example row",
+              name == f"{pu.SHEET_TITLES[which]} sheet.xlsx" and header == [c.header + (" *" if c.required else "")
+                                                                          for c in pu.SHEETS[which]]
+              and len(rows) == 1 and rows[0][0].startswith("Example"), (header, rows))
+        check("  read back as it is: nothing in it, nothing wrong", pu.read_sheet(which, name, data) == ([], []))
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            check("  a How to fill sheet; every cell text (a phone number keeps its digits)",
+                  "How to fill" in zf.read("xl/workbook.xml").decode()
+                  and 'numFmtId="49"' in zf.read("xl/styles.xml").decode())
+    check("the students' columns as agreed", [c.header for c in pu.STUDENT_COLUMNS] == [
+        "Name", "Phone", "College", "Branch", "Year of passing", "Course interested", "City", "Email", "Notes"])
+    check("the colleges' columns as agreed", [c.header for c in pu.COLLEGE_COLUMNS] == [
+        "Name", "Phone", "Role", "College", "Department", "City", "Email", "Number of students", "Notes"]
+        and [c.header for c in pu.COLLEGE_COLUMNS if c.required] == ["Name", "Phone", "Role", "College"])
+
+    print("\nreading a filled sheet")
+    people, skipped = pu.read_sheet("students", "s.xlsx", xlsx("students", [
+        ["Sita Devi", "98765 00001", "ABC College", "CSE", "2026", "Python and Data Analytics", "Ongole", "", ""],
+        ["", "9876500002"],
+        ["Bad number", "12345"],
+        ["Ravi", "+91 98765-00001"],
+        ["Example: another", "9876500009"],
+        ["Mani", "919876500003"]]))
+    check("the people: names, numbers as +91, details kept; the example row ignored",
+          [(p["name"], p["phone"], p["row"]) for p in people] == [("Sita Devi", "+919876500001", 3),
+                                                                  ("Mani", "+919876500003", 8)]
+          and people[0]["interest"] == "Python and Data Analytics" and people[0]["city"] == "Ongole", people)
+    check("  the rest, each with its row and why", skipped == [(4, "No name"), (5, "Not a 10-digit mobile number"),
+                                                               (6, "This number is in the file twice")], skipped)
+    people, skipped = pu.read_sheet("students", "s.csv", b"Student Name,Mobile Number,Course\nKiran,9876500004,Java\n")
+    check("a CSV with other headings people use", [(p["name"], p["phone"], p.get("interest")) for p in people]
+          == [("Kiran", "+919876500004", "Java")] and not skipped, people)
+    people, skipped = pu.read_sheet("colleges", "c.xlsx", xlsx("colleges", [
+        ["Dr. K. Rao", "9876500011", "Head of Department", "ABC College", "Mechanical", "Ongole", "", "120"],
+        ["Mr. Prasad", "9876500012", "T.P.O", "ABC College"],
+        ["Mrs. Lakshmi", "9876500013", "Principal", "XYZ College"],
+        ["Mr. Teja", "9876500014", "Lecturer", "ABC College"],
+        ["Mr. Ravi", "9876500015", "HOD", ""]]))
+    check("college contacts: their role read however it's written", [(p["name"], p["role"]) for p in people] == [
+        ("Dr. K. Rao", "hod"), ("Mr. Prasad", "placement_officer"), ("Mrs. Lakshmi", "principal")]
+          and people[0]["students_count"] == "120", people)
+    check("  a role we don't know, a missing college: not added, saying why", skipped == [
+        (6, "Role must be HOD, Placement officer or Principal"), (7, "No college")], skipped)
+
+    print("\nfiles refused whole")
+    check("the Colleges sheet in the Students box", "Upload it in the Colleges box" in refused(
+          "students", "c.xlsx", xlsx("colleges", [["A", "9876500011", "HOD", "C"]])))
+    check("the Students sheet in the Colleges box", "Upload it in the Students box" in refused(
+          "colleges", "s.xlsx", xlsx("students", [["A", "9876500011"]])))
+    check("no Phone column", "no Phone column" in refused("students", "x.csv", b"Name,City\nA,B\n"))
+    check("over 500 rows", "more than 500 rows" in refused(
+          "students", "x.csv", b"Name,Phone\n" + b"".join(b"A,98765%05d\n" % n for n in range(501))))
+    check("not a sheet", "Upload a .csv or .xlsx" in refused("students", "x.pdf", b"%PDF-1.4"))
+
+
+def admin(urls, sql: str, *args):
+    with psycopg.connect(urls.admin, autocommit=True) as conn:
+        cur = conn.execute(sql, args)
+        return cur.fetchall() if cur.description else []
+
+
+def upload(client, which: str, name: str, data: bytes):
+    return client.post("/pipeline/upload", data={"csrf": client.cookies.get("cv_csrf"), "which": which},
+                       files={"file": (name, data, "application/octet-stream")})
+
+
+def flow(urls) -> None:
+    sender = FakeSender()
+    app = create_app(settings(urls.dashboard), sender=sender, watch_whatsapp=False, watch_notices=False,
+                     watch_pipeline=False)
+    with TestClient(app, follow_redirects=False) as client:
+        sign_in(client, sender, "9800000094")
+        ws = admin(urls, "SELECT m.workspace_id FROM memberships m JOIN users u ON u.id = m.user_id"
+                         " WHERE u.phone = '+919800000094'")[0][0]
+        pilot = ["+919800000601", "+919800000602", "+919800000603", "+919800000604"]
+        admin(urls, "UPDATE workspaces SET name = 'Example Placements', pipeline = true, pipeline_since = now(),"
+                    " pilot_numbers = %s WHERE id = %s", pilot, ws)
+        admin(urls, "INSERT INTO pipeline_people (workspace_id, phone, name) VALUES (%s, '+919800000609', 'Old')", ws)
+        admin(urls, "INSERT INTO do_not_call (workspace_id, number, source) VALUES (%s, '+919800000608', 'caller')", ws)
+
+        print("\nthe People page")
+        r = client.get("/pipeline/sheets/students.xlsx")
+        check("the Students sheet downloads", r.status_code == 200 and r.content[:2] == b"PK"
+              and "Students%20sheet.xlsx" in r.headers["content-disposition"], r.status_code)
+        check("  an unknown sheet: back to People", client.get("/pipeline/sheets/other.xlsx").status_code == 303)
+        text = client.get("/pipeline/people").text
+        check("the page: Lists from Excel, both sheets, nobody waiting", "Lists from Excel" in text
+              and "/pipeline/sheets/colleges.xlsx" in text and text.count("Nobody waiting to be called") == 2)
+
+        r = upload(client, "students", "batch1.xlsx", xlsx("students", [
+            ["Sita", "9800000601", "ABC College", "ECE", "2026", "PCB Design", "Ongole"],
+            ["Ravi", "9800000602"],
+            ["Not a tester", "9800000699"],
+            ["Old one", "9800000609"],
+            ["Said no", "9800000608"],
+            ["", "9800000607"]]))
+        check("an upload: 3 added, the rest said with why", r.status_code == 200 and "3 of 6 rows added" in r.text
+              and "Row 6: Old one: Already on your list" in r.text and "Row 7: Said no: Asked not to be called"
+              in r.text and "Row 8: No name" in r.text, r.text[r.text.find("Lists from"):][:1500])
+        rows = admin(urls, "SELECT phone, source, ready_to_call, interest, fields->>'city' FROM pipeline_people"
+                           " WHERE workspace_id = %s AND source = 'upload' ORDER BY phone", ws)
+        check("  they wait, from the upload, with their details", rows == [
+            ("+919800000601", "upload", True, "PCB Design", "Ongole"), ("+919800000602", "upload", True, "", None),
+            ("+919800000699", "upload", True, "", None)], rows)
+        check("  nothing called: no to-do opened", admin(urls, "SELECT count(*) FROM pipeline_tasks WHERE workspace_id"
+                                                         " = %s", ws)[0][0] == 0)
+        check("  recorded", admin(urls, "SELECT sheet, rows, added, jsonb_array_length(skipped) FROM pipeline_uploads")
+              == [("students", 6, 3, 3)])
+        text = client.get("/pipeline/people").text
+        check("the page: 3 wait, 2 are test numbers, Start calling 2, the estimate", "<strong>3</strong> people wait"
+              in text and "2 are test numbers" in text and "Start calling 2" in text and "Waiting for Start calling"
+              in text and "About ₹" in text, text[text.find("Lists from"):][:2500])
+        r = upload(client, "students", "c.xlsx", xlsx("colleges", [["A", "9800000603", "HOD", "C"]]))
+        check("the wrong sheet: refused, saying where it goes", r.status_code == 400
+              and "Upload it in the Colleges box" in r.text)
+
+        print("\nStart calling")
+        r = post(client, "/pipeline/start-calling", {"which": "students"})
+        check("Start calling: the 2 test numbers' first calls, 1 left waiting", r.status_code == 303
+              and "done=calling&n=2&left=1" in r.headers["location"], r.headers.get("location"))
+        got = admin(urls, "SELECT p.phone, t.kind, t.owner, t.status, t.title, p.ready_to_call FROM pipeline_tasks t"
+                          " JOIN pipeline_people p ON p.id = t.person_id WHERE t.workspace_id = %s ORDER BY p.phone", ws)
+        check("  a First call to-do for the AI each; no longer waiting", got == [
+            ("+919800000601", "first_call", "ai", "open", "First call: introduce the training and placement", False),
+            ("+919800000602", "first_call", "ai", "open", "First call: introduce the training and placement", False)],
+              got)
+        text = client.get("/pipeline/people?done=calling&n=2&left=1").text
+        check("  the page says so; the one not a test number still waits", "Calling started for 2 people" in text
+              and "1 still wait" in text and "<strong>1</strong> person waits" in text and "Start calling" not in
+              text.split('id="list-students"', 1)[1].split('id="list-colleges"', 1)[0].replace("Start calling.", ""))
+        r = post(client, "/pipeline/start-calling", {"which": "students"})
+        check("  again: nobody to call now, saying why", r.status_code == 400 and "Nobody on this list can be called"
+              in r.text)
+
+        print("\nthe colleges")
+        r = upload(client, "colleges", "colleges.csv",
+                   b"Name,Phone,Role,College,Department,Number of students\n"
+                   b"Mr. Prasad,9800000603,Placement Officer,ABC College,,300\n"
+                   b"Dr. Rao,9800000604,HOD,ABC College,Mechanical,60\n")
+        check("a Colleges sheet as CSV: both added", "2 of 2 rows added" in r.text, r.text[:0])
+        r = post(client, "/pipeline/start-calling", {"which": "colleges"})
+        got = dict(admin(urls, "SELECT p.phone, t.title FROM pipeline_tasks t JOIN pipeline_people p ON p.id ="
+                               " t.person_id WHERE p.kind = 'hod' AND t.workspace_id = %s", ws))
+        check("  their first calls, by role", got == {
+            "+919800000603": "First call: introduce the campus training and placements",
+            "+919800000604": "First call: introduce the campus training"}, got)
+        pid, = admin(urls, "SELECT id FROM pipeline_people WHERE phone = '+919800000603'")[0]
+        text = client.get(f"/pipeline/people/{pid}").text
+        check("  the person page: role, college, students, from an uploaded sheet", "<dt>Role</dt><dd>Placement officer"
+              in text and "ABC College" in text and "<dd>300</dd>" in text and "An uploaded sheet" in text, text[:0])
+        rao, = admin(urls, "SELECT branch FROM pipeline_people WHERE phone = '+919800000604'")[0]
+        check("  the department kept as the HOD's department", rao == "Mechanical")
+        text = client.get("/pipeline/people?kind=hod").text
+        check("  the People list: Placement officer and HOD", "Placement officer</td>" in text and ">HOD</td>" in text)
+
+        print("\nthe wrong file")
+        r = post(client, "/pipeline/upload/clear", {"which": "students"})
+        check("taken off: only the one not called", r.status_code == 303 and "n=1" in r.headers["location"]
+              and admin(urls, "SELECT count(*) FROM pipeline_people WHERE workspace_id = %s AND source = 'upload'",
+                        ws)[0][0] == 4, r.headers.get("location"))
+
+        print("\nanother workspace")
+        with psycopg.connect(urls.dashboard, autocommit=False) as conn:
+            conn.execute("SELECT set_config('app.workspace_id', %s, true)", ("00000000-0000-0000-0000-00000000abcd",))
+            seen = conn.execute("SELECT (SELECT count(*) FROM pipeline_uploads), (SELECT count(*) FROM"
+                                " pipeline_people)").fetchone()
+        check("sees no uploads and no people", seen == (0, 0), seen)
+
+
+def main() -> int:
+    offline()
+    with throwaway_database() as urls:
+        flow(urls)
+    print(f"\n{'all passed' if not failures else f'{failures} FAILED'}")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

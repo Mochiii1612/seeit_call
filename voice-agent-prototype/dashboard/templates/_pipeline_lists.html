@@ -1,0 +1,58 @@
+{# The People page's lists from Excel (P4, 28 Dec 2026): each sheet to download, its upload box, who waits, and
+   Start calling. dashboard/pipeline_upload.py #}
+<section class="plx-card plx-lists" aria-labelledby="lists-heading" id="lists">
+  <h2 id="lists-heading">{{ icon("upload", 18) }}Lists from Excel</h2>
+  <p class="card-sub">Download a sheet, fill in one person a row, and upload it in its box. Nobody is called until you press Start calling; then the AI calls them one at a time, in calling hours.</p>
+  {% if upload_error %}<div class="alert alert-error" role="alert">{{ upload_error }}</div>{% endif %}
+  {% if report %}
+  <div class="alert alert-notice plx-report" role="status">
+    <p><strong>{{ report.added }} of {{ report.rows }} {{ "row" if report.rows == 1 else "rows" }} added</strong> from the {{ "Students" if report.sheet == "students" else "Colleges" }} sheet{% if report.added %}, waiting for Start calling{% endif %}.</p>
+    {% if report.skipped_text %}
+    <details{% if report.skipped_text | count <= 5 %} open{% endif %}><summary>{{ report.skipped_text | count + report.more_skipped }} not added, and why</summary>
+      <ul>{% for line in report.skipped_text %}<li>{{ line }}</li>{% endfor %}{% if report.more_skipped %}<li>and {{ report.more_skipped }} more</li>{% endif %}</ul>
+    </details>
+    {% endif %}
+  </div>
+  {% endif %}
+  <div class="plx-lists-grid">
+  {% for sh in lists.sheets %}
+    <div class="plx-list-box" id="list-{{ sh.which }}">
+      <div class="plx-list-top">
+        <h3>{{ "Students" if sh.which == "students" else "Colleges (HODs, placement officers, principals)" }}</h3>
+        <a class="btn btn-quiet" href="/pipeline/sheets/{{ sh.which }}.xlsx" download>{{ icon("download", 15) }}Download the {{ sh.title }} sheet</a>
+      </div>
+      <p class="pl-muted plx-list-cols">Columns: {{ sh.columns | join(", ") }} <span>(* must be filled)</span></p>
+      {% if can_edit %}
+      <form method="post" action="/pipeline/upload" enctype="multipart/form-data" class="plx-wa-upload">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="which" value="{{ sh.which }}">
+        <label class="field-label">Upload the filled {{ sh.title }} sheet (.xlsx or .csv, up to 500 rows)
+          <input class="field" type="file" name="file" accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" required></label>
+        <button class="btn btn-primary" type="submit">{{ icon("upload", 15) }}Upload</button>
+      </form>
+      {% endif %}
+      {% if sh.last %}<p class="pl-muted">Last upload: {{ sh.last.filename }}, {{ sh.last.created_at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }} ({{ sh.last.added }} of {{ sh.last.rows }} added)</p>{% endif %}
+      <div class="plx-list-ready">
+        {% if sh.waiting %}
+        <p><strong>{{ sh.waiting }}</strong> {{ "person waits" if sh.waiting == 1 else "people wait" }} to be called{% if sh.held %}; during the pilot {{ sh.callable }} {{ "is a test number" if sh.callable == 1 else "are test numbers" }} and only {{ "it" if sh.callable == 1 else "they" }} can be called{% endif %}.</p>
+        {% if can_edit and sh.callable %}
+        {% set cost = (" It costs about " ~ (sh.estimate | rupees) ~ " in all if each call takes about 3 minutes (calls are charged by the minute)." if sh.estimate is not none and lists.balance is not none else "") %}
+        <form method="post" action="/pipeline/start-calling" class="plx-list-start">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="which" value="{{ sh.which }}">
+          <button class="btn btn-primary" type="submit" data-confirm="Start calling {{ sh.callable }} {{ 'person' if sh.callable == 1 else 'people' }} from the {{ sh.title }} list? The AI calls them one at a time, in calling hours.{{ cost }}">{{ icon("phone", 15) }}Start calling {{ sh.callable }}</button>
+          {% if sh.estimate is not none and lists.balance is not none %}<span class="pl-muted">About {{ sh.estimate | rupees }} for {{ sh.callable }} {{ "call" if sh.callable == 1 else "calls" }} of 3 minutes · your credit {{ lists.balance | rupees }}</span>{% endif %}
+        </form>
+        {% endif %}
+        {% if can_edit %}
+        <form method="post" action="/pipeline/upload/clear">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="which" value="{{ sh.which }}">
+          <button class="btn btn-quiet" type="submit" data-confirm="Take the {{ sh.waiting }} {{ 'person' if sh.waiting == 1 else 'people' }} not yet called off the {{ sh.title }} list? Use this after uploading the wrong file.">Remove the ones not called</button>
+        </form>
+        {% endif %}
+        {% else %}
+        <p class="pl-muted">Nobody waiting to be called.</p>
+        {% endif %}
+      </div>
+    </div>
+  {% endfor %}
+  </div>
+</section>

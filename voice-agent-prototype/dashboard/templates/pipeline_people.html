@@ -7,6 +7,8 @@
   {% if can_edit %}<a class="btn btn-primary" href="#add" data-open-modal="add">{{ icon("plus", 16) }}Add a person</a>{% endif %}
 {% endcall %}
 {% if error and not typed %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+{% if done == "calling" %}<div class="alert alert-notice" role="status">Calling started for {{ n }} {{ "person" if n == "1" else "people" }}: the AI calls them one at a time, in calling hours.{% if left and left != "0" %} {{ left }} still wait: during the pilot only the test numbers are called.{% endif %}</div>
+{% elif done == "cleared" %}<div class="alert alert-notice" role="status">{{ n }} {{ "person" if n == "1" else "people" }} not yet called taken off the list.</div>{% endif %}
 
 <div class="plx-kpis">
   {{ ui.kpi("violet", "users", "Total people", kpi.total, kpi.students ~ " students · " ~ kpi.hods ~ " HODs", "/pipeline/people") }}
@@ -14,6 +16,8 @@
   {{ ui.kpi("amber", "clock", "Waiting for reply", counts.get("waiting_reply", 0), "Asked YES or NO on WhatsApp", "/pipeline/people?list=waiting_reply") }}
   {{ ui.kpi("pink", "trophy", "Enrolled", counts.get("enrolled", 0), counts.get("resume_received", 0) ~ (" resume" if counts.get("resume_received", 0) == 1 else " resumes") ~ " received", "/pipeline/people?list=enrolled") }}
 </div>
+
+{% include "_pipeline_lists.html" %}
 
 <section class="plx-card plx-people" aria-label="People">
   <form method="get" action="/pipeline/people" class="plx-filters" role="search" data-autosubmit>
@@ -62,7 +66,7 @@
       <tr>
         <td data-label="Person"><a class="plx-who" href="/pipeline/people/{{ p.id }}">{{ ui.avatar(p.name) }}
           <span><strong>{{ p.name or "No name yet" }}</strong>{% if p.summary %}<small>{{ p.summary | truncate(70) }}</small>{% endif %}</span></a></td>
-        <td data-label="Type">{{ "HOD" if p.kind == "hod" else "Student" }}</td>
+        <td data-label="Type">{{ {"placement_officer": "Placement officer", "principal": "Principal"}.get(p.role, "HOD") if p.kind == "hod" else "Student" }}</td>
         <td data-label="College">{{ p.college or "—" }}</td>
         <td data-label="Contact" class="plx-contact"><span>{{ p.phone | mask }}</span>
           <span class="plx-marks">
@@ -73,7 +77,7 @@
         <td data-label="Owner">{% if p.next_owner == "ai" %}<span class="plx-owner plx-owner-ai">{{ icon("sparkles", 13) }}AI</span>
           {% elif p.next_owner %}<span class="plx-owner">{{ icon("user" if p.assignee_name else "users", 13) }}{{ p.assignee_name or "Team" }}</span>{% else %}<span class="pl-muted">—</span>{% endif %}</td>
         <td data-label="Last activity" class="plx-last">{% if p.last_kind %}{{ icon({"call": "phone", "whatsapp": "whatsapp", "resume": "file", "rule": "phone", "team": "users"}.get(p.last_kind, "clock"), 14) }}{% endif %}{{ p.last_text }}</td>
-        <td data-label="Next action" class="plx-next">{% if p.next_task %}{{ p.next_task | truncate(48) }}{% if p.next_due %}<small>{{ p.next_due.astimezone(tz).strftime("%-d %b, %-I:%M %p") }}</small>{% endif %}{% else %}<span class="pl-muted">Nothing planned</span>{% endif %}</td>
+        <td data-label="Next action" class="plx-next">{% if p.ready_to_call and not p.next_task %}<span class="plx-owner">{{ icon("clock", 13) }}Waiting for Start calling</span>{% elif p.next_task %}{{ p.next_task | truncate(48) }}{% if p.next_due %}<small>{{ p.next_due.astimezone(tz).strftime("%-d %b, %-I:%M %p") }}</small>{% endif %}{% else %}<span class="pl-muted">Nothing planned</span>{% endif %}</td>
         <td class="plx-row-menu">
           <details class="plx-menu">
             <summary aria-label="Actions for {{ p.name or 'this person' }}">{{ icon("more", 18) }}</summary>

@@ -611,6 +611,8 @@ async def add_person(db: Database, session: Session, fields: dict, ip: str | Non
     return row["id"]
 
 
+ROLE_NAMES = {"hod": "HOD", "placement_officer": "Placement officer", "principal": "Principal"}  # a college contact's
+
 ACTIONS = {"enrolled": "Marked enrolled", "no": "Marked no", "stop": "Stopped all contact", "reopen": "Opened again",
            "meeting": "Set the meeting"}
 
@@ -861,7 +863,8 @@ async def people(db: Database, session: Session, list_key: str, search: str, pag
         args = {"kind": kind, "seg": list_key, "from": start, "like": like, "digits": f"%{digits[-10:]}%"}
         total = (await q.one("SELECT count(*) AS n FROM pipeline_people p" + where, **args))["n"]
         rows = await q.all(
-            "SELECT p.id, p.name, p.phone, p.kind, p.college, p.segment, p.no_contact, p.whatsapp_ok, p.summary,"
+            "SELECT p.id, p.name, p.phone, p.kind, p.role, p.college, p.segment, p.no_contact, p.whatsapp_ok, p.summary,"
+            " p.ready_to_call,"
             " p.updated_at, t.title AS next_task, t.owner AS next_owner, t.due_at AS next_due, t.assignee_name,"
             " t.assignee_phone,"
             " e.at AS last_at, e.kind AS last_kind,"
@@ -975,11 +978,12 @@ async def person(db: Database, session: Session, person_id: str, show: str = "")
             "call_steps": steps, "show": show, "team": team, "timeline_tabs": [(k, v[0], counts[k]) for k, v in TIMELINE_SHOW.items()],
             "last_at": events[0]["at"] if events else found["updated_at"],
             "recordings": sum(1 for e in events if e["recorded"]),
-            "details": [(label, found[key]) for key, label in (("college", "College"), ("branch", "Branch or department"),
+            "details": ([("Role", ROLE_NAMES[found["role"]])] if found.get("role") in ROLE_NAMES else [])
+            + [(label, found[key]) for key, label in (("college", "College"), ("branch", "Branch or department"),
                                                                 ("year_of_passing", "Year of passing"),
                                                                 ("interest", "What they want")) if found[key]]
             + [(k.replace("_", " ").capitalize(), v) for k, v in (found["fields"] or {}).items()
-               if k in ("students_count", "meeting_time", "callback_time") and v]}
+               if k in ("students_count", "city", "email", "notes", "meeting_time", "callback_time") and v]}
 
 
 # A to-do's type, worked out from its kind (no column of its own): the SQL and the labels.

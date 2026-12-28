@@ -54,7 +54,7 @@ from email.policy import HTTP
 from markupsafe import Markup, escape
 
 from dashboard import whatsapp, whatsapp_api, whatsapp_brain, whatsapp_web
-from dashboard import activity, ai_skip, pipeline, pipeline_bell, pipeline_calls, pipeline_pilot as pilot_checklist, pipeline_sheet, pipeline_train, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
+from dashboard import activity, ai_skip, pipeline, pipeline_bell, pipeline_calls, pipeline_pilot as pilot_checklist, pipeline_sheet, pipeline_train, pipeline_upload, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, backend_of, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -1575,6 +1575,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             number = 1
         view = await pipeline.people(db, session, qp.get("list", ""), qp.get("q", ""), number, qp.get("kind", ""),
                                      qp.get("since", ""), tuple(qp.getlist("more")), datetime.now(pipeline_tz()))
+        view |= {"lists": await pipeline_upload.ready_view(db, session), "n": qp.get("n", "")[:6],
+                 "left": qp.get("left", "")[:6]}
         return await pipeline_view(request, session, "pipeline_people.html", view, {"typed": {}, **(extra or {})}, status)
 
     @app.get("/pipeline/people")
@@ -1597,6 +1599,65 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         except pipeline.Refused as exc:
             return await people_page(request, session, {"error": str(exc), "typed": fields}, 400)
         return RedirectResponse(f"/pipeline/people/{person_id}?done=added", status_code=303)
+
+    @app.get("/pipeline/sheets/{which}.xlsx")
+    async def pipeline_sheet_download(request: Request, which: str) -> Response:
+        """The Students or Colleges sheet to fill in (P4): headings, an example row, how to fill it."""
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        if not await pipeline_on(session) or which not in pipeline_upload.SHEETS:
+            return RedirectResponse("/pipeline/people", status_code=303)
+        name, data = pipeline_upload.sheet_file(which)
+        return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}",
+                                 "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+
+    @app.post("/pipeline/upload")
+    async def pipeline_upload_sheet(request: Request) -> Response:
+        sent = await upload(request)
+        if sent is None:
+            return refused("That file is over 20 MB, or this form has expired. Go back, reload the page and try again.", 413)
+        fields, filename, data = sent
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        which = fields.get("which", "")
+        try:
+            report = await pipeline_upload.import_sheet(db, session, which, filename, data, client_ip(request))
+        except pipeline.Refused as exc:
+            return await people_page(request, session, {"upload_error": str(exc), "upload_which": which}, 400)
+        report["skipped_text"] = pipeline_upload.skipped_text(report["skipped"])
+        return await people_page(request, session, {"report": report})
+
+    @app.post("/pipeline/start-calling")
+    async def pipeline_start_calling(request: Request) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        try:
+            called, left = await pipeline_upload.start_calling(db, session, fields.get("which", ""), client_ip(request))
+        except pipeline.Refused as exc:
+            return await people_page(request, session, {"upload_error": str(exc),
+                                                        "upload_which": fields.get("which", "")}, 400)
+        return RedirectResponse(f"/pipeline/people?done=calling&n={called}&left={left}#lists", status_code=303)
+
+    @app.post("/pipeline/upload/clear")
+    async def pipeline_upload_clear(request: Request) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        try:
+            gone = await pipeline_upload.clear_waiting(db, session, fields.get("which", ""), client_ip(request))
+        except pipeline.Refused as exc:
+            return await people_page(request, session, {"upload_error": str(exc)}, 400)
+        return RedirectResponse(f"/pipeline/people?done=cleared&n={gone}#lists", status_code=303)
 
     async def person_page(request: Request, session: auth.Session, person_id: str, extra: dict | None = None,
                           status: int = 200) -> Response:

@@ -25,7 +25,7 @@
     <dl class="plx-facts">
       <div><dt>{{ icon("phone", 15) }}Mobile</dt><dd>{{ person.phone | mask }}</dd></div>
       <div><dt>{{ icon("whatsapp", 15) }}WhatsApp</dt><dd>{% if person.whatsapp_ok %}<span class="plx-ok">Allowed on this number</span>{% elif person.whatsapp_ok is none %}Not asked yet{% else %}<span class="plx-no">Said no</span>{% endif %}</dd></div>
-      <div><dt>{{ icon("inbox", 15) }}Came from</dt><dd>{{ "Added by the team" if person.source == "team" else "A call" }}, {{ person.created_at.astimezone(tz).strftime("%-d %b %Y") }}</dd></div>
+      <div><dt>{{ icon("inbox", 15) }}Came from</dt><dd>{{ {"team": "Added by the team", "upload": "An uploaded sheet"}.get(person.source, "A call") }}{% if person.ready_to_call %} (waiting for Start calling){% endif %}, {{ person.created_at.astimezone(tz).strftime("%-d %b %Y") }}</dd></div>
       <div><dt>{{ icon("clock", 15) }}Last activity</dt><dd>{{ last_at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }}</dd></div>
     </dl>
   </section>
