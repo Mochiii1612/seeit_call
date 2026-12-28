@@ -112,7 +112,7 @@
         <span class="wa-logo" aria-hidden="true">{{ icon("whatsapp", 24) }}</span>
         <div class="wa-number-name">
           <h3>{{ n.verified_name or "WhatsApp number" }}</h3>
-          <p class="card-sub">{% if n.display_number %}+{{ n.display_number }}{% else %}Number id {{ n.phone_number_id }}{% endif %}</p>
+          <p class="card-sub">{% if n.display_number %}{{ n.display_number | wa_number }}{% else %}Number id {{ n.phone_number_id }}{% endif %}</p>
         </div>
         {% if n.status != "connected" %}<span class="chip chip-paused">Disconnected</span>
         {% elif n.ai_on %}<span class="chip chip-live">AI replies on</span>

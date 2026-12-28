@@ -354,6 +354,9 @@ def flow(urls) -> None:
         check("  the page: sent from that number, its five messages still to send for review, no workspace name",
               "Sent from <strong>Callvilo</strong> (+91 79953 00000)" in text and text.count("Not sent for review") == 5
               and "Tester&#39;s workspace" not in text.split("Message approval", 1)[-1])
+        text = client.get("/whatsapp").text
+        check("  the WhatsApp page: one + on each number, Meta's real one (with its +) and its test one (without)",
+              "+91 79953 00000" in text and "++" not in text and "+15550000000" in text)
 
         print("\nanother workspace")
         with psycopg.connect(urls.dashboard, autocommit=False) as conn:

@@ -737,6 +737,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.filters["rupees"] = rupees
     templates.env.filters["pretty_phone"] = auth.pretty_phone
+    templates.env.filters["wa_number"] = whatsapp.shown_number
     templates.env.globals["google_enabled"] = settings.google_enabled
     templates.env.globals["catalogue"] = catalogue
 

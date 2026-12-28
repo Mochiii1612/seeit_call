@@ -27,6 +27,7 @@ from psycopg.rows import dict_row
 
 from dashboard.assign_number import Refused, owned_employees, pick
 from dashboard.config import load_dashboard_settings
+from dashboard import whatsapp
 from dashboard.whatsapp_api import ID_RE, TOKEN_RE, MetaError, make_graph, seal
 
 
@@ -47,7 +48,7 @@ def listing(conn, email: str) -> None:
         " JOIN workspaces w ON w.id = n.workspace_id WHERE n.workspace_id = ANY(%s)",
         (list({r["workspace_id"] for r in rows}),)).fetchall()
     for n in numbers:
-        print(f"  WhatsApp on {n['workspace']}: +{n['display_number'] or '?'} (id {n['phone_number_id']}), {n['status']},"
+        print(f"  WhatsApp on {n['workspace']}: {whatsapp.shown_number(n['display_number']) or '?'} (id {n['phone_number_id']}), {n['status']},"
               f" AI {'on' if n['ai_on'] else 'off'}")
     if not numbers:
         print("  no WhatsApp number yet")
@@ -86,8 +87,8 @@ def connect(conn, settings, email: str, employee_ref: str, phone_number_id: str,
              seal(settings.secret, ws, token), employee["id"]))
         conn.execute("INSERT INTO activity_log (workspace_id, actor, action, target, after) VALUES (%s, 'Callvilo',"
                      " 'whatsapp.connected', %s, %s)",
-                     (ws, f"WhatsApp +{details['display_number'] or phone_number_id}", f"connected by Callvilo, {employee['name']} answers"))
-    return (f"  connected: +{details['display_number'] or '?'} ({details['verified_name'] or 'no name yet'}) on "
+                     (ws, f"WhatsApp {whatsapp.shown_number(details['display_number']) or phone_number_id}", f"connected by Callvilo, {employee['name']} answers"))
+    return (f"  connected: {whatsapp.shown_number(details['display_number']) or '?'} ({details['verified_name'] or 'no name yet'}) on "
             f"{employee['workspace']}, {employee['name']} answers. AI replies are off: the owner turns them on from the"
             " WhatsApp page.")
 

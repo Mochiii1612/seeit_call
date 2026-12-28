@@ -86,6 +86,13 @@ def arrived(value, now: datetime) -> datetime:
     return at if at < now - FRESH else now
 
 
+def shown_number(display: str | None) -> str:
+    """A connected number as people read it: Meta's display_phone_number comes with its + for a real number
+    ("+91 79953 27940") and without for its test numbers ("15551234567"); one + either way, "" for none."""
+    text = str(display or "").strip()
+    return "" if not text else text if text.startswith("+") else f"+{text}"
+
+
 def phone_of(wa_id) -> str:
     digits = re.sub(r"\D", "", str(wa_id or ""))
     return f"+{digits}" if 7 <= len(digits) <= 15 and digits[0] != "0" else ""

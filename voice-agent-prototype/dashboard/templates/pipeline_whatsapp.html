@@ -176,7 +176,7 @@
   <h2 id="rules-heading">{{ icon("users", 18) }}Who gets a message</h2>
   <p class="card-sub">Only people who said yes to WhatsApp on the call, whose number is one of the
     <a href="/pipeline#pilot">test numbers</a> ({{ pilot_numbers | count }} now), between 9 AM and 8 PM. Nobody who said no, sent STOP or asked not to be called.
-    {% if number %}Sent from <strong>{{ number.verified_name or "your WhatsApp number" }}</strong>{% if number.display_number %} ({{ number.display_number }}){% endif %}.{% endif %}</p>
+    {% if number %}Sent from <strong>{{ number.verified_name or "your WhatsApp number" }}</strong>{% if number.display_number %} ({{ number.display_number | wa_number }}){% endif %}.{% endif %}</p>
   {% if waiting %}
   <h3 class="plx-wa-sub">Waiting to be sent ({{ waiting | count }})</h3>
   <ul class="plx-wa-waiting">
