@@ -49,6 +49,12 @@ comfortable in (not_understood, LanguageTracker.lost): the agent says it in thei
 an Indian language, else in English, and their answer, a language's name, is a request. "I don't
 understand Telugu" is no longer a request for Telugu (NEGATIONS).
 
+Since 28 Dec 2026 (the owner, after a test call) the call stays in the owner's language unless the caller
+ASKS for another (requested_language) or says they don't understand it (then the agent asks which they
+prefer): speaking another language is no longer enough. On that test call a misheard turn, "I said an
+incident name" (en-IN, 4 words), moved a Telugu call to English for two replies. FOLLOW_CALLER=on brings
+back following the caller's speech by the rules above.
+
 The language of a turn decides the TTS voice and the goodbye clip, so a wrong label is
 audible: the agent answers in a language the caller does not speak.
 """
@@ -313,6 +319,12 @@ def hold_language_on() -> bool:
     return (os.getenv("HOLD_LANGUAGE") or "on").strip().lower() not in ("off", "0", "no", "false")
 
 
+def follow_caller_on() -> bool:
+    """FOLLOW_CALLER: the call follows the language the caller speaks (3+ words of it), as before 28 Dec
+    2026. Off (the default), only a request, or "I don't understand", changes the call's language."""
+    return (os.getenv("FOLLOW_CALLER") or "off").strip().lower() in ("on", "1", "yes", "true")
+
+
 def base_language(code: str | None) -> str:
     """"hi-IN" -> "hi". Unknown or missing codes come back as ""."""
     return (code or "").split("-")[0].lower()
@@ -322,8 +334,9 @@ class LanguageTracker:
     """Per call. Holds the language the conversation has settled into."""
 
     def __init__(self, default: str = "en", supported: tuple[str, ...] = SUPPORTED,
-                 hold: bool | None = None) -> None:
+                 hold: bool | None = None, follow: bool | None = None) -> None:
         self.default = default
+        self.follow = follow_caller_on() if follow is None else follow  # FOLLOW_CALLER
         self.supported = tuple(supported)  # the agent's languages; any other label is ignored
         self.hold = hold_language_on() if hold is None else hold  # HOLD_LANGUAGE
         self.asked: str | None = None  # the language the caller last asked for
@@ -354,6 +367,14 @@ class LanguageTracker:
         if base not in self.supported:
             if base:
                 self.ignored.append((base, text))
+            return self.language
+
+        if not self.follow:
+            # The owner's language holds: only a request (above), or "I don't understand", changes it.
+            if base != self.language:
+                self.ignored.append((base, text))
+            else:
+                self.current = base
             return self.language
 
         if (self.hold and base == "en" and self.language != "en"

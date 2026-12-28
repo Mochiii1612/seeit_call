@@ -81,7 +81,7 @@ def main() -> None:
               not any(s in text for other in SIX if other != code
                       for s in (STYLE_NOTES[other], CANNOT_DO[other], NO_INFO[other], EXAMPLES[other][0])))
         check(f"{code}: the reminder is read last and names {LANGUAGE_NAMES[code]}",
-              system[-1].startswith(f"The caller is speaking {LANGUAGE_NAMES[code]}."), system[-1][:60])
+              system[-1].startswith(f"This call is in {LANGUAGE_NAMES[code]}."), system[-1][:60])
     check("an unknown language gets no note", language_note("bn") == "")
     check("no example is about flats any more",
           not any("flat" in s.lower() for pair in EXAMPLES.values() for s in pair))
@@ -99,8 +99,8 @@ def main() -> None:
     check("native script asked for in kn and ml",
           "in the Kannada script" in exotel_app.reply_reminder("kn", SIX)
           and "in the Malayalam script" in exotel_app.reply_reminder("ml", SIX))
-    # 28 Dec 2026 (the owner): every employee follows the caller and can be asked for any of the six; this
-    # replaced the 18 Dec rule that an employee with one language chosen spoke only that one.
+    # 28 Dec 2026 (the owner): every employee can be asked for any of the six; this replaced the 18 Dec
+    # rule that an employee with one language chosen spoke only that one. Later that day: only asking moves it.
     from voice_agent.language import LanguageTracker
     tracker = LanguageTracker(default="te")
     check("a Telugu employee opens in Telugu and a greeting leaves it there",
@@ -109,6 +109,13 @@ def main() -> None:
           tracker.language)
     check("  the reminder offers all six, and mixing follows the caller",
           "English, Hindi, Telugu, Tamil, Kannada and Malayalam" in reminder and "the way the caller does" in reminder)
+    check("  the language changes only when the caller asks (28 Dec, after a test call)",
+          "change language only if the caller asks you to speak one of them" in reminder
+          and "even if the caller speaks another language or English" in reminder
+          and "keeps speaking one" not in reminder, reminder)
+    followed = exotel_app.reply_reminder("te", SIX, follow=True)
+    check("  FOLLOW_CALLER=on: as before, a caller who keeps speaking one is followed",
+          followed.startswith("The caller is speaking Telugu.") and "keeps speaking one" in followed, followed)
     lost = exotel_app.reply_reminder("en", SIX, lost=True)
     check("  a lost caller is asked which language they are comfortable with",
           "which language they are comfortable with" in lost and "Only that one short question" in lost, lost)
@@ -146,8 +153,10 @@ def main() -> None:
     print("\nKannada and Malayalam")
     for code, sentence, hang_up in (("kn", "ನನಗೆ ಎರಡು ಬೆಡ್‌ರೂಮ್ ಫ್ಲಾಟ್ ಬೆಲೆ ತಿಳಿಸಿ", "ಕಾಲ್ ಕಟ್ ಮಾಡಿ"),
                                     ("ml", "എനിക്ക് രണ്ട് ബെഡ്റൂം ഫ്ലാറ്റിന്റെ വില പറയാമോ", "കോൾ കട്ട് ചെയ്യൂ")):
-        check(f"{code}: a full sentence switches the call",
-              LanguageTracker().observe(f"{code}-IN", sentence) == code)
+        check(f"{code}: a full sentence switches the call (FOLLOW_CALLER=on)",
+              LanguageTracker(follow=True).observe(f"{code}-IN", sentence) == code)
+        check(f"{code}: and is asked for by name otherwise", LanguageTracker(follow=False).observe(
+            "en-IN", f"Can you speak in {LANGUAGE_NAMES[code]}?") == code)
         check(f"{code}: its reply is spoken in it", voice_language(sentence, "en") == code)
         match = detect_exit_intent(hang_up)
         check(f"{code}: its hang-up is heard", match is not None, match)

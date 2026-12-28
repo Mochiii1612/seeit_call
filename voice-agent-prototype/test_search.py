@@ -11,6 +11,10 @@ from types import SimpleNamespace
 
 import httpx
 
+import os
+# These calls are Telugu callers on an English-start employee: they check what is said in Telugu, so the
+# call follows the caller as before 28 Dec 2026 (FOLLOW_CALLER=on). test_language checks the default.
+os.environ["FOLLOW_CALLER"] = "on"
 from call_fakes import LOG, FakeLLM, FakeSearch, FakeTTS, agent_call, caller_says, snippets, stored_text
 from voice_agent import search
 from voice_agent.config import Settings

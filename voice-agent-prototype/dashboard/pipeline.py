@@ -321,7 +321,10 @@ async def sort_call(q, call_id, now: datetime) -> str:
     call, facts = await _facts(q, call_id)
     if call is None:
         return f"call {str(call_id)[:8]}: gone"
-    phone = call["from_number"] if call["direction"] == "inbound" else call["to_number"]
+    # The person is from_number on every call: the agent writes a call we placed with the person as
+    # From and our number as To, as on a call they made (voice_agent/telephony.py). Reading To on
+    # outbound calls (until 28 Dec 2026) filed a test call to the owner's phone under our own number.
+    phone = call["from_number"]
     if not re.fullmatch(r"\+[1-9][0-9]{7,14}", phone or ""):
         await q.execute("INSERT INTO pipeline_events (workspace_id, kind, summary, call_id) VALUES (%(ws)s, 'skipped',"
                         " 'No number to file it under', %(c)s)", c=call_id)

@@ -55,7 +55,7 @@ PHONE_STYLE = (
     # How to sound, in every language; the note for the caller's language is added per turn
     # (voice_agent/style.py).
     "\n\nHOW TO TALK ON THIS CALL\n"
-    "- Reply in the caller's language. Stay in it until the caller switches.\n"
+    "- Reply in the language you opened the call in. Stay in it unless the caller asks for another language.\n"
     "- Speak like a polite local person on the phone, not like a newspaper or textbook.\n"
     "- 1-2 short sentences per turn, about 20 words in total. One question at most.\n"
     "- Keep common English words as people actually say them: time, date, price, weather, news, "

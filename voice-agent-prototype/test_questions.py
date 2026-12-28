@@ -9,6 +9,9 @@ import asyncio
 import os
 import sys
 
+# These calls are Telugu callers on an English-start employee: they check what is said in Telugu, so the
+# call follows the caller as before 28 Dec 2026 (FOLLOW_CALLER=on). test_language checks the default.
+os.environ["FOLLOW_CALLER"] = "on"
 import call_fakes  # noqa: F401  (fake keys and a throwaway database, before the app loads)
 from call_fakes import LOG, FakeLLM, FakeTTS, agent_call, caller_says, end_call
 from voice_agent import questions

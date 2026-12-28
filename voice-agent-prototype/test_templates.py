@@ -35,6 +35,7 @@ os.environ["EMPLOYEE"] = ""  # set, so a local .env cannot set it (load_dotenv n
 import exotel_app  # noqa: E402
 from voice_agent import details as caller_details  # noqa: E402
 from voice_agent import templates  # noqa: E402
+from voice_agent import language  # noqa: E402
 from voice_agent.config import Settings  # noqa: E402
 from voice_agent.clock import time_note  # noqa: E402
 from voice_agent.employee import (PHONE_STYLE, SEARCH_RULES, EmployeeNotFound, active_employee_id, greeting_file,  # noqa: E402
@@ -332,6 +333,8 @@ async def a_call() -> None:
     telugu.completion = "{}"  # nothing noted: this turn is about the request, not the details
     call = agent_call(telugu, employee=e, provider=None)
     call.search = CallSearch(None)
+    # A call that opens in Telugu: since 28 Dec 2026 a Telugu question alone doesn't move an English call.
+    call.languages = language.LanguageTracker(default="te", supported=exotel_app.SUPPORTED)
     call._cut_note = "Sure, our team can help."  # the whole sentences heard of a reply the caller talked over
     question = "మూడు కిలోవాట్ సిస్టమ్ కి సబ్సిడీ ఎంత వస్తుంది?"
     await caller_says(call, question, language="te-IN")

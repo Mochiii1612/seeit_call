@@ -160,7 +160,8 @@ SHUTDOWN_GRACE_S = 5  # how long a restart waits for open connections (an /ops p
 #     first one, and the rest are lost. The 7 Dec solar rerun asked two or three in one turn.
 
 
-def reply_reminder(language: str, languages: tuple[str, ...] = tuple(LANGUAGE_NAMES), lost: bool = False) -> str:
+def reply_reminder(language: str, languages: tuple[str, ...] = tuple(LANGUAGE_NAMES), lost: bool = False,
+                   follow: bool = False) -> str:
     """The last thing the model reads before it answers, so it lands on both rules.
 
     Naming the language matters more than it looks. The pipeline already decides which
@@ -178,6 +179,8 @@ def reply_reminder(language: str, languages: tuple[str, ...] = tuple(LANGUAGE_NA
     rule that an employee with one language spoke only that one), and its English is mixed in as the
     caller mixes theirs (Tenglish, Tanglish, Hinglish). `lost`: the caller says they don't understand
     the call's language (LanguageTracker.lost): the reply asks which language they are comfortable in.
+    Since 28 Dec 2026 (after a test call) only a request changes the language, not speaking another one:
+    `follow` (FOLLOW_CALLER=on) brings back "or keeps speaking one".
     """
     name = LANGUAGE_NAMES.get(language, "the caller's language")
     script = f", in the {name} script" if language in {code for code, _, _ in SCRIPTS} else ""
@@ -187,9 +190,12 @@ def reply_reminder(language: str, languages: tuple[str, ...] = tuple(LANGUAGE_NA
     # for English: on 9 Dec 2026 "Telugulo matladagalara?" ("can you speak Telugu?") reached
     # the model as "Delhulo matladagalara?", and it answered "Sorry, I didn't catch that" twice.
     indian = [LANGUAGE_NAMES[code] for code in languages if code in LANGUAGE_NAMES and code != "en"]
-    romanised = (f" The caller's words may be {' or '.join(indian)} written in English letters "
-                 f"(\"meeru ekkada unnaru\", \"aapka naam kya hai\"): if they are, the caller is speaking "
-                 f"that language, so reply in it, in its own script." if language == "en" and indian else "")
+    romanised = ((f" The caller's words may be {' or '.join(indian)} written in English letters "
+                  f"(\"meeru ekkada unnaru\", \"aapka naam kya hai\"): if they are, the caller is speaking "
+                  f"that language, so reply in it, in its own script.") if follow else
+                 (f" The caller's words may be {' or '.join(indian)} written in English letters "
+                  f"(\"meeru ekkada unnaru\", \"Telugulo matladagalara?\"): read them as that language.")
+                 ) if language == "en" and indian else ""
     mix = ("" if language == "en" else
            f" Mix in English words the way the caller does: if they mix a lot of English into their {name}, so do "
            f"you; if they speak plain {name}, keep to the English words everyone uses (call, details, time, course, "
@@ -198,10 +204,15 @@ def reply_reminder(language: str, languages: tuple[str, ...] = tuple(LANGUAGE_NA
         return (f"The caller says they don't understand. In {name}{script}, say sorry in a few words and ask which "
                 f"language they are comfortable with, naming a few you speak ({can_speak}). Only that one short "
                 f"question; nothing else in this reply.")
-    return (f"The caller is speaking {name}. Reply in {name}{script}.{mix} Do not switch language on your "
-            f"own: a greeting such as \"good morning\" or a few English words don't mean the caller wants "
-            f"English.{romanised} You can speak {can_speak}: if the caller asks for one of them, or keeps "
-            f"speaking one, reply in that language, in its own script. 1-2 short spoken sentences, about 20 words "
+    if follow:
+        return (f"The caller is speaking {name}. Reply in {name}{script}.{mix} Do not switch language on your "
+                f"own: a greeting such as \"good morning\" or a few English words don't mean the caller wants "
+                f"English.{romanised} You can speak {can_speak}: if the caller asks for one of them, or keeps "
+                f"speaking one, reply in that language, in its own script. 1-2 short spoken sentences, about 20 "
+                f"words in total, with at most one question. No lists.")
+    return (f"This call is in {name}. Reply in {name}{script}, even if the caller speaks another language or "
+            f"English.{mix}{romanised} You can speak {can_speak}: change language only if the caller asks you to "
+            f"speak one of them; then reply in it, in its own script. 1-2 short spoken sentences, about 20 words "
             f"in total, with at most one question. No lists.")
 
 PHONE_MAX_SENTENCES = 2
@@ -255,13 +266,13 @@ def call_notes(store, hits, language: str, style=language_note) -> list[str]:
 
 
 def turn_instructions(store, hits, language: str, languages: tuple[str, ...], context: str = "",
-                      lost: bool = False) -> list[dict]:
+                      lost: bool = False, follow: bool = False) -> list[dict]:
     """The system messages that go after the caller's words, on this request only: the facts
     picked for this question and the honesty rule (only when the store is too big to be sent
     whole; otherwise they are in call_notes), this moment (the time in India, the caller's
     city, searches left), and the reminder, read last."""
     picked = () if store.gives_all else facts_and_honesty(store, hits, language)
-    notes = (*picked, context, reply_reminder(language, languages, lost))
+    notes = (*picked, context, reply_reminder(language, languages, lost, follow))
     return [{"role": "system", "content": note} for note in notes if note]
 
 
@@ -2290,7 +2301,8 @@ class LoopbackCall:
             notes.append(caller_details.read_back_note(self.employee.details))
         messages = self.conversation.messages(transcript, notes) \
             + turn_instructions(self.facts, hits, language, SUPPORTED,
-                                self.turn_context(acknowledged), lost=self.languages.lost)
+                                self.turn_context(acknowledged), lost=self.languages.lost,
+                                follow=self.languages.follow)
         self.say(f"LLM request: {self.conversation.turns} earlier turns of this call in context "
                  f"(~{self.conversation.history_tokens} tokens)"
                  + (f"; web search offered ({self.search.left} left in this call)" if tools else ""))

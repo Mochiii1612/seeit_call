@@ -165,8 +165,8 @@ def call(urls, ws, number: str, seconds: int, outcome: str = "", *, fields=None,
     cid = admin(urls, "INSERT INTO calls (workspace_id, provider, provider_call_id, direction, from_number, to_number,"
                       " started_at, ended_at, duration_s, summary, outcome) VALUES (%s, 'vobiz', %s, %s, %s, %s, %s, %s,"
                       " %s, %s, %s) RETURNING id",
-                ws, uuid.uuid4().hex, direction, number if direction == "inbound" else ours,
-                ours if direction == "inbound" else number, started, started + timedelta(seconds=seconds), seconds,
+                ws, uuid.uuid4().hex, direction, number, ours,  # the person is From both ways (voice_agent/telephony.py)
+                started, started + timedelta(seconds=seconds), seconds,
                 summary, outcome)[0][0]
     for n, text in enumerate(said):
         admin(urls, "INSERT INTO transcript_turns (workspace_id, call_id, n, speaker, text) VALUES (%s, %s, %s,"
@@ -300,6 +300,12 @@ def flow(urls) -> None:
               anil[1] == "waiting_reply" and sorted(tasks(urls, anil[0])) == [("send_brochure", "ai", "open"),
                                                                            ("short_callback", "ai", "cancelled")],
               tasks(urls, anil[0]))
+        # 28 Dec 2026: a test call to the owner's phone was filed under our own number (To, on outbound).
+        call(urls, ws, "+919800000108", 70, "just_asking", fields={"name": "Parthiv"}, direction="outbound")
+        sort(urls)
+        check("an outgoing call is filed under the person's number (From), never under ours",
+              person(urls, "+919800000108") is not None and person(urls, "+918000000000") is None,
+              person(urls, "+918000000000"))
 
         print("\nthe pages")
         text = client.get("/pipeline").text

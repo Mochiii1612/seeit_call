@@ -95,9 +95,11 @@ def main() -> None:
 
     print("\nthe employee's languages decide what counts")
     long_telugu = "నాకు రెండు బెడ్రూమ్ ఫ్లాట్ ధర చెప్పండి దయచేసి"
-    check("by default a Telugu caller switches the call to Telugu",
-          LanguageTracker().observe("te-IN", long_telugu) == "te")
-    english_hindi = LanguageTracker(supported=("en", "hi"))
+    check("by default a Telugu caller doesn't move an English call (28 Dec: only asking does)",
+          LanguageTracker(follow=False).observe("te-IN", long_telugu) == "en")
+    check("with FOLLOW_CALLER=on a Telugu caller switches the call to Telugu",
+          LanguageTracker(follow=True).observe("te-IN", long_telugu) == "te")
+    english_hindi = LanguageTracker(supported=("en", "hi"), follow=True)
     check("an English/Hindi-only employee ignores the Telugu label",
           english_hindi.observe("te-IN", long_telugu) == "en" and english_hindi.ignored == [("te", long_telugu)])
     check("a Tamil reply is spoken in Tamil by default", voice_language("சரி, சொல்லுங்க", "te") == "ta")

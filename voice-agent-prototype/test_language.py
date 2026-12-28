@@ -6,10 +6,15 @@ The main case is replayed from a real phone call, where Sarvam labelled five sho
 Bengali in the middle of an English conversation.
 """
 
+import os
 import sys
 
-from voice_agent.language import (MIN_WORDS_TO_SWITCH, LanguageTracker, base_language, not_understood,
-                                   requested_language)
+# The checks below main()'s owner_language_checks() are the rules for following the caller's speech, which
+# since 28 Dec 2026 hold only with FOLLOW_CALLER=on; owner_language_checks() checks the default (off).
+os.environ["FOLLOW_CALLER"] = "on"
+
+from voice_agent.language import (MIN_WORDS_TO_SWITCH, LanguageTracker, base_language, follow_caller_on,
+                                   not_understood, requested_language)
 
 failures = 0
 
@@ -106,6 +111,7 @@ def main() -> None:
     request_checks()
     start_checks()
     voice_checks()
+    owner_language_checks()
     print(f"\n{'all checks passed' if not failures else f'{failures} FAILED'}")
     sys.exit(1 if failures else 0)
 
@@ -176,6 +182,48 @@ def start_checks() -> None:
     tracker = LanguageTracker(default="te")
     got = tracker.observe("en-IN", "Telugu raadu")
     check("'Telugu raadu' on a Telugu call: answered in English, and asked", got == "en" and tracker.lost, got)
+
+
+def owner_language_checks() -> None:
+    print("\n28 Dec (after a test call): the owner's language holds; only a request changes it")
+    old = os.environ.pop("FOLLOW_CALLER", None)
+    try:
+        check("FOLLOW_CALLER is off by default", not follow_caller_on() and not LanguageTracker().follow)
+        os.environ["FOLLOW_CALLER"] = "on"
+        check("FOLLOW_CALLER=on turns following back on", follow_caller_on() and LanguageTracker().follow)
+    finally:
+        os.environ.pop("FOLLOW_CALLER", None)
+        if old is not None:
+            os.environ["FOLLOW_CALLER"] = old
+    six = ("en", "hi", "te", "ta", "kn", "ml")
+    # The 28 Dec test call, in order: a Telugu call, the misheard turn moved it to English for two replies.
+    tracker = LanguageTracker(default="te", supported=six, follow=False)
+    for detected, text in (("en-IN", "Hello."), ("en-IN", "Avunu matladavacchu."),
+                           ("en-IN", "I said an incident name."), ("en-IN", "Actually nenu vacchi studentni."),
+                           ("te-IN", "మా college వచ్చి RMD Engineering College.")):
+        got = tracker.observe(detected, text)
+        check(f"the test call: {text!r} ({detected}) stays Telugu", got == "te", got)
+    for detected, text, why in (
+            ("en-IN", "I want to know about the Java course timings", "a whole English sentence"),
+            ("hi-IN", "मुझे जावा कोर्स के बारे में जानकारी चाहिए", "a whole Hindi sentence"),
+            ("kn-IN", "ನನಗೆ ಕೋರ್ಸ್ ಬಗ್ಗೆ ಮಾಹಿತಿ ಬೇಕು", "a whole Kannada sentence"),
+            ("ta-IN", "எனக்கு கோர்ஸ் பத்தி தெரியணும்", "a whole Tamil sentence")):
+        got = LanguageTracker(default="te", supported=six, follow=False).observe(detected, text)
+        check(f"a Telugu call stays Telugu after {why}", got == "te", got)
+    for text, want in (("Can you speak in English please?", "en"), ("Hindi lo matladandi", "hi"),
+                       ("Telugulo matladagalugutava?", "te"), ("தமிழ்ல பேசுங்க", "ta")):
+        tracker = LanguageTracker(default="en" if want == "te" else "te", supported=six, follow=False)
+        got = tracker.observe("en-IN", text)
+        check(f"asking {text!r} moves the call to {want}", got == want, got)
+        got = tracker.observe("en-IN", "Okay, tell me the course fee and the batch timings")
+        check("  and it stays there after an English sentence", got == want, got)
+    tracker = LanguageTracker(default="te", supported=six, follow=False)
+    got = tracker.observe("en-IN", "Sorry, I don't understand")
+    check("'I don't understand' still asks which language they prefer", got == "en" and tracker.lost, got)
+    got = tracker.observe("en-IN", "Hindi")
+    check("  and their answer, 'Hindi', is taken", got == "hi" and not tracker.lost, got)
+    got = LanguageTracker(default="en", supported=six, follow=False).observe("te-IN", "మీ దగ్గర ఏమేమి courses ఉన్నాయి?")
+    check("an English call stays English after a Telugu question", got == "en", got)
 
 
 def request_checks() -> None:

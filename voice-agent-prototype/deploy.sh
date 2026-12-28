@@ -1112,7 +1112,8 @@ except Exception: pass' 2>/dev/null)"
     fi
     ;;
   outbound-test)
-    ssh "$HOST" "grep -q '^OUTBOUND_ANSWER_URL=https://' $DASHBOARD_ENV && grep -q '^VOBIZ_AUTH_ID=MA_' $DASHBOARD_ENV" \
+    # ssh -n: a check must not swallow the answers piped in for the questions below (28 Dec 2026)
+    ssh -n "$HOST" "grep -q '^OUTBOUND_ANSWER_URL=https://' $DASHBOARD_ENV && grep -q '^VOBIZ_AUTH_ID=MA_' $DASHBOARD_ENV" \
       || { echo "  needs ./deploy.sh outbound-url and ./deploy.sh vobiz-key first; nothing done" >&2; exit 1; }
     read -r -p "  Call from (one of our numbers, as +91...): " from_number
     [[ "$from_number" =~ ^\+[1-9][0-9]{7,14}$ ]] || { echo "  not one of our numbers (+91...); nothing done" >&2; exit 1; }
