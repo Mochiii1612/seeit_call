@@ -2766,3 +2766,5 @@ html[data-theme="dark"] .plx-ready-list li.is-note > .icon { background: #32260E
   html[data-theme="dark"] .plx-todo-table.plx-cards tr.is-soon { background: #1A1A1A; }
   html[data-theme="dark"] .plx-calls-table.plx-cards tr.is-open { background: var(--v3-blue-tint); }
 }
+html[data-theme="dark"] .plx-edit summary { color: var(--v3-blue, #2B55E6); }
+html[data-theme="dark"] .plx-edit textarea { border: 1px solid var(--v3-line); }

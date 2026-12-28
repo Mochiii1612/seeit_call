@@ -50,9 +50,9 @@ async def checklist(db: Database, session: Session, flags: Flags) -> list[Item]:
         number = await pipeline_whatsapp._number(q) or await q.one(
             "SELECT id, status, verified_name FROM whatsapp_numbers WHERE workspace_id = %(ws)s ORDER BY created_at LIMIT 1")
         names = [t.name for t in pipeline_whatsapp.TEMPLATES]
-        approved = (await q.one("SELECT count(DISTINCT name) AS n FROM pipeline_templates WHERE workspace_id = %(ws)s"
+        approved = (await q.one("SELECT count(DISTINCT base) AS n FROM pipeline_templates WHERE workspace_id = %(ws)s"
                                 " AND number_id = %(n)s AND language = %(l)s AND status = 'APPROVED'"
-                                " AND name = ANY(%(names)s)", n=number["id"], l=pipeline_whatsapp.LANGUAGE,
+                                " AND base = ANY(%(names)s)", n=number["id"], l=pipeline_whatsapp.LANGUAGE,
                                 names=names))["n"] if number else 0
         brochures = {r["kind"] for r in await q.all("SELECT DISTINCT kind FROM pipeline_files WHERE workspace_id = %(ws)s"
                                                     " AND kind LIKE 'brochure_%%'")}

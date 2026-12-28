@@ -6758,3 +6758,10 @@ html[data-theme="dark"] .plx-ready-list li.is-note > .icon { background: #2A2416
   .plx-todo-table :is(th, td):nth-child(3),
   .plx-batch-table :is(th, td):nth-child(5) { display: none; }
 }
+/* Pipeline > WhatsApp: changing a message's wording (28 Dec 2026, migrations/0060) */
+.plx-edit { margin-top: 10px; }
+.plx-edit summary { cursor: pointer; display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 13.5px; color: var(--v3-blue, #2B55E6); }
+.plx-edit form { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; max-width: 40rem; }
+.plx-edit textarea { width: 100%; font: inherit; font-size: 14px; padding: 10px 12px; border: 1px solid var(--v3-line); border-radius: 10px; resize: vertical; }
+.plx-edit code { font-size: 12.5px; }
+.plx-edit .btn { align-self: flex-start; }

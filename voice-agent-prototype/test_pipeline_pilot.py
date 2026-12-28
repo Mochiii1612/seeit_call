@@ -112,18 +112,19 @@ def flow(urls) -> None:
                           " connected_via) VALUES (%s, '1234567', '7654321', 'MayInKrish', '\\x00', 'admin')"
                           " RETURNING id", ws)[0][0]
         for t in pipeline_whatsapp.TEMPLATES[:3]:
-            admin(urls, "INSERT INTO pipeline_templates (workspace_id, number_id, name, language, status)"
-                        " VALUES (%s, %s, %s, %s, 'APPROVED')", ws, num, t.name, pipeline_whatsapp.LANGUAGE)
-        admin(urls, "INSERT INTO pipeline_templates (workspace_id, number_id, name, language, status)"
-                    " VALUES (%s, %s, %s, 'te', 'APPROVED')", ws, num, pipeline_whatsapp.TEMPLATES[3].name)
+            admin(urls, "INSERT INTO pipeline_templates (workspace_id, number_id, name, language, status, base)"
+                        " VALUES (%s, %s, %s, %s, 'APPROVED', %s)", ws, num, t.name, pipeline_whatsapp.LANGUAGE, t.name)
+        admin(urls, "INSERT INTO pipeline_templates (workspace_id, number_id, name, language, status, base)"
+                    " VALUES (%s, %s, %s, 'te', 'APPROVED', %s)", ws, num, pipeline_whatsapp.TEMPLATES[3].name,
+              pipeline_whatsapp.TEMPLATES[3].name)
         got = items(urls, ws, user)
         check("WhatsApp connected, by its name", got["WhatsApp number"].state == "ok"
               and got["WhatsApp number"].detail == "MayInKrish", got["WhatsApp number"])
         check("3 of 8 approved (another language doesn't count)", got["Messages approved by Meta"].state == "todo"
               and "3 of 8" in got["Messages approved by Meta"].detail, got["Messages approved by Meta"])
         for t in pipeline_whatsapp.TEMPLATES[3:]:
-            admin(urls, "INSERT INTO pipeline_templates (workspace_id, number_id, name, language, status)"
-                        " VALUES (%s, %s, %s, %s, 'APPROVED')", ws, num, t.name, pipeline_whatsapp.LANGUAGE)
+            admin(urls, "INSERT INTO pipeline_templates (workspace_id, number_id, name, language, status, base)"
+                        " VALUES (%s, %s, %s, %s, 'APPROVED', %s)", ws, num, t.name, pipeline_whatsapp.LANGUAGE, t.name)
         admin(urls, "UPDATE workspaces SET pipeline_rules = '{\"feedback\": false}' WHERE id = %s", ws)
         got = items(urls, ws, user)
         check("all 5 approved", got["Messages approved by Meta"].state == "ok")

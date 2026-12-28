@@ -37,7 +37,7 @@ import logging
 import re
 import secrets
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -73,6 +73,7 @@ class Template:
     brochure: str = ""  # "students" / "colleges": a "View brochure" button to that brochure
     example: tuple[str, ...] = ("Ravi", "MayInKrish")
     shown: tuple[str, ...] = ("[their name]", "")  # how the page shows {{1}}, {{2}}...: "" is the business's name
+    tokens: tuple[str, ...] = ("name", "business")  # how the business writes {{1}}, {{2}}... when editing: {name}
 
 
 STUDENT_BROCHURE = Template(
@@ -97,12 +98,14 @@ BATCH_REMINDER = Template(  # part 4 (dashboard/pipeline_calls.py): the day befo
     "placement_batch_reminder", "UTILITY",
     "Hello {{1}}, this is a reminder from {{2}}: your {{3}} batch starts on {{4}}. Reply here if you have any "
     "questions.", example=("Ravi", "MayInKrish", "Full Stack Java", "Monday 4 January at 10 am"),
-    shown=("[their name]", "", "[course]", "[date and time]"))
+    shown=("[their name]", "", "[course]", "[date and time]"),
+    tokens=("name", "business", "course", "start"))
 MEETING_REMINDER = Template(
     "placement_meeting_reminder", "UTILITY",
     "Dear {{1}}, this is a reminder of your meeting with {{2}} on {{3}}. Reply here if you need to change the "
     "time.", example=("Dr. Rao", "MayInKrish", "Monday 4 January at 11 am"),
-    shown=("[their name]", "", "[date and time]"))
+    shown=("[their name]", "", "[date and time]"),
+    tokens=("name", "business", "time"))
 # What a student asked for on the call (28 Dec 2026, the owner): a course they named, its batch timings, or the list.
 COURSE_DETAILS = Template(
     "placement_course_details", "MARKETING",
@@ -111,7 +114,8 @@ COURSE_DETAILS = Template(
     yes="Yes, interested", no="No, thanks", brochure="students",
     example=("Ravi", "MayInKrish", "Python and Data Analytics",
              "starts Wednesday 6 January, Monday to Friday, 2 pm to 5 pm, online or in class, 11 seats left"),
-    shown=("[their name]", "", "[the course]", "[its next batch]"))
+    shown=("[their name]", "", "[the course]", "[its next batch]"),
+    tokens=("name", "business", "course", "batch"))
 BATCH_TIMINGS = Template(
     "placement_batch_timings", "MARKETING",
     "Hello {{1}}, here are the upcoming {{3}} batches at {{2}}: {{4}}.\n\nTap View brochure for the course "
@@ -120,14 +124,16 @@ BATCH_TIMINGS = Template(
     example=("Ravi", "MayInKrish", "Full Stack Java",
              "Saturday 9 January, Monday to Saturday, 10 am to 1 pm, in class, 7 seats left; Monday 8 February, "
              "Monday to Saturday, 2 pm to 5 pm, online, 20 seats left"),
-    shown=("[their name]", "", "[the course]", "[its upcoming batches]"))
+    shown=("[their name]", "", "[the course]", "[its upcoming batches]"),
+    tokens=("name", "business", "course", "batches"))
 COURSE_LIST = Template(
     "placement_course_list", "MARKETING",
     "Hello {{1}}, thank you for calling {{2}}. Our courses: {{3}}.\n\nTap View brochure for the batches and "
     "timings, and reply with the course you would like. Are you interested?",
     yes="Yes, interested", no="No, thanks", brochure="students",
     example=("Ravi", "MayInKrish", "Full Stack Java, Python and Data Analytics, CAD, PCB Design"),
-    shown=("[their name]", "", "[our courses]"))
+    shown=("[their name]", "", "[our courses]"),
+    tokens=("name", "business", "courses"))
 TEMPLATES = (STUDENT_BROCHURE, RESUME_REQUEST, COLLEGE_BROCHURE, BATCH_REMINDER, MEETING_REMINDER, COURSE_DETAILS,
              BATCH_TIMINGS, COURSE_LIST)
 FOR_TASK = {"send_brochure": STUDENT_BROCHURE, "ask_resume": RESUME_REQUEST, "send_college_brochure": COLLEGE_BROCHURE,
@@ -177,6 +183,130 @@ def greeting_name(name: str, kind: str) -> str:
 
 def brochure_url(base_url: str, token: str, which: str) -> str:
     return f"{base_url.rstrip('/')}/b/{token}/{which}"
+
+
+# ------------------------------------------------------------------ the business's own wording (migrations/0060)
+
+BY_NAME = {t.name: t for t in TEMPLATES}
+TITLES_SHOWN = {"placement_student_brochure": "Student brochure", "placement_resume_request": "Resume request",
+                "placement_college_brochure": "College brochure", "placement_batch_reminder": "Batch reminder",
+                "placement_meeting_reminder": "Meeting reminder", "placement_course_details": "Course details",
+                "placement_batch_timings": "Batch timings", "placement_course_list": "Course list"}
+MAX_BODY = 1024  # Meta's limit for a message's body
+MIN_TEXT_PER_VALUE = 10  # characters of the business's own words per placeholder: Meta refuses a message of mostly values
+PLACEHOLDER = re.compile(r"\{([a-z_]{1,20})\}")
+
+
+def editable(template: Template, body: str | None = None, params: list[str] | tuple[str, ...] = ()) -> str:
+    """A version's body as the business edits it: {{1}} -> {name}, in the order its values go."""
+    names = list(params) or list(template.tokens)
+    text = template.body if body is None else body
+    for n, name in enumerate(names, start=1):
+        text = text.replace("{{%d}}" % n, "{%s}" % name)
+    return text
+
+
+def from_editable(template: Template, text: str) -> tuple[str, list[str]]:
+    """The business's wording as Meta's body and the order of its values: "Hi {name} from {business}" ->
+    ("Hi {{1}} from {{2}}", ["name", "business"]). Refused (in words for them) when Meta would refuse it or a value
+    would be lost: each of the message's placeholders exactly once, nothing else in braces, not at the very start
+    or end, enough words of their own, at most MAX_BODY characters."""
+    text = "\n".join(" ".join(line.split()) for line in str(text or "").replace("\r\n", "\n").split("\n")).strip()
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    allowed = ", ".join("{%s}" % t for t in template.tokens)
+    if "{{" in text or "}}" in text:
+        raise Refused(f"Use the placeholders as they are shown, with one brace each: {allowed}.")
+    found = PLACEHOLDER.findall(text)
+    unknown = sorted({f for f in found if f not in template.tokens})
+    if unknown:
+        raise Refused(f"This message has no {', '.join('{%s}' % u for u in unknown)}. It can use {allowed}.")
+    missing = [t for t in template.tokens if t not in found]
+    if missing:
+        raise Refused(f"Keep {', '.join('{%s}' % m for m in missing)} in the message: it is filled in for each person.")
+    twice = sorted({f for f in found if found.count(f) > 1})
+    if twice:
+        raise Refused(f"Use {', '.join('{%s}' % t for t in twice)} once only (Meta allows each value once).")
+    if re.sub(r"[{}]", "", PLACEHOLDER.sub("", text)) != PLACEHOLDER.sub("", text):
+        raise Refused(f"Braces are only for the placeholders: {allowed}.")
+    if PLACEHOLDER.match(text) or re.search(r"\{[a-z_]+\}[.!?]?$", text):
+        raise Refused("Meta doesn't allow a message to start or end with a placeholder: add a word before or after it.")
+    own = len(re.sub(r"\s+", " ", PLACEHOLDER.sub("", text)).strip())
+    if own < MIN_TEXT_PER_VALUE * len(found):
+        raise Refused("Add a few more words of your own: Meta refuses a message that is mostly placeholders.")
+    body = text
+    for n, name in enumerate(found, start=1):
+        body = body.replace("{%s}" % name, "{{%d}}" % n, 1)
+    if len(body) > MAX_BODY:
+        raise Refused(f"That is {len(body)} characters; WhatsApp allows {MAX_BODY}.")
+    return body, found
+
+
+def in_order(template: Template, values: tuple[str, ...], params) -> tuple[str, ...]:
+    """The values in the order a version's placeholders come ({{1}} first)."""
+    if not params:
+        return values
+    by = dict(zip(template.tokens, values))
+    return tuple(by[p] for p in params if p in by)
+
+
+def version_name(base: str, version: int, workspace_id) -> str:
+    """A version's own name at Meta: names are the WhatsApp account's, so it carries the workspace too."""
+    return f"{base}_v{version}_{str(workspace_id).replace('-', '')[:6]}"[:100]
+
+
+async def live_version(q, number_id, template: Template) -> dict | None:
+    """The newest version Meta has approved: the one that goes out (the one before it until a new one is approved)."""
+    return await q.one("SELECT name, body, params, version FROM pipeline_templates WHERE workspace_id = %(ws)s"
+                       " AND number_id = %(n)s AND base = %(b)s AND language = %(l)s AND status = 'APPROVED'"
+                       " ORDER BY version DESC LIMIT 1", n=number_id, b=template.name, l=LANGUAGE)
+
+
+def as_version(template: Template, row: dict) -> Template:
+    """`template` with a version's name and body (its buttons are ours, unchanged: the YES / NO taps match them)."""
+    return replace(template, name=row["name"], body=row["body"] or template.body,
+                   example=in_order(template, template.example, row.get("params") or ()))
+
+
+async def publish_message(db: Database, graph, secret: bytes, session: Session, base_url: str, base: str, text: str,
+                          ip: str | None) -> str:
+    """The business's wording for one of the messages: checked, sent to Meta as a new version. Its version number."""
+    if not session.can("owner", "manager"):
+        raise Refused("Only the workspace's owner or a manager can change the messages.")
+    template = BY_NAME.get(base)
+    if template is None:
+        raise Refused("There is no such message.")
+    body, params = from_editable(template, text)
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        await pipeline._on(q)
+        number = await _number(q)
+        if number is None:
+            raise Refused("Connect a WhatsApp number first.")
+        await ensure_token(q)
+        rows = await q.all("SELECT version, body, params, status FROM pipeline_templates WHERE workspace_id = %(ws)s"
+                           " AND number_id = %(n)s AND base = %(b)s AND language = %(l)s ORDER BY version DESC",
+                           n=number["id"], b=base, l=LANGUAGE)
+    if rows and rows[0]["body"] == body and list(rows[0]["params"] or template.tokens) == params:
+        raise Refused("That is the wording already sent to Meta: change something first.")
+    token = unseal(secret, session.workspace_id, number["token"])
+    if token is None:
+        raise Refused("The WhatsApp number's access can't be read. Connect it again.")
+    version = max([r["version"] for r in rows] + [1]) + 1
+    new = replace(template, name=version_name(base, version, session.workspace_id), body=body,
+                  example=in_order(template, template.example, params))
+    try:
+        answer = await graph.create_template(token, number["waba_id"], create_body(new, base_url))
+    except MetaError as exc:
+        raise Refused(f"Meta refused it: {exc}") from None
+    state = re.sub(r"[^A-Z_]", "", str(answer.get("status") or "PENDING").upper())[:30] or "PENDING"
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        await q.execute(
+            "INSERT INTO pipeline_templates (workspace_id, number_id, name, language, category, meta_id, status, body,"
+            " base, version, params) VALUES (%(ws)s, %(n)s, %(name)s, %(l)s, %(c)s, %(m)s, %(s)s, %(b)s, %(base)s,"
+            " %(v)s, %(p)s)", n=number["id"], name=new.name, l=LANGUAGE,
+            c=str(answer.get("category") or template.category)[:40], m=str(answer.get("id") or "")[:40], s=state,
+            b=body, base=base, v=version, p=params)
+        await activity.add(q, session, "pipeline.template_edit", target=base, after=f"version {version}: {state}", ip=ip)
+    return f"{version}"
 
 
 def create_body(template: Template, base_url: str) -> dict:
@@ -369,9 +499,9 @@ async def templates_view(db: Database, session: Session, base_url: str) -> dict:
         ws = await pipeline._on(q)
         business = await business_name(q) or "your business"
         number = await _number(q)
-        rows = await q.all("SELECT name, status, reason, submitted_at, checked_at FROM pipeline_templates"
-                           " WHERE workspace_id = %(ws)s AND number_id = %(n)s AND language = %(l)s",
-                           n=number["id"] if number else None, l=LANGUAGE)
+        rows = await q.all("SELECT name, base, version, body, params, status, reason, submitted_at, checked_at"
+                           " FROM pipeline_templates WHERE workspace_id = %(ws)s AND number_id = %(n)s"
+                           " AND language = %(l)s ORDER BY version", n=number["id"] if number else None, l=LANGUAGE)
         files = {r["kind"]: r for r in await q.all(
             "SELECT kind, filename, size_bytes, created_at FROM pipeline_files WHERE workspace_id = %(ws)s"
             " AND kind LIKE 'brochure_%%'")}
@@ -380,14 +510,28 @@ async def templates_view(db: Database, session: Session, base_url: str) -> dict:
             "SELECT t.title, t.last_error, p.name, p.phone, p.id AS person_id FROM pipeline_tasks t"
             " JOIN pipeline_people p ON p.id = t.person_id WHERE t.workspace_id = %(ws)s AND t.status = 'open'"
             " AND t.owner = 'ai' AND t.kind = ANY(%(k)s) ORDER BY t.due_at NULLS LAST LIMIT 30", k=list(FOR_TASK))
-    status = {r["name"]: r for r in rows}
-    shown = [{"name": t.name, "category": t.category, "yes": t.yes, "no": t.no,
-              "body": filled(t, tuple(v or business for v in t.shown)),
-              "brochure": t.brochure, "status": status.get(t.name)} for t in TEMPLATES]
+    shown = []
+    for t in TEMPLATES:
+        versions = [r for r in rows if r["base"] == t.name]
+        live = next((r for r in reversed(versions) if r["status"] == "APPROVED"), None)
+        newest = versions[-1] if versions else None
+        on_show = as_version(t, live) if live else as_version(t, newest) if newest else t
+        params = (live or newest or {}).get("params") or ()
+        shown.append({
+            "name": t.name, "category": t.category, "yes": t.yes, "no": t.no, "brochure": t.brochure,
+            "title": TITLES_SHOWN.get(t.name, t.name), "tokens": t.tokens,
+            "body": filled(on_show, in_order(t, tuple(v or business for v in t.shown), params)),
+            "status": live or newest, "version": (live or newest or {}).get("version"),
+            # a newer version under review (or refused) than the one going out
+            "pending": newest if newest is not None and live is not None and newest["version"] > live["version"] else None,
+            "text": editable(t, (newest or {}).get("body"), (newest or {}).get("params") or ()),
+            "original": editable(t)})
+    status = {r["base"] for r in rows}
     return {"number": number, "templates": shown, "token": token, "base_url": base_url.rstrip("/"),
             "brochures": [(which, files.get(kind)) for which, kind in BROCHURE_KINDS.items()],
             "pilot_numbers": ws["pilot_numbers"], "waiting": waiting,
-            "unsent": [t.name for t in TEMPLATES if t.name not in status], "can_edit": session.can("owner", "manager")}
+            "unsent": [t.name for t in TEMPLATES if t.name not in status], "can_edit": session.can("owner", "manager"),
+            "max_body": MAX_BODY}
 
 
 async def submit_templates(db: Database, graph, secret: bytes, session: Session, base_url: str,
@@ -403,7 +547,7 @@ async def submit_templates(db: Database, graph, secret: bytes, session: Session,
         if number is None:
             raise Refused("Connect a WhatsApp number first.")
         await ensure_token(q)
-        done = {r["name"] for r in await q.all("SELECT name FROM pipeline_templates WHERE workspace_id = %(ws)s"
+        done = {r["base"] for r in await q.all("SELECT base FROM pipeline_templates WHERE workspace_id = %(ws)s"
                                                " AND number_id = %(n)s AND language = %(l)s", n=number["id"], l=LANGUAGE)}
     token = unseal(secret, session.workspace_id, number["token"])
     if token is None:
@@ -432,8 +576,8 @@ async def submit_templates(db: Database, graph, secret: bytes, session: Session,
         async with db.workspace(session.workspace_id, session.user_id) as q:
             await q.execute(
                 "INSERT INTO pipeline_templates (workspace_id, number_id, name, language, category, meta_id, status,"
-                " reason, body) VALUES (%(ws)s, %(n)s, %(name)s, %(l)s, %(c)s, %(m)s, %(s)s, %(r)s, %(b)s)"
-                " ON CONFLICT (number_id, name, language) DO NOTHING",
+                " reason, body, base) VALUES (%(ws)s, %(n)s, %(name)s, %(l)s, %(c)s, %(m)s, %(s)s, %(r)s, %(b)s,"
+                " %(name)s) ON CONFLICT (number_id, name, language) DO NOTHING",
                 n=number["id"], name=t.name, l=LANGUAGE, c=category[:40], m=meta_id[:40],
                 s=re.sub(r"[^A-Z_]", "", state.upper())[:30] or "PENDING", r=_reason(reason), b=t.body)
             await activity.add(q, session, "pipeline.template", target=t.name, after=state, ip=ip)
@@ -588,11 +732,15 @@ async def send_task(db: Database, graph, secret: bytes, base_url: str, ws_id, ta
         number = await _number(q)
         if number is None:
             return await wait("Waiting: no WhatsApp number is connected", now + WAIT_AFTER)
-        approved = await q.one("SELECT status FROM pipeline_templates WHERE workspace_id = %(ws)s AND number_id = %(n)s"
-                               " AND name = %(t)s AND language = %(l)s", n=number["id"], t=template.name, l=LANGUAGE)
-        if not approved or approved["status"] != "APPROVED":
-            state = approved["status"].lower().replace("_", " ") if approved else "not sent for review"
+        live = await live_version(q, number["id"], template)
+        if live is None:
+            newest = await q.one("SELECT status FROM pipeline_templates WHERE workspace_id = %(ws)s AND number_id = %(n)s"
+                                 " AND base = %(b)s AND language = %(l)s ORDER BY version DESC LIMIT 1",
+                                 n=number["id"], b=template.name, l=LANGUAGE)
+            state = newest["status"].lower().replace("_", " ") if newest else "not sent for review"
             return await wait(f"Waiting: Meta hasn't approved the message yet ({state})", now + WAIT_AFTER)
+        params = list(live["params"] or ())
+        template = as_version(template, live)  # the business's newest approved wording (migrations/0060)
         token = await ensure_token(q)
         chat = await _chat_for(q, number["id"], person["phone"])
         extra = await _extra_values(q, task["kind"], person, tz, task["detail"])
@@ -602,7 +750,7 @@ async def send_task(db: Database, graph, secret: bytes, base_url: str, ws_id, ta
                             r="Not sent: the batch or meeting it was for has changed", id=task_id)
             return f"{task['kind']} for {pipeline.mask(person['phone'])}: not sent (its batch or meeting changed)"
     meta_token = unseal(secret, ws_id, number["token"])
-    values = (greeting_name(person["name"], person["kind"]), business) + extra
+    values = in_order(FOR_TASK[task["kind"]], (greeting_name(person["name"], person["kind"]), business) + extra, params)
     try:
         if meta_token is None:
             raise MetaError("the number's access can't be read: connect it again", code=190)

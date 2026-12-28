@@ -97,6 +97,42 @@ def offline() -> None:
           and b"7 of 30 seats left" in data and b"Old batch" not in data)
 
 
+def wording_checks() -> None:
+    print("\n28 Dec (P2): the business's own wording")
+    t = pw.COURSE_DETAILS
+    check("shown for editing with names, not numbers", pw.editable(t).startswith("Hello {name}, thank you for asking "
+          "{business} about {course}.") and "{batch}" in pw.editable(t), pw.editable(t))
+    check("  and back, unchanged", pw.from_editable(t, pw.editable(t)) == (t.body, list(t.tokens)))
+    body, params = pw.from_editable(t, "Hi {name}!  {business} here: {course} starts soon,\r\n\n\n\nnext batch {batch}. "
+                                       "Interested?")
+    check("moved placeholders: numbered as they come, the values' order kept; spaces and blank lines tidied",
+          body == "Hi {{1}}! {{2}} here: {{3}} starts soon,\n\nnext batch {{4}}. Interested?"
+          and params == ["name", "business", "course", "batch"], (body, params))
+    body, params = pw.from_editable(t, "Dear student, {business} has {course} for you, {name}. Next batch: {batch}. "
+                                       "Reply YES to join.")
+    check("  business first: {{1}} is the business", params == ["business", "course", "name", "batch"]
+          and pw.in_order(t, ("Ravi", "MK", "Java", "Monday"), params) == ("MK", "Java", "Ravi", "Monday"), params)
+    for text, why in (("Hello {name}, about {course}: {batch}. Thanks.", "Keep {business}"),
+                      ("Hello {name}, {business}, {course}, {batch}, {fee}. Thanks.", "no {fee}"),
+                      ("Hello {name} {name}, {business} {course} {batch} thanks a lot for asking.", "once only"),
+                      ("{name}, thank you for asking {business} about {course}, next batch {batch}. Thanks!",
+                       "start or end"),
+                      ("Thanks for asking {business} about {course}, next batch: {batch}, see you {name}.",
+                       "start or end"),
+                      ("Hello {{1}}, {business} {course} {batch} thank you so much for asking.", "one brace"),
+                      ("Hi {name}, {business}: {course}, {batch} ok.", "mostly placeholders"),
+                      ("Hello {name}, {business} {course} {batch} " + "x" * 1100 + " end.", "WhatsApp allows 1024")):
+        try:
+            pw.from_editable(t, text)
+            got = "accepted"
+        except pw.Refused as exc:
+            got = str(exc)
+        check(f"refused, saying why ({why})", why in got, got)
+    check("a version's name at Meta carries the version and the workspace",
+          pw.version_name("placement_course_list", 3, "b36ca45e-de41-4800-b930-bc0f6e597e0e")
+          == "placement_course_list_v3_b36ca4")
+
+
 # ------------------------------------------------------------------ against a database
 
 
@@ -450,6 +486,73 @@ def flow(urls) -> None:
         check("  a later call: Python's details aren't sent twice; PCB's are", open_now == [("send_course", "PCB Design")],
               open_now)
 
+        print("\n28 Dec (P2): the business changes a message's wording and publishes it")
+        text = client.get("/pipeline/whatsapp").text
+        check("each message can be changed: its form, the placeholders, Callvilo's wording",
+              'action="/pipeline/templates/placement_course_details/publish"' in text and "<code>{batch}</code>" in text
+              and "Change the wording" in text, text[:0])
+        mine = ("Hi {name}! {course} at {business} is filling up. Next batch: {batch}. "
+                "Tap below to see everything. Interested?")
+        r = post(client, "/pipeline/templates/placement_course_details/publish", {"text": mine})
+        made = graph.made_templates.get((pw.version_name("placement_course_details", 2, ws), "en"))
+        check("Publish: version 2 goes to Meta under its own name, numbered as written, examples in that order",
+              r.status_code == 303 and "done=published" in r.headers["location"] and made is not None, r.status_code)
+        sent_body = next(d for w, d in graph.sent if w == "create_template"
+                         and d["name"] == pw.version_name("placement_course_details", 2, ws))
+        check("  its body and buttons", sent_body["components"][0]["text"] == "Hi {{1}}! {{2}} at {{3}} is filling up. "
+              "Next batch: {{4}}. Tap below to see everything. Interested?"
+              and sent_body["components"][0]["example"]["body_text"][0][:3] == ["Ravi", "Python and Data Analytics",
+                                                                               "MayInKrish"]
+              and [b["type"] for b in sent_body["components"][1]["buttons"]] == ["QUICK_REPLY", "QUICK_REPLY", "URL"],
+              sent_body)
+        text = client.get("/pipeline/whatsapp").text
+        check("  the page: version 2 pending; the approved one above keeps going out",
+              "Your version 2:" in text and "keeps going out until it is approved" in text, text[:0])
+        r = post(client, "/pipeline/templates/placement_course_details/publish", {"text": mine})
+        check("  the same wording again: refused, nothing sent", r.status_code == 400
+              and "already sent to Meta" in r.text)
+        r = post(client, "/pipeline/templates/placement_course_details/publish", {"text": "Hello {name} about {course}."})
+        check("  a wording Meta would refuse: refused here, saying why, the text kept in the box", r.status_code == 400
+              and "Keep {business}" in r.text and "Hello {name} about {course}.</textarea>" in r.text)
+        check("  no other workspace's message can be named", post(
+              client, "/pipeline/templates/whatever/publish", {"text": mine}).status_code == 400)
+
+        def course_to(phone, name, said):
+            admin(urls, "UPDATE workspaces SET pilot_numbers = pilot_numbers || %s::text[] WHERE id = %s", [phone], ws)
+            call(urls, ws, phone, 60, "", fields={"name": name, "whatsapp_ok": "yes"}, said=(said,))
+            w.sort()
+            admin(urls, "UPDATE pipeline_tasks SET due_at = now() WHERE status = 'open' AND owner = 'ai'"
+                        " AND kind LIKE 'send\\_%%'")
+            before = len(w.sent("template"))
+            w.send(eleven)
+            return {d["to"]: d["template"] for d in w.sent("template")[before:]}.get(phone, {})
+        got = course_to("+919800000421", "Hari", "Python?")
+        check("while version 2 is with Meta, version 1 goes out", got.get("name") == "placement_course_details"
+              and got["components"][0]["parameters"][0]["text"] == "Hari", got)
+        made["status"] = "APPROVED"
+        w.check_templates()
+        got = course_to("+919800000422", "Indu", "Python?")
+        check("approved: version 2 goes out, its values in its own order",
+              got.get("name") == pw.version_name("placement_course_details", 2, ws)
+              and [p["text"] for p in got["components"][0]["parameters"]][:3] == ["Indu", "Python and Data Analytics",
+                                                                                  "Example Placements"], got)
+        kept = admin(urls, "SELECT m.body FROM whatsapp_messages m JOIN whatsapp_chats c ON c.id = m.chat_id"
+                           " WHERE c.phone = '+919800000422'")
+        check("  the chat keeps what they got, in the business's words",
+              kept and kept[0][0].startswith("Hi Indu! Python and Data Analytics at Example Placements is filling up."),
+              kept)
+        r = post(client, "/pipeline/templates/placement_course_details/publish",
+                 {"text": mine.replace("filling up", "almost full")})
+        made3 = graph.made_templates.get((pw.version_name("placement_course_details", 3, ws), "en"))
+        made3["status"] = "REJECTED"
+        made3["rejected_reason"] = "INVALID_FORMAT"
+        w.check_templates()
+        text = client.get("/pipeline/whatsapp").text
+        got = course_to("+919800000423", "Jaya", "Python?")
+        check("version 3 refused by Meta: the page says so and why; version 2 keeps going out",
+              "Your version 3:" in text and "Invalid format" in text
+              and got.get("name") == pw.version_name("placement_course_details", 2, ws), got.get("name"))
+
         print("\na real number beside the test number")
         admin(urls, "UPDATE workspaces SET name = 'Tester''s workspace' WHERE id = %s", ws)
         karthik = admin(urls, "INSERT INTO employees (workspace_id, name, status, job_type, business_name) VALUES"
@@ -485,6 +588,7 @@ def flow(urls) -> None:
 
 def main() -> None:
     offline()
+    wording_checks()
     with throwaway_database() as urls:
         flow(urls)
     print(f"\n{'all passed' if not failures else f'{failures} FAILED'}")

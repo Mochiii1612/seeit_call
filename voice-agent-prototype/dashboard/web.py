@@ -1910,6 +1910,24 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             return await wa_page(request, session, {"error": "Meta refused: " + "; ".join(refusals)[:600]}, 400)
         return RedirectResponse("/pipeline/whatsapp?done=submitted#templates", status_code=303)
 
+    @app.post("/pipeline/templates/{base}/publish")
+    async def pipeline_template_publish(request: Request, base: str) -> Response:
+        """The business's own wording for one of the Pipeline's messages: a new version, sent to Meta for review;
+        the one before keeps going out until Meta approves it (migrations/0060)."""
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        try:
+            await pipeline_whatsapp.publish_message(db, wa_graph, settings.secret, session, settings.dashboard_url,
+                                                    base[:100], fields.get("text", "")[:3000], client_ip(request))
+        except (pipeline_whatsapp.Refused, pipeline.Refused) as exc:
+            return await wa_page(request, session, {"error": str(exc), "editing": base[:100],
+                                                    "edited": fields.get("text", "")[:3000]}, 400)
+        return RedirectResponse(f"/pipeline/whatsapp?done=published#msg-{base[:100]}", status_code=303)
+
     @app.get("/b/{token}/{which}")
     async def public_brochure(token: str, which: str) -> Response:
         """A Pipeline brochure by its workspace's link: for Meta (which fetches it to send) and the message's

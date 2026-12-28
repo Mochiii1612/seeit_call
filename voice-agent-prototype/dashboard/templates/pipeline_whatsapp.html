@@ -17,7 +17,8 @@
                   "stop": "All contact stopped: no more calls or WhatsApp messages.",
                   "brochure": "Brochure saved. The same link now opens it.",
                   "sample": "Brochure removed: the sample is used again.",
-                  "submitted": "Sent to Meta for review. Approval usually takes from a few minutes to a day; this page shows it."} %}
+                  "submitted": "Sent to Meta for review. Approval usually takes from a few minutes to a day; this page shows it.",
+                  "published": "Your wording is with Meta for review. The message before it keeps going out until Meta approves it."} %}
 {% if done in notices %}<div class="alert alert-notice" role="status">{{ notices[done] }}</div>{% endif %}
 {% if not number %}<div class="alert alert-notice" role="status">No WhatsApp number is connected to this workspace yet. Messages wait until one is.</div>{% endif %}
 {% if not pilot_numbers %}<div class="alert alert-error" role="alert">There are no test numbers yet, so nothing is sent to anyone. Add them on the <a href="/pipeline#pilot">Overview</a>.</div>{% endif %}
@@ -224,12 +225,32 @@
   <ul class="plx-wa-templates">
   {% for t in templates %}
     {% set st = t.status.status if t.status else "" %}
-    <li>
-      <div class="plx-wa-template-top"><strong>{{ t.name }}</strong> <span class="pl-muted">{{ t.category | lower }}</span>
+    <li id="msg-{{ t.name }}">
+      <div class="plx-wa-template-top"><strong>{{ t.title }}</strong> <span class="pl-muted">{{ t.category | lower }}</span>
         {% if st == "APPROVED" %}{{ ui.badge("ok", "Approved") }}{% elif st in ("REJECTED", "DISABLED", "PAUSED") %}{{ ui.badge("no", st | lower | capitalize) }}{% elif st %}{{ ui.badge("warn", st | lower | replace("_", " ") | capitalize) }}{% else %}{{ ui.badge("quiet", "Not sent for review") }}{% endif %}
+        {% if t.version and t.version > 1 %}<span class="pl-muted">your version {{ t.version }}</span>{% endif %}
         {% if t.status and t.status.reason %}<span class="pl-muted">{{ t.status.reason }}</span>{% endif %}</div>
       <blockquote class="pl-quote">{{ t.body }}
         {%- if t.yes or t.brochure %}<span class="pl-buttons">{% if t.yes %}<span>{{ t.yes }}</span><span>{{ t.no }}</span>{% endif %}{% if t.brochure %}<span>View brochure</span>{% endif %}</span>{% endif %}</blockquote>
+      {% if t.pending %}
+        {% set pst = t.pending.status %}
+        <p class="pl-muted">Your version {{ t.pending.version }}:
+          {% if pst in ("REJECTED", "DISABLED", "PAUSED") %}{{ ui.badge("no", pst | lower | capitalize) }}{% if t.pending.reason %} {{ t.pending.reason }}{% endif %}. The message above keeps going out; change the wording and publish again.
+          {% else %}{{ ui.badge("warn", pst | lower | replace("_", " ") | capitalize) }} with Meta. The message above keeps going out until it is approved.{% endif %}</p>
+      {% endif %}
+      {% if can_edit and st %}
+      <details class="plx-edit"{% if editing == t.name %} open{% endif %}>
+        <summary>{{ icon("pencil", 15) }}Change the wording</summary>
+        <form method="post" action="/pipeline/templates/{{ t.name }}/publish">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <label for="text-{{ t.name }}">Message</label>
+          <textarea id="text-{{ t.name }}" name="text" rows="6" maxlength="{{ max_body + 200 }}">{{ edited if editing == t.name else t.text }}</textarea>
+          <p class="pl-muted">Filled in for each person: {% for k in t.tokens %}<code>{{ "{" ~ k ~ "}" }}</code>{{ ", " if not loop.last }}{% endfor %}. Keep each once. The buttons stay as they are.</p>
+          <p class="pl-muted">Publish sends it to Meta for review (usually minutes). Until Meta approves it, the message above keeps going out. Callvilo's wording: <em>{{ t.original }}</em></p>
+          <button class="btn btn-primary" type="submit">Publish</button>
+        </form>
+      </details>
+      {% endif %}
     </li>
   {% endfor %}
   </ul>
