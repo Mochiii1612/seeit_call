@@ -119,6 +119,10 @@ Short notes for whoever works on the other part. Newest first.
   Train the AI (`pipeline.TIMINGS`: call back hour 9 am-7 pm, default 10 am; brochure follow-up 4-168 h, default 24;
   resume reminder 12-336 h, default 48; feedback 3-30 days after the start, default 7); only values that differ
   from the default are kept. The Calls page's rule lines show the workspace's own timings.
+- **Part 6** (29 Dec 2026, migration 0070): the team's open to-dos from before part 4 get their kind's priority and
+  reason (a test checks 0070 against `TASK_PRIORITY`). Production had nothing else to move: every person was on
+  their side, all noted as students, and no open AI step was out of place. QA on the laptop: the Overview, People
+  (filters two to a row on a phone), a person's page ("The team's steps"), To-do, Calls and Train, light and dark.
 - **The AI's to-dos only wait** until part 3 (WhatsApp) and part 4 (automatic calls) carry them out.
 - **Test numbers** (`workspaces.pilot_numbers`, ≤50, Overview): while there are any, only these can be added by hand
   (and, in later parts, messaged or called). The overall summary is put together from the fields (no paid request).

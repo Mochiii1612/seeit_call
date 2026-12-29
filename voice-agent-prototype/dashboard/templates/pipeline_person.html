@@ -131,6 +131,7 @@
       {% endif %}
     </div>
     {% if team_steps %}
+    <p class="field-label plx-steps-label">The team's steps</p>
     <form method="post" action="/pipeline/people/{{ person.id }}" class="plx-act-row plx-team-steps">
       <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="what" value="move">
       {% for key, label in team_steps %}<button class="btn btn-quiet" type="submit" name="segment" value="{{ key }}"{% if key == "lost" %} data-confirm="Move {{ person.name or 'them' }} to Lost / inactive? The AI's calls and messages for them stop."{% endif %}>{{ label }}</button>{% endfor %}

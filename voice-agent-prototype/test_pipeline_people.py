@@ -17,11 +17,13 @@ No network, no API key, no paid request. Needs the laptop's Postgres (dev/compos
 
 import asyncio
 import json
+import re
 import sys
 import uuid
 import warnings
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import psycopg
@@ -112,6 +114,9 @@ def offline() -> None:
                False)
     t = next(t for t in d.tasks if t.kind == "call_back")
     check("  a cold one's is low", t.priority == "low" and t.reason.endswith("Interest: cold"), (t.priority, t.reason))
+    backfill = (Path(__file__).parent / "dashboard/migrations/0070_pipeline_task_priority_backfill.sql").read_text()
+    check("  P6: the backfill (0070) gives the same priority and reason as TASK_PRIORITY", {
+          k: (p, r) for k, p, r in re.findall(r"\('(\w+)', '(\w+)', '([^']+)'\)", backfill)} == pipeline.TASK_PRIORITY)
     check("  the interest level read from what was noted", [pipeline.interest_level({"interest_level": x}) for x in
           ("Warm", "  hot!", "Lukewarm", "", None)] == ["warm", "hot", "", "", ""])
     d = decide(facts(60, "just_asking", {"handoff_reason": "Wants to talk to a counsellor about the batch"}), None,
