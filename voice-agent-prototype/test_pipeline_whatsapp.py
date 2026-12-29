@@ -30,7 +30,7 @@ import psycopg  # noqa: E402
 warnings.filterwarnings("ignore", message="Using `httpx` with `starlette.testclient`")
 from fastapi.testclient import TestClient  # noqa: E402
 
-from dashboard import pipeline, pipeline_whatsapp as pw  # noqa: E402
+from dashboard import pipeline, pipeline_calls as pc, pipeline_whatsapp as pw  # noqa: E402
 from dashboard.db import Database  # noqa: E402
 from dashboard.otp import FakeSender  # noqa: E402
 from dashboard.testdb import throwaway_database  # noqa: E402
@@ -659,6 +659,97 @@ def flow(urls) -> None:
         text = client.get("/whatsapp").text
         check("  the WhatsApp page: one + on each number, Meta's real one (with its +) and its test one (without)",
               "+91 79953 00000" in text and "++" not in text and "+15550000000" in text)
+
+        print("\none student, start to end (29 Dec 2026: the lifecycle plan's parts 1-6 together)")
+        anu, anu_id = "+919800000407", "IN.407"
+        post(client, "/pipeline/templates", {})  # the number connected last: its messages sent for review, approved
+        for t in graph.made_templates.values():
+            t["status"] = "APPROVED"
+        w.check_templates()
+        admin(urls, "UPDATE workspaces SET pilot_numbers = array_append(pilot_numbers, %s) WHERE id = %s", anu, ws)
+        call(urls, ws, anu, 75, "just_asking", fields={"name": "Anu", "caller_type": "Job seeker", "whatsapp_ok": "yes",
+                                                      "interest_level": "Warm"})
+        w.sort()
+        a = person(urls, anu)
+        check("1. a 75 s call, no yes or no: Counselling / decision pending, a job seeker, the course list planned",
+              a[1] == "decision_pending" and ("send_course_list", "ai", "open") in tasks(urls, a[0])
+              and admin(urls, "SELECT contact_type FROM pipeline_people WHERE id = %s", a[0]) == [("job_seeker",)],
+              (a, tasks(urls, a[0])))
+        admin(urls, "UPDATE pipeline_tasks SET due_at = now() - interval '1 minute' WHERE person_id = %s"
+                    " AND status = 'open'", a[0])
+        w.send(datetime.now(INDIA).replace(hour=11, minute=0) + timedelta(days=1))
+        brochure = [s for s in w.sent("template") if s["to"] == anu]
+        check("2. the course list on WhatsApp (with YES / NO); flagged Waiting for reply",
+              [b["template"]["name"] for b in brochure] == ["placement_course_list"]
+              and "Anu" in client.get("/pipeline/people?flag=waiting_reply").text, brochure)
+        calls = lambda: w.run(lambda d: pc.calls_once(d, datetime.now(timezone.utc)))  # noqa: E731
+        admin(urls, "UPDATE pipeline_people SET brochure_sent_at = now() - interval '25 hours' WHERE id = %s", a[0])
+        calls()
+        check("3. no reply after 24 hours: the AI's interest follow-up call planned",
+              ("interest_followup", "ai", "open") in tasks(urls, a[0]), tasks(urls, a[0]))
+        w.tap(anu, anu_id, "Yes, interested")
+        w.replies()
+        check("4. Anu taps YES: Resume pending, the resume request sent; the follow-up call cancelled by itself",
+              person(urls, anu)[1] == "resume_pending" and w.graph.texts()[-1]["text"]["body"] == pw.AFTER_YES
+              and ("interest_followup", "ai", "cancelled") in tasks(urls, a[0]), tasks(urls, a[0]))
+        admin(urls, "UPDATE pipeline_people SET resume_asked_at = now() - interval '49 hours' WHERE id = %s", a[0])
+        calls()
+        check("5. no resume after 2 days: the resume reminder call planned", ("resume_chase", "ai", "open")
+              in tasks(urls, a[0]), tasks(urls, a[0]))
+        graph.media_bytes, graph.media_mime = b"%PDF-1.4 Anu's resume", "application/pdf"
+        w.hook({"type": "document", "document": {"id": "1234567899", "filename": "Anu CV.pdf",
+                                                 "mime_type": "application/pdf"}}, anu, anu_id)
+        w.replies()
+        review = admin(urls, "SELECT priority, reason FROM pipeline_tasks WHERE person_id = %s AND kind = 'review_resume'",
+                       a[0])
+        check("6. the resume arrives: Resume received, the reminder cancelled by itself, the team reviews it (medium)",
+              person(urls, anu)[1] == "resume_received" and ("resume_chase", "ai", "cancelled") in tasks(urls, a[0])
+              and review == [("medium", "Their resume came on WhatsApp")], (tasks(urls, a[0]), review))
+        r = post(client, f"/pipeline/people/{a[0]}", {"what": "move", "segment": "qualified"})
+        check("7. the team marks Qualified / ready to enrol (one of its own steps)", r.status_code == 303
+              and admin(urls, "SELECT segment, segment_by FROM pipeline_people WHERE id = %s", a[0])
+              == [("qualified", "team")])
+        batch = admin(urls, "INSERT INTO pipeline_batches (workspace_id, course, starts_on, mode) VALUES (%s,"
+                            " 'Python', %s, 'offline') RETURNING id", ws, date.today() + timedelta(days=1))[0][0]
+        r = post(client, f"/pipeline/people/{a[0]}", {"what": "enrolled", "batch": str(batch)})
+        calls()
+        check("8. enrolled in a batch starting tomorrow: the reminder call and WhatsApp planned",
+              person(urls, anu)[1] == "enrolled" and ("batch_reminder", "ai", "open") in tasks(urls, a[0])
+              and ("wa_batch_reminder", "ai", "open") in tasks(urls, a[0]), tasks(urls, a[0]))
+        admin(urls, "UPDATE pipeline_tasks SET due_at = now() - interval '1 minute' WHERE person_id = %s"
+                    " AND kind = 'wa_batch_reminder' AND status = 'open'", a[0])
+        w.send(datetime.now(INDIA).replace(hour=11, minute=0) + timedelta(days=1))
+        check("  the batch reminder goes on WhatsApp", [s["template"]["name"] for s in w.sent("template")
+                                                       if s["to"] == anu][-1] == "placement_batch_reminder")
+        call(urls, ws, anu, 9, "", at=datetime.now(timezone.utc))
+        w.sort()
+        check("9. a short call later never moves her back down: still Enrolled, no call back",
+              person(urls, anu)[1] == "enrolled" and ("short_callback", "ai", "open") not in tasks(urls, a[0]))
+        page = client.get(f"/pipeline/people/{a[0]}").text
+        check("10. her page tells the whole story", all(x in page for x in (
+              "Anu CV.pdf", "Enrolled", "Interest level", "Warm")), page[:0])
+        rao, when = "+919800000408", datetime.now(INDIA).replace(hour=11, minute=0, second=0, microsecond=0) + timedelta(days=1)
+        admin(urls, "UPDATE workspaces SET pilot_numbers = array_append(pilot_numbers, %s) WHERE id = %s", rao, ws)
+        call(urls, ws, rao, 90, "booked", fields={"name": "Dr. Latha", "caller_type": "HOD, ECE", "college": "KITS",
+                                                  "requirements": "Training for 120 final-year students",
+                                                  "whatsapp_ok": "yes"}, callback_at=when)
+        w.sort()
+        h = person(urls, rao)
+        confirm = admin(urls, "SELECT priority FROM pipeline_tasks WHERE person_id = %s AND kind = 'confirm_meeting'"
+                              " AND status = 'open'", h[0])
+        check("college 1. an HOD agrees a day on the call: Meeting proposed, the team confirms it (high)",
+              h[1] == "meeting_proposed" and confirm == [("high",)], (h, tasks(urls, h[0])))
+        r = post(client, f"/pipeline/people/{h[0]}", {"what": "meeting", "meeting_at": when.strftime("%Y-%m-%dT%H:%M")})
+        calls()
+        check("college 2. the team sets it: Meeting booked; the day before, the reminder call and WhatsApp planned",
+              person(urls, rao)[1] == "meeting_booked" and ("meeting_reminder", "ai", "open") in tasks(urls, h[0])
+              and ("wa_meeting_reminder", "ai", "open") in tasks(urls, h[0]), tasks(urls, h[0]))
+        post(client, f"/pipeline/people/{h[0]}", {"what": "move", "segment": "meeting_completed"})
+        check("college 3. Meeting completed (a team step): the reminders cancelled by themselves",
+              person(urls, rao)[1] == "meeting_completed" and not any(
+                  k in ("meeting_reminder", "wa_meeting_reminder") and st == "open" for k, _, st in tasks(urls, h[0])),
+              tasks(urls, h[0]))
+
 
         print("\nanother workspace")
         with psycopg.connect(urls.dashboard, autocommit=False) as conn:
