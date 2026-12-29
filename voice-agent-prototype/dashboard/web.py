@@ -1372,6 +1372,22 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                                     {"error": str(exc), "script_typed": {kind: text[:4000]}}, 400)
         return train_back(employee_id, done, f"script-{kind}")
 
+    @app.post("/pipeline/train/timings")
+    async def pipeline_train_timings(request: Request) -> Response:
+        """The follow-up timings (P5, 29 Dec 2026): saved, or Callvilo's again; used from the rules' next look."""
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        employee_id = fields.get("employee", "")
+        try:
+            done = await pipeline_train.save_timings(db, session, fields, client_ip(request))
+        except pipeline_train.Refused as exc:
+            return await train_page(request, session, employee_id or None, {"error": str(exc)}, 400)
+        return train_back(employee_id, done, "timings")
+
     @app.post("/pipeline/train/publish")
     async def pipeline_train_publish(request: Request) -> Response:
         """Publish from Train the AI, after its confirmation: the employee's own publishing (the same checks,

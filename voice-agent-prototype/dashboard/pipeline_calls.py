@@ -49,15 +49,17 @@ class Rule:
 
 RULES = (
     Rule("first_call", "First call", "Someone the team adds: the AI calls them to introduce the training."),
-    Rule("short_callback", "Call again", "A call under 30 seconds: the AI calls back once, the next morning."),
+    Rule("short_callback", "Call again",
+         "A call under 30 seconds (Contact attempted): the AI calls back once, the next day at {call_again}."),
     Rule("interest_followup", "Interest follow-up",
-         "The brochure went on WhatsApp and there's no reply after 24 hours: the AI calls once to ask."),
+         "Counselling / decision pending, the brochure sent and no reply after {interest_followup}: the AI calls once"
+         " to ask."),
     Rule("resume_chase", "Resume reminder",
-         "Interested, but no resume 2 days after we asked: the AI calls once to remind them."),
+         "Resume pending, no resume {resume_chase} after we asked: the AI calls once to remind them."),
     Rule("batch_reminder", "Batch reminder",
          "The day before an enrolled student's batch starts: a reminder call and a WhatsApp reminder."),
     Rule("feedback", "Feedback call",
-         "7 days after their batch started: the AI asks how it's going (0 to 10, and why)."),
+         "{feedback} after their batch started: the AI asks how it's going (0 to 10, and why)."),
     Rule("meeting_reminder", "Meeting reminder",
          "The day before an HOD's meeting: a reminder call and a WhatsApp reminder."),
     Rule("agreed_callback", "Call back as asked",
@@ -66,9 +68,7 @@ RULES = (
 STEPS = {r.key: r for r in RULES}
 CALL_KINDS = tuple(STEPS)
 CONVERSATION = ("first_call", "short_callback", "interest_followup", "agreed_callback")  # sorted like any call they make
-FOLLOWUP_AFTER = timedelta(hours=24)
-RESUME_AFTER = timedelta(hours=48)
-FEEDBACK_FROM_DAYS, FEEDBACK_UNTIL_DAYS = 7, 14
+FEEDBACK_WINDOW_DAYS = 7  # a feedback call is still made up to a week after its day (the AI was off, say)
 QUEUE_AT_ONCE = 30
 INDIA = ZoneInfo("Asia/Kolkata")
 
@@ -86,6 +86,25 @@ NOT_REACHED = {
 
 def rule_on(rules: dict | None, key: str) -> bool:
     return (rules or {}).get(key) is not False
+
+
+def hour_text(hour: int) -> str:
+    return f"{hour % 12 or 12} {'am' if hour < 12 else 'pm'}"
+
+
+def span_text(n: int, unit: str) -> str:
+    """48 hours is "2 days"; 24 and 36 hours stay hours."""
+    if unit == "hours" and n >= 48 and n % 24 == 0:
+        n, unit = n // 24, "days"
+    return f"{n} {unit[:-1] if n == 1 else unit}"
+
+
+def rule_text(rule: Rule, timing: dict[str, int]) -> str:
+    """A rule's line on the Calls page, with the workspace's own timings."""
+    return rule.when.format(call_again=hour_text(timing["call_again_hour"]),
+                            interest_followup=span_text(timing["interest_followup_hours"], "hours"),
+                            resume_chase=span_text(timing["resume_chase_hours"], "hours"),
+                            feedback=span_text(timing["feedback_days"], "days").capitalize())
 
 
 def local_midnight(day, tz: ZoneInfo) -> datetime:
@@ -127,8 +146,10 @@ async def rules_for(q, ws: dict, now: datetime) -> list[str]:
     """The rules' new to-dos in one workspace (its transaction)."""
     tz = ZoneInfo(ws["timezone"] or "Asia/Kolkata")
     rules = ws["pipeline_rules"] or {}
+    timing = pipeline.timings(ws.get("pipeline_timings"))
     today = now.astimezone(tz).date()
     tomorrow = today + timedelta(days=1)
+    feedback_from, feedback_until = timing["feedback_days"], timing["feedback_days"] + FEEDBACK_WINDOW_DAYS
     lines: list[str] = []
 
     def said(person, what):
@@ -137,22 +158,21 @@ async def rules_for(q, ws: dict, now: datetime) -> list[str]:
     if rule_on(rules, "interest_followup"):
         for p in await q.all("SELECT * FROM pipeline_people WHERE workspace_id = %(ws)s AND segment = 'decision_pending'"
                              " AND kind = 'student' AND NOT no_contact AND brochure_sent_at <= %(t)s",
-                             t=now - FOLLOWUP_AFTER):
+                             t=now - timedelta(hours=timing["interest_followup_hours"])):
             if await _make(q, p, "interest_followup", "Follow-up call: did they see the brochure, are they interested?",
                            now, ""):
                 said(p, "interest_followup")
     if rule_on(rules, "resume_chase"):
-        for p in await q.all("SELECT * FROM pipeline_people WHERE workspace_id = %(ws)s"
-                             " AND segment IN ('interested', 'resume_pending')"
+        for p in await q.all("SELECT * FROM pipeline_people WHERE workspace_id = %(ws)s AND segment = 'resume_pending'"
                              " AND kind = 'student' AND NOT no_contact AND resume_at IS NULL"
-                             " AND resume_asked_at <= %(t)s", t=now - RESUME_AFTER):
+                             " AND resume_asked_at <= %(t)s", t=now - timedelta(hours=timing["resume_chase_hours"])):
             if await _make(q, p, "resume_chase", "Reminder call: send the resume on WhatsApp", now, ""):
                 said(p, "resume_chase")
     batch_people = await q.all(
         "SELECT p.*, b.course, b.starts_on FROM pipeline_people p JOIN pipeline_batches b ON b.id = p.batch_id"
         " AND b.workspace_id = p.workspace_id WHERE p.workspace_id = %(ws)s AND p.segment = 'enrolled'"
         " AND NOT p.no_contact AND b.starts_on BETWEEN %(old)s AND %(tomorrow)s",
-        old=today - timedelta(days=FEEDBACK_UNTIL_DAYS), tomorrow=tomorrow)
+        old=today - timedelta(days=feedback_until), tomorrow=tomorrow)
     for p in batch_people:
         ref = f"{p['batch_id']}:{p['starts_on']:%Y-%m-%d}"
         if p["starts_on"] == tomorrow and rule_on(rules, "batch_reminder"):
@@ -161,7 +181,7 @@ async def rules_for(q, ws: dict, now: datetime) -> list[str]:
             if p["whatsapp_ok"] is True:
                 await _make(q, p, "wa_batch_reminder", f"WhatsApp reminder: the {p['course']} batch starts tomorrow",
                             now, ref)
-        if (today - timedelta(days=FEEDBACK_UNTIL_DAYS) < p["starts_on"] <= today - timedelta(days=FEEDBACK_FROM_DAYS)
+        if (today - timedelta(days=feedback_until) < p["starts_on"] <= today - timedelta(days=feedback_from)
                 and rule_on(rules, "feedback")):
             if await _make(q, p, "feedback", f"Feedback call: how is the {p['course']} batch going?", now, ref):
                 said(p, "feedback")
@@ -233,7 +253,8 @@ async def queue_for(q, ws: dict, now: datetime) -> list[str]:
     tz = ZoneInfo(ws["timezone"] or "Asia/Kolkata")
     rules = ws["pipeline_rules"] or {}
     tasks = await q.all(
-        "SELECT t.id, t.kind, t.person_id, t.due_at, t.title, p.phone, p.no_contact, p.meeting_at, b.starts_on"
+        "SELECT t.id, t.kind, t.person_id, t.due_at, t.title, t.ref, p.phone, p.no_contact, p.meeting_at, p.segment,"
+        " b.starts_on"
         " FROM pipeline_tasks t JOIN pipeline_people p ON p.id = t.person_id AND p.workspace_id = t.workspace_id"
         " LEFT JOIN pipeline_batches b ON b.id = p.batch_id AND b.workspace_id = p.workspace_id"
         " WHERE t.workspace_id = %(ws)s AND t.status = 'open' AND t.owner = 'ai' AND t.kind = ANY(%(k)s)"
@@ -247,6 +268,10 @@ async def queue_for(q, ws: dict, now: datetime) -> list[str]:
         who = mask(t["phone"])
         if not rule_on(rules, t["kind"]):
             await _wait(q, t["id"], "Waiting: this rule is switched off")
+            continue
+        if not t["ref"].startswith("team:") and not pipeline.step_fits(t["kind"], t["segment"]):
+            # the trigger cancels these (a safety net); the team's own Call now is theirs to try on anyone
+            await _drop(q, t, f"Not called: they are on {pipeline.SEGMENTS[t['segment']][0]} now")
             continue
         if why := await _blocked(q, t, ws["pilot_numbers"]):
             await _drop(q, t, why)
@@ -335,7 +360,8 @@ async def calls_once(db: Database, now: datetime | None = None) -> list[str]:
     for s in spaces:
         try:
             async with db.workspace(s["workspace_id"], None) as q:
-                ws = await q.one("SELECT timezone, pilot_numbers, pipeline_rules FROM workspaces WHERE id = %(ws)s")
+                ws = await q.one("SELECT timezone, pilot_numbers, pipeline_rules, pipeline_timings FROM workspaces"
+                                 " WHERE id = %(ws)s")
                 lines += await settle_for(q, now)
                 lines += await rules_for(q, ws, now)
                 lines += await queue_for(q, ws, now)
@@ -356,7 +382,7 @@ async def calls_view(db: Database, session: Session, now: datetime | None = None
     async with db.workspace(session.workspace_id, session.user_id) as q:
         ws = await pipeline._on(q)
         tz = ZoneInfo(ws["timezone"] or "Asia/Kolkata")
-        rules_row = await q.one("SELECT pipeline_rules FROM workspaces WHERE id = %(ws)s")
+        rules_row = await q.one("SELECT pipeline_rules, pipeline_timings FROM workspaces WHERE id = %(ws)s")
         hours = await q.one("SELECT from_time, to_time, days, max_attempts, retry_gap_min FROM callout_settings"
                             " WHERE workspace_id = %(ws)s")
         waiting = await q.all(
@@ -394,7 +420,9 @@ async def calls_view(db: Database, session: Session, now: datetime | None = None
         r["step"] = STEPS[r["pipeline_step"]].label if r["pipeline_step"] in STEPS else r["pipeline_step"]
         r["state"] = STATUS_TEXT.get(r["status"], r["status"])
         r["when"] = _when(r["closed_at"], tz) if r["closed_at"] else ""
-    return {"rules": [{"key": r.key, "label": r.label, "when": r.when, "on": rule_on(rules, r.key)} for r in RULES],
+    timing = pipeline.timings(rules_row["pipeline_timings"])
+    return {"rules": [{"key": r.key, "label": r.label, "when": rule_text(r, timing), "on": rule_on(rules, r.key)}
+                      for r in RULES],
             "hours": hours, "waiting": waiting, "recent": recent, "pilot_count": len(ws["pilot_numbers"] or [])}
 
 

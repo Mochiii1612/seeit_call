@@ -62,6 +62,16 @@ def offline() -> None:
     check("under 30 seconds: Call again, the AI calls back once, tomorrow at 10 am",
           d.segment == "contact_attempted" and kinds(d) == [("short_callback", "ai")]
           and d.tasks[0].due_at == datetime(2026, 12, 27, 10, 0, tzinfo=INDIA), (d.segment, kinds(d)))
+    d = decide(facts(12), None, NOW, INDIA, False, (), 15)
+    check("  P5: the owner's hour for it (3 pm)", d.tasks[0].due_at == datetime(2026, 12, 27, 15, 0, tzinfo=INDIA))
+    check("  the timings: the owner's in range, else Callvilo's", pipeline.timings(
+          {"call_again_hour": 15, "interest_followup_hours": 2, "resume_chase_hours": True, "feedback_days": "9"})
+          == {"call_again_hour": 15, "interest_followup_hours": 24, "resume_chase_hours": 48, "feedback_days": 7})
+    d = decide(facts(12), {"segment": "decision_pending", "kind": "student"}, NOW, INDIA, False)
+    check("  a short call from someone deciding: no call back planned (that step is for Contact attempted)",
+          d.segment == "decision_pending" and not d.tasks, (d.segment, kinds(d)))
+    check("  each step and its lists", pipeline.step_fits("resume_chase", "resume_pending")
+          and not pipeline.step_fits("resume_chase", "interested") and pipeline.step_fits("agreed_callback", "qualified"))
     d = decide(facts(9), {"segment": "contact_attempted", "kind": "student"}, NOW, INDIA, True)
     check("  short again after the call back: No response, nothing more", d.segment == "lost" and not d.tasks)
     d = decide(facts(9), {"segment": "contact_attempted", "kind": "student"}, NOW, INDIA, False)
@@ -436,6 +446,28 @@ def flow(urls) -> None:
         check("  a newer call that says no: Not interested, stamped as the AI's", person(urls, "+919800000109")[1]
               == "not_interested" and admin(urls, "SELECT segment_by FROM pipeline_people WHERE id = %s", gita[0])
               == [("ai",)])
+
+        print("\nfollow-ups tied to lists (P5)")
+        lists = admin(urls, "SELECT pipeline_step_lists()")[0][0]
+        check("the database's step lists are pipeline.STEP_LISTS", {k: tuple(v) for k, v in lists.items()}
+              == pipeline.STEP_LISTS, lists)
+        uma = admin(urls, "INSERT INTO pipeline_people (workspace_id, phone, kind, segment) VALUES (%s, '+919800000141',"
+                          " 'student', 'resume_pending') RETURNING id", ws)[0][0]
+        for kind in ("resume_chase", "agreed_callback", "ask_resume"):
+            admin(urls, "INSERT INTO pipeline_tasks (workspace_id, person_id, kind, title, owner) VALUES (%s, %s, %s,"
+                        " 'x', 'ai')", ws, uma, kind)
+        admin(urls, "UPDATE pipeline_people SET segment = 'resume_received' WHERE id = %s", uma)
+        check("her resume came: the resume reminder cancelled; the call back she asked for and the rest stay",
+              sorted(tasks(urls, uma)) == [("agreed_callback", "ai", "open"), ("ask_resume", "ai", "open"),
+                                           ("resume_chase", "ai", "cancelled")]
+              and admin(urls, "SELECT result FROM pipeline_tasks WHERE person_id = %s AND kind = 'resume_chase'", uma)
+              == [("Not needed any more: they moved to another list",)], tasks(urls, uma))
+        admin(urls, "INSERT INTO pipeline_tasks (workspace_id, person_id, kind, title, owner) VALUES (%s, %s,"
+                    " 'interest_followup', 'x', 'team')", ws, uma)
+        admin(urls, "UPDATE pipeline_people SET name = 'Uma' WHERE id = %s", uma)
+        check("  the team's to-dos are never touched, nor anything when the list stays",
+              ("interest_followup", "team", "open") in tasks(urls, uma))
+        admin(urls, "DELETE FROM pipeline_people WHERE id = %s", uma)
 
         print("\nthe pages")
         text = client.get("/pipeline").text

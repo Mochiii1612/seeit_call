@@ -2734,6 +2734,7 @@ html[data-theme="dark"] .plx-wa-templates li { border: 1px solid var(--v3-line);
   html[data-theme="dark"] .plx-wa-person { border-left: 0; border-top: 1px solid var(--v3-line); }
 }
 html[data-theme="dark"] .plx-train-main .plx-card-head h2 .icon { color: var(--v3-blue); }
+html[data-theme="dark"] .plx-timing-row { color: var(--v3-ink); }
 html[data-theme="dark"] .plx-train-history { border-top: 1px solid var(--v3-line); }
 html[data-theme="dark"] .plx-train-history summary { color: var(--v3-blue); }
 html[data-theme="dark"] .plx-train-history li { border-top: 1px solid var(--v3-line); }

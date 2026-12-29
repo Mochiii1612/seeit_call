@@ -82,7 +82,7 @@
 <section class="plx-card plx-rules" id="rules" aria-labelledby="rules-heading">
   <div class="plx-card-head">
     <div><h2 id="rules-heading">{{ icon("sliders", 18) }}Call rules</h2>
-      <p>Each rule makes the AI's follow-up calls by itself. {% if hours %}Calling hours: {{ hours.from_time.strftime("%-I:%M %p") }} to {{ hours.to_time.strftime("%-I:%M %p") }}, {{ days_text }}; up to {{ hours.max_attempts }} tries, {{ hours.retry_gap_min }} minutes apart.{% else %}Calling hours: 10 AM to 7 PM, Monday to Saturday (until changed).{% endif %} <a href="/calls-out">Change the calling hours</a></p></div>
+      <p>Each rule makes the AI's follow-up calls by itself. {% if hours %}Calling hours: {{ hours.from_time.strftime("%-I:%M %p") }} to {{ hours.to_time.strftime("%-I:%M %p") }}, {{ days_text }}; up to {{ hours.max_attempts }} tries, {{ hours.retry_gap_min }} minutes apart.{% else %}Calling hours: 10 AM to 7 PM, Monday to Saturday (until changed).{% endif %} <a href="/calls-out">Change the calling hours</a> · <a href="/pipeline/train#timings">Change the follow-up timings</a></p></div>
     <span class="plx-badge plx-seg-info">{{ rules | selectattr("on") | list | count }} of {{ rules | count }} on</span>
   </div>
   <form method="post" action="/pipeline/calls/rules">

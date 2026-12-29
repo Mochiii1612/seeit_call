@@ -20,7 +20,7 @@ import json
 import uuid
 from datetime import date, timedelta
 
-from dashboard import activity, catalogue, compose, onboarding
+from dashboard import activity, catalogue, compose, onboarding, pipeline
 from dashboard.auth import Session
 from dashboard.db import Database
 from voice_agent import outbound
@@ -119,6 +119,7 @@ async def page(db: Database, session: Session, employee_id: str | None, today: d
                                   v=chosen["live_version_id"]) if chosen and chosen["live_version_id"] else None
         batches = await q.all("SELECT * FROM pipeline_batches WHERE workspace_id = %(ws)s ORDER BY starts_on, course")
         call_scripts = await scripts(q)
+        saved_timings = (await q.one("SELECT pipeline_timings FROM workspaces WHERE id = %(ws)s"))["pipeline_timings"]
         facts = (await q.one("SELECT count(*) AS n FROM facts WHERE workspace_id = %(ws)s AND employee_id = %(e)s"
                              " AND enabled", e=chosen["id"]))["n"] if chosen else 0
         pilot_calls = (await q.one("SELECT count(DISTINCT call_id) AS n FROM pipeline_events WHERE workspace_id = %(ws)s"
@@ -153,7 +154,60 @@ async def page(db: Database, session: Session, employee_id: str | None, today: d
             "live": live_prompt, "in_live": in_live,
             "starter": starter_text(_business(chosen, workspace), compose.clean_line(workspace["city"] or "", 80)),
             "can_edit": can_edit(session), "sample_count": sum(1 for b in batches if b["sample"]),
-            "call_scripts": call_scripts, "max_script": outbound.MAX_SCRIPT}
+            "call_scripts": call_scripts, "max_script": outbound.MAX_SCRIPT,
+            "timings": timing_rows(saved_timings)}
+
+
+# The follow-up timings (P5, migrations/0069): what the owner sees for each, and its unit. pipeline.TIMINGS has the
+# default and the limits.
+TIMING_TEXT = {"call_again_hour": ("Call back after a missed or short call", "The next day at", "hour"),
+               "interest_followup_hours": ("No reply to the brochure", "Call after", "hours"),
+               "resume_chase_hours": ("No resume after we asked", "Remind after", "hours"),
+               "feedback_days": ("Feedback after a batch starts", "Call after", "days")}
+
+
+def timing_rows(saved: dict | None) -> list[dict]:
+    now = pipeline.timings(saved)
+    return [{"key": k, "title": title, "lead": lead, "unit": unit, "value": now[k],
+             "default": pipeline.TIMINGS[k][0], "low": pipeline.TIMINGS[k][1], "high": pipeline.TIMINGS[k][2],
+             "own": now[k] != pipeline.TIMINGS[k][0],
+             "hours": [(h, f"{h % 12 or 12} {'am' if h < 12 else 'pm'}") for h in range(pipeline.TIMINGS[k][1],
+                                                                                   pipeline.TIMINGS[k][2] + 1)]
+             if unit == "hour" else []}
+            for k, (title, lead, unit) in TIMING_TEXT.items()]
+
+
+async def save_timings(db: Database, session: Session, fields: dict, ip: str | None) -> str:
+    """Keeps the follow-up timings (only those not Callvilo's default); used from the rules' next look, no publish.
+    Returns "timings_saved", "timings_reset" or "same"."""
+    if not can_edit(session):
+        raise Refused("Only the workspace's owner or a manager can change the follow-up timings.")
+    own: dict[str, int] = {}
+    if not fields.get("reset"):
+        for key, (title, _, unit) in TIMING_TEXT.items():
+            default, low, high = pipeline.TIMINGS[key]
+            raw = str(fields.get(key, "")).strip()
+            try:
+                value = int(raw) if raw else default
+            except ValueError:
+                raise Refused(f"{title}: give a whole number.") from None
+            if not low <= value <= high:
+                span = (f"between {low} and {high} {unit}" if unit != "hour"
+                        else f"between {low % 12 or 12} am and {high % 12 or 12} pm")
+                raise Refused(f"{title}: choose {span}.")
+            if value != default:
+                own[key] = value
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        if not await enabled(q):
+            raise Refused("The Pipeline is off for this workspace.")
+        was = (await q.one("SELECT pipeline_timings FROM workspaces WHERE id = %(ws)s"))["pipeline_timings"] or {}
+        if pipeline.timings(was) == pipeline.timings(own):
+            return "same"
+        await q.execute("UPDATE workspaces SET pipeline_timings = %(t)s::jsonb WHERE id = %(ws)s", t=json.dumps(own))
+        await activity.add(q, session, "pipeline.timings", target="Follow-up timings",
+                           before=", ".join(f"{k} {v}" for k, v in sorted(was.items()))[:200] or "Callvilo's",
+                           after=", ".join(f"{k} {v}" for k, v in sorted(own.items()))[:200] or "Callvilo's", ip=ip)
+    return "timings_saved" if own else "timings_reset"
 
 
 SCRIPT_KINDS = {"student": "Students", "college": "Colleges"}

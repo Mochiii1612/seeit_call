@@ -121,6 +121,13 @@ def offline() -> None:
     check("  a callback is as it was: books, writes a lead, not a Pipeline call", other.books and other.writes_lead
           and not other.pipeline)
     check("rules: on unless switched off", pc.rule_on({}, "feedback") and not pc.rule_on({"feedback": False}, "feedback"))
+    own = pipeline.timings({"interest_followup_hours": 36, "resume_chase_hours": 72, "call_again_hour": 15,
+                            "feedback_days": 1})
+    check("P5: a rule's line with the owner's timings (36 hours, 3 days, 3 pm); out of range is Callvilo's",
+          "no reply after 36 hours" in pc.rule_text(pc.STEPS["interest_followup"], own)
+          and "no resume 3 days after" in pc.rule_text(pc.STEPS["resume_chase"], own)
+          and "the next day at 3 pm" in pc.rule_text(pc.STEPS["short_callback"], own)
+          and pc.rule_text(pc.STEPS["feedback"], own).startswith("7 days after"), own)
     tomorrow = date(2027, 1, 4)
     check("a batch reminder is worth making until the batch's day begins",
           pc.call_by({"kind": "batch_reminder", "starts_on": tomorrow}, INDIA)
@@ -293,6 +300,9 @@ def flow(urls) -> None:
         check("the Calls page: the eight rules (28 Dec: call back as asked), all on; what waits; what was made",
               page.count('type="checkbox"') == 8 and page.count(" checked") == 8 and "Waiting" in page
               and "Not reached" in page and "Mohan" in page, page[:0])
+        check("  P5: the rules say their timings and lists", "no reply after 24 hours" in page
+              and "no resume 2 days after we asked" in page and "the next day at 10 am" in page
+              and "7 days after their batch started" in page, page[:0])
         r = post(client, "/pipeline/calls/rules", {f"on_{k}": "1" for k in pc.STEPS if k != "interest_followup"})
         check("  a rule switched off, logged", r.status_code == 303 and admin(
               urls, "SELECT pipeline_rules FROM workspaces WHERE id = %s", ws)[0][0] == {"interest_followup": False}
@@ -310,6 +320,14 @@ def flow(urls) -> None:
         admin(urls, "UPDATE pipeline_tasks t SET status = 'done' FROM pipeline_people p WHERE p.id = t.person_id"
                     " AND p.phone = %s AND t.kind = 'ask_resume'", p[5])
         admin(urls, "UPDATE pipeline_people SET resume_asked_at = now() - interval '49 hours' WHERE phone = %s", p[5])
+        calls(now)
+        check("P5: the resume reminder is for Resume pending only: still Interested, none", queued(urls, p[5]) == []
+              and tasks(urls, p[5], "resume_chase") == [], tasks(urls, p[5]))
+        admin(urls, "UPDATE pipeline_people SET segment = 'resume_pending' WHERE phone = %s", p[5])
+        admin(urls, "UPDATE workspaces SET pipeline_timings = '{\"resume_chase_hours\": 72}' WHERE id = %s", ws)
+        calls(now)
+        check("  the owner's timing: 3 days, so not yet at 49 hours", queued(urls, p[5]) == [])
+        admin(urls, "UPDATE workspaces SET pipeline_timings = '{}' WHERE id = %s", ws)
         calls(now)
         oid = queued(urls, p[5])[0][0]
         check("resume reminder: 2 days after asking, no resume yet", queued(urls, p[5])[0][2] == "resume_chase")

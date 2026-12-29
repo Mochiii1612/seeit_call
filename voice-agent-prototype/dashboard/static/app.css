@@ -6655,6 +6655,12 @@ html[data-theme="dark"] .plx-wa-pdf { background: #2E1B20; color: #F08A80; }
 .plx-train-links { margin: 12px 0 0; font-size: 13.5px; }
 .plx-train-links a { display: inline-flex; align-items: center; gap: 6px; }
 .plx-train-foot { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-top: 10px; }
+.plx-timings { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+.plx-timings .plx-train-foot { grid-column: 1 / -1; }
+.plx-timing { display: flex; flex-direction: column; gap: 6px; }
+.plx-timing-row { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--v3-ink); }
+.plx-timing-row .field { width: 96px; }
+.plx-timing-row select.field { width: 110px; }
 .plx-train-foot .cw-count { font-variant-numeric: tabular-nums; font-weight: 600; font-size: 13px; }
 .plx-train-foot .pl-muted { flex: 1; font-size: 13px; }
 .plx-train-history { margin-top: 14px; border-top: 1px solid var(--v3-line); padding-top: 12px; }

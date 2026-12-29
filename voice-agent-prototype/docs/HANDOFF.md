@@ -108,6 +108,17 @@ Short notes for whoever works on the other part. Newest first.
   the to-dos a step makes needless. People filters: flag, who they are, interest (hot, warm, cold). The sheet's tabs
   are now Interested, Deciding, Call again, Enrolled, Closed, Colleges, To-do (with Priority and Why), All calls; a
   sheet made before gets the new tabs added and keeps its old ones, no longer written.
+- **Follow-ups tied to lists** (29 Dec 2026, part 5, migration 0069): each automatic step is for one or more lists
+  (`pipeline.STEP_LISTS`, the same as SQL `pipeline_step_lists()`, a test checks): the resume reminder only on
+  Resume pending, the interest follow-up only on Counselling / decision pending, reminders and feedback only on
+  Enrolled / Meeting booked, the call back after a short call only on the early lists. The trigger
+  `pipeline_people_steps` cancels the AI's open steps that don't fit when someone moves (any writer: team, call,
+  WhatsApp, rule); `decide` never plans one that doesn't fit; `queue_for` drops one as a safety net. The first
+  call (someone uploaded may come on Interested), a call back they asked for and the WhatsApp sends are not tied to
+  a list. Timings: `workspaces.pipeline_timings`, edited on
+  Train the AI (`pipeline.TIMINGS`: call back hour 9 am-7 pm, default 10 am; brochure follow-up 4-168 h, default 24;
+  resume reminder 12-336 h, default 48; feedback 3-30 days after the start, default 7); only values that differ
+  from the default are kept. The Calls page's rule lines show the workspace's own timings.
 - **The AI's to-dos only wait** until part 3 (WhatsApp) and part 4 (automatic calls) carry them out.
 - **Test numbers** (`workspaces.pilot_numbers`, ≤50, Overview): while there are any, only these can be added by hand
   (and, in later parts, messaged or called). The overall summary is put together from the fields (no paid request).

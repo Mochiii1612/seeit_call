@@ -22,7 +22,9 @@
                   "restored": "The earlier version is back in the box as a draft. Publish to make it live.",
                   "batch": "Batches updated. Publish to make the change live.",
                   "script_saved": "Call script saved. The AI follows it from its next first call: no need to publish.",
-                  "script_reset": "Callvilo's wording is back. The AI follows it from its next first call."} %}
+                  "script_reset": "Callvilo's wording is back. The AI follows it from its next first call.",
+                  "timings_saved": "Follow-up timings saved. They apply from the next follow-up: no need to publish.",
+                  "timings_reset": "Callvilo's follow-up timings are back."} %}
 {% if done in notices %}<div class="alert alert-notice" role="status">{{ notices[done] }}</div>{% endif %}
 
 {% if not employee %}
@@ -137,6 +139,33 @@
       </div>
     {% endfor %}
     </div>
+  </section>
+
+  <section class="plx-card" aria-labelledby="timings-heading" id="timings">
+    <div class="plx-card-head"><h2 id="timings-heading">{{ icon("clock", 18) }}Follow-up timings</h2></div>
+    <p class="card-sub">When the AI follows up on its own. Each follow-up is for one list: the resume reminder only for someone on Resume pending, the brochure follow-up only on Counselling / decision pending. When someone moves to another list (they enrol, say no, send their resume, or a meeting is moved), the follow-ups that no longer fit are cancelled. Meeting and batch reminders go the day before. Changes apply from the next follow-up; no need to publish. Switch each follow-up on or off on the <a href="/pipeline/calls">Calls</a> page.</p>
+    <form method="post" action="/pipeline/train/timings" class="plx-timings">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="employee" value="{{ employee.id if employee else '' }}">
+      {% for t in timings %}
+      <div class="plx-timing">
+        <label class="field-label" for="timing-{{ t.key }}">{{ t.title }}</label>
+        <span class="plx-timing-row">{{ t.lead }}
+          {% if t.unit == "hour" %}
+          <select class="field" id="timing-{{ t.key }}" name="{{ t.key }}"{% if not can_edit %} disabled{% endif %}>
+            {% for h, text in t.hours %}<option value="{{ h }}"{% if h == t.value %} selected{% endif %}>{{ text }}</option>{% endfor %}</select>
+          {% else %}
+          <input class="field" type="number" id="timing-{{ t.key }}" name="{{ t.key }}" value="{{ t.value }}" min="{{ t.low }}" max="{{ t.high }}" step="1" inputmode="numeric"{% if not can_edit %} disabled{% endif %}> {{ t.unit }}
+          {% endif %}</span>
+        <small class="pl-muted">Callvilo's: {% if t.unit == "hour" %}{{ t.default % 12 or 12 }} {{ "am" if t.default < 12 else "pm" }}{% else %}{{ t.default }} {{ t.unit }}{% endif %}{% if t.unit != "hour" %} ({{ t.low }} to {{ t.high }}){% endif %}</small>
+      </div>
+      {% endfor %}
+      {% if can_edit %}
+      <div class="plx-train-foot">
+        {% if timings | selectattr("own") | list %}<button class="btn btn-quiet" type="submit" name="reset" value="1" data-confirm="Go back to Callvilo's follow-up timings?">Use Callvilo's timings</button>{% endif %}
+        <button class="btn btn-primary" type="submit">Save timings</button>
+      </div>
+      {% endif %}
+    </form>
   </section>
 
   <section class="plx-card" aria-labelledby="batches-heading" id="batches">

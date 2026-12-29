@@ -46,7 +46,34 @@ SHORT_S = 30
 SORT_EVERY_S = 10
 SORT_AT_ONCE = 20
 INDIA = ZoneInfo("Asia/Kolkata")
-CALL_AGAIN_AT = time(10, 0)  # the short call's call back: the next morning
+CALL_AGAIN_AT = time(10, 0)  # the short call's call back: the next morning (the owner's hour: TIMINGS)
+# The follow-up timings (migrations/0069, the lifecycle plan's part 5): (Callvilo's default, lowest, highest), the
+# owner's own from the Train page (workspaces.pipeline_timings). A timing not saved, or out of range, is the default.
+TIMINGS = {"call_again_hour": (10, 9, 19), "interest_followup_hours": (24, 4, 168),
+           "resume_chase_hours": (48, 12, 336), "feedback_days": (7, 3, 30)}
+# Each automatic step and the lists it is for (migrations/0069 pipeline_step_lists(), the same): on any other list
+# it is needless and is cancelled (a trigger), never planned (decide) and never called (pipeline_calls.queue_for).
+# The first call is not tied to a list: someone added from a sheet may come on Interested and still needs it.
+STEP_LISTS = {"short_callback": ("new", "contact_attempted", "college_new", "college_contacted"),
+              "interest_followup": ("decision_pending",),
+              "resume_chase": ("resume_pending",),
+              "batch_reminder": ("enrolled",), "wa_batch_reminder": ("enrolled",), "feedback": ("enrolled",),
+              "meeting_reminder": ("meeting_booked",), "wa_meeting_reminder": ("meeting_booked",)}
+
+
+def timings(saved: dict | None) -> dict[str, int]:
+    """The workspace's follow-up timings: its own where saved and in range, else Callvilo's defaults."""
+    out = {}
+    for key, (default, low, high) in TIMINGS.items():
+        value = (saved or {}).get(key)
+        ok = isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
+        out[key] = value if ok else default
+    return out
+
+
+def step_fits(kind: str, segment: str) -> bool:
+    """Whether an AI step is for this list (a step not tied to a list always is)."""
+    return kind not in STEP_LISTS or segment in STEP_LISTS[kind]
 DAILY_FROM = time(9, 0)
 PAGE_SIZE = 25
 
@@ -385,29 +412,30 @@ def needs_noted(fields: dict) -> bool:
     return any(_text(fields.get(k)) for k in NEED_FIELDS)
 
 
-def next_morning(now: datetime, tz: ZoneInfo) -> datetime:
+def next_morning(now: datetime, tz: ZoneInfo, hour: int = CALL_AGAIN_AT.hour) -> datetime:
     local = now.astimezone(tz)
-    return datetime.combine(local.date() + timedelta(days=1), CALL_AGAIN_AT, tzinfo=tz)
+    return datetime.combine(local.date() + timedelta(days=1), time(hour, 0), tzinfo=tz)
 
 
 def decide(call: CallFacts, person: dict | None, now: datetime, tz: ZoneInfo, had_short_callback: bool,
-           courses: tuple[str, ...] = ()) -> Decision:
+           courses: tuple[str, ...] = (), call_again_hour: int = CALL_AGAIN_AT.hour) -> Decision:
     """Where this call puts its person, and what is to be done next. `courses`: the workspace's courses (its
     batches); with them a student's WhatsApps follow what they asked for (student_messages), without them the
     brochure goes as before. The list is on their side: a college contact's short call is Contacted."""
     was = (person or {}).get("segment") or ""
     if was in EARLY_OF:  # a college's early lists read as a student's here
         person = {**person, "segment": EARLY_OF[was]}
-    d = _decide(call, person, now, tz, had_short_callback, courses)
+    d = _decide(call, person, now, tz, had_short_callback, courses, call_again_hour)
     d.segment = list_for(d.kind, d.segment)
     if was:  # never back down the list
         d.segment = onward(list_for(d.kind, was), d.segment)
+    d.tasks = [t for t in d.tasks if t.owner != "ai" or step_fits(t.kind, d.segment)]  # only steps for their list
     _prioritise(d, call.fields, now)
     return d
 
 
 def _decide(call: CallFacts, person: dict | None, now: datetime, tz: ZoneInfo, had_short_callback: bool,
-            courses: tuple[str, ...]) -> Decision:
+            courses: tuple[str, ...], call_again_hour: int = CALL_AGAIN_AT.hour) -> Decision:
     current = (person or {}).get("segment") or "new"
     kind = kind_of(call.fields, call.summary, (person or {}).get("kind") or "student")
     no_contact = bool((person or {}).get("no_contact"))
@@ -434,7 +462,7 @@ def _decide(call: CallFacts, person: dict | None, now: datetime, tz: ZoneInfo, h
             return Decision("lost", kind, tasks, note="Short again after the call back")
         if not no_contact:
             tasks.append(TaskPlan("short_callback", "Call again: the last call was under 30 seconds", "ai",
-                                  next_morning(now, tz)))
+                                  next_morning(now, tz, call_again_hour)))
         return Decision("contact_attempted", kind, tasks, note="Under 30 seconds" if call.outcome not in NOT_TALKED
                         else "They didn't get to talk to the AI")
     interest = interest_of(call.fields, call.outcome)
@@ -610,7 +638,8 @@ async def sort_call(q, call_id, now: datetime) -> str:
                                         p=person["id"]))["n"] > 0
     courses = tuple(r["course"] for r in await q.all(
         "SELECT course FROM pipeline_batches WHERE workspace_id = %(ws)s GROUP BY course ORDER BY min(starts_on), course"))
-    d = decide(facts, person, now, tz, had, courses)
+    saved = await q.one("SELECT pipeline_timings FROM workspaces WHERE id = %(ws)s")
+    d = decide(facts, person, now, tz, had, courses, timings((saved or {}).get("pipeline_timings"))["call_again_hour"])
     stale = bool(person) and person["segment_by"] == "team" and person["segment_at"] > facts.started_at
     if stale:  # the team moved them after this call began: the newest decision stays (P2, 29 Dec 2026)
         d.segment = person["segment"]

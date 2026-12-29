@@ -257,6 +257,31 @@ def flow(urls, clips_dir: Path) -> None:
         post(client, "/pipeline/batches", {"batch": str(cad), "what": "delete"})
         check("a batch deleted", db(urls, "SELECT count(*) FROM pipeline_batches WHERE id = %s", cad)[0][0] == 0)
 
+        print("\nfollow-up timings (P5)")
+        text = client.get("/pipeline/train").text
+        check("the Train page: the four timings, Callvilo's to start", 'action="/pipeline/train/timings"' in text
+              and 'name="interest_followup_hours" value="24"' in text and 'name="resume_chase_hours" value="48"' in text
+              and 'name="feedback_days" value="7"' in text and '<option value="10" selected>10 am</option>' in text
+              and "Use Callvilo's timings" not in text, text[:0])
+        r = post(client, "/pipeline/train/timings", {"call_again_hour": "11", "interest_followup_hours": "36",
+                                                     "resume_chase_hours": "48", "feedback_days": "7"})
+        check("  saved: only what differs from Callvilo's, logged", r.status_code == 303
+              and "done=timings_saved" in r.headers["location"] and db(
+              urls, "SELECT pipeline_timings FROM workspaces WHERE pipeline")[0][0]
+              == {"call_again_hour": 11, "interest_followup_hours": 36}
+              and db(urls, "SELECT count(*) FROM activity_log WHERE action = 'pipeline.timings'")[0][0] == 1)
+        text = client.get("/pipeline/train?done=timings_saved").text
+        check("  shown as saved, with the way back", "Follow-up timings saved" in text
+              and 'name="interest_followup_hours" value="36"' in text and "Use Callvilo's timings" in text, text[:0])
+        r = post(client, "/pipeline/train/timings", {"interest_followup_hours": "2"})
+        check("  out of range: refused, nothing changed", r.status_code == 400 and "between 4 and 168 hours" in r.text
+              and db(urls, "SELECT pipeline_timings FROM workspaces WHERE pipeline")[0][0]["interest_followup_hours"] == 36)
+        r = post(client, "/pipeline/train/timings", {"resume_chase_hours": "two"})
+        check("  not a number: refused", r.status_code == 400 and "whole number" in r.text)
+        r = post(client, "/pipeline/train/timings", {"reset": "1"})
+        check("  Callvilo's timings again", "done=timings_reset" in r.headers["location"]
+              and db(urls, "SELECT pipeline_timings FROM workspaces WHERE pipeline")[0][0] == {})
+
         print("\npublished")
         html = client.get("/pipeline/train").text
         check("before publishing: the confirmation names the version and what is still to fix",
