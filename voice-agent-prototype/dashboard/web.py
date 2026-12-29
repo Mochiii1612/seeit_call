@@ -54,7 +54,7 @@ from email.policy import HTTP
 from markupsafe import Markup, escape
 
 from dashboard import whatsapp, whatsapp_api, whatsapp_brain, whatsapp_web
-from dashboard import activity, ai_skip, pipeline, pipeline_bell, pipeline_bookings, pipeline_calls, pipeline_live, pipeline_outcomes, pipeline_pilot as pilot_checklist, pipeline_reports, pipeline_sheet, pipeline_team_updates, pipeline_train, pipeline_upload, pipeline_wa_auto, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
+from dashboard import activity, ai_skip, pipeline, pipeline_bell, pipeline_bookings, pipeline_calls, pipeline_live, pipeline_outcomes, pipeline_pilot as pilot_checklist, pipeline_reports, pipeline_sheet, pipeline_team_updates, pipeline_train, pipeline_upload, pipeline_wa_auto, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, instructions, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, backend_of, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -4308,12 +4308,14 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
 
     # The employee page's tabs. With HIRE_V2 on (hire flow v2, part 7b): Overview, Knowledge,
     # Behaviour, Voice & language, Phone number, Calls & leads; off, the tabs as they were.
-    EMPLOYEE_TABS = {"script": "Call script", "knowledge": "Knowledge", "details": "Details to collect",
-                     "voice": "Voice & language", "rules": "Calling rules", "settings": "Settings"}
+    EMPLOYEE_TABS = {"script": "Call script", "knowledge": "Knowledge", "instructions": "Instructions",
+                     "details": "Details to collect", "voice": "Voice & language", "rules": "Calling rules",
+                     "settings": "Settings"}
     # 18 Dec 2026 designs: Overview, Knowledge, Call settings (how it talks, what it collects, its
     # voice, languages and number), Versions, Activity. "voice" and "phone" open Call settings.
-    EMPLOYEE_TABS_V2 = {"overview": "Overview", "knowledge": "Knowledge", "behaviour": "Call settings",
-                        "versions": "Versions", "calls": "Activity"}
+    # 29 Dec 2026 (AI Employee 2.0): Instructions, what it is told, layer by layer (dashboard/instructions.py).
+    EMPLOYEE_TABS_V2 = {"overview": "Overview", "knowledge": "Knowledge", "instructions": "Instructions",
+                        "behaviour": "Call settings", "versions": "Versions", "calls": "Activity"}
     TAB_ALIASES_V2 = {"voice": "behaviour", "phone": "behaviour"}
     # Where each part of the page is, as (tab, anchor), with the old tabs and with the new: so a
     # form's "tab", an old link or a new one each land where that part now is.
@@ -4327,6 +4329,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         "overview": (("settings", ""), ("overview", "")),
         "phone": (("settings", "phone-number"), ("behaviour", "phone-number")),
         "knowledge": (("knowledge", ""), ("knowledge", "")),
+        "instructions": (("instructions", ""), ("instructions", "")),
         "voice": (("voice", ""), ("behaviour", "voice")),
         "versions": (("settings", ""), ("versions", "")),
         "calls": (("script", ""), ("calls", "")),
@@ -4595,6 +4598,9 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if request.query_params.get("moved_from"):  # a number just moved here: the notice, with Undo
             extra["moved_from"] = await number_requests.moved_from(db, session, employee_id,
                                                                    request.query_params["moved_from"])
+        if tab == "instructions":
+            extra["ins"] = await instructions.view(db, session, employee_id, which=request.query_params.get("view", ""),
+                                                   language=request.query_params.get("lang", ""))
         if context["test_calls_on"] and tab in ("overview", "calls"):
             extra["test_calls"] = await test_calls.recent(db, session, employee_id)
         if settings.hire_v2 and tab == "calls":
@@ -4795,6 +4801,36 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         except employees.Refused as exc:
             return with_error(back_to(employee_id, "", tab), str(exc))
         return RedirectResponse(back_to(employee_id, "", tab, published=str(n)), status_code=303)
+
+    @app.post("/employees/{employee_id}/instructions")
+    async def employee_instructions_save(request: Request, employee_id: str) -> Response:
+        """The Instructions tab: this employee's own instructions, or (scope=business) the business's, shared by
+        all its AI employees. Either waits as a draft until published."""
+        fields = await form(request, TRAIN_FORM_BYTES)
+        if fields is None:
+            return forbidden()
+        session = await editor(request)
+        if isinstance(session, Response):
+            return session
+        business = fields.get("scope") == "business"
+        try:
+            if fields.get("restore"):
+                if business:
+                    await instructions.restore_business(db, session, fields["restore"], client_ip(request))
+                else:
+                    await instructions.restore_employee(db, session, employee_id, fields["restore"], client_ip(request))
+                changed = True
+            elif business:
+                changed = await instructions.save_business(db, session, fields.get("text", ""),
+                                                           fields.get("summary", ""), client_ip(request))
+            else:
+                changed = await instructions.save_employee(db, session, employee_id, fields.get("text", ""),
+                                                           fields.get("summary", ""), client_ip(request))
+        except instructions.Refused as exc:
+            return with_error(back_to(employee_id, "", "instructions"), str(exc))
+        return RedirectResponse(back_to(employee_id, "", "instructions",
+                                        ins=("business" if business else "employee") if changed else "same"),
+                                status_code=303)
 
     @app.post("/employees/{employee_id}/status")
     async def employee_status(request: Request, employee_id: str) -> Response:

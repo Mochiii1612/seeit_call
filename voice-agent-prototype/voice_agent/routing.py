@@ -260,7 +260,7 @@ class Router:
                 employee = await (await conn.execute(
                     "SELECT status FROM employees WHERE id = %s", (route.employee_id,))).fetchone()
                 version = await (await conn.execute(
-                    "SELECT id, n, settings, system_prompt, fact_ids, greeting_clip FROM employee_versions "
+                    "SELECT id, n, settings, system_prompt, fact_ids, greeting_clip, loaded_at FROM employee_versions "
                     "WHERE id = %s", (route.version_id,))).fetchone()
                 facts = await (await conn.execute(
                     "SELECT f.* FROM unnest(%s::uuid[]) WITH ORDINALITY AS v(id, n) JOIN facts f ON f.id = v.id "
@@ -303,7 +303,25 @@ class Router:
             picked = replace(picked, diary=diary, diary_why=diary_why)
         if picked.from_database:
             picked = replace(picked, call_hours=call_hours)
+            if version["loaded_at"] is None:
+                await self._stamp(route.workspace_id, version["id"])
         return picked
+
+    async def _stamp(self, workspace_id, version_id) -> None:
+        """When this version was first loaded for calls (employee_versions.loaded_at, migrations/0075): the
+        dashboard's Instructions tab says a version is in calls only from then. A failure costs the stamp,
+        never the call."""
+        try:
+            conn = await agent_db.connect(self.url, self.timeout_s)
+            try:
+                async with conn.transaction():
+                    await agent_db.enter_workspace(conn, workspace_id)
+                    await conn.execute("UPDATE employee_versions SET loaded_at = now() WHERE id = %s"
+                                       " AND loaded_at IS NULL", (version_id,))
+            finally:
+                await conn.close()
+        except Exception as exc:  # noqa: BLE001 - Postgres slow or down: the next load tries again
+            log.warning("routing: could not note that version %s is loaded (%s)", version_id, type(exc).__name__)
 
     async def past(self, route: Route, caller: str) -> Past | None:
         """What the workspace knows of `caller` from earlier calls (voice_agent/caller_memory.py):

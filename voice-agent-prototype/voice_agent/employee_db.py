@@ -98,10 +98,14 @@ def voice_of(settings: Settings, version_settings: dict) -> VoiceConfig:
     return voice_from(settings)
 
 
-def from_version(settings: Settings, version: dict, facts: list[Fact], *, label: str = "",
-                 clips: Path | None = None) -> EmployeeConfig:
+def from_version(settings: Settings | None, version: dict, facts: list[Fact], *, label: str = "",
+                 clips: Path | None = None, voice: VoiceConfig | None = None,
+                 quiet: bool = False) -> EmployeeConfig:
     """The EmployeeConfig of a published version: `version` holds its settings, system_prompt
-    and greeting_clip; `facts` are its facts in fact_ids order. ValueError if it is unusable."""
+    and greeting_clip; `facts` are its facts in fact_ids order. ValueError if it is unusable.
+    `voice`: a voice to use instead of the version's (the dashboard's preview of what the model is
+    told, voice_agent/effective_prompt.py, which has no .env voice and never speaks); `settings` may
+    then be None."""
     s = version["settings"]
     try:
         template = templates.load(s["template"])
@@ -112,10 +116,12 @@ def from_version(settings: Settings, version: dict, facts: list[Fact], *, label:
         raise ValueError(f"version settings unusable: {type(exc).__name__}: {exc}") from None
     if not version.get("system_prompt") or not s.get("greeting") or not languages:
         raise ValueError("version has no prompt, greeting or languages")
-    voice = voice_of(settings, s)
+    voice = voice or voice_of(settings, s)
     clip_set, matches = clip_set_for(voice)
     live = not matches and voice.backend == "cartesia" and live_lines_on()
-    if not matches and live:
+    if quiet:  # the dashboard's preview of what it is told: no call, so nothing to warn about
+        pass
+    elif not matches and live:
         log.info("voice: %s speaks as %s, which has no recorded lines of its own: its goodbye and nudges are "
                  "spoken live (LIVE_LINES); call-back, busy and closed lines come from %s", label or business,
                  voice.speaker, clip_set)

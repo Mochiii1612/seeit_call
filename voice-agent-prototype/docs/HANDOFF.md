@@ -3,6 +3,16 @@
 Short notes for whoever works on the other part. Newest first.
 
 
+## 29 Dec 2026: AI Employee 2.0, phase 1 (Instructions tab) → anything touching compose.py, a version's prompt or exotel_app's call notes
+
+- Every employee page has an **Instructions** tab (`dashboard/instructions.py`, `_employee_instructions.html`). It holds the business's instructions, shared by all its employees (`workspaces.instructions`, up to 8,000 characters, its own history in `business_instructions`), and the employee's own (`employees.instructions`, up to 15,000; the Pipeline's Train page saves through the same code). It also shows "What X is told": the live or draft prompt cut into its sections, and the notes the agent adds on each call.
+- `compose()` adds two sections: `# Company` (the business's text, after Identity, only when there is some) and `# Conduct` (`UNIVERSAL_RULES` in `voice_agent/effective_prompt.py`, every employee, before Guardrails). A test that lists a prompt's sections needs Conduct.
+- The per-call note builders (`call_notes`, `turn_instructions`, `reply_reminder`, `facts_and_honesty`, `LENGTH_RULE`) moved from `exotel_app.py` to `voice_agent/effective_prompt.py`. exotel_app imports them, so the old names still work. Change them there: the tab's preview uses the same code.
+- `voice_agent/caller_memory.note()` now tells every employee to confirm a remembered name once before using it.
+- The routing stamps `employee_versions.loaded_at` the first time it loads a version, and the tab shows "in calls since". Saving the business's text sets `workspaces.instructions_at`, which marks every employee unpublished until its next publish. Prompts stay frozen per version.
+- Migration 0075. `test_instructions.py` is in deploy.sh.
+
+
 ## 29 Dec 2026: Live Campaign Monitor QA (phase 7) → anything touching the Pipeline's calling, bookings or team updates
 
 - `test_pipeline_journey.py` (in deploy.sh) runs one person end to end: upload, Start calling, an invalid number, a talked call, WhatsApp delivered then read, a YES tap, counselling, admission, the run completing, team updates. It then checks that Live, Reports, Bookings and the Journey agree, and that running every worker again, two team-update workers at once, a second Start calling and a restart change no count.

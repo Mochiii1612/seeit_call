@@ -71,6 +71,9 @@ async def main_async(urls, ids, settings, trana) -> None:
     check("and the route names its workspace, number, employee and version",
           (picked.route.workspace_id, picked.route.phone_number_id, picked.route.employee_id, picked.route.version_id)
           == (ids["workspace_id"], ids["phone_number_id"], ids["employee_id"], ids["version_id"]))
+    with psycopg.connect(urls.admin) as conn:
+        loaded = conn.execute("SELECT loaded_at FROM employee_versions WHERE id = %s", (ids["version_id"],)).fetchone()[0]
+    check("the first load stamps the version's loaded_at (the Instructions tab's 'in calls since')", loaded is not None)
     started = time.perf_counter()
     again = await r.pick("08000000001")  # the same number, as a provider may write it
     took = (time.perf_counter() - started) * 1000

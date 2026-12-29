@@ -305,7 +305,7 @@ async def load(db: Database, session: Session, employee_id: str, *, require_test
                                " WHERE v.workspace_id = %(ws)s AND v.employee_id = %(id)s ORDER BY v.n DESC", id=eid)
         number = await q.one("SELECT e164 FROM phone_numbers WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
                              " AND status = 'active' ORDER BY created_at LIMIT 1", id=eid)
-        workspace = await q.one("SELECT name, city FROM workspaces WHERE id = %(ws)s")
+        workspace = await q.one("SELECT name, city, instructions, instructions_at FROM workspaces WHERE id = %(ws)s")
         taken = await _names_taken(q, eid)
         topics, tested = await _readiness(q, eid, employee, facts, require_test_call)
     live = next((v for v in versions if v["id"] == employee["live_version_id"]), None)
@@ -318,8 +318,12 @@ async def load(db: Database, session: Session, employee_id: str, *, require_test
         "voice": catalogue.voice((employee["voice"] or {}).get("speaker", "")),
         "enabled_facts": enabled, "flagged_facts": sum(1 for f in facts if f["flagged"] and f["enabled"]),
         "reading": any(s["status"] == "pending" for s in sources),
-        "unpublished": bool(live and employee["updated_at"] > live["published_at"]
-                            and (employee["draft_clean_at"] is None or employee["updated_at"] > employee["draft_clean_at"])),
+        "unpublished": bool(live and ((employee["updated_at"] > live["published_at"]
+                                       and (employee["draft_clean_at"] is None
+                                            or employee["updated_at"] > employee["draft_clean_at"]))
+                                      # the business's shared instructions changed after it was published
+                                      or (workspace["instructions_at"] is not None
+                                          and workspace["instructions_at"] > live["published_at"]))),
         "missing": compose.check(employee, fields, workspace, enabled, topics=topics, tested=tested),
         # The go-live checklist, ticked (None once it has gone live: it is never held back again).
         "checklist": (compose.checklist(employee, fields, workspace, enabled, topics, tested)
@@ -1185,7 +1189,7 @@ async def _composed(q, eid, *, ready_checks: bool = False, require_test_call: bo
     employee = await _employee(q, eid, lock=True)
     if employee is None:
         raise Refused("No such employee in this workspace.")
-    workspace = await q.one("SELECT name, city, pipeline FROM workspaces WHERE id = %(ws)s")
+    workspace = await q.one("SELECT name, city, pipeline, instructions FROM workspaces WHERE id = %(ws)s")
     fields = await q.all("SELECT key, label, ask, required, noted FROM employee_fields WHERE workspace_id = %(ws)s"
                          " AND employee_id = %(id)s ORDER BY position, key", id=eid)
     # The Pipeline's batches (25 Dec 2026) are the workspace's, spoken of by each of its employees.

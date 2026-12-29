@@ -58,7 +58,7 @@ def memory_note() -> None:
     check("and how to use it: greet them, do not ask again, someone else on the phone", "greet them as someone" in text
           and "Do not ask again for anything already known" in text and "someone else using this phone" in text)
     check("their details are never said back, as a check or as a statement (28 Dec: 'you are in Mechanical branch')",
-          "never say their own details back to them" in text and "not as a statement either" in text, text)
+          "never say their own details back to them" in text and "make sure it is them" in text and "not as a statement either" in text, text)
     check("  but the call carries on from what they asked last time, that exact thing",
           "Carry on from the last call" in text and "not a similar one" in text, text)
     ours = caller_memory.note(past, DETAILS, "Example Solar", NOW, calling=True)

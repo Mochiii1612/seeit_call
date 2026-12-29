@@ -1,0 +1,146 @@
+{# The employee page's Instructions tab (29 Dec 2026, AI Employee 2.0 phase 1; dashboard/instructions.py): what the
+   employee is told, layer by layer, built by the code the phone agent runs; the business's shared instructions and
+   this employee's own, each with its saves; and what publishing would change. `ins` is instructions.view(). #}
+{% set e = ins.employee %}
+{% set layer_names = {"platform": "Callvilo", "universal": "Every AI employee", "business": "Your business",
+                      "employee": "This employee", "knowledge": "Knowledge", "call": "Added on each call"} %}
+{% set notice = request.query_params.get("ins", "") %}
+<div class="ins">
+  {% if notice == "business" %}<div class="alert alert-notice" role="status">Saved the business instructions. Each AI employee uses them from its next publish.</div>
+  {% elif notice == "employee" %}<div class="alert alert-notice" role="status">Saved {{ e.name }}'s instructions. Publish to put them in calls.</div>
+  {% elif notice == "same" %}<div class="alert alert-notice" role="status">Nothing changed: that is the text already saved.</div>{% endif %}
+
+  <section class="v3-card ins-status ins-status-{{ ins.sync.key }}" aria-live="polite">
+    <span class="ins-status-icon" aria-hidden="true">{{ icon("check" if ins.sync.key == "in_calls" else "clock" if ins.sync.key == "loading" else "alert" if ins.sync.key == "not_loaded" else "pause" if ins.sync.key == "paused" else "info", 20) }}</span>
+    <div class="ins-status-text">
+      <strong>{{ ins.sync.text }}{% if ins.sync.since %} since {{ when(ins.sync.since, tz) }}{% endif %}</strong>
+      <span>{% if ins.live %}Published {{ when(ins.live.published_at, tz) }}. {% endif %}The phone agent sends this text with every reply: {{ "{:,}".format(ins.prompt_chars) }} characters{% if ins.prompt_chars > 20000 %}, which is long: shorter instructions answer faster{% endif %}.</span>
+    </div>
+    <a class="btn-link" href="/employees/{{ e.id }}?tab=versions">All versions</a>
+  </section>
+
+  {% if ins.draft_error %}
+  <div class="alert alert-error" role="alert">{{ ins.draft_error }}</div>
+  {% elif ins.changed %}
+  <section class="v3-card ins-publish" id="publish">
+    <div class="ins-publish-head">
+      <span class="ep-draft-icon" aria-hidden="true">{{ icon("pencil", 20) }}</span>
+      <div><strong>Changes waiting to be published</strong>
+        <span>Calls still use version {{ ins.live.n }}. Publishing saves version {{ ins.live.n + 1 }} and calls switch to it straight away; version {{ ins.live.n }} is kept.</span></div>
+      {% if ins.can_edit %}
+      <form method="post" action="/employees/{{ e.id }}/publish">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="tab" value="instructions">
+        <button class="btn btn-primary" type="submit" data-confirm="Publish version {{ ins.live.n + 1 }}? {{ e.name }}'s calls switch to it straight away.">{{ icon("upload", 15) }}Publish version {{ ins.live.n + 1 }}</button>
+      </form>
+      {% endif %}
+    </div>
+    <details class="ins-diff">
+      <summary>What changes ({{ ins.diff | selectattr("kind", "equalto", "add") | list | count }} lines added, {{ ins.diff | selectattr("kind", "equalto", "del") | list | count }} taken out)</summary>
+      <ol class="ins-diff-lines">
+        {% for d in ins.diff %}<li class="ins-diff-{{ d.kind }}"><span class="ins-diff-mark" aria-hidden="true">{{ "+" if d.kind == "add" else "−" if d.kind == "del" else " " }}</span><span class="sr-only">{{ "Added: " if d.kind == "add" else "Taken out: " if d.kind == "del" else "" }}</span>{{ d.text }}</li>{% endfor %}
+      </ol>
+    </details>
+  </section>
+  {% endif %}
+
+  <div class="ins-grid">
+    {% for scope in ("business", "employee") %}
+    {% set is_business = scope == "business" %}
+    {% set text = ins.business.instructions if is_business else e.instructions %}
+    {% set limit = ins.business_max if is_business else ins.employee_max %}
+    {% set saves = ins.business_history if is_business else ins.history %}
+    <section class="v3-card ins-box" id="{{ scope }}-instructions" aria-labelledby="{{ scope }}-ins-title">
+      <div class="ins-box-head">
+        <h2 id="{{ scope }}-ins-title" class="ins-title">{{ "Business instructions" if is_business else e.name ~ "'s instructions" }}</h2>
+        <span class="ins-chip ins-chip-{{ scope }}">{{ (("All " ~ ins.sharing ~ " AI employees") if ins.sharing > 1 else "Every AI employee") if is_business else "Only " ~ e.name }}</span>
+      </div>
+      <p class="card-sub">{% if is_business %}What every AI employee of {{ ins.business.name }} should know and do: who you are, how you talk to callers, what never to promise. Each employee uses it from its next publish.{% else %}What only {{ e.name }} needs: its role, the customers it talks to, its own rules. Facts it can quote belong under Knowledge.{% endif %}</p>
+      {% if ins.can_edit %}
+      <form method="post" action="/employees/{{ e.id }}/instructions" class="ins-form">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="scope" value="{{ scope }}">
+        <label class="sr-only" for="ins-text-{{ scope }}">{{ "Business instructions" if is_business else e.name ~ "'s instructions" }}</label>
+        <textarea id="ins-text-{{ scope }}" name="text" class="field ins-text" rows="{{ 10 if is_business else 14 }}" maxlength="{{ limit }}" data-count placeholder="{{ 'For example: We are a family business since 2005. Always call the caller sir or madam. Never promise a delivery date.' if is_business else 'For example: You answer for our Ongole branch. You talk to students and parents.' }}">{{ text }}</textarea>
+        <div class="ins-form-foot">
+          <span class="cw-count" data-count-for="ins-text-{{ scope }}">{{ text | count }} / {{ limit }}</span>
+          <label class="ins-summary"><span class="sr-only">What changed</span><input class="field" name="summary" maxlength="200" placeholder="What changed (optional)"></label>
+          <button class="btn btn-primary" type="submit">Save</button>
+        </div>
+      </form>
+      {% elif text %}
+      <pre class="ins-readonly">{{ text }}</pre>
+      {% else %}
+      <p class="ins-empty">None yet.</p>
+      {% endif %}
+      {% if saves %}
+      <details class="ins-history">
+        <summary>{{ icon("history", 15) }}Earlier saves ({{ saves | count }})</summary>
+        <ul>
+          {% for h in saves %}
+          <li><span class="ins-history-when">{{ when(h.saved_at, tz) }}</span>
+            <span class="ins-history-what">{{ h.summary or "No note" }} · {{ "{:,}".format(h.chars) }} characters{% if h.by_name %} · {{ h.by_name }}{% endif %}</span>
+            {% if ins.can_edit and not loop.first %}
+            <form method="post" action="/employees/{{ e.id }}/instructions">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <input type="hidden" name="scope" value="{{ scope }}">
+              <input type="hidden" name="restore" value="{{ h.id }}">
+              <button class="btn-link" type="submit" data-confirm="Put this save back? The text now is kept in the saves too.">Put back</button>
+            </form>
+            {% elif loop.first %}<span class="ins-history-now">Now</span>{% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+      </details>
+      {% endif %}
+    </section>
+    {% endfor %}
+  </div>
+
+  <section class="v3-card ins-prompt" id="prompt" aria-labelledby="prompt-title">
+    <div class="ins-box-head">
+      <h2 id="prompt-title" class="ins-title">What {{ e.name }} is told</h2>
+      <nav class="ins-switch" aria-label="Which version">
+        {% if ins.live %}<a href="/employees/{{ e.id }}?tab=instructions&view=live&lang={{ ins.language }}#prompt"{% if ins.which == "live" %} aria-current="page"{% endif %}>In calls (v{{ ins.live.n }})</a>{% endif %}
+        {% if ins.changed or not ins.live %}<a href="/employees/{{ e.id }}?tab=instructions&view=draft&lang={{ ins.language }}#prompt"{% if ins.which == "draft" %} aria-current="page"{% endif %}>After publishing</a>{% endif %}
+      </nav>
+    </div>
+    <p class="card-sub">The text the phone agent sends to the AI, built by the same code. Callvilo's parts and the rules for every AI employee are fixed; yours are the two boxes above, your steps and details under Call settings, and your facts under Knowledge.</p>
+    <ul class="ins-legend" aria-label="Who writes each part">
+      {% for key, name in layer_names.items() %}<li><span class="ins-chip ins-chip-{{ key }}">{{ name }}</span></li>{% endfor %}
+    </ul>
+    {% if ins.layers %}
+    <ol class="ins-layers">
+      {% for l in ins.layers %}
+      <li><details class="ins-layer">
+        <summary><span class="ins-chip ins-chip-{{ l.layer }}">{{ layer_names.get(l.layer, l.layer) }}</span>
+          <span class="ins-layer-title">{{ l.title }}</span>
+          {% if l.layer in ("platform", "universal") %}<span class="ins-lock" title="Set by Callvilo">{{ icon("lock", 14) }}<span class="sr-only">Set by Callvilo</span></span>{% endif %}
+          <span class="ins-layer-size">{{ "{:,}".format(l.text | count) }} characters</span></summary>
+        <pre class="ins-pre">{{ l.text }}</pre>
+      </details></li>
+      {% endfor %}
+    </ol>
+    <h3 class="ins-subtitle">Added on each call</h3>
+    {% if ins.languages | count > 1 %}
+    <nav class="ins-switch ins-langs" aria-label="Language of the call">
+      {% for code in ins.languages %}<a href="/employees/{{ e.id }}?tab=instructions&view={{ ins.which }}&lang={{ code }}#prompt"{% if code == ins.language %} aria-current="page"{% endif %}>{{ code | language_name }}</a>{% endfor %}
+    </nav>
+    {% endif %}
+    {% if ins.notes_error %}<p class="ins-empty">{{ ins.notes_error }}</p>{% endif %}
+    <ol class="ins-layers">
+      {% for n in ins.notes %}
+      <li><details class="ins-layer">
+        <summary><span class="ins-chip ins-chip-call">{{ layer_names.call }}</span>
+          <span class="ins-layer-title">{{ n.title }}</span>
+          <span class="ins-layer-size">{{ n.when }}</span></summary>
+        <pre class="ins-pre">{{ n.text }}</pre>
+      </details></li>
+      {% endfor %}
+    </ol>
+    <p class="ins-foot">On calls the AI makes, a note on why it is calling is added too: from the Pipeline's step or the campaign's script, shown on those pages. A caller's own details are never part of this text.</p>
+    {% else %}
+    <p class="ins-empty">Nothing to show yet: finish hiring {{ e.name }} first.</p>
+    {% endif %}
+  </section>
+</div>

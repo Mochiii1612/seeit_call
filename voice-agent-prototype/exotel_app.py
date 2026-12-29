@@ -77,6 +77,8 @@ from voice_agent.search import TOOL_NAME, CallSearch, SearchOutcome, search_prov
 from voice_agent.style import (BUSY, CALL_BACK, LANGUAGE_NAMES, MOVE_ON, NUDGE_TEXTS, SAY_AGAIN, SEARCH_FAILED, SEARCH_FILLER,
                                english_fallbacks, fix_telugu, language_note)
 from voice_agent.llm import DEFAULT_MODELS, DEFAULT_TEMPERATURES, MIN_REASONING_EFFORT, GroqLLM, ToolCall, describe_finish, make_llm
+from voice_agent.effective_prompt import (LENGTH_RULE, call_notes, facts_and_honesty, reply_reminder,  # noqa: F401
+                                         turn_instructions)
 from voice_agent.resample import at_rate, resample_pcm, warm_at_rate
 from voice_agent import outbound, questions
 from voice_agent import caller_memory
@@ -160,64 +162,7 @@ SHUTDOWN_GRACE_S = 5  # how long a restart waits for open connections (an /ops p
 #     first one, and the rest are lost. The 7 Dec solar rerun asked two or three in one turn.
 
 
-LENGTH_RULE = ("Answer what the caller asked first, fully, in 1-3 short spoken sentences (about 45 words at "
-               "most); explain the benefit to them, not only the feature. Ask a question only when you need "
-               "something from them, at most one, at the end: many replies need none. Never ask whether they "
-               "want to know anything else while they are still asking. No lists.")
 
-
-def reply_reminder(language: str, languages: tuple[str, ...] = tuple(LANGUAGE_NAMES), lost: bool = False,
-                   follow: bool = False) -> str:
-    """The last thing the model reads before it answers, so it lands on both rules.
-
-    Naming the language matters more than it looks. The pipeline already decides which
-    language to answer in (voice_agent/language.py) and tells the TTS, but the model was
-    only ever shown the transcript, and it drifted: on real calls 11 of 54 Telugu turns
-    (20%) were answered in English, and in a probe 5 of 8 English questions came back in
-    Hindi, word for word from the Hindi example in the honesty rule. Naming the language
-    removes the guess.
-
-    A caller who asks for another language gets it. The rule used to be "never answer in another
-    language", and on a real Vobiz call on 3 Dec "Can you speak in Tamil?" got "I'm not able to do
-    that yet." (10 of 10 replays refused). The voice already follows the reply's script
-    (voice_language), so a Tamil reply is spoken in Tamil. Since 28 Dec 2026 every employee can be
-    asked for any of the six (the owner: "let it speak in their language"; this replaced the 18 Dec
-    rule that an employee with one language spoke only that one), and its English is mixed in as the
-    caller mixes theirs (Tenglish, Tanglish, Hinglish). `lost`: the caller says they don't understand
-    the call's language (LanguageTracker.lost): the reply asks which language they are comfortable in.
-    Since 28 Dec 2026 (after a test call) only a request changes the language, not speaking another one:
-    `follow` (FOLLOW_CALLER=on) brings back "or keeps speaking one".
-    """
-    name = LANGUAGE_NAMES.get(language, "the caller's language")
-    script = f", in the {name} script" if language in {code for code, _, _ in SCRIPTS} else ""
-    offered = [LANGUAGE_NAMES[code] for code in languages if code in LANGUAGE_NAMES]
-    can_speak = ", ".join(offered[:-1]) + f" and {offered[-1]}" if len(offered) > 1 else "".join(offered)
-    # The speech recogniser writes an Indian language in English letters when it takes the turn
-    # for English: on 9 Dec 2026 "Telugulo matladagalara?" ("can you speak Telugu?") reached
-    # the model as "Delhulo matladagalara?", and it answered "Sorry, I didn't catch that" twice.
-    indian = [LANGUAGE_NAMES[code] for code in languages if code in LANGUAGE_NAMES and code != "en"]
-    romanised = ((f" The caller's words may be {' or '.join(indian)} written in English letters "
-                  f"(\"meeru ekkada unnaru\", \"aapka naam kya hai\"): if they are, the caller is speaking "
-                  f"that language, so reply in it, in its own script.") if follow else
-                 (f" The caller's words may be {' or '.join(indian)} written in English letters "
-                  f"(\"meeru ekkada unnaru\", \"Telugulo matladagalara?\"): read them as that language.")
-                 ) if language == "en" and indian else ""
-    mix = ("" if language == "en" else
-           f" Mix in English words the way the caller does: if they mix a lot of English into their {name}, so do "
-           f"you; if they speak plain {name}, keep to the English words everyone uses (call, details, time, course, "
-           f"price). Correct, everyday spoken {name}, never bookish.")
-    if lost:
-        return (f"The caller says they don't understand. In {name}{script}, say sorry in a few words and ask which "
-                f"language they are comfortable with, naming a few you speak ({can_speak}). Only that one short "
-                f"question; nothing else in this reply.")
-    if follow:
-        return (f"The caller is speaking {name}. Reply in {name}{script}.{mix} Do not switch language on your "
-                f"own: a greeting such as \"good morning\" or a few English words don't mean the caller wants "
-                f"English.{romanised} You can speak {can_speak}: if the caller asks for one of them, or keeps "
-                f"speaking one, reply in that language, in its own script. {LENGTH_RULE}")
-    return (f"This call is in {name}. Reply in {name}{script}, even if the caller speaks another language or "
-            f"English.{mix}{romanised} You can speak {can_speak}: change language only if the caller asks you to "
-            f"speak one of them; then reply in it, in its own script. {LENGTH_RULE}")
 
 # How long a reply is (28 Dec 2026). It was "1-2 short spoken sentences, about 20 words", cut at 2
 # sentences or 90 characters, and the owner rated a MayInKrish call 2-3 out of 5 on trust and objection
@@ -233,31 +178,6 @@ PHONE_TAIL_CHARS = 60
 PHONE_END_AT_QUESTION = True
 
 
-# Where the notes go in the list of messages:
-#   * call_notes() right after the system prompt, before the history: the facts and the
-#     honesty rule (while the whole store is sent) and the language note, which stay the same
-#     all call unless the language changes or a fact is edited;
-#   * turn_instructions() after the caller's words: the facts picked for this question and
-#     the honesty rule when the store is too big to send whole, this moment (the time, the
-#     city, searches left, a cut-off reply), and the reply reminder.
-# This order saves nothing. It was meant to let Groq's prompt cache serve the notes, but a
-# replay on 7 Dec 2026 showed Groq renders every system message together at the top of the
-# prompt, in list order, wherever it sits among the turns: the model is sent the same prompt
-# as with every note after the caller's words, and pays the same tokens. Both orders gave the
-# same replies (35/37 on task, 37/37 in the right language). Because the time note changes
-# every minute and is a system message, the cache can never serve the history either; that
-# would need the per-turn notes out of system messages, which needs its own replay.
-
-
-def facts_and_honesty(store, hits, language: str) -> tuple[str, str]:
-    """The facts the model is given and the rule to say nothing about the business beyond them.
-
-    An employee that answers only from its business's facts has that rule in its own prompt,
-    with its own answer for a gap ("the team will confirm it on the callback"); Trana's rule
-    ("say you don't have that information") would contradict it, so it gets none."""
-    if getattr(store, "only_facts", False):
-        return store.prompt(hits), ""
-    return store.prompt(hits), honesty(language, getattr(store, "employee", "the business"))
 
 
 def outbound_who(placed) -> str:
@@ -266,24 +186,6 @@ def outbound_who(placed) -> str:
     return f"{placed.name} ({tail})" if placed.name else tail
 
 
-def call_notes(store, hits, language: str, style=language_note) -> list[str]:
-    """The notes that stay the same from one turn of a call to the next, for the part of the
-    request before the history (Conversation.messages): the facts and the honesty rule while
-    the whole store is sent, and how to sound in the caller's language (`style`: the
-    employee's EmployeeConfig.language_note, with its own example lines)."""
-    stable = facts_and_honesty(store, hits, language) if store.gives_all else ()
-    return [note for note in (*stable, style(language)) if note]
-
-
-def turn_instructions(store, hits, language: str, languages: tuple[str, ...], context: str = "",
-                      lost: bool = False, follow: bool = False) -> list[dict]:
-    """The system messages that go after the caller's words, on this request only: the facts
-    picked for this question and the honesty rule (only when the store is too big to be sent
-    whole; otherwise they are in call_notes), this moment (the time in India, the caller's
-    city, searches left), and the reminder, read last."""
-    picked = () if store.gives_all else facts_and_honesty(store, hits, language)
-    notes = (*picked, context, reply_reminder(language, languages, lost, follow))
-    return [{"role": "system", "content": note} for note in notes if note]
 
 
 async def _one(text: str):

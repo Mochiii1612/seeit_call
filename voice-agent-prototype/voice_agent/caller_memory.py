@@ -102,7 +102,8 @@ def _when(at: datetime, now: datetime) -> str:
 
 
 def note(past: Past | None, details, business: str, now: datetime, *, calling: bool = False) -> str:
-    """The note the model gets on every turn, or '' when the number has not called before. What is
+    """The note the model gets on every turn, or '' when the number has not called before. A remembered name is
+    used only once the caller confirms it is them (29 Dec 2026, AI Employee 2.0: every AI employee). What is
     already known is not read back (28 Dec 2026: on the owner's MayInKrish test call, the agent greeted
     "Parthiv గారు" from memory and near the end asked "Parthiv గారు, మీ పేరు సరిగ్గా చెప్పానా?", a name
     the caller had never said on that call)."""
@@ -135,11 +136,14 @@ def note(past: Past | None, details, business: str, now: datetime, *, calling: b
         lines.append("- No call back is booked for them now. If they say one was, say you can't see it "
                      "and offer to fix a time on this call.")
     lines.append(
-        "How to use this: in your first reply, greet them as someone who has called before (by name, once, if "
-        "you have it). Carry on from the last call: if it says what they asked about (a course, a price, a "
+        "How to use this: in your first reply, greet them as someone who has called before. Never assume it is "
+        "the same person: before you use a name you remember, make sure it is them, once and kindly, early in the "
+        "call (\"Am I speaking with Ravi?\" / \"Ravi గారేనా మాట్లాడుతున్నది?\"), unless they have said their name "
+        "on this call or answered that already; if it is someone else, forget this note. Carry on from the last call: if it says what they asked about (a course, a price, a "
         "visit), say that once and go on from it (\"last time you asked about Python Data Science, so I'll tell "
         "you about it\"), and give that exact thing, not a similar one. Do not ask again for anything already "
-        "known, and never say their own details back to them (name, college, branch, year, place): not as a "
+        "known, and, apart from that one name check, never say their own details back to them (college, branch, "
+        "year, place): not as a "
         "check (\"you are at RMD college, correct?\"), and not as a statement either (\"you are in Mechanical "
         "branch\", \"I have that your year is 2028\"), even if not yet confirmed, and even in the read-back at "
         "the end. Use them only to choose what you say (which course fits them). Read back only what they tell "

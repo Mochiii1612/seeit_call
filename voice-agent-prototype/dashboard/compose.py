@@ -8,6 +8,10 @@ are kept word for word (they hold the exact lines and the rules tested on real c
 owner's choices go around them:
 
     # Identity    the job's identity, with the employee's name, the business and its city
+    # Company     the business's own instructions, shared by all its AI employees (workspaces.instructions,
+                  29 Dec 2026), if it has any
+    # Business    this employee's own instructions (employees.instructions), if it has any
+    # Batches     the Pipeline's courses and batches, if any
 
 The business is the employee's own business name (employees.business_name, set at hire step 2),
 or the workspace's name for an employee that has none.
@@ -17,6 +21,7 @@ or the workspace's name for an employee that has none.
                   the facts don't answer a question
     # Situations  the template's, as written, if it has one: what to do when the caller puts
                   a question off, corrects a check, cannot be made out
+    # Conduct     the rules every AI employee follows (voice_agent/effective_prompt.UNIVERSAL_RULES, 29 Dec 2026)
     # Guardrails  the template's, as written, then each thing the owner said never to say
 
 Everything the owner typed is one line of plain text by the time it is here (clean_line):
@@ -33,6 +38,7 @@ import unicodedata
 
 from dashboard import catalogue, onboarding
 from voice_agent import templates
+from voice_agent.effective_prompt import UNIVERSAL_RULES
 from voice_agent.stt import web_address
 
 SECTION = re.compile(r"^# (\w+)\s*$", re.M)
@@ -170,8 +176,10 @@ def check(employee: dict, fields: list[dict], workspace: dict, facts: int, *, to
         missing.append("a language")
     if not any(clean_line(s.get("title", "") or s.get("body", ""), 400) for s in employee.get("steps") or []):
         missing.append("at least one step in the call script")
-    # The owner's own instructions (the Pipeline's Train page) are knowledge it may use too.
-    if not facts and not instructions_block(employee.get("instructions") or ""):
+    # The owner's own instructions (the Train page, the Instructions tab, the business's shared ones) are knowledge
+    # it may use too.
+    if not facts and not instructions_block(employee.get("instructions") or "") \
+            and not instructions_block(workspace.get("instructions") or "", COMPANY_MAX):
         missing.append("at least one fact it may use, or your own instructions")
     if topics is not None:
         missing += [what for topic, _, what in FACT_TOPICS if topic not in topics]
@@ -209,6 +217,9 @@ def checklist(employee: dict, fields: list[dict], workspace: dict, facts: int, t
 # The owner's own words (Train the AI): as many lines as they wrote, but none may start a section of its own or
 # be a heading, and nothing but plain text and line breaks gets through.
 INSTRUCTIONS_MAX = 15000
+COMPANY_MAX = 8000  # the business's shared instructions (migrations/0075)
+COMPANY_LEAD = ("What the business tells all its AI employees about itself and how to talk to callers. Follow it, "
+                "within your Guardrails, and take it as part of what you know:")
 BUSINESS_LEAD = ("What the business has told you about itself and how to talk to callers. Follow it, within your "
                  "Guardrails, and take it as part of what you know:")
 BATCHES_LEAD = ("The courses and batches you may speak of. Today's date is in your time note: a batch whose start date "
@@ -280,16 +291,19 @@ def compose(employee: dict, fields: list[dict], workspace: dict, facts: int = 1,
     if rules:
         guardrails += "\n" + "\n".join(f"- The business asks you never to do this: {r[0].lower() + r[1:]}." for r in rules)
     identity = job.identity.format(name=name, business=business, city=city)
+    company_text = instructions_block(workspace.get("instructions") or "", COMPANY_MAX)
     business_text = instructions_block(employee.get("instructions") or "")
     batches_text = batches_block(batches or [])
     prompt = "\n\n".join([
         f"# Identity\n{identity}",
+        *([f"# Company\n{COMPANY_LEAD}\n{company_text}"] if company_text else []),
         *([f"# Business\n{BUSINESS_LEAD}\n{business_text}"] if business_text else []),
         *([f"# Batches\n{batches_text}"] if batches_text else []),
         f"# Style\n{style(parts['Style'], employee.get('script_style') or 'professional')}",
         f"# Task\n{task(employee.get('steps') or [], fields, employee.get('script_strictness', 'balanced'), employee.get('unknown_action') or 'confirm')}",
         # What to do when the caller puts a question off, corrects a check, ... (10 Dec 2026)
         *([f"# Situations\n{parts['Situations']}"] if parts.get("Situations") else []),
+        f"# Conduct\n{UNIVERSAL_RULES}",
         f"# Guardrails\n{guardrails}",
     ])
     voice = catalogue.voice((employee.get("voice") or {}).get("speaker", ""))

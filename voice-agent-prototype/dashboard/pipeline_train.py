@@ -20,7 +20,7 @@ import json
 import uuid
 from datetime import date, timedelta
 
-from dashboard import activity, catalogue, compose, onboarding, pipeline
+from dashboard import activity, catalogue, compose, instructions, onboarding, pipeline
 from dashboard.auth import Session
 from dashboard.db import Database
 from voice_agent import outbound
@@ -265,22 +265,14 @@ async def _editable(q, session: Session, employee_id: str) -> dict:
 
 async def save_instructions(db: Database, session: Session, employee_id: str, text: str, ip: str | None) -> bool:
     """Keeps the owner's words as the employee's draft instructions, and remembers this save; False when they
-    are what it had already. Refused when too long."""
-    text = (text or "").replace("\r\n", "\n").strip()
-    if len(text) > compose.INSTRUCTIONS_MAX:
-        raise Refused(f"That is {len(text):,} characters; the most is {compose.INSTRUCTIONS_MAX:,}. Shorten it: a "
-                      "long text makes every reply on the call slower.")
+    are what it had already. Refused when too long. The same save as the employee's Instructions tab
+    (dashboard/instructions.py), here only while the Pipeline is on."""
     async with db.workspace(session.workspace_id, session.user_id) as q:
-        employee = await _editable(q, session, employee_id)
-        if employee["instructions"] == text:
-            return False
-        await q.execute("UPDATE employees SET instructions = %(t)s WHERE workspace_id = %(ws)s AND id = %(id)s",
-                        t=text, id=employee["id"])
-        await q.execute("INSERT INTO employee_instructions (workspace_id, employee_id, text, saved_by)"
-                        " VALUES (%(ws)s, %(id)s, %(t)s, %(user)s)", id=employee["id"], t=text, user=session.user_id)
-        await activity.add(q, session, "employee.instructions", target=employee["name"],
-                           after=f"{len(text):,} characters", ip=ip)
-    return True
+        await _editable(q, session, employee_id)
+    try:
+        return await instructions.save_employee(db, session, employee_id, text, "", ip)
+    except instructions.Refused as exc:
+        raise Refused(str(exc)) from None
 
 
 async def restore(db: Database, session: Session, employee_id: str, saved_id: str, ip: str | None) -> None:
