@@ -13,7 +13,7 @@
 <div class="plx-kpis">
   {{ ui.kpi("violet", "users", "Total people", kpi.total, kpi.students ~ " students · " ~ kpi.hods ~ " HODs", "/pipeline/people") }}
   {{ ui.kpi("blue", "spark", "Interested", counts.get("interested", 0), "Want a course or a job", "/pipeline/people?list=interested") }}
-  {{ ui.kpi("amber", "clock", "Waiting for reply", counts.get("waiting_reply", 0), "Asked YES or NO on WhatsApp", "/pipeline/people?list=waiting_reply") }}
+  {{ ui.kpi("amber", "clock", "Decision pending", counts.get("decision_pending", 0), "Talked, not decided yet", "/pipeline/people?list=decision_pending") }}
   {{ ui.kpi("pink", "trophy", "Enrolled", counts.get("enrolled", 0), counts.get("resume_received", 0) ~ (" resume" if counts.get("resume_received", 0) == 1 else " resumes") ~ " received", "/pipeline/people?list=enrolled") }}
 </div>
 
@@ -32,7 +32,9 @@
     <label><span class="sr-only">Stage</span>
       <select name="list">
         <option value="">All stages</option>
-        {% for key, label, n in stages %}<option value="{{ key }}"{% if list == key %} selected{% endif %}>{{ label }} ({{ n }})</option>{% endfor %}
+        {% for group, items in stage_groups %}<optgroup label="{{ group }}">
+          {% for key, label, n in items %}<option value="{{ key }}"{% if list == key %} selected{% endif %}>{{ label }} ({{ n }})</option>{% endfor %}
+        </optgroup>{% endfor %}
       </select></label>
     <label><span class="sr-only">Last activity</span>
       <select name="since">
@@ -66,14 +68,14 @@
       <tr>
         <td data-label="Person"><a class="plx-who" href="/pipeline/people/{{ p.id }}">{{ ui.avatar(p.name) }}
           <span><strong>{{ p.name or "No name yet" }}</strong>{% if p.summary %}<small>{{ p.summary | truncate(70) }}</small>{% endif %}</span></a></td>
-        <td data-label="Type">{{ {"placement_officer": "Placement officer", "principal": "Principal"}.get(p.role, "HOD") if p.kind == "hod" else "Student" }}</td>
+        <td data-label="Type">{{ p.type_label }}</td>
         <td data-label="College">{{ p.college or "—" }}</td>
         <td data-label="Contact" class="plx-contact"><span>{{ p.phone | mask }}</span>
           <span class="plx-marks">
             {% if p.whatsapp_ok %}<span class="plx-mark plx-mark-wa" title="WhatsApp allowed">{{ icon("whatsapp", 14) }}<span class="sr-only">WhatsApp allowed</span></span>{% endif %}
             {% if p.has_resume %}<span class="plx-mark" title="Resume received">{{ icon("file", 14) }}<span class="sr-only">Resume received</span></span>{% endif %}
           </span></td>
-        <td data-label="Stage">{{ ui.badge(p.segment, p.segment_label) }}{% if p.no_contact %} {{ ui.badge("no", "No contact") }}{% endif %}</td>
+        <td data-label="Stage">{{ ui.badge(p.segment, p.segment_label) }}{% if p.no_contact %} {{ ui.badge("no", "No contact") }}{% endif %}{{ ui.flags(p.flags) }}</td>
         <td data-label="Owner">{% if p.next_owner == "ai" %}<span class="plx-owner plx-owner-ai">{{ icon("sparkles", 13) }}AI</span>
           {% elif p.next_owner %}<span class="plx-owner">{{ icon("user" if p.assignee_name else "users", 13) }}{{ p.assignee_name or "Team" }}</span>{% else %}<span class="pl-muted">—</span>{% endif %}</td>
         <td data-label="Last activity" class="plx-last">{% if p.last_kind %}{{ icon({"call": "phone", "whatsapp": "whatsapp", "resume": "file", "rule": "phone", "team": "users"}.get(p.last_kind, "clock"), 14) }}{% endif %}{{ p.last_text }}</td>
@@ -86,7 +88,7 @@
               {% if p.chat_id %}<a href="/pipeline/whatsapp?chat={{ p.chat_id }}">{{ icon("whatsapp", 15) }}WhatsApp chat</a>{% endif %}
               {% if can_edit %}
               <a href="/pipeline/people/{{ p.id }}#todo">{{ icon("clipboard", 15) }}Add a to-do</a>
-              {% if p.segment not in ("no", "hod_no") %}
+              {% if p.segment not in ("not_interested", "college_not_interested") %}
               <form method="post" action="/pipeline/people/{{ p.id }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="list">
                 <button type="submit" name="what" value="no">{{ icon("close", 15) }}Mark no</button></form>
               {% endif %}
@@ -131,6 +133,9 @@
       <label class="field-label">Mobile number<input class="field" name="phone" type="tel" inputmode="tel" maxlength="20" placeholder="98765 43210" required autocomplete="off" value="{{ typed.phone or '' }}"></label>
       <label class="field-label">Student or HOD
         <select class="field" name="kind"><option value="student">Student</option><option value="hod"{% if typed.kind == "hod" %} selected{% endif %}>College HOD</option></select></label>
+      <label class="field-label">Who they are
+        <select class="field" name="contact_type"><option value="">As above</option>
+          {% for key, label in contact_types.items() %}<option value="{{ key }}"{% if typed.contact_type == key %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
       <label class="field-label">College<input class="field" name="college" maxlength="160" autocomplete="off" value="{{ typed.college or '' }}"></label>
     </div>
     <div class="lp-modal-foot">

@@ -73,8 +73,9 @@ GONE = "The sheet was deleted in Google Drive. Connect again to make a new one."
 UNREADABLE = "The saved connection can't be read any more. Connect Google Sheets again."
 
 TABS = ("Interested", "Waiting for reply", "Call again", "No", "HODs", "To-do", "All calls")
-STUDENT_TABS = {"Interested": ("interested", "resume_received", "enrolled"), "Waiting for reply": ("waiting_reply",),
-                "Call again": ("call_again", "new"), "No": ("no", "no_response", "wrong_number")}
+STUDENT_TABS = {"Interested": ("interested", "resume_pending", "resume_received", "qualified", "enrolled"),
+                "Waiting for reply": ("decision_pending",), "Call again": ("contact_attempted", "new"),
+                "No": ("not_interested", "lost", "wrong_number")}
 STUDENT_HEAD = ["Name", "Phone", "List", "College", "Branch", "Year of passing", "Wants", "WhatsApp", "Resume", "Batch",
                 "Last call", "Next step", "Summary", "Open in Callvilo"]
 HOD_HEAD = ["Name", "Phone", "List", "College", "Meeting", "WhatsApp", "Last call", "Next step", "Summary",

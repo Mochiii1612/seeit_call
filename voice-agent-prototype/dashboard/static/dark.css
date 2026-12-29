@@ -2460,11 +2460,6 @@ html[data-theme="dark"] .pl-tabs a.is-on, html[data-theme="dark"] .pl-lists a.is
 html[data-theme="dark"] .pl-count { border: 1px solid var(--line, #313136); color: inherit; }
 html[data-theme="dark"] .pl-count:hover { border-color: currentColor; }
 html[data-theme="dark"] .pl-chip { background: #1A1C22; color: #C3C8D4; }
-html[data-theme="dark"] .pl-seg-interested, html[data-theme="dark"] .pl-seg-hod_yes, html[data-theme="dark"] .pl-seg-resume_received { background: #1A2A21; color: #A8E7C2; }
-html[data-theme="dark"] .pl-seg-enrolled, html[data-theme="dark"] .pl-seg-hod_meeting { background: #101B2E; color: #84A7E8; }
-html[data-theme="dark"] .pl-seg-waiting_reply, html[data-theme="dark"] .pl-seg-call_again { background: #322611; color: #FFD88F; }
-html[data-theme="dark"] .pl-seg-no, html[data-theme="dark"] .pl-seg-hod_no, html[data-theme="dark"] .pl-seg-no_response, html[data-theme="dark"] .pl-seg-wrong_number { background: #291818; color: #E09595; }
-html[data-theme="dark"] .pl-count.pl-seg-interested, html[data-theme="dark"] .pl-count.pl-seg-enrolled, html[data-theme="dark"] .pl-count.pl-seg-waiting_reply, html[data-theme="dark"] .pl-count.pl-seg-call_again, html[data-theme="dark"] .pl-count.pl-seg-no, html[data-theme="dark"] .pl-count.pl-seg-no_response, html[data-theme="dark"] .pl-count.pl-seg-resume_received, html[data-theme="dark"] .pl-count.pl-seg-hod_yes, html[data-theme="dark"] .pl-count.pl-seg-hod_meeting, html[data-theme="dark"] .pl-count.pl-seg-hod_no, html[data-theme="dark"] .pl-count.pl-seg-wrong_number { border-color: transparent; }
 html[data-theme="dark"] .pl-due { color: #AEB2BD; }
 html[data-theme="dark"] .pl-due.is-late { color: var(--danger, #EE847D); }
 html[data-theme="dark"] .pl-when { color: #AEB2BD; }
@@ -2526,10 +2521,13 @@ html[data-theme="dark"] .plx-table tr.is-late { background: #250B0B; }
 html[data-theme="dark"] .plx-who strong { color: var(--v3-ink); }
 html[data-theme="dark"] .plx-who small { color: var(--v3-muted); }
 html[data-theme="dark"] .plx-badge { background: #161A23; color: #ADB4CB; }
-html[data-theme="dark"] .plx-seg-interested, html[data-theme="dark"] .plx-seg-resume_received, html[data-theme="dark"] .plx-seg-enrolled, html[data-theme="dark"] .plx-seg-ok, html[data-theme="dark"] .plx-seg-yes { background: var(--v3-green-tint); color: #A2ECC2; }
-html[data-theme="dark"] .plx-seg-hod_yes, html[data-theme="dark"] .plx-seg-hod_meeting, html[data-theme="dark"] .plx-seg-student, html[data-theme="dark"] .plx-seg-hod, html[data-theme="dark"] .plx-seg-info { background: var(--v3-blue-tint); color: var(--v3-blue-dark); }
-html[data-theme="dark"] .plx-seg-waiting_reply, html[data-theme="dark"] .plx-seg-call_again, html[data-theme="dark"] .plx-seg-new, html[data-theme="dark"] .plx-seg-warn, html[data-theme="dark"] .plx-seg-medium { background: var(--v3-amber-tint); color: #FAC488; }
-html[data-theme="dark"] .plx-seg-no, html[data-theme="dark"] .plx-seg-hod_no, html[data-theme="dark"] .plx-seg-no_response, html[data-theme="dark"] .plx-seg-wrong_number, html[data-theme="dark"] .plx-seg-high, html[data-theme="dark"] .plx-seg-bad { background: #291210; color: #EE847D; }
+html[data-theme="dark"] .plx-seg-interested, html[data-theme="dark"] .plx-seg-resume_received, html[data-theme="dark"] .plx-seg-enrolled, html[data-theme="dark"] .plx-seg-qualified, html[data-theme="dark"] .plx-seg-college_interested, html[data-theme="dark"] .plx-seg-requirement_identified, html[data-theme="dark"] .plx-seg-partnership_confirmed, html[data-theme="dark"] .plx-seg-ok, html[data-theme="dark"] .plx-seg-yes { background: var(--v3-green-tint); color: #A2ECC2; }
+html[data-theme="dark"] .plx-seg-resume_pending, html[data-theme="dark"] .plx-seg-meeting_proposed, html[data-theme="dark"] .plx-seg-meeting_booked, html[data-theme="dark"] .plx-seg-meeting_completed, html[data-theme="dark"] .plx-seg-proposal, html[data-theme="dark"] .plx-seg-student, html[data-theme="dark"] .plx-seg-hod, html[data-theme="dark"] .plx-seg-info { background: var(--v3-blue-tint); color: var(--v3-blue-dark); }
+html[data-theme="dark"] .plx-seg-new, html[data-theme="dark"] .plx-seg-college_new, html[data-theme="dark"] .plx-seg-contact_attempted, html[data-theme="dark"] .plx-seg-decision_pending, html[data-theme="dark"] .plx-seg-college_contacted, html[data-theme="dark"] .plx-seg-follow_up_later, html[data-theme="dark"] .plx-seg-warn, html[data-theme="dark"] .plx-seg-medium { background: var(--v3-amber-tint); color: #FAC488; }
+html[data-theme="dark"] .plx-seg-not_interested, html[data-theme="dark"] .plx-seg-college_not_interested, html[data-theme="dark"] .plx-seg-lost, html[data-theme="dark"] .plx-seg-wrong_number, html[data-theme="dark"] .plx-seg-no, html[data-theme="dark"] .plx-seg-high, html[data-theme="dark"] .plx-seg-bad { background: #291210; color: #EE847D; }
+html[data-theme="dark"] .plx-flag { border: 1px solid #2D323F; color: #ADB4CB; background: #141414; }
+html[data-theme="dark"] .plx-flag-fee_enquiry { border-color: #5F472A; color: #FAC488; }
+html[data-theme="dark"] .plx-flag-callback_scheduled, html[data-theme="dark"] .plx-flag-call_again { border-color: #242F50; color: var(--v3-blue-dark); }
 html[data-theme="dark"] .plx-seg-low, html[data-theme="dark"] .plx-seg-quiet { background: #161A23; color: #ADB4CB; }
 html[data-theme="dark"] .plx-av-0 { background: #0D142C; color: #2B55E6; }
 html[data-theme="dark"] .plx-av-1 { background: #160E2B; color: #6D45D9; }
@@ -2557,10 +2555,10 @@ html[data-theme="dark"] .plx-f3 { background: #0C1128; }
 html[data-theme="dark"] .plx-group { color: var(--v3-ink); }
 html[data-theme="dark"] .plx-tile { background: #111726; color: var(--v3-ink); border: 1px solid transparent; }
 html[data-theme="dark"] .plx-tile:hover { border-color: currentColor; }
-html[data-theme="dark"] .plx-tile.plx-seg-enrolled, html[data-theme="dark"] .plx-tile.plx-seg-interested, html[data-theme="dark"] .plx-tile.plx-seg-resume_received { background: var(--v3-green-tint); color: #A2ECC2; }
-html[data-theme="dark"] .plx-tile.plx-seg-call_again, html[data-theme="dark"] .plx-tile.plx-seg-waiting_reply, html[data-theme="dark"] .plx-tile.plx-seg-new { background: var(--v3-amber-tint); color: #FAC488; }
-html[data-theme="dark"] .plx-tile.plx-seg-no, html[data-theme="dark"] .plx-tile.plx-seg-hod_no, html[data-theme="dark"] .plx-tile.plx-seg-no_response { background: #291210; color: #EE847D; }
-html[data-theme="dark"] .plx-tile.plx-seg-hod_yes, html[data-theme="dark"] .plx-tile.plx-seg-hod_meeting { background: var(--v3-blue-tint); color: var(--v3-blue-dark); }
+html[data-theme="dark"] .plx-tile.plx-seg-interested, html[data-theme="dark"] .plx-tile.plx-seg-resume_received, html[data-theme="dark"] .plx-tile.plx-seg-enrolled, html[data-theme="dark"] .plx-tile.plx-seg-qualified, html[data-theme="dark"] .plx-tile.plx-seg-college_interested, html[data-theme="dark"] .plx-tile.plx-seg-requirement_identified, html[data-theme="dark"] .plx-tile.plx-seg-partnership_confirmed { background: var(--v3-green-tint); color: #A2ECC2; }
+html[data-theme="dark"] .plx-tile.plx-seg-new, html[data-theme="dark"] .plx-tile.plx-seg-college_new, html[data-theme="dark"] .plx-tile.plx-seg-contact_attempted, html[data-theme="dark"] .plx-tile.plx-seg-decision_pending, html[data-theme="dark"] .plx-tile.plx-seg-college_contacted, html[data-theme="dark"] .plx-tile.plx-seg-follow_up_later { background: var(--v3-amber-tint); color: #FAC488; }
+html[data-theme="dark"] .plx-tile.plx-seg-not_interested, html[data-theme="dark"] .plx-tile.plx-seg-college_not_interested, html[data-theme="dark"] .plx-tile.plx-seg-lost, html[data-theme="dark"] .plx-tile.plx-seg-wrong_number { background: #291210; color: #EE847D; }
+html[data-theme="dark"] .plx-tile.plx-seg-resume_pending, html[data-theme="dark"] .plx-tile.plx-seg-meeting_proposed, html[data-theme="dark"] .plx-tile.plx-seg-meeting_booked, html[data-theme="dark"] .plx-tile.plx-seg-meeting_completed, html[data-theme="dark"] .plx-tile.plx-seg-proposal { background: var(--v3-blue-tint); color: var(--v3-blue-dark); }
 html[data-theme="dark"] .plx-checks li { border-top: 1px solid var(--v3-line); }
 html[data-theme="dark"] .plx-checks li:first-child { border-top: 0; }
 html[data-theme="dark"] .plx-check-mark { color: #FFFFFF; }

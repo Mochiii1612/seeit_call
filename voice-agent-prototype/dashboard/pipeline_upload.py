@@ -303,8 +303,10 @@ async def import_sheet(db: Database, session: Session, which: str, filename: str
             extra = {k: p[k] for k in ("city", "email", "notes", "students_count") if p.get(k)}
             row = await q.one(
                 "INSERT INTO pipeline_people (workspace_id, phone, name, kind, role, college, branch, year_of_passing,"
-                " interest, fields, source, ready_to_call) VALUES (%(ws)s, %(p)s, %(n)s, %(k)s, %(role)s, %(c)s, %(b)s,"
-                " %(y)s, %(i)s, %(f)s::jsonb, 'upload', true) ON CONFLICT (workspace_id, phone) DO NOTHING RETURNING id",
+                " interest, fields, source, ready_to_call, segment, contact_type) VALUES (%(ws)s, %(p)s, %(n)s, %(k)s,"
+                " %(role)s, %(c)s, %(b)s, %(y)s, %(i)s, %(f)s::jsonb, 'upload', true, %(seg)s, %(ct)s)"
+                " ON CONFLICT (workspace_id, phone) DO NOTHING RETURNING id",
+                seg=pipeline.list_for(kind, "new"), ct="college" if kind == "hod" else "student",
                 p=p["phone"], n=p["name"], k=kind, role=p.get("role", ""), c=p.get("college", ""),
                 b=p.get("branch") or p.get("department", ""), y=p.get("year_of_passing", ""), i=p.get("interest", ""),
                 f=json.dumps(extra))

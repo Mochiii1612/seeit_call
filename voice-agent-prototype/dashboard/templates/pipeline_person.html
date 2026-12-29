@@ -5,11 +5,11 @@
 {% import "_pipeline_ui.html" as ui with context %}
 {{ ui.head("people", person.name or "No name yet", "", "People › " ~ (person.name or "No name yet")) }}
 <p class="plx-person-meta"><a href="/pipeline/people?list={{ person.segment }}">{{ icon("chev-left", 15) }}{{ person.segment_label }}</a>
-  <span>{{ person.phone | mask }}</span><span>{{ "College HOD" if person.kind == "hod" else "Student" }}</span>
+  <span>{{ person.phone | mask }}</span><span>{{ person.type_label }}</span>
   {{ ui.badge(person.segment, person.segment_label) }}
-  {% if person.no_contact %}{{ ui.badge("no", "No contact") }}{% endif %}</p>
+  {% if person.no_contact %}{{ ui.badge("no", "No contact") }}{% endif %}{{ ui.flags(person.flags) }}</p>
 {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
-{% if done %}<div class="alert alert-notice" role="status">{{ {"added": "Added. The AI's first call is planned.", "task": "To-do saved.", "call": "The call is queued: the AI calls in calling hours.", "note": "Note added.", "enrolled": "Marked enrolled.", "no": "Marked no.", "stop": "All contact stopped.", "reopen": "Opened again.", "meeting": "Meeting set."}.get(done, "Done.") }}</div>{% endif %}
+{% if done %}<div class="alert alert-notice" role="status">{{ {"added": "Added. The AI's first call is planned.", "task": "To-do saved.", "call": "The call is queued: the AI calls in calling hours.", "note": "Note added.", "enrolled": "Marked enrolled.", "no": "Marked no.", "stop": "All contact stopped.", "reopen": "Opened again.", "meeting": "Meeting set.", "move": "Moved.", "type": "Saved."}.get(done, "Done.") }}</div>{% endif %}
 
 <div class="plx-person">
 <div class="plx-person-main">
@@ -19,7 +19,7 @@
       {{ ui.avatar(person.name, "plx-avatar-lg") }}
       <div>
         <h2 id="who-heading">{{ person.name or "No name yet" }}</h2>
-        <p class="pl-muted">{{ "College HOD" if person.kind == "hod" else "Student" }}{% if person.college %} · {{ person.college }}{% endif %}</p>
+        <p class="pl-muted">{{ person.type_label }}{% if person.college %} · {{ person.college }}{% endif %}</p>
       </div>
     </div>
     <dl class="plx-facts">
@@ -108,7 +108,7 @@
     </form>
     {% endif %}
     <div class="plx-act-row">
-      {% if person.segment not in ("no", "hod_no") %}
+      {% if person.segment not in ("not_interested", "college_not_interested") %}
       <form method="post" action="/pipeline/people/{{ person.id }}"><input type="hidden" name="csrf" value="{{ csrf }}">
         <button class="btn btn-quiet" type="submit" name="what" value="no">{{ icon("close", 15) }}Mark no</button></form>
       {% else %}
@@ -120,6 +120,20 @@
         <button class="btn btn-danger" type="submit" name="what" value="stop" data-confirm="Stop all contact with {{ person.name or 'this person' }}? No more calls or WhatsApp messages, and the number goes on the do-not-call list.">{{ icon("x-circle", 15) }}Stop all contact</button></form>
       {% endif %}
     </div>
+    <form method="post" action="/pipeline/people/{{ person.id }}" class="plx-act">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label class="field-label" for="move-to">Move to list</label>
+      <select class="field" id="move-to" name="segment">
+        {% for key, label in move_to %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select>
+      <button class="btn btn-quiet" type="submit" name="what" value="move">{{ icon("layers", 15) }}Move</button>
+    </form>
+    <form method="post" action="/pipeline/people/{{ person.id }}" class="plx-act">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label class="field-label" for="contact-type">Who they are</label>
+      <select class="field" id="contact-type" name="contact_type">
+        {% for key, label in contact_types %}<option value="{{ key }}"{% if person.contact_type == key %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+      <button class="btn btn-quiet" type="submit" name="what" value="type">{{ icon("user", 15) }}Save</button>
+    </form>
     <form method="post" action="/pipeline/people/{{ person.id }}" class="plx-act plx-note">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <label class="field-label">Note for the timeline <input class="field" name="note" maxlength="500" required></label>

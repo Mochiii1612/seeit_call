@@ -434,7 +434,7 @@ def flow(urls) -> None:
         w.replies()
         rao = person(urls, "+919800000405")
         check("the HOD taps 'Yes, call me': HOD yes, the team fixes the meeting, the college brochure sent",
-              rao[1] == "hod_yes" and ("fix_meeting", "team", "open") in tasks(urls, rao[0])
+              rao[1] == "college_interested" and ("fix_meeting", "team", "open") in tasks(urls, rao[0])
               and w.sent("document")[-1]["document"]["link"].endswith("/colleges"))
         graph.media_bytes, graph.media_mime = b"%PDF-1.4 Ravi's resume", "application/pdf"
         w.hook({"type": "document", "document": {"id": "1234567890", "filename": "Ravi CV.pdf",
@@ -460,7 +460,7 @@ def flow(urls) -> None:
               and w.graph.texts()[-1]["text"]["body"] == pw.AFTER_BAD_FILE)
         w.tap("+919800000401", "IN.401", "No, thanks")
         w.replies()
-        check("Sita taps NO: No, no contact from then on", person(urls, "+919800000401")[1:] == ("no", True)
+        check("Sita taps NO: No, no contact from then on", person(urls, "+919800000401")[1:] == ("not_interested", True)
               and w.graph.texts()[-1]["text"]["body"] == pw.AFTER_NO)
 
         print("\n28 Dec: what the student asked for on the call decides the WhatsApp")

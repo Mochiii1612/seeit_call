@@ -86,6 +86,10 @@
 <span class="plx-badge plx-seg-{{ segment }}">{{ label }}</span>
 {%- endmacro %}
 
+{% macro flags(items) -%}
+{%- for key, label in items or () %} <span class="plx-flag plx-flag-{{ key }}">{{ label }}</span>{% endfor -%}
+{%- endmacro %}
+
 {% macro avatar(name, cls="") -%}
 {% set n = (name or "?").strip() %}
 <span class="plx-avatar plx-av-{{ (n | count) % 5 }}{% if cls %} {{ cls }}{% endif %}" aria-hidden="true">{{ n[:1] | upper }}</span>

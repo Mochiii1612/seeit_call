@@ -5954,13 +5954,6 @@ a.cd-attempt-body:hover { border-color: var(--v3-blue-line); background: #FAFBFF
 .pl-count:hover { border-color: currentColor; }
 .pl-n { font-size: 1.5rem; font-weight: 600; }
 .pl-chip { display: inline-block; padding: 0.1rem 0.55rem; border-radius: 999px; font-size: 0.82rem; background: #eef0f5; color: #333a48; }
-.pl-seg-interested, .pl-seg-hod_yes, .pl-seg-resume_received { background: #e3f4ea; color: #1d6b3d; }
-.pl-seg-enrolled, .pl-seg-hod_meeting { background: #e2ecfd; color: #1f4fa8; }
-.pl-seg-waiting_reply, .pl-seg-call_again { background: #fdf1dc; color: #8a5a00; }
-.pl-seg-no, .pl-seg-hod_no, .pl-seg-no_response, .pl-seg-wrong_number { background: #f6e5e5; color: #8f2a2a; }
-.pl-count.pl-seg-interested, .pl-count.pl-seg-enrolled, .pl-count.pl-seg-waiting_reply, .pl-count.pl-seg-call_again,
-.pl-count.pl-seg-no, .pl-count.pl-seg-no_response, .pl-count.pl-seg-resume_received, .pl-count.pl-seg-hod_yes,
-.pl-count.pl-seg-hod_meeting, .pl-count.pl-seg-hod_no, .pl-count.pl-seg-wrong_number { border-color: transparent; }
 .pl-tasks, .pl-timeline, .pl-rules { list-style: none; padding: 0; margin: 0 0 0.8rem; display: grid; gap: 0.55rem; }
 .pl-task.is-done, .pl-task.is-cancelled { opacity: 0.65; }
 .pl-task .inline-form { margin-top: 0.35rem; }
@@ -6091,10 +6084,18 @@ a.plx-kpi:hover { transform: translateY(-1px); color: #FFFFFF; }
 .plx-who small { display: block; color: var(--v3-muted); font-size: 12.5px; }
 .plx-badge { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border-radius: 999px; font-size: 12.5px; font-weight: 600;
   white-space: nowrap; background: #EEF1F8; color: #46506E; }
-.plx-seg-interested, .plx-seg-resume_received, .plx-seg-enrolled, .plx-seg-ok, .plx-seg-yes { background: var(--v3-green-tint); color: #17733F; }
-.plx-seg-hod_yes, .plx-seg-hod_meeting, .plx-seg-student, .plx-seg-hod, .plx-seg-info { background: var(--v3-blue-tint); color: var(--v3-blue-dark); }
-.plx-seg-waiting_reply, .plx-seg-call_again, .plx-seg-new, .plx-seg-warn, .plx-seg-medium { background: var(--v3-amber-tint); color: #9A5507; }
-.plx-seg-no, .plx-seg-hod_no, .plx-seg-no_response, .plx-seg-wrong_number, .plx-seg-high, .plx-seg-bad { background: #FDECEA; color: #B42318; }
+.plx-seg-interested, .plx-seg-resume_received, .plx-seg-enrolled, .plx-seg-qualified, .plx-seg-college_interested, .plx-seg-requirement_identified, .plx-seg-partnership_confirmed,
+.plx-seg-ok, .plx-seg-yes { background: var(--v3-green-tint); color: #17733F; }
+.plx-seg-resume_pending, .plx-seg-meeting_proposed, .plx-seg-meeting_booked, .plx-seg-meeting_completed, .plx-seg-proposal,
+.plx-seg-student, .plx-seg-hod, .plx-seg-info { background: var(--v3-blue-tint); color: var(--v3-blue-dark); }
+.plx-seg-new, .plx-seg-college_new, .plx-seg-contact_attempted, .plx-seg-decision_pending, .plx-seg-college_contacted, .plx-seg-follow_up_later,
+.plx-seg-warn, .plx-seg-medium { background: var(--v3-amber-tint); color: #9A5507; }
+.plx-seg-not_interested, .plx-seg-college_not_interested, .plx-seg-lost, .plx-seg-wrong_number,
+.plx-seg-no, .plx-seg-high, .plx-seg-bad { background: #FDECEA; color: #B42318; }
+.plx-flag { display: inline-flex; align-items: center; margin: 2px 0 0 4px; padding: 1px 8px; border-radius: 999px; font-size: 11.5px;
+  font-weight: 600; white-space: nowrap; border: 1px solid #D5DBEA; color: #46506E; background: #FFFFFF; }
+.plx-flag-fee_enquiry { border-color: #F2C894; color: #9A5507; }
+.plx-flag-callback_scheduled, .plx-flag-call_again { border-color: #B9C8F5; color: var(--v3-blue-dark); }
 .plx-seg-low, .plx-seg-quiet { background: #EEF1F8; color: #46506E; }
 .plx-avatar { flex: 0 0 34px; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 14px; }
 .plx-av-0 { background: #E8EDFF; color: #2B55E6; } .plx-av-1 { background: #EFE9FE; color: #6D45D9; }
@@ -6164,10 +6165,10 @@ html[data-theme="dark"] .plx-bell-dot { border-color: #141625; }
 .plx-tile strong { font-family: var(--heading); font-size: 22px; letter-spacing: -0.02em; line-height: 1.1; }
 .plx-tile span { font-size: 12.5px; font-weight: 500; }
 .plx-tile:hover { border-color: currentColor; }
-.plx-tile.plx-seg-enrolled, .plx-tile.plx-seg-interested, .plx-tile.plx-seg-resume_received { background: var(--v3-green-tint); color: #17733F; }
-.plx-tile.plx-seg-call_again, .plx-tile.plx-seg-waiting_reply, .plx-tile.plx-seg-new { background: var(--v3-amber-tint); color: #9A5507; }
-.plx-tile.plx-seg-no, .plx-tile.plx-seg-hod_no, .plx-tile.plx-seg-no_response { background: #FDECEA; color: #B42318; }
-.plx-tile.plx-seg-hod_yes, .plx-tile.plx-seg-hod_meeting { background: var(--v3-blue-tint); color: var(--v3-blue-dark); }
+.plx-tile.plx-seg-interested, .plx-tile.plx-seg-resume_received, .plx-tile.plx-seg-enrolled, .plx-tile.plx-seg-qualified, .plx-tile.plx-seg-college_interested, .plx-tile.plx-seg-requirement_identified, .plx-tile.plx-seg-partnership_confirmed { background: var(--v3-green-tint); color: #17733F; }
+.plx-tile.plx-seg-new, .plx-tile.plx-seg-college_new, .plx-tile.plx-seg-contact_attempted, .plx-tile.plx-seg-decision_pending, .plx-tile.plx-seg-college_contacted, .plx-tile.plx-seg-follow_up_later { background: var(--v3-amber-tint); color: #9A5507; }
+.plx-tile.plx-seg-not_interested, .plx-tile.plx-seg-college_not_interested, .plx-tile.plx-seg-lost, .plx-tile.plx-seg-wrong_number { background: #FDECEA; color: #B42318; }
+.plx-tile.plx-seg-resume_pending, .plx-tile.plx-seg-meeting_proposed, .plx-tile.plx-seg-meeting_booked, .plx-tile.plx-seg-meeting_completed, .plx-tile.plx-seg-proposal { background: var(--v3-blue-tint); color: var(--v3-blue-dark); }
 .plx-pilot details > summary { list-style: none; cursor: pointer; }
 .plx-pilot details > summary::-webkit-details-marker { display: none; }
 .plx-checks { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; }

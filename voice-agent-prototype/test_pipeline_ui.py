@@ -225,7 +225,7 @@ def flow(urls) -> None:
         anil = admin(urls, "INSERT INTO pipeline_people (workspace_id, phone, name, segment, created_at) VALUES"
                            " (%s, '+919800000704', 'Anil', 'enrolled', now() - interval '10 days') RETURNING id", ws)[0][0]
         old_one = admin(urls, "INSERT INTO pipeline_people (workspace_id, phone, name, segment, created_at) VALUES"
-                              " (%s, '+919800000705', 'Old', 'no', now() - interval '20 days') RETURNING id", ws)[0][0]
+                              " (%s, '+919800000705', 'Old', 'not_interested', now() - interval '20 days') RETURNING id", ws)[0][0]
         admin(urls, ev, ws, anil, "2 days", "call", "Joined the CAD batch.")
         admin(urls, ev, ws, old_one, "9 days", "call", "Said no.")
         admin(urls, ev, ws, ravi, "1 minute", "call", "Called again today.")
@@ -251,7 +251,7 @@ def flow(urls) -> None:
               and ">WhatsApp</span>" in upcoming and "Review resume" not in upcoming, upcoming[:500])
         lists = html.split('id="lists-heading"', 1)[1].split("</section>", 1)[0]
         check("the lists link to People", 'href="/pipeline/people?list=interested"' in lists
-              and 'href="/pipeline/people?list=hod_meeting"' in lists)
+              and 'href="/pipeline/people?list=meeting_booked"' in lists)
         check("quick actions: add, brochure, sheet, reports", all(h in html for h in (
             'href="/pipeline/people#add"', 'href="/pipeline/whatsapp#brochures"', 'href="/performance"')))
         check("test numbers: with none, nobody is messaged or called", "With none, nobody is messaged or called" in html
@@ -262,7 +262,7 @@ def flow(urls) -> None:
         html = owner.get("/pipeline/people").text
         check("the cards: total 4 (4 students, 0 HODs), interested 2, waiting 0, enrolled 1", kpi(html, "Total people")
               == ("/pipeline/people", "4", "4 students · 0 HODs") and kpi(html, "Interested")[1] == "2"
-              and kpi(html, "Waiting for reply")[:2] == ("/pipeline/people?list=waiting_reply", "0")
+              and kpi(html, "Decision pending")[:2] == ("/pipeline/people?list=decision_pending", "0")
               and kpi(html, "Enrolled")[1] == "1", (kpi(html, "Total people"), kpi(html, "Interested")))
         heads = html.split("<thead>", 1)[1].split("</thead>", 1)[0]
         check("the columns: person, type, college, contact, stage, owner, last activity, next action",
@@ -284,7 +284,7 @@ def flow(urls) -> None:
         check("  someone already No has no Mark no", 'value="no"' not in table["Old"])
 
         rao = admin(urls, "INSERT INTO pipeline_people (workspace_id, phone, name, kind, college, segment) VALUES"
-                          " (%s, '+919800000706', 'Dr. Rao', 'hod', 'RISE College', 'hod_yes') RETURNING id", ws)[0][0]
+                          " (%s, '+919800000706', 'Dr. Rao', 'hod', 'RISE College', 'college_interested') RETURNING id", ws)[0][0]
         admin(urls, "UPDATE pipeline_people SET updated_at = now() - interval '20 days' WHERE id = %s", old_one)
         admin(urls, "UPDATE pipeline_people SET whatsapp_ok = true WHERE id = %s", ravi)
         admin(urls, "UPDATE pipeline_people SET no_contact = true WHERE id = %s", anil)
@@ -294,7 +294,8 @@ def flow(urls) -> None:
         check("filter by type: HODs", names("?kind=hod") == ["Dr. Rao"], names("?kind=hod"))
         check("  the old student / HOD links still work", names("?list=hods") == ["Dr. Rao"]
               and "Dr. Rao" not in names("?list=students"))
-        check("filter by stage: No", names("?list=no") == ["Old"])
+        check("filter by stage: Not interested", names("?list=not_interested") == ["Old"])
+        check("  an old list link (before 29 Dec 2026) still opens its list", names("?list=no") == ["Old"])
         check("filter by last activity: 7 days leaves out Old (20 days ago)", "Old" not in names("?since=7")
               and len(names("?since=7")) == 4 and "Old" in names(""), names("?since=7"))
         check("more filters: WhatsApp allowed, sent a resume, contact stopped", names("?more=whatsapp") == ["Ravi"]
@@ -325,7 +326,7 @@ def flow(urls) -> None:
         check("Mark no: back to the same list, filters kept", r.status_code == 303
               and r.headers["location"] == "/pipeline/people?kind=hod&page=1", (r.status_code, r.headers.get("location")))
         check("  Dr. Rao is HOD no, on his timeline", admin(urls, "SELECT segment FROM pipeline_people WHERE id = %s", rao)
-              == [("hod_no",)] and admin(urls, "SELECT count(*) FROM pipeline_events WHERE person_id = %s AND kind = 'team'"
+              == [("college_not_interested",)] and admin(urls, "SELECT count(*) FROM pipeline_events WHERE person_id = %s AND kind = 'team'"
                                                " AND summary = 'Marked no.'", rao) == [(1,)])
         r = act(owner, f"/pipeline/people/{rao}", "reopen", "https://evil.example/pipeline/people?x=1")
         check("  whatever the referer, a path on this site", r.headers["location"].startswith("/pipeline/people")
@@ -335,6 +336,38 @@ def flow(urls) -> None:
         token = owner.cookies.get("cv_csrf")
         r = owner.post(f"/pipeline/people/{rao}", data={"csrf": "wrong", "what": "no", "back": "list"})
         check("  a wrong CSRF token refused", r.status_code == 403)
+
+        print("\nthe lifecycle lists (29 Dec)")
+        side = admin(urls, "INSERT INTO pipeline_people (workspace_id, phone, name, kind) VALUES"
+                           " (%s, '+919800000707', 'Prof. Sita', 'hod') RETURNING segment, contact_type", ws)
+        check("a college contact added with the defaults: New college contact, College",
+              side == [("college_new", "college")], side)
+        r = post(owner, f"/pipeline/people/{rao}", {"what": "move", "segment": "requirement_identified"})
+        check("Move to list: Dr. Rao to Requirement identified, on his timeline", r.status_code == 303
+              and admin(urls, "SELECT segment FROM pipeline_people WHERE id = %s", rao) == [("requirement_identified",)]
+              and admin(urls, "SELECT count(*) FROM pipeline_events WHERE person_id = %s AND summary ="
+                              " 'Moved from Interested to Requirement identified.'", rao) == [(1,)])
+        r = post(owner, f"/pipeline/people/{rao}", {"what": "move", "segment": "qualified"})
+        check("  a student's list for a college contact: refused", r.status_code == 400
+              and "Pick one of their lists" in r.text)
+        r = post(owner, f"/pipeline/people/{ravi}", {"what": "type", "contact_type": "job_seeker"})
+        html = owner.get(f"/pipeline/people/{ravi}").text
+        check("Who they are: Ravi is a Job seeker, shown on his page", r.status_code == 303
+              and admin(urls, "SELECT contact_type FROM pipeline_people WHERE id = %s", ravi) == [("job_seeker",)]
+              and "<span>Job seeker</span>" in html, r.status_code)
+        check("  his page offers the students' lists and types only", 'value="qualified"' in html
+              and 'value="meeting_booked"' not in html and 'value="partner_college"' not in html)
+        r = post(owner, f"/pipeline/people/{ravi}", {"what": "type", "contact_type": "college"})
+        check("  a student can't be made a College", r.status_code == 400)
+        admin(urls, "INSERT INTO pipeline_tasks (workspace_id, person_id, kind, title, owner) VALUES"
+                    " (%s, %s, 'price_callback', 'Asked about the fee', 'team')", ws, ravi)
+        table = rows(owner.get("/pipeline/people").text)
+        check("  flags next to the list: Fee enquiry", 'class="plx-flag plx-flag-fee_enquiry">Fee enquiry' in table["Ravi"]
+              and "Job seeker" in table["Ravi"], table["Ravi"][-600:])
+        admin(urls, "DELETE FROM pipeline_tasks WHERE person_id = %s AND kind = 'price_callback'", ravi)
+        admin(urls, "UPDATE pipeline_people SET contact_type = 'student' WHERE id = %s", ravi)
+        admin(urls, "UPDATE pipeline_people SET segment = 'college_interested' WHERE id = %s", rao)
+        admin(urls, "DELETE FROM pipeline_people WHERE id IN (SELECT id FROM pipeline_people WHERE phone = '+919800000707')")
 
         print("\nAdd a person")
         admin(urls, "UPDATE workspaces SET pilot_numbers = ARRAY['+919800000799'] WHERE id = %s", ws)
@@ -695,8 +728,8 @@ def flow(urls) -> None:
               and "Java" not in other.get("/pipeline/calls").text)
 
         print("\nWhatsApp")
-        admin(urls, "UPDATE pipeline_people SET segment = CASE id WHEN %s THEN 'interested' WHEN %s THEN 'hod_no'"
-                    " ELSE 'waiting_reply' END, no_contact = false WHERE id IN (%s, %s, %s)", ravi, rao, ravi, rao, priya)
+        admin(urls, "UPDATE pipeline_people SET segment = CASE id WHEN %s THEN 'interested' WHEN %s THEN 'college_not_interested'"
+                    " ELSE 'decision_pending' END, no_contact = false WHERE id IN (%s, %s, %s)", ravi, rao, ravi, rao, priya)
         admin(urls, "UPDATE whatsapp_numbers SET token = %s, verified_name = 'Example Placements' WHERE id = %s",
               seal(config.secret, ws, "meta-token-for-tests"), wa_number)
         admin(urls, "UPDATE whatsapp_chats SET last_in_at = now() - interval '80 minutes', last_at = now() - interval"

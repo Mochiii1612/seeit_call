@@ -240,7 +240,7 @@ def flow(urls) -> None:
         as_role(urls.agent, "SELECT outbound_finished(%s, %s, true, 'Talked: just asking')", q[0][0], result)
         pipeline_sort()
         check("they spoke: the call back done, sorted like a call (Waiting for reply, the brochure planned)",
-              person(urls, p[0])[1] == "waiting_reply" and tasks(urls, p[0], "short_callback")[0][1] == "done"
+              person(urls, p[0])[1] == "decision_pending" and tasks(urls, p[0], "short_callback")[0][1] == "done"
               and tasks(urls, p[0], "send_brochure")[0][1] == "open", tasks(urls, p[0]))
         check("  the timeline says which call it was", any(e.startswith("Outgoing call (Call again), 1 min 10 s: Talked"
                                                                        " about the Java batch") for e in events(urls, p[0])),
@@ -255,9 +255,9 @@ def flow(urls) -> None:
         admin(urls, "UPDATE outbound_calls SET status = 'gave_up', closed_at = now(), attempts = 3,"
                     " result = 'No answer after 3 tries' WHERE id = %s", mohan)
         calls(morning + timedelta(minutes=10))
-        check("never reached: the call back done as not reached; No response", person(urls, p[1])[1] == "no_response"
+        check("never reached: the call back done as not reached; No response", person(urls, p[1])[1] == "lost"
               and tasks(urls, p[1], "short_callback")[0][1:] == ("done", "Not reached: No answer after 3 tries")
-              and "Call again: not reached (No answer after 3 tries). Now: No response." in events(urls, p[1]),
+              and "Call again: not reached (No answer after 3 tries). Now: Lost / inactive." in events(urls, p[1]),
               (tasks(urls, p[1]), events(urls, p[1])))
         admin(urls, "UPDATE outbound_calls SET status = 'calling', attempts = 1, last_try_at = now() WHERE id = %s", kiran)
         as_role(urls.agent, "SELECT * FROM outbound_answered(%s, 'CALL-2')", kiran)
@@ -265,7 +265,7 @@ def flow(urls) -> None:
         as_role(urls.agent, "SELECT outbound_finished(%s, %s, false, '')", kiran, silent)
         pipeline_sort()
         check("answered, nobody spoke: on the timeline only; tried again; their list as it was",
-              person(urls, p[2])[1] == "call_again" and tasks(urls, p[2], "short_callback")[0][1] == "open"
+              person(urls, p[2])[1] == "contact_attempted" and tasks(urls, p[2], "short_callback")[0][1] == "open"
               and queued(urls, p[2])[0][1] == "queued"
               and "Outgoing call (Call again), 4 s: nobody spoke; the AI will try again." in events(urls, p[2]),
               (events(urls, p[2]), queued(urls, p[2])))
@@ -320,9 +320,9 @@ def flow(urls) -> None:
         said = call(urls, ws, p[5], 40, "not_interested", direction="outbound", summary="Not interested any more.")
         as_role(urls.agent, "SELECT outbound_finished(%s, %s, true, 'Talked')", oid, said)
         pipeline_sort()
-        check("  said not interested: No, the AI's plans for them dropped", person(urls, p[5])[1] == "no"
+        check("  said not interested: No, the AI's plans for them dropped", person(urls, p[5])[1] == "not_interested"
               and tasks(urls, p[5], "resume_chase")[0][1] == "done"
-              and "Outgoing call (Resume reminder), 40 s: Not interested any more. Said no. Now: No." in events(urls, p[5]),
+              and "Outgoing call (Resume reminder), 40 s: Not interested any more. Said no. Now: Not interested." in events(urls, p[5]),
               events(urls, p[5]))
 
         today = datetime.now(INDIA).date()
@@ -375,12 +375,12 @@ def flow(urls) -> None:
              callback_at=booked_at)
         pipeline_sort()
         check("an HOD who booked on the call: the meeting's time kept", admin(
-              urls, "SELECT segment, meeting_at FROM pipeline_people WHERE phone = %s", p[9]) == [("hod_meeting", booked_at)])
+              urls, "SELECT segment, meeting_at FROM pipeline_people WHERE phone = %s", p[9]) == [("meeting_booked", booked_at)])
         hod = person(urls, p[8])[0]
         r = post(client, f"/pipeline/people/{hod}", {"what": "meeting",
                                                      "meeting_at": meeting.strftime("%Y-%m-%dT%H:%M")})
         check("the team sets an HOD's meeting: Meeting booked, the 'fix a meeting' to-do done", r.status_code == 303
-              and person(urls, p[8])[1] == "hod_meeting" and tasks(urls, p[8], "fix_meeting")[0][1:2] == ("done",)
+              and person(urls, p[8])[1] == "meeting_booked" and tasks(urls, p[8], "fix_meeting")[0][1:2] == ("done",)
               and "Set the meeting" not in client.get(f"/pipeline/people/{hod}").text, r.status_code)
         calls(now)
         q = queued(urls, p[8])
@@ -395,7 +395,7 @@ def flow(urls) -> None:
         said = call(urls, ws, p[8], 50, "call_back", direction="outbound", summary="Asked to move it to Friday.")
         as_role(urls.agent, "SELECT outbound_finished(%s, %s, true, 'Talked')", q[0][0], said)
         pipeline_sort()
-        check("  wants another time: a to-do for the team, still Meeting booked", person(urls, p[8])[1] == "hod_meeting"
+        check("  wants another time: a to-do for the team, still Meeting booked", person(urls, p[8])[1] == "meeting_booked"
               and tasks(urls, p[8], "change_meeting_reminder")[0][1] == "open", tasks(urls, p[8]))
 
         print("\nthe team")

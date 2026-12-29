@@ -1009,20 +1009,20 @@ async def handle_reply(db: Database, graph, secret: bytes, base_url: str, ws_id,
         segment, line, reply, doc, cancel_ai, no_contact, team = person["segment"], f"Replied on WhatsApp: {label}", "", None, False, False, None
         asked = False  # the reply asks for their resume: the resume reminder's clock (pipeline_calls)
         if lower == STUDENT_BROCHURE.yes.lower():
-            if segment not in ("resume_received", "enrolled"):
+            if segment not in ("resume_received", "qualified", "enrolled"):
                 segment = "interested"
             line, reply, asked = f'Tapped "{STUDENT_BROCHURE.yes}" on WhatsApp.', AFTER_YES, True
             doc = (brochure_url(base_url, token, "students"), f"{business} brochure.pdf")
         elif lower == STUDENT_BROCHURE.no.lower():
-            segment, line, reply, cancel_ai, no_contact = "no", f'Tapped "{STUDENT_BROCHURE.no}" on WhatsApp.', AFTER_NO, True, True
+            segment, line, reply, cancel_ai, no_contact = "not_interested", f'Tapped "{STUDENT_BROCHURE.no}" on WhatsApp.', AFTER_NO, True, True
         elif lower == COLLEGE_BROCHURE.yes.lower():
-            if segment != "hod_meeting":
-                segment = "hod_yes"
+            if segment not in pipeline.COLLEGE_FURTHER:
+                segment = "college_interested"
             line, reply = f'Tapped "{COLLEGE_BROCHURE.yes}" on WhatsApp.', AFTER_HOD_YES
             doc = (brochure_url(base_url, token, "colleges"), f"{business} college brochure.pdf")
             team = pipeline.TaskPlan("fix_meeting", "Asked on WhatsApp to be called: fix a meeting", "team", now)
         elif lower == COLLEGE_BROCHURE.no.lower():
-            segment, line, reply, cancel_ai, no_contact = "hod_no", f'Tapped "{COLLEGE_BROCHURE.no}" on WhatsApp.', AFTER_HOD_NO, True, True
+            segment, line, reply, cancel_ai, no_contact = "college_not_interested", f'Tapped "{COLLEGE_BROCHURE.no}" on WhatsApp.', AFTER_HOD_NO, True, True
         async with db.workspace(ws_id, None) as q:
             await q.execute("INSERT INTO pipeline_events (workspace_id, person_id, kind, summary, wa_message_id)"
                             " VALUES (%(ws)s, %(p)s, 'whatsapp', %(s)s, %(m)s)", p=pid,
@@ -1061,7 +1061,7 @@ async def handle_reply(db: Database, graph, secret: bytes, base_url: str, ws_id,
                             " VALUES (%(ws)s, %(k)s, %(p)s, %(f)s, %(m)s, %(n)s, %(d)s)",
                             k="resume" if student else "document", p=pid, f=name, m=mime, n=len(data), d=data)
             segment = person["segment"]
-            if student and segment not in ("enrolled",):
+            if student and segment not in ("qualified", "enrolled"):
                 segment = "resume_received"
             await q.execute("UPDATE pipeline_people SET segment = %(s)s, resume_at = %(at)s, resume_path = 'kept',"
                             " no_contact = CASE WHEN %(s)s = 'resume_received' THEN false ELSE no_contact END,"
@@ -1117,8 +1117,10 @@ async def replies_once(db: Database, graph, secret: bytes, base_url: str, now: d
 
 INBOX_SHOW = {"all": "All", "unread": "Unread", "needs_reply": "Needs reply", "interested": "Interested",
               "no": "Not interested"}
-INTERESTED = ("interested", "resume_received", "enrolled", "hod_yes", "hod_meeting")
-SAID_NO = ("no", "hod_no")
+INTERESTED = ("interested", "resume_pending", "resume_received", "qualified", "enrolled", "college_interested",
+              "requirement_identified", "meeting_proposed", "meeting_booked", "meeting_completed", "proposal",
+              "partnership_confirmed")
+SAID_NO = ("not_interested", "college_not_interested")
 YES_LABELS = [t.yes.lower() for t in TEMPLATES if t.yes]
 NO_LABELS = [t.no.lower() for t in TEMPLATES if t.no]
 INBOX_LIMIT = 100

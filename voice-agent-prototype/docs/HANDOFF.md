@@ -75,6 +75,15 @@ Short notes for whoever works on the other part. Newest first.
   → No + no contact; HOD → HOD yes / Meeting booked / HOD no; student yes → Interested (+ ask resume), unclear →
   Waiting for reply (+ brochure YES/NO), no → No (AI to-dos cancelled); a fee word → a team to-do; no WhatsApp →
   team phone follow-up. Resume received / Enrolled / Meeting booked are never moved back by an unclear or short call.
+- **The lifecycle lists** (29 Dec 2026, migration 0065): the lists above were renamed into one lifecycle for students
+  (New lead, Contact attempted, Interested, Counselling / decision pending, Resume pending, Resume received,
+  Qualified / ready to enrol, Enrolled, Not interested, Lost / inactive, Wrong number) and one for colleges (New
+  college contact, Contacted, Interested, Requirement identified, Meeting proposed, Meeting booked, Meeting completed,
+  Proposal / discussion, Partnership confirmed, Not interested, Follow-up later). `pipeline.list_for` keeps each person
+  on their own side (a trigger does too). Call again, Waiting for reply, Fee enquiry, Callback scheduled and WhatsApp
+  pending are flags from open to-dos (`pipeline.flags`). `pipeline_people.contact_type`: student, job seeker, working
+  professional, parent, college, existing student, partner college, general. The team moves people with Move to list;
+  old `?list=` links still work (`OLD_LISTS`).
 - **The AI's to-dos only wait** until part 3 (WhatsApp) and part 4 (automatic calls) carry them out.
 - **Test numbers** (`workspaces.pilot_numbers`, ≤50, Overview): while there are any, only these can be added by hand
   (and, in later parts, messaged or called). The overall summary is put together from the fields (no paid request).

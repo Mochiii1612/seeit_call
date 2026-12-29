@@ -50,25 +50,113 @@ CALL_AGAIN_AT = time(10, 0)  # the short call's call back: the next morning
 DAILY_FROM = time(9, 0)
 PAGE_SIZE = 25
 
-# The lists: label, who they are for, and what it means.
+# The lists: label, who they are for, and what it means. One lifecycle for students (and job seekers, parents ...)
+# and one for colleges (29 Dec 2026, the owner's "Karthik 2.0" plan, migrations/0065).
 SEGMENTS = {
-    "new": ("New", "student", "Added, not called yet"),
+    "new": ("New lead", "student", "Added, not talked to yet"),
+    "contact_attempted": ("Contact attempted", "student", "Called, but the call was under 30 seconds or nobody talked"),
     "interested": ("Interested", "student", "Wants a course or a job"),
-    "waiting_reply": ("Waiting for reply", "student", "Brochure sent or to send; asked YES or NO"),
+    "decision_pending": ("Counselling / decision pending", "student", "Talked, hasn't said yes or no yet"),
+    "resume_pending": ("Resume pending", "student", "Asked for their resume, not sent yet"),
     "resume_received": ("Resume received", "student", "Sent their resume"),
+    "qualified": ("Qualified / ready to enrol", "student", "The right course is found, ready to join"),
     "enrolled": ("Enrolled", "student", "Joined a batch"),
-    "call_again": ("Call again", "student", "The call was under 30 seconds"),
-    "no_response": ("No response", "student", "Didn't pick up or talk, even after the call back"),
-    "no": ("No", "student", "Said no: no more contact"),
-    "hod_yes": ("HOD yes", "hod", "Interested in campus training"),
-    "hod_meeting": ("Meeting booked", "hod", "A meeting with the team is agreed"),
-    "hod_no": ("HOD no", "hod", "Said no"),
+    "not_interested": ("Not interested", "student", "Said no: no more contact"),
+    "lost": ("Lost / inactive", "student", "Didn't pick up or talk, even after the call back"),
     "wrong_number": ("Wrong number", "student", "Meant to call someone else"),
+    "college_new": ("New college contact", "hod", "Added, not talked to yet"),
+    "college_contacted": ("Contacted", "hod", "Called, but the call was short or nobody talked"),
+    "college_interested": ("Interested", "hod", "Interested in campus training"),
+    "requirement_identified": ("Requirement identified", "hod", "Their training need is known"),
+    "meeting_proposed": ("Meeting proposed", "hod", "A meeting was offered, no time agreed yet"),
+    "meeting_booked": ("Meeting booked", "hod", "A meeting with the team is agreed"),
+    "meeting_completed": ("Meeting completed", "hod", "The team met them"),
+    "proposal": ("Proposal / discussion", "hod", "A proposal is with them"),
+    "partnership_confirmed": ("Partnership confirmed", "hod", "Agreed to work with us"),
+    "college_not_interested": ("Not interested", "hod", "Said no"),
+    "follow_up_later": ("Follow-up later", "hod", "Not now: to be called again later"),
 }
-STUDENT_LISTS = ("interested", "waiting_reply", "resume_received", "enrolled", "call_again", "no_response", "no", "new")
-HOD_LISTS = ("hod_yes", "hod_meeting", "hod_no")
-EARLY = {"new", "call_again", "no_response"}  # a short call moves only these
-FURTHER = {"interested", "resume_received", "enrolled", "hod_meeting"}  # an unclear call never moves these back
+STUDENT_LISTS = ("new", "contact_attempted", "interested", "decision_pending", "resume_pending", "resume_received",
+                 "qualified", "enrolled", "not_interested", "lost")
+COLLEGE_LISTS = ("college_new", "college_contacted", "college_interested", "requirement_identified",
+                 "meeting_proposed", "meeting_booked", "meeting_completed", "proposal", "partnership_confirmed",
+                 "college_not_interested", "follow_up_later")
+HOD_LISTS = COLLEGE_LISTS
+CLOSED = ("not_interested", "lost", "wrong_number", "college_not_interested")  # nothing more is planned for them
+EARLY = {"new", "contact_attempted", "lost"}  # a short call moves only these (a college's are read as these)
+FURTHER = {"interested", "resume_pending", "resume_received", "qualified", "enrolled"}  # an unclear call keeps these
+COLLEGE_FURTHER = {"requirement_identified", "meeting_proposed", "meeting_booked", "meeting_completed", "proposal",
+                   "partnership_confirmed"}  # a college's call that says yes again never moves these back
+# A list's match on the other side, when someone turns out to be a college contact (or a student) after all.
+TO_COLLEGE = {"new": "college_new", "contact_attempted": "college_contacted", "lost": "follow_up_later",
+              "not_interested": "college_not_interested", "interested": "college_interested",
+              "decision_pending": "college_interested", "resume_pending": "college_interested",
+              "resume_received": "college_interested", "qualified": "college_interested",
+              "enrolled": "college_interested"}
+TO_STUDENT = {"college_new": "new", "college_contacted": "contact_attempted", "follow_up_later": "lost",
+              "college_not_interested": "not_interested"}
+EARLY_OF = {"college_new": "new", "college_contacted": "contact_attempted", "follow_up_later": "lost"}
+
+
+def list_for(kind: str, segment: str) -> str:
+    """The list on their side: a college contact's "Contact attempted" is "Contacted", a student's "Meeting booked"
+    is "Interested"."""
+    if segment == "wrong_number":
+        return segment
+    if kind == "hod":
+        return segment if segment in COLLEGE_LISTS else TO_COLLEGE.get(segment, "college_contacted")
+    return segment if segment in STUDENT_LISTS else TO_STUDENT.get(segment, "interested")
+
+
+# Who they are (migrations/0065): asked on the call, set by the team. A parent is filed under the student's name.
+CONTACT_TYPES = {"student": "Student", "job_seeker": "Job seeker", "working_professional": "Working professional",
+                 "parent": "Parent", "college": "College", "existing_student": "Existing student",
+                 "partner_college": "Partner college", "general": "General enquiry"}
+CONTACT_WORDS = (("parent", ("parent", "father", "mother", "guardian", "son", "daughter", "నాన్న", "అమ్మ", "తల్లిదండ్రులు")),
+                 ("existing_student", ("existing student", "already joined", "current student", "enrolled student")),
+                 ("partner_college", ("partner college", "already partner", "existing partner")),
+                 ("working_professional", ("working", "employee", "employed", "professional", "job change",
+                                           "experience")),
+                 ("job_seeker", ("job seeker", "fresher", "looking for a job", "searching for a job", "unemployed",
+                                 "passed out")),
+                 ("college", ("hod", "head of", "principal", "placement officer", "tpo", "faculty", "college staff",
+                              "lecturer", "professor")),
+                 ("student", ("student", "b.tech", "btech", "degree", "diploma", "final year")))
+
+
+def contact_type_of(fields: dict, kind: str, current: str = "") -> str:
+    """Who they are, from what the call noted ("Student or college"); else as before; else from their kind."""
+    said = _text(fields.get("caller_type") or fields.get("contact_type")).lower().replace("_", " ")
+    for key, words in CONTACT_WORDS:
+        if said and (said == key.replace("_", " ") or _words(said, words)):
+            if (kind == "hod") != (key in ("college", "partner_college")):
+                continue  # a college contact stays one, and a student one
+            return key
+    if current in CONTACT_TYPES and (kind == "hod") == (current in ("college", "partner_college")):
+        return current
+    return "college" if kind == "hod" else "student"
+
+
+# Labels worked out from what is open for them (no column of their own): shown next to their list.
+FLAGS = {"call_again": "Call again", "waiting_reply": "Waiting for reply", "fee_enquiry": "Fee enquiry",
+         "callback_scheduled": "Callback scheduled", "whatsapp_pending": "WhatsApp pending"}
+FLAG_OF_TASK = {"short_callback": "call_again", "price_callback": "fee_enquiry", "agreed_callback": "callback_scheduled",
+                "call_back": "callback_scheduled", "send_brochure": "whatsapp_pending", "ask_resume": "whatsapp_pending",
+                "send_college_brochure": "whatsapp_pending", "send_course": "whatsapp_pending",
+                "send_timings": "whatsapp_pending", "send_course_list": "whatsapp_pending",
+                "wa_batch_reminder": "whatsapp_pending", "wa_meeting_reminder": "whatsapp_pending"}
+FLAGS_SQL = ("ARRAY(SELECT DISTINCT x.kind FROM pipeline_tasks x WHERE x.workspace_id = %(ws)s AND x.person_id = p.id"
+             " AND x.status = 'open' AND x.kind = ANY(%(flag_kinds)s))")
+
+
+def flags(open_kinds, segment: str, brochure_sent: bool) -> list[tuple[str, str]]:
+    """(key, label) for the flags shown: from their open to-dos, and Waiting for reply when the brochure went and
+    they haven't decided."""
+    keys = {FLAG_OF_TASK[k] for k in open_kinds or () if k in FLAG_OF_TASK}
+    if brochure_sent and segment == "decision_pending":
+        keys.add("waiting_reply")
+    return [(k, FLAGS[k]) for k in FLAGS if k in keys]
+
 
 PRICE_WORDS = ("fee", "fees", "price", "cost", "how much", "charges", "emi", "ఫీజు", "ఫీ", "ధర", "ఖర్చు", "फीस", "कीमत",
                "खर्च", "கட்டணம்", "விலை")
@@ -230,14 +318,23 @@ def decide(call: CallFacts, person: dict | None, now: datetime, tz: ZoneInfo, ha
            courses: tuple[str, ...] = ()) -> Decision:
     """Where this call puts its person, and what is to be done next. `courses`: the workspace's courses (its
     batches); with them a student's WhatsApps follow what they asked for (student_messages), without them the
-    brochure goes as before."""
+    brochure goes as before. The list is on their side: a college contact's short call is Contacted."""
+    if person and person.get("segment") in EARLY_OF:  # a college's early lists read as a student's here
+        person = {**person, "segment": EARLY_OF[person["segment"]]}
+    d = _decide(call, person, now, tz, had_short_callback, courses)
+    d.segment = list_for(d.kind, d.segment)
+    return d
+
+
+def _decide(call: CallFacts, person: dict | None, now: datetime, tz: ZoneInfo, had_short_callback: bool,
+            courses: tuple[str, ...]) -> Decision:
     current = (person or {}).get("segment") or "new"
     kind = kind_of(call.fields, call.summary, (person or {}).get("kind") or "student")
     no_contact = bool((person or {}).get("no_contact"))
     if call.outcome == "wrong_number":
         return Decision("wrong_number", kind, cancel_ai=True, note="Wrong number")
     if call.opted_out:
-        return Decision("hod_no" if kind == "hod" else "no", kind, cancel_ai=True, no_contact=True,
+        return Decision("not_interested", kind, cancel_ai=True, no_contact=True,
                         note="Asked not to be called again")
     tasks: list[TaskPlan] = []
     if asked_price(call.caller_text):
@@ -248,42 +345,42 @@ def decide(call: CallFacts, person: dict | None, now: datetime, tz: ZoneInfo, ha
         tasks.append(TaskPlan("agreed_callback", "Call back at the time they asked for", "ai", call.callback_at))
         if current in EARLY and (call.duration_s < SHORT_S or not _text(call.fields.get("interest"))):
             # They didn't get to talk: on Call again, with the AI's call at their time, not the next-morning one.
-            return Decision("call_again", kind, tasks, cancel=("short_callback",),
+            return Decision("contact_attempted", kind, tasks, cancel=("short_callback",),
                             note="Not a good time: the AI calls back when they asked")
     if call.duration_s < SHORT_S or call.outcome in NOT_TALKED:
         if current not in EARLY:
             return Decision(current, kind, tasks, note="A short call; their list stays as it was")
-        if had_short_callback and current in ("call_again", "no_response"):
-            return Decision("no_response", kind, tasks, note="Short again after the call back")
+        if had_short_callback and current in ("contact_attempted", "lost"):
+            return Decision("lost", kind, tasks, note="Short again after the call back")
         if not no_contact:
             tasks.append(TaskPlan("short_callback", "Call again: the last call was under 30 seconds", "ai",
                                   next_morning(now, tz)))
-        return Decision("call_again", kind, tasks, note="Under 30 seconds" if call.outcome not in NOT_TALKED
+        return Decision("contact_attempted", kind, tasks, note="Under 30 seconds" if call.outcome not in NOT_TALKED
                         else "They didn't get to talk to the AI")
     interest = interest_of(call.fields, call.outcome)
     whatsapp = whatsapp_of(call.fields)
     cancel = ("short_callback",)
     if kind == "hod":
         if interest == "no":
-            return Decision("hod_no", kind, tasks, cancel_ai=True, cancel=cancel, note="The HOD said no")
+            return Decision("college_not_interested", kind, tasks, cancel_ai=True, cancel=cancel, note="The HOD said no")
         if call.outcome == "booked":
             tasks.append(TaskPlan("confirm_meeting", "Confirm the meeting with the HOD", "team", call.callback_at or now))
-            segment = "hod_meeting"
+            segment = current if current in ("proposal", "partnership_confirmed") else "meeting_booked"
         else:
-            segment = current if current == "hod_meeting" else "hod_yes"
-            if segment == "hod_yes":
+            segment = current if current in COLLEGE_FURTHER else "college_interested"
+            if segment == "college_interested":
                 tasks.append(TaskPlan("fix_meeting", "Call the HOD to fix a meeting", "team", now))
         if whatsapp is False:
             tasks.append(TaskPlan("follow_up_phone", "No WhatsApp: send the campus training details another way",
                                   "team", now))
         elif not no_contact:
             tasks.append(TaskPlan("send_college_brochure", "Send the college brochure on WhatsApp", "ai", now))
-        return Decision(segment, kind, tasks, cancel=cancel, note="HOD interested" if segment == "hod_yes"
-                        else "Meeting booked")
+        return Decision(segment, kind, tasks, cancel=cancel, note="HOD interested" if segment == "college_interested"
+                        else "Meeting booked" if call.outcome == "booked" else "")
     if interest == "no":
-        return Decision("no", kind, tasks, cancel_ai=True, cancel=cancel, note="Said no")
+        return Decision("not_interested", kind, tasks, cancel_ai=True, cancel=cancel, note="Said no")
     if interest == "yes":
-        segment = current if current in ("resume_received", "enrolled") else "interested"
+        segment = current if current in FURTHER else "interested"
         if (call.outcome == "call_back" and call.callback_at
                 and not any(t.kind == "agreed_callback" for t in tasks)):  # a time already passed, or no contact
             tasks.append(TaskPlan("call_back", "Call back as agreed on the call", "team", call.callback_at))
@@ -294,8 +391,8 @@ def decide(call: CallFacts, person: dict | None, now: datetime, tz: ZoneInfo, ha
                 tasks += student_messages(call, courses, interest, now) if courses else [
                     TaskPlan("ask_resume", "Send the brochure on WhatsApp and ask for their resume", "ai", now)]
         return Decision(segment, kind, tasks, cancel=cancel, note="Interested")
-    segment = current if current in FURTHER or current == "waiting_reply" else "waiting_reply"
-    if segment == "waiting_reply":
+    segment = current if current in FURTHER or current == "decision_pending" else "decision_pending"
+    if segment == "decision_pending":
         if whatsapp is False:
             tasks.append(TaskPlan("follow_up_phone", "No WhatsApp: call to ask whether they're interested", "team",
                                   now + timedelta(days=1)))
@@ -312,7 +409,9 @@ def duration_text(seconds: int) -> str:
 
 def overall_summary(person: dict, last_event: str, next_task: str) -> str:
     """Who they are, what they want, where they are, the latest step and the next one."""
-    who = "College HOD" if person["kind"] == "hod" else "Student"
+    ctype = person.get("contact_type") or ""
+    who = "College HOD" if person["kind"] == "hod" and ctype in ("", "college") else \
+        CONTACT_TYPES.get(ctype, "Student") if ctype else "Student"
     bits = [b for b in (person.get("name"), person.get("college"), person.get("branch"),
                         f"passing {person['year_of_passing']}" if person.get("year_of_passing") else "") if b]
     parts = [f"{who}{': ' + ', '.join(bits) if bits else ''}."]
@@ -429,6 +528,7 @@ async def sort_call(q, call_id, now: datetime) -> str:
     whatsapp = whatsapp_of(f)
     await q.execute(
         "UPDATE pipeline_people SET kind = %(kind)s, segment = %(seg)s, no_contact = no_contact OR %(nc)s,"
+        " contact_type = %(ctype)s,"
         " name = CASE WHEN %(name)s <> '' THEN %(name)s ELSE name END,"
         " college = CASE WHEN %(college)s <> '' THEN %(college)s ELSE college END,"
         " branch = CASE WHEN %(branch)s <> '' THEN %(branch)s ELSE branch END,"
@@ -438,6 +538,7 @@ async def sort_call(q, call_id, now: datetime) -> str:
         " last_call_at = greatest(coalesce(last_call_at, %(at)s), %(at)s), updated_at = now()"
         " WHERE workspace_id = %(ws)s AND id = %(id)s",
         id=person["id"], kind=d.kind, seg=d.segment, nc=d.no_contact, name=keep["name"], college=keep["college"],
+        ctype=contact_type_of(f, d.kind, person.get("contact_type") or ""),
         branch=keep["branch"], year=keep["year_of_passing"], interest=keep["interest"], wa=whatsapp,
         fields=_fields_json(f), at=facts.started_at)
     if d.kind == "hod" and facts.outcome == "booked" and facts.callback_at:
@@ -491,17 +592,17 @@ async def _after_reminder(q, person: dict, step: str, facts: CallFacts, call_id,
     """A reminder, resume reminder or feedback call they spoke on: on the timeline, and what they asked for."""
     pid, notes = person["id"], []
     if facts.opted_out or facts.outcome == "wrong_number":
-        segment = "wrong_number" if facts.outcome == "wrong_number" else "hod_no" if person["kind"] == "hod" else "no"
+        segment = "wrong_number" if facts.outcome == "wrong_number" else list_for(person["kind"], "not_interested")
         await q.execute("UPDATE pipeline_people SET segment = %(s)s, no_contact = no_contact OR %(nc)s,"
                         " updated_at = now() WHERE workspace_id = %(ws)s AND id = %(id)s", s=segment,
                         nc=facts.opted_out, id=pid)
         await _cancel(q, pid, "Asked not to be called again" if facts.opted_out else "Wrong number", ai_only=True)
         notes.append(f"Now: {SEGMENTS[segment][0]}")
     elif step == "resume_chase" and facts.outcome == "not_interested":
-        await q.execute("UPDATE pipeline_people SET segment = 'no', updated_at = now() WHERE workspace_id = %(ws)s"
-                        " AND id = %(id)s", id=pid)
+        await q.execute("UPDATE pipeline_people SET segment = 'not_interested', updated_at = now()"
+                        " WHERE workspace_id = %(ws)s AND id = %(id)s", id=pid)
         await _cancel(q, pid, "Said no", ai_only=True)
-        notes.append("Said no. Now: No")
+        notes.append("Said no. Now: Not interested")
     elif step in CHANGE_ASKED and facts.outcome in ("call_back", "not_interested"):
         await _open_task(q, pid, TaskPlan(f"change_{step}", CHANGE_ASKED[step], "team", now))
         notes.append("A to-do for the team")
@@ -599,9 +700,11 @@ async def add_person(db: Database, session: Session, fields: dict, ip: str | Non
             raise Refused("That number is on the list already.")
         if await q.one("SELECT 1 AS yes FROM do_not_call WHERE workspace_id = %(ws)s AND number = %(p)s", p=phone):
             raise Refused("That number asked not to be called.")
-        row = await q.one("INSERT INTO pipeline_people (workspace_id, phone, name, kind, college, source)"
-                          " VALUES (%(ws)s, %(p)s, %(n)s, %(k)s, %(c)s, 'team') RETURNING id",
-                          p=phone, n=name, k=kind, c=college)
+        ctype = fields.get("contact_type") if fields.get("contact_type") in CONTACT_TYPES else ""
+        ctype = contact_type_of({"contact_type": ctype}, kind)
+        row = await q.one("INSERT INTO pipeline_people (workspace_id, phone, name, kind, college, source, segment,"
+                          " contact_type) VALUES (%(ws)s, %(p)s, %(n)s, %(k)s, %(c)s, 'team', %(s)s, %(t)s) RETURNING id",
+                          p=phone, n=name, k=kind, c=college, s=list_for(kind, "new"), t=ctype)
         await _team_event(q, session, row["id"], f"Added by {session.name or 'the team'}.")
         await _open_task(q, row["id"], TaskPlan("first_call", "First call: introduce the "
                                                 + ("campus training" if kind == "hod" else "training and placement"),
@@ -614,7 +717,7 @@ async def add_person(db: Database, session: Session, fields: dict, ip: str | Non
 ROLE_NAMES = {"hod": "HOD", "placement_officer": "Placement officer", "principal": "Principal"}  # a college contact's
 
 ACTIONS = {"enrolled": "Marked enrolled", "no": "Marked no", "stop": "Stopped all contact", "reopen": "Opened again",
-           "meeting": "Set the meeting"}
+           "meeting": "Set the meeting", "move": "Moved to a list", "type": "Changed who they are"}
 
 
 async def act(db: Database, session: Session, person_id: str, action: str, fields: dict, ip: str | None) -> None:
@@ -641,7 +744,7 @@ async def act(db: Database, session: Session, person_id: str, action: str, field
             await _team_event(q, session, pid, "Enrolled" + (f" in {batch['course']}, starting "
                                                             f"{batch['starts_on']:%-d %B %Y}" if batch else "") + ".")
         elif action == "no":
-            segment = "hod_no" if person["kind"] == "hod" else "no"
+            segment = list_for(person["kind"], "not_interested")
             await q.execute("UPDATE pipeline_people SET segment = %(s)s, updated_at = now() WHERE workspace_id = %(ws)s"
                             " AND id = %(id)s", id=pid, s=segment)
             await _cancel(q, pid, "Marked no by the team", ai_only=True)
@@ -664,7 +767,7 @@ async def act(db: Database, session: Session, person_id: str, action: str, field
                 raise Refused("Give the meeting's date and time.") from None
             if at <= datetime.now(tz):
                 raise Refused("The meeting's time has passed.")
-            await q.execute("UPDATE pipeline_people SET meeting_at = %(m)s, segment = 'hod_meeting', updated_at = now()"
+            await q.execute("UPDATE pipeline_people SET meeting_at = %(m)s, segment = 'meeting_booked', updated_at = now()"
                             " WHERE workspace_id = %(ws)s AND id = %(id)s", id=pid, m=at)
             await q.execute("UPDATE pipeline_tasks SET status = 'done', result = 'Meeting set', done_at = now(),"
                             " done_by = %(u)s WHERE workspace_id = %(ws)s AND person_id = %(p)s AND status = 'open'"
@@ -673,8 +776,26 @@ async def act(db: Database, session: Session, person_id: str, action: str, field
             hour = at.hour % 12 or 12
             await _team_event(q, session, pid, f"Meeting set for {at:%A} {at.day} {at:%B}, {hour}:{at.minute:02d} "
                                                f"{'am' if at.hour < 12 else 'pm'}.")
+        elif action == "move":
+            segment = _text(fields.get("segment"))
+            if segment not in (COLLEGE_LISTS if person["kind"] == "hod" else STUDENT_LISTS + ("wrong_number",)):
+                raise Refused("Pick one of their lists.")
+            if segment == person["segment"]:
+                raise Refused(f"They are on {SEGMENTS[segment][0]} already.")
+            await q.execute("UPDATE pipeline_people SET segment = %(s)s, updated_at = now() WHERE workspace_id = %(ws)s"
+                            " AND id = %(id)s", id=pid, s=segment)
+            if segment in CLOSED:
+                await _cancel(q, pid, f"Moved to {SEGMENTS[segment][0]} by the team", ai_only=True)
+            await _team_event(q, session, pid, f"Moved from {_label(person['segment'])} to {SEGMENTS[segment][0]}.")
+        elif action == "type":
+            ctype = _text(fields.get("contact_type"))
+            if ctype not in CONTACT_TYPES or (person["kind"] == "hod") != (ctype in ("college", "partner_college")):
+                raise Refused("Pick who they are.")
+            await q.execute("UPDATE pipeline_people SET contact_type = %(t)s, updated_at = now()"
+                            " WHERE workspace_id = %(ws)s AND id = %(id)s", id=pid, t=ctype)
+            await _team_event(q, session, pid, f"Marked as: {CONTACT_TYPES[ctype]}.")
         elif action == "reopen":
-            segment = "hod_yes" if person["kind"] == "hod" else "interested"
+            segment = "college_interested" if person["kind"] == "hod" else "interested"
             await q.execute("UPDATE pipeline_people SET segment = %(s)s, updated_at = now() WHERE workspace_id = %(ws)s"
                             " AND id = %(id)s", id=pid, s=segment)
             await _team_event(q, session, pid, f"Opened again: {SEGMENTS[segment][0]}.")
@@ -757,8 +878,17 @@ def _label(segment: str) -> str:
     return SEGMENTS.get(segment, (segment,))[0]
 
 
+def type_label(person: dict) -> str:
+    """"Parent", "Job seeker", a college contact's role ("Placement officer"), else Student or HOD."""
+    ctype = person.get("contact_type") or ""
+    if person.get("kind") == "hod":
+        role = ROLE_NAMES.get(person.get("role") or "", "HOD")
+        return f"{role}, partner college" if ctype == "partner_college" else role
+    return CONTACT_TYPES.get(ctype, "Student")
+
+
 FUNNEL_RANGES = {"7": ("Last 7 days", 7), "30": ("Last 30 days", 30), "all": ("All time", None)}
-FURTHER_ON = ("interested", "resume_received", "enrolled", "hod_yes", "hod_meeting")
+FURTHER_ON = ("interested", "resume_received", "enrolled", "college_interested", "meeting_booked")
 
 
 async def home(db: Database, session: Session, now: datetime, funnel_range: str = "7") -> dict:
@@ -820,6 +950,10 @@ async def home(db: Database, session: Session, now: datetime, funnel_range: str 
             "total": sum(counts.values()), "can_edit": can_edit(session)}
 
 
+# The lists' names before 29 Dec 2026 (migrations/0065), so an old link or bookmark still opens its list.
+OLD_LISTS = {"no": "not_interested", "call_again": "contact_attempted", "waiting_reply": "decision_pending",
+             "no_response": "lost", "hod_yes": "college_interested", "hod_meeting": "meeting_booked",
+             "hod_no": "college_not_interested"}
 PEOPLE_SINCE = {"today": ("Today", 0), "7": ("Last 7 days", 7), "30": ("Last 30 days", 30)}
 PEOPLE_MORE = {"resume": "Sent a resume", "whatsapp": "WhatsApp allowed", "stopped": "Contact stopped"}
 
@@ -830,6 +964,7 @@ async def people(db: Database, session: Session, list_key: str, search: str, pag
     contact stopped), searched by name, number (spaces and +91 ignored) or college."""
     if list_key in ("students", "hods"):  # the old list links: a kind
         kind, list_key = list_key[:-1], ""
+    list_key = OLD_LISTS.get(list_key, list_key)
     list_key = list_key if list_key in SEGMENTS else ""
     kind = kind if kind in ("student", "hod") else ""
     since = since if since in PEOPLE_SINCE else ""
@@ -860,11 +995,12 @@ async def people(db: Database, session: Session, list_key: str, search: str, pag
         like = "%" + search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         days = PEOPLE_SINCE[since][1] if since else 0
         start = datetime.combine((now.astimezone(tz) - timedelta(days=days)).date(), time(0), tz)
-        args = {"kind": kind, "seg": list_key, "from": start, "like": like, "digits": f"%{digits[-10:]}%"}
+        args = {"kind": kind, "seg": list_key, "from": start, "like": like, "digits": f"%{digits[-10:]}%",
+                "flag_kinds": list(FLAG_OF_TASK)}
         total = (await q.one("SELECT count(*) AS n FROM pipeline_people p" + where, **args))["n"]
         rows = await q.all(
             "SELECT p.id, p.name, p.phone, p.kind, p.role, p.college, p.segment, p.no_contact, p.whatsapp_ok, p.summary,"
-            " p.ready_to_call,"
+            " p.ready_to_call, p.contact_type, p.brochure_sent_at, " + FLAGS_SQL + " AS open_flags,"
             " p.updated_at, t.title AS next_task, t.owner AS next_owner, t.due_at AS next_due, t.assignee_name,"
             " t.assignee_phone,"
             " e.at AS last_at, e.kind AS last_kind,"
@@ -886,15 +1022,19 @@ async def people(db: Database, session: Session, list_key: str, search: str, pag
             "SELECT kind, count(*) AS n FROM pipeline_people WHERE workspace_id = %(ws)s GROUP BY kind")}
     for r in rows:
         r["segment_label"] = _label(r["segment"])
+        r["type_label"] = type_label(r)
+        r["flags"] = flags(r["open_flags"], r["segment"], r["brochure_sent_at"] is not None)
         r["last_text"] = ago(r["last_at"] or r["updated_at"], now)
         r["assignee_name"] = r["assignee_name"] or (mask(r["assignee_phone"]) if r["assignee_phone"] else "")
-    stages = [(k, _label(k), counts.get(k, 0)) for k in STUDENT_LISTS if k != "new" or counts.get(k)] \
-        + [(k, _label(k), counts.get(k, 0)) for k in HOD_LISTS] \
+    student_stages = [(k, _label(k), counts.get(k, 0)) for k in STUDENT_LISTS] \
         + ([("wrong_number", _label("wrong_number"), counts["wrong_number"])] if counts.get("wrong_number") else [])
+    college_stages = [(k, _label(k), counts.get(k, 0)) for k in COLLEGE_LISTS]
+    stages = student_stages + college_stages
     filtered = bool(list_key or kind or since or more or search)
     return {"rows": rows, "total": total, "list": list_key, "kind": kind, "since": since, "more": more,
             "search": search, "page": max(1, page), "pages": max(1, -(-total // PAGE_SIZE)), "counts": counts,
-            "stages": stages, "since_options": PEOPLE_SINCE, "more_options": PEOPLE_MORE, "filtered": filtered,
+            "stages": stages, "stage_groups": [("Students", student_stages), ("Colleges", college_stages)],
+            "since_options": PEOPLE_SINCE, "contact_types": CONTACT_TYPES, "more_options": PEOPLE_MORE, "filtered": filtered,
             "kpi": {"total": sum(counts.values()), "students": kinds.get("student", 0), "hods": kinds.get("hod", 0)},
             "query": {k: v for k, v in (("list", list_key), ("kind", kind), ("since", since), ("q", search))
                       if v} | ({"more": list(more)} if more else {}),
@@ -945,6 +1085,7 @@ async def person(db: Database, session: Session, person_id: str, show: str = "")
             t["assignee_name"] = t["assignee_name"] or (mask(t["assignee_phone"]) if t["assignee_phone"] else "")
         batches = await q.all("SELECT id, course, starts_on FROM pipeline_batches WHERE workspace_id = %(ws)s"
                               " AND starts_on >= current_date - 30 ORDER BY starts_on, course")
+        open_kinds = [t["kind"] for t in tasks if t["status"] == "open"]
         files = await q.all("SELECT id, filename, kind, size_bytes, created_at FROM pipeline_files"
                             " WHERE workspace_id = %(ws)s AND person_id = %(id)s ORDER BY created_at DESC", id=pid)
         chat = await q.one("SELECT id FROM whatsapp_chats WHERE workspace_id = %(ws)s AND phone = %(p)s"
@@ -964,6 +1105,8 @@ async def person(db: Database, session: Session, person_id: str, show: str = "")
         e["length"] = duration_text(call["duration_s"]) if call and call["duration_s"] is not None else ""
     shown = [e for e in events if not show or e["kind"] in TIMELINE_SHOW[show][1]]
     found["segment_label"] = _label(found["segment"])
+    found["type_label"] = type_label(found)
+    found["flags"] = flags(open_kinds, found["segment"], found["brochure_sent_at"] is not None)
     if found["meeting_at"]:
         at = found["meeting_at"].astimezone(ZoneInfo(ws["timezone"] or "Asia/Kolkata"))
         found["meeting_text"] = f"{at:%a} {at.day} {at:%b} {at.year}, {at.hour % 12 or 12}:{at.minute:02d} " \
@@ -974,7 +1117,11 @@ async def person(db: Database, session: Session, person_id: str, show: str = "")
              and (k != "meeting_reminder" or found["kind"] == "hod")]
     open_tasks = [t for t in tasks if t["status"] == "open"]
     return {"person": found, "events": shown, "all_events": len(events), "tasks": tasks, "open_count": len(open_tasks),
-            "batches": batches, "can_edit": can_edit(session), "files": files, "chat": chat, "messages": messages,
+            "batches": batches, "can_edit": can_edit(session), "files": files,
+            "move_to": [(k, _label(k)) for k in (COLLEGE_LISTS if found["kind"] == "hod"
+                                                 else STUDENT_LISTS + ("wrong_number",)) if k != found["segment"]],
+            "contact_types": [(k, v) for k, v in CONTACT_TYPES.items()
+                              if (found["kind"] == "hod") == (k in ("college", "partner_college"))], "chat": chat, "messages": messages,
             "call_steps": steps, "show": show, "team": team, "timeline_tabs": [(k, v[0], counts[k]) for k, v in TIMELINE_SHOW.items()],
             "last_at": events[0]["at"] if events else found["updated_at"],
             "recordings": sum(1 for e in events if e["recorded"]),
@@ -1178,8 +1325,9 @@ async def daily_body(q, tz: ZoneInfo, now: datetime, name: str) -> tuple[str, st
     if not (calls or team or ai):
         return None
     lines = [f"{name}: yesterday ({start:%A %-d %B}) the AI handled {calls} call{'' if calls == 1 else 's'}.", "",
-             "Students: " + ", ".join(f"{_label(k)} {counts.get(k, 0)}" for k in STUDENT_LISTS if k != "new"),
-             "HODs: " + ", ".join(f"{_label(k)} {counts.get(k, 0)}" for k in HOD_LISTS), ""]
+             "Students: " + (", ".join(f"{_label(k)} {counts[k]}" for k in STUDENT_LISTS if counts.get(k)) or "none"),
+             "Colleges: " + (", ".join(f"{_label(k)} {counts[k]}" for k in COLLEGE_LISTS if counts.get(k)) or "none"),
+             ""]
     if team:
         lines.append(f"Your to-do list ({len(team)}):")
         lines += [f"  - {t['title']}: {t['name'] or mask(t['phone'])}" for t in team]

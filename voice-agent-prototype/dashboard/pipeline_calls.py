@@ -74,9 +74,9 @@ INDIA = ZoneInfo("Asia/Kolkata")
 
 # Not reached after the last try: where it leaves them, and what the team is asked to do.
 NOT_REACHED = {
-    "first_call": ({"new"}, "no_response", None),
-    "short_callback": ({"call_again", "new"}, "no_response", None),
-    "interest_followup": ({"waiting_reply"}, "no_response", None),
+    "first_call": ({"new", "college_new"}, "lost", None),
+    "short_callback": ({"contact_attempted", "new", "college_contacted", "college_new"}, "lost", None),
+    "interest_followup": ({"decision_pending"}, "lost", None),
     "resume_chase": (set(), "", "Resume reminder call not answered: ask for the resume another way"),
     "batch_reminder": (set(), "", "Batch reminder call not answered: tell them about the start"),
     "meeting_reminder": (set(), "", "Meeting reminder call not answered: confirm the meeting with the HOD"),
@@ -135,14 +135,15 @@ async def rules_for(q, ws: dict, now: datetime) -> list[str]:
         lines.append(f"rule {what} for {mask(person['phone'])}")
 
     if rule_on(rules, "interest_followup"):
-        for p in await q.all("SELECT * FROM pipeline_people WHERE workspace_id = %(ws)s AND segment = 'waiting_reply'"
+        for p in await q.all("SELECT * FROM pipeline_people WHERE workspace_id = %(ws)s AND segment = 'decision_pending'"
                              " AND kind = 'student' AND NOT no_contact AND brochure_sent_at <= %(t)s",
                              t=now - FOLLOWUP_AFTER):
             if await _make(q, p, "interest_followup", "Follow-up call: did they see the brochure, are they interested?",
                            now, ""):
                 said(p, "interest_followup")
     if rule_on(rules, "resume_chase"):
-        for p in await q.all("SELECT * FROM pipeline_people WHERE workspace_id = %(ws)s AND segment = 'interested'"
+        for p in await q.all("SELECT * FROM pipeline_people WHERE workspace_id = %(ws)s"
+                             " AND segment IN ('interested', 'resume_pending')"
                              " AND kind = 'student' AND NOT no_contact AND resume_at IS NULL"
                              " AND resume_asked_at <= %(t)s", t=now - RESUME_AFTER):
             if await _make(q, p, "resume_chase", "Reminder call: send the resume on WhatsApp", now, ""):
@@ -166,7 +167,7 @@ async def rules_for(q, ws: dict, now: datetime) -> list[str]:
                 said(p, "feedback")
     if rule_on(rules, "meeting_reminder"):
         for p in await q.all("SELECT * FROM pipeline_people WHERE workspace_id = %(ws)s AND kind = 'hod'"
-                             " AND segment = 'hod_meeting' AND NOT no_contact AND meeting_at >= %(a)s"
+                             " AND segment = 'meeting_booked' AND NOT no_contact AND meeting_at >= %(a)s"
                              " AND meeting_at < %(b)s", a=local_midnight(tomorrow, tz),
                              b=local_midnight(tomorrow + timedelta(days=1), tz)):
             ref = p["meeting_at"].astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
@@ -307,10 +308,11 @@ async def settle_for(q, now: datetime) -> list[str]:
                         " WHERE workspace_id = %(ws)s AND id = %(id)s AND status = 'open'",
                         r=f"Not reached: {r['result']}"[:400], id=r["task_id"])
         moves, segment, team = NOT_REACHED.get(r["kind"], (set(), "", None))
-        person = await q.one("SELECT segment FROM pipeline_people WHERE workspace_id = %(ws)s AND id = %(id)s",
+        person = await q.one("SELECT segment, kind FROM pipeline_people WHERE workspace_id = %(ws)s AND id = %(id)s",
                              id=r["person_id"])
         moved = ""
         if segment and person and person["segment"] in moves:
+            segment = pipeline.list_for(person["kind"], segment)  # a college's: Follow-up later
             await q.execute("UPDATE pipeline_people SET segment = %(s)s, updated_at = now() WHERE workspace_id = %(ws)s"
                             " AND id = %(id)s", s=segment, id=r["person_id"])
             moved = f" Now: {pipeline.SEGMENTS[segment][0]}."
@@ -461,7 +463,7 @@ CALL_RANGES = {"today": ("Today", 0), "7": ("Last 7 days", 7), "30": ("Last 30 d
 OUTCOMES = {"talked": "Talked", "short": "Under 30 s", "booked": "Meeting booked", "call_back": "Call back",
             "no": "Not interested", "wrong_number": "Wrong number", "not_reached": "Not reached",
             "scheduled": "Scheduled", "queued": "Waiting in the queue", "calling": "Calling now"}
-OUTCOME_TONE = {"talked": "ok", "booked": "hod_meeting", "call_back": "info", "short": "warn", "no": "no",
+OUTCOME_TONE = {"talked": "ok", "booked": "meeting_booked", "call_back": "info", "short": "warn", "no": "no",
                 "wrong_number": "no", "not_reached": "no", "scheduled": "quiet", "queued": "info", "calling": "info"}
 
 _HISTORY = f"""

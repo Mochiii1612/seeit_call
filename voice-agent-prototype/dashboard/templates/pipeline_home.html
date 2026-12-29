@@ -13,7 +13,7 @@
 <div class="plx-kpis">
   {{ ui.kpi("violet", "users", "Total people", total, "+" ~ kpi.new7 ~ " in the last 7 days", "/pipeline/people") }}
   {{ ui.kpi("blue", "phone", "Calls today", today.calls, kpi.calls_yesterday ~ " yesterday", "/pipeline/calls") }}
-  {{ ui.kpi("amber", "spark", "Interested", counts.get("interested", 0), counts.get("waiting_reply", 0) ~ " waiting for a reply", "/pipeline/people?list=interested") }}
+  {{ ui.kpi("amber", "spark", "Interested", counts.get("interested", 0), counts.get("decision_pending", 0) ~ " deciding", "/pipeline/people?list=interested") }}
   {{ ui.kpi("pink", "trophy", "Enrolled", counts.get("enrolled", 0), counts.get("resume_received", 0) ~ " resume" ~ ("" if counts.get("resume_received", 0) == 1 else "s") ~ " received", "/pipeline/people?list=enrolled") }}
 </div>
 
@@ -40,15 +40,15 @@
     </div>
     <h3 class="plx-group">{{ icon("users", 16) }}Students</h3>
     <div class="plx-tiles">
-      {% for key, label, n in students %}{% if key not in ("new", "no_response") or n %}
+      {% for key, label, n in students %}{% if n or key in ("contact_attempted", "interested", "decision_pending", "resume_received", "enrolled", "not_interested") %}
       <a class="plx-tile plx-seg-{{ key }}" href="/pipeline/people?list={{ key }}"><strong>{{ n }}</strong><span>{{ label }}</span></a>
       {% endif %}{% endfor %}
     </div>
-    <h3 class="plx-group">{{ icon("building", 16) }}College HODs</h3>
+    <h3 class="plx-group">{{ icon("building", 16) }}Colleges</h3>
     <div class="plx-tiles">
-      {% for key, label, n in hods %}
+      {% for key, label, n in hods %}{% if n or key in ("college_interested", "meeting_booked", "college_not_interested") %}
       <a class="plx-tile plx-seg-{{ key }}" href="/pipeline/people?list={{ key }}"><strong>{{ n }}</strong><span>{{ label }}</span></a>
-      {% endfor %}
+      {% endif %}{% endfor %}
     </div>
   </section>
 
@@ -171,12 +171,13 @@
 <details class="plx-card plx-how">
   <summary><h2>{{ icon("info", 19) }}How calls are sorted</h2></summary>
   <ul class="pl-rules">
-    <li><strong>Under 30 seconds:</strong> Call again. The AI calls back once, the next morning. Short again after that: No response.</li>
-    <li><strong>A student who wants a course or a job:</strong> Interested. The AI sends the brochure and asks for their resume.</li>
-    <li><strong>A student who didn't say yes or no:</strong> Waiting for reply. The AI sends the brochure and asks: interested? YES or NO.</li>
-    <li><strong>Said no, or asked not to be called:</strong> No. Nothing more is sent.</li>
-    <li><strong>A college HOD:</strong> HOD yes (the team fixes a meeting), Meeting booked (the team confirms it), or HOD no.</li>
-    <li><strong>Asked about the fee:</strong> a to-do for the team. The AI never says a fee.</li>
+    <li><strong>Under 30 seconds:</strong> Contact attempted (a college: Contacted), flagged Call again. The AI calls back once, the next morning. Short again after that: Lost / inactive (a college: Follow-up later).</li>
+    <li><strong>A student who wants a course or a job:</strong> Interested. The AI sends what they asked for and asks for their resume.</li>
+    <li><strong>A student who didn't say yes or no:</strong> Counselling / decision pending. The AI sends the brochure and asks: interested? YES or NO; flagged Waiting for reply.</li>
+    <li><strong>Said no, or asked not to be called:</strong> Not interested. Nothing more is sent.</li>
+    <li><strong>A college:</strong> Interested (the team fixes a meeting), Meeting booked (the team confirms it), or Not interested. Requirement identified, Meeting completed, Proposal and Partnership confirmed are set by the team.</li>
+    <li><strong>Asked about the fee:</strong> flagged Fee enquiry, a to-do for the team. The AI never talks about fees.</li>
+    <li><strong>Resume pending, Qualified, Enrolled:</strong> set by the team on the person's page (Move to list); a resume sent on WhatsApp moves them to Resume received.</li>
   </ul>
 </details>
 {% endblock %}
