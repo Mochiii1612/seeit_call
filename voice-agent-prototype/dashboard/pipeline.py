@@ -39,6 +39,7 @@ from dashboard.auth import Session
 from dashboard.db import Database
 from dashboard.leads import mask
 from dashboard.phones import normalize_phone
+from voice_agent import prices
 
 log = logging.getLogger(__name__)
 
@@ -244,8 +245,7 @@ def flags(open_kinds, segment: str, brochure_sent: bool) -> list[tuple[str, str]
     return [(k, FLAGS[k]) for k in FLAGS if k in keys]
 
 
-PRICE_WORDS = ("fee", "fees", "price", "cost", "how much", "charges", "emi", "ఫీజు", "ఫీ", "ధర", "ఖర్చు", "फीस", "कीमत",
-               "खर्च", "கட்டணம்", "விலை")
+PRICE_WORDS = prices.PRICE_WORDS  # voice_agent/prices.py (29 Dec 2026)
 HOD_WORDS = ("hod", "head of", "placement officer", "principal", "tpo", "faculty", "department", "lecturer", "professor",
              "college", "staff")
 STUDENT_WORDS = ("student", "graduate", "fresher", "b.tech", "btech", "degree", "diploma", "job seeker", "passed out")
@@ -334,7 +334,8 @@ def whatsapp_of(fields: dict) -> bool | None:
 
 
 def asked_price(caller_text: str) -> bool:
-    return _words(caller_text, PRICE_WORDS)
+    """The caller asked about a fee or a price (the same words the phone agent notes a price question by)."""
+    return prices.asked_price(caller_text)
 
 
 # What a student asked for on the call decides the WhatsApp after it (28 Dec 2026, the owner: "I asked for Python,

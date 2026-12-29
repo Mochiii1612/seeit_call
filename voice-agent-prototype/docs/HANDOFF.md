@@ -3,6 +3,20 @@
 Short notes for whoever works on the other part. Newest first.
 
 
+## 29 Dec 2026: AI Employee 2.0, phase 2 (knowledge you can trust) → anything touching facts, compose.py's sections or call questions
+
+- **Price rule.** Each business has a price rule (`workspaces.price_policy`), and an employee can override it (`employees.price_policy`, '' = the business's). The three rules (`voice_agent/prices.py`):
+  - `say`: today's behaviour;
+  - `ranges`: a starting price or range only;
+  - `team`: never a price.
+- The rule is a new `# Prices` section in every prompt, after Business/Batches. A test that lists a prompt's sections needs Prices.
+- **Which facts are frozen into a version.** A publish uses only facts that reach calls (`dashboard/knowledge_health.on_calls`): switched on, not past `facts.expires_on` (India date), and, under `team`, not stating a price (`prices.is_price_fact`). The Instructions tab's preview uses the same filter.
+- **Price questions.** Under `team`, the phone agent notes the caller's first price question of a call as `unanswered_questions.kind = 'price'`. The Knowledge tab shows it for the team to call back. `pipeline.asked_price` now calls `prices.asked_price`.
+- **Fact details.** Facts keep their topic (Services, Prices, Hours, Location, Contact, Policies, FAQ, Other), a valid-until day and a "checked" mark (`verified_at`/`verified_by`). Editing a fact's text clears the check.
+- **Questions from calls** now show on the Knowledge tab ("Asked on calls"), grouped like Performance does. An answer becomes an FAQ fact with the question's words as keywords; "Not needed" dismisses the question.
+- Migration 0076. `test_knowledge.py` is in deploy.sh.
+
+
 ## 29 Dec 2026: AI Employee 2.0, phase 1 (Instructions tab) → anything touching compose.py, a version's prompt or exotel_app's call notes
 
 - Every employee page has an **Instructions** tab (`dashboard/instructions.py`, `_employee_instructions.html`). It holds the business's instructions, shared by all its employees (`workspaces.instructions`, up to 8,000 characters, its own history in `business_instructions`), and the employee's own (`employees.instructions`, up to 15,000; the Pipeline's Train page saves through the same code). It also shows "What X is told": the live or draft prompt cut into its sections, and the notes the agent adds on each call.

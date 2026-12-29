@@ -11,7 +11,9 @@ owner's choices go around them:
     # Company     the business's own instructions, shared by all its AI employees (workspaces.instructions,
                   29 Dec 2026), if it has any
     # Business    this employee's own instructions (employees.instructions), if it has any
-    # Batches     the Pipeline's courses and batches, if any
+    # Batches     the Pipeline's courses and batches, if any (an employee on the placement job only)
+    # Prices      how it talks about prices: the employee's or the business's price rule (voice_agent/prices.py,
+                  29 Dec 2026)
 
 The business is the employee's own business name (employees.business_name, set at hire step 2),
 or the workspace's name for an employee that has none.
@@ -37,7 +39,7 @@ import re
 import unicodedata
 
 from dashboard import catalogue, onboarding
-from voice_agent import templates
+from voice_agent import prices, templates
 from voice_agent.effective_prompt import UNIVERSAL_RULES
 from voice_agent.stt import web_address
 
@@ -298,11 +300,13 @@ def compose(employee: dict, fields: list[dict], workspace: dict, facts: int = 1,
     company_text = instructions_block(workspace.get("instructions") or "", COMPANY_MAX)
     business_text = instructions_block(employee.get("instructions") or "")
     batches_text = batches_block(batches or [])
+    price_policy = prices.policy_of(employee.get("price_policy"), workspace.get("price_policy"))
     prompt = "\n\n".join([
         f"# Identity\n{identity}",
         *([f"# Company\n{COMPANY_LEAD}\n{company_text}"] if company_text else []),
         *([f"# Business\n{BUSINESS_LEAD}\n{business_text}"] if business_text else []),
         *([f"# Batches\n{batches_text}"] if batches_text else []),
+        f"# Prices\n{prices.RULES[price_policy]}",
         f"# Style\n{style(parts['Style'], employee.get('script_style') or 'professional')}",
         f"# Task\n{task(employee.get('steps') or [], fields, employee.get('script_strictness', 'balanced'), employee.get('unknown_action') or 'confirm')}",
         # What to do when the caller puts a question off, corrects a check, ... (10 Dec 2026)
@@ -332,6 +336,7 @@ def compose(employee: dict, fields: list[dict], workspace: dict, facts: int = 1,
         "steps": [{"title": clean_line(s.get("title", ""), catalogue.LIMITS["title"]),
                    "body": clean_line(s.get("body", ""), catalogue.LIMITS["body"])} for s in employee.get("steps") or []],
         "never_say": rules,
+        "price_policy": price_policy,
     }
     if (employee.get("script_style") or "professional") != "professional":  # older versions: settings as they were
         settings["style"] = employee["script_style"]

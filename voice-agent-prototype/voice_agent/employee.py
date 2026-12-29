@@ -150,6 +150,9 @@ class EmployeeConfig:
     # or "areas" in employee.json): sent to Sarvam as keyterms when STT_KEYTERMS is on, so the
     # caller's words for them are heard as written (stt.keyterms_for).
     stt_keyterms: tuple[str, ...] = ()
+    # How it talks about prices (voice_agent/prices.py): "team" never says one, so a caller who asks the price is
+    # noted for the team (call_records, unanswered_questions.kind 'price').
+    price_policy: str = "say"
 
     @property
     def clips(self) -> str:

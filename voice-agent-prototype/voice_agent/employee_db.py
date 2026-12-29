@@ -152,6 +152,7 @@ def from_version(settings: Settings | None, version: dict, facts: list[Fact], *,
         clip_set=clip_set,
         live_lines=live,
         stt_keyterms=tuple(keyterms_for(business, s.get("areas") or ())),
+        price_policy=s.get("price_policy") or "say",
     )
 
 

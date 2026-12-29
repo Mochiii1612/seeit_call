@@ -64,6 +64,7 @@ from voice_agent.details import CHECKS, READ_BACK_KEYS
 from voice_agent.goodbye import GOODBYES
 from voice_agent import finance
 from voice_agent.pricing import TIER_NAMES, PricingError, call_charge, load_pricing, rupees
+from voice_agent.prices import asked_price
 
 log = logging.getLogger(__name__)
 KEEP_DAYS = 90
@@ -146,7 +147,8 @@ class CallRecord:
     details: dict = field(default_factory=dict)  # key -> what the caller said; only what they gave
     checks: dict = field(default_factory=dict)  # key -> details.CHECKS, for the fields read back
     caller_spoke: bool = False
-    questions: tuple[tuple[int, str, str], ...] = ()  # (turn n, question, language)
+    # (turn n, question, language[, kind]): kind "price" for a price question to an employee that never says one
+    questions: tuple[tuple, ...] = ()
     route: Route | None = None  # None: found from to_number when written
     version_used: bool = False  # True: the route's version answered (ROUTING=db), not EMPLOYEE
     usage: tuple = ()  # call_cost.Use: what the call used, written to usage_log with the call's id
@@ -169,11 +171,12 @@ def record_from(call: dict, *, provider: str, greeting: str, language: str, end_
                 failure: str = "", callback_at: float | None = None, voice_backend: str = "",
                 charge: bool = False, no_credit: bool = False, do_not_call: bool = False, wrong_number: bool = False,
                 outbound_id: str = "", outbound_purpose: str = "", closed: bool = False,
-                outbound_lead: bool = True) -> CallRecord:
+                outbound_lead: bool = True, price_team: bool = False) -> CallRecord:
     """The record of a finished call, from its ops dict (OpsBus.calls[call_id])."""
     started = float(call.get("started") or time.time())
     turns: list[Turn] = [Turn("agent", greeting, at_ms=0)] if greeting else []
-    questions: list[tuple[int, str, str]] = []
+    questions: list[tuple] = []
+    price_noted = False  # one price question a call is enough for the team to call back
     for t in call.get("turns") or []:
         at_ms = max(0, int(((t.get("at") or started) - started) * 1000))
         said_in = t.get("language") or t.get("stt_language") or ""
@@ -182,6 +185,9 @@ def record_from(call: dict, *, provider: str, greeting: str, language: str, end_
             turns.append(Turn("caller", heard, said_in, at_ms))
             if any(NO_FACT_GUARD in g for g in t.get("guards") or []):
                 questions.append((len(turns) - 1, heard, said_in))
+            elif price_team and not price_noted and asked_price(heard):
+                questions.append((len(turns) - 1, heard, said_in, "price"))
+                price_noted = True
         reply = (t.get("reply") or "").strip()
         total = (t.get("timings") or {}).get("total_ms")
         reply_at = at_ms + int(total) if isinstance(total, (int, float)) else at_ms
@@ -368,10 +374,10 @@ async def write(url: str, record: CallRecord) -> str:
                          json.dumps(record.details, ensure_ascii=False), outcome,
                          json.dumps(record.checks), record.callback_at))
                 await cur.executemany(
-                    "INSERT INTO unanswered_questions (workspace_id, employee_id, call_id, turn_n, question, language)"
-                    " VALUES (%s,%s,%s,%s,%s,%s)",
-                    [(route.workspace_id, route.employee_id, call_id, n, q[:500], language)
-                     for n, q, language in record.questions])
+                    "INSERT INTO unanswered_questions (workspace_id, employee_id, call_id, turn_n, question, language, kind)"
+                    " VALUES (%s,%s,%s,%s,%s,%s,%s)",
+                    [(route.workspace_id, route.employee_id, call_id, n, q[:500], language, kind[0] if kind else "")
+                     for n, q, language, *kind in record.questions])
                 await cur.executemany(
                     "INSERT INTO usage_log (workspace_id, call_id, kind, model, input_tokens, cached_tokens,"
                     " output_tokens, characters, audio_seconds, billed_minutes, estimated, ok)"

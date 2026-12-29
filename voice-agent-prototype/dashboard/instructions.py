@@ -24,7 +24,7 @@ import difflib
 import uuid
 from datetime import datetime, timezone
 
-from dashboard import activity, compose, employees
+from dashboard import activity, compose, employees, knowledge_health
 from dashboard.auth import Session
 from dashboard.db import Database
 from voice_agent import booking
@@ -216,6 +216,9 @@ async def view(db: Database, session: Session, employee_id: str, *, which: str =
             draft, draft_error = None, str(exc)
         draft_facts = await q.all("SELECT * FROM facts WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
                                   " AND enabled ORDER BY position, created_at", id=eid)
+        if draft is not None:  # what the next publish would freeze: as employees._composed picks them
+            draft_facts = knowledge_health.on_calls(draft_facts, draft["settings"].get("price_policy", "say"),
+                                                    knowledge_health.today())
         history = await q.all(
             "SELECT i.id, i.saved_at, i.summary, length(i.text) AS chars, u.name AS by_name FROM employee_instructions i"
             " LEFT JOIN users u ON u.id = i.saved_by WHERE i.workspace_id = %(ws)s AND i.employee_id = %(id)s"

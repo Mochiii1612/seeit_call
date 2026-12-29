@@ -7192,3 +7192,42 @@ html[data-theme="dark"] .plx-bar-tries { fill: #2A3A78; } html[data-theme="dark"
 }
 html[data-theme="dark"] .ins-chip-universal { background: #241A45; color: #C9B8FF; }
 html[data-theme="dark"] .ins-chip-business { background: #17224A; color: #A9BDFF; }
+
+/* Knowledge: health, prices, questions from calls, each fact's topic, valid-until day and check (29 Dec 2026, AI Employee 2.0 phase 2) */
+.kn-health { padding: 18px 22px; display: flex; flex-direction: column; gap: 12px; margin-bottom: 16px; }
+.kn-icon.is-warn { background: #FFF4E5; color: #B45309; }
+.kn-health-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px 18px; }
+.kn-health-item { display: flex; align-items: baseline; gap: 9px; font-size: 13.5px; line-height: 1.45; }
+.kn-health-item a { color: var(--v3-ink); text-decoration: none; }
+.kn-health-item a:hover { color: var(--v3-blue); text-decoration: underline; }
+.kn-health-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--v3-green); transform: translateY(-1px); }
+.kn-health-item.is-warn .kn-health-dot { background: #F59E0B; }
+.kn-health-item.is-bad .kn-health-dot { background: #D92D20; }
+.kn-gap > form { display: contents; }
+.kn-asked-n { display: block; font-size: 12.5px; font-weight: 500; color: var(--v3-muted); }
+.kn-gap-price .kn-gap-icon { color: #B45309; }
+.kn-prices { display: flex; flex-direction: column; gap: 10px; align-items: stretch; }
+.kn-prices-row { display: grid; grid-template-columns: 130px minmax(0, 1fr); align-items: center; gap: 10px; font-size: 13.5px; font-weight: 600; }
+.kn-prices-row select { min-width: 0; width: 100%; }
+.kn-prices .btn { align-self: flex-end; border-radius: 999px; }
+.kn-fact-state { font-size: 12.5px; font-weight: 600; }
+.kn-fact-state.is-bad { color: #B42318; }
+.kn-fact-state.is-muted { color: var(--v3-muted); }
+.kn-fact-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 12.5px; color: var(--v3-muted); }
+.kn-fact-topic { border: 1px solid var(--v3-line); background: #FFFFFF; border-radius: 999px; padding: 2px 8px; font: inherit; font-size: 12.5px; color: var(--v3-ink); max-width: 130px; }
+.kn-fact-until { display: inline-flex; align-items: center; gap: 6px; }
+.kn-fact-until input { border: 1px solid var(--v3-line); background: #FFFFFF; border-radius: 8px; padding: 1px 6px; font: inherit; font-size: 12.5px; color: var(--v3-ink); max-width: 140px; }
+.kn-fact-checked { display: inline-flex; align-items: center; gap: 4px; color: var(--v3-green); font-weight: 600; }
+.kn-fact-checked.is-no { color: var(--v3-muted); font-weight: 500; }
+.kn-fact-check, .kn-check-all { font-size: 12.5px; font-weight: 600; }
+.kn-check-all { display: inline-flex; align-items: center; gap: 4px; }
+@media (max-width: 560px) { .kn-prices-row { grid-template-columns: minmax(0, 1fr); gap: 4px; } .kn-health-list { grid-template-columns: minmax(0, 1fr); } }
+html[data-theme="dark"] .kn-icon.is-warn { background: #3A2A10; color: #FBBF5C; }
+html[data-theme="dark"] .kn-health-item a { color: #D9DCEA; }
+html[data-theme="dark"] .kn-fact-topic, html[data-theme="dark"] .kn-fact-until input { background: #161A26; border-color: #2A3150; color: #D9DCEA; }
+/* On a phone a question gets the row's width and its buttons go under it (the 4-column rows above apply at
+   every width, which squeezed the question into a narrow column) */
+@media (max-width: 760px) {
+  .kn-gap { grid-template-columns: auto minmax(0, 1fr); }
+  .kn-gap .kn-answer, .kn-gap .kn-skip, .kn-gap > .btn, .kn-gap-done { grid-column: 2; justify-self: start; }
+}

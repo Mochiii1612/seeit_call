@@ -54,7 +54,7 @@ from email.policy import HTTP
 from markupsafe import Markup, escape
 
 from dashboard import whatsapp, whatsapp_api, whatsapp_brain, whatsapp_web
-from dashboard import activity, ai_skip, pipeline, pipeline_bell, pipeline_bookings, pipeline_calls, pipeline_live, pipeline_outcomes, pipeline_pilot as pilot_checklist, pipeline_reports, pipeline_sheet, pipeline_team_updates, pipeline_train, pipeline_upload, pipeline_wa_auto, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, instructions, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
+from dashboard import activity, ai_skip, knowledge_health, pipeline, pipeline_bell, pipeline_bookings, pipeline_calls, pipeline_live, pipeline_outcomes, pipeline_pilot as pilot_checklist, pipeline_reports, pipeline_sheet, pipeline_team_updates, pipeline_train, pipeline_upload, pipeline_wa_auto, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, instructions, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, backend_of, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -64,6 +64,7 @@ from dashboard.otp import OtpSender, make_sender
 from dashboard.usage import LimitReached, Meter
 from dashboard.vobiz_api import Vobiz, VobizError, clean_search, make_vobiz
 from voice_agent import call_cost, finance, pricing, recording_store
+from voice_agent import prices as price_rules
 from voice_agent.booking import DAY_NAMES, MAX_AHEAD_DAYS, NOTICE_MINUTES, PER_SLOT_MAX, SLOT_MINUTES, Hours
 from voice_agent.style import LANGUAGE_NAMES
 
@@ -768,6 +769,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         return {"tier": pricing.TIER_NAMES[tier], "per_minute": current.per_minute[tier], "about": False}
     templates.env.globals["voice_price"] = voice_price
     templates.env.globals["drafting"] = drafting
+    templates.env.globals["price_rules"] = price_rules  # the Knowledge tab's Prices card (voice_agent/prices.py)
+    templates.env.globals["fact_topics"] = knowledge_health.TOPICS
     templates.env.globals["assistant_mode"] = assistant.mode
     # Notes meant for whoever runs a laptop copy ("a stand-in assistant") never show in production,
     # even if a stand-in were ever let through there.
@@ -4334,6 +4337,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         "versions": (("settings", ""), ("versions", "")),
         "calls": (("script", ""), ("calls", "")),
         "gaps": (("knowledge", ""), ("knowledge", "needs")),
+        "prices": (("knowledge", ""), ("knowledge", "prices")),
+        "facts": (("knowledge", ""), ("knowledge", "facts")),
     }
 
     def employee_tabs() -> dict[str, str]:
@@ -4495,6 +4500,45 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         except employees.Refused as exc:
             return with_error(back, str(exc))
         return RedirectResponse(back, status_code=303)
+
+    @app.post("/employees/{employee_id}/prices")
+    async def employee_prices(request: Request, employee_id: str) -> Response:
+        """Knowledge's Prices card: this employee's price rule ('' = the business's) and the business's own."""
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await editor(request)
+        if isinstance(session, Response):
+            return session
+        try:
+            await employees.set_price_policy(db, session, employee_id, fields.get("own", ""),
+                                             fields.get("business") or None, client_ip(request))
+        except employees.Refused as exc:
+            return with_error(back_to(employee_id, "", "prices"), str(exc))
+        return RedirectResponse(back_to(employee_id, "", "prices", prices="saved"), status_code=303)
+
+    @app.post("/employees/{employee_id}/questions")
+    async def employee_questions(request: Request, employee_id: str) -> Response:
+        """Knowledge's questions from calls: an answer becomes an FAQ fact (to publish) and closes the questions it
+        answers; Dismiss closes them with no fact (a price question once the team has called back)."""
+        fields = await form(request, BIG_FORM_BYTES)
+        if fields is None:
+            return forbidden()
+        session = await editor(request)
+        if isinstance(session, Response):
+            return session
+        ids = performance.answer_ids(fields.get("questions", ""))
+        try:
+            if fields.get("action") == "dismiss":
+                await employees.dismiss_questions(db, session, employee_id, ids)
+                done = "dismissed"
+            else:
+                await employees.add_fact(db, session, employee_id, fields.get("answer", ""), answers=ids, topic="faq",
+                                         keywords=performance.words(fields.get("question", ""))[:12])
+                done = "answered"
+        except employees.Refused as exc:
+            return with_error(back_to(employee_id, "", "gaps"), str(exc))
+        return RedirectResponse(back_to(employee_id, "", "gaps", questions=done), status_code=303)
 
     @app.post("/employees/{employee_id}/gaps")
     async def employee_gaps(request: Request, employee_id: str) -> Response:

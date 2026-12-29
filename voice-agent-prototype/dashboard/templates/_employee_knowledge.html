@@ -2,10 +2,27 @@
    from you (Needs your answer), its website, its brochure and the areas it serves; on the right the
    facts it can say: a handle to drag it, its words, a switch and a bin. The hiring pages keep
    _knowledge.html and _gaps.html (they show where each fact came from).
-   Forms: /gaps (answers and skips), /website, /upload, /save/knowledge (areas), /facts, /facts/add and
-   /facts/order (the drag handles). #}
+   Forms: /gaps (answers and skips), /questions (call questions answered or dismissed), /prices (the price rule),
+   /website, /upload, /save/knowledge (areas), /facts (with each fact's topic, valid-until day and Mark checked),
+   /facts/add and /facts/order (the drag handles). Knowledge health on top (dashboard/knowledge_health.py). #}
 {% set website = sources | selectattr("kind", "equalto", "website") | first %}
 {% set file = sources | selectattr("kind", "equalto", "file") | first %}
+{% set notice = request.query_params.get("questions", "") or request.query_params.get("prices", "") %}
+{% if notice == "answered" %}<div class="alert alert-notice" role="status">Saved the answer as a fact. Publish to put it in calls.</div>
+{% elif notice == "dismissed" %}<div class="alert alert-notice" role="status">Done: it's off the list.</div>
+{% elif notice == "saved" %}<div class="alert alert-notice" role="status">Saved the price rule. Publish to put it in calls.</div>{% endif %}
+<section class="v3-card kn-health" aria-labelledby="health-heading">
+  <div class="kn-head">
+    <span class="kn-icon{% if health.todo %} is-warn{% endif %}" aria-hidden="true">{{ icon("health", 20) }}</span>
+    <div><h2 id="health-heading" class="kn-title">Knowledge health</h2>
+      <p class="kn-sub">{% if health.todo %}{{ health.todo }} thing{{ "" if health.todo == 1 else "s" }} to look at, so callers get answers you can stand behind.{% else %}Nothing to look at: what {{ employee.name }} knows is in order.{% endif %}</p></div>
+  </div>
+  <ul class="kn-health-list">
+    {% for i in health["items"] %}
+    <li class="kn-health-item is-{{ i.tone }}"><span class="kn-health-dot" aria-hidden="true"></span><a href="{{ i.href }}">{{ i.text }}</a></li>
+    {% endfor %}
+  </ul>
+</section>
 <div class="kn-grid">
 <div class="kn-col">
 
@@ -15,7 +32,7 @@
     <div class="kn-head">
       <span class="kn-icon" aria-hidden="true">{{ icon("question", 20) }}</span>
       <div><h2 id="needs-heading" class="kn-title">Needs your answer</h2>
-        <p class="kn-sub">Questions callers asked that {{ employee.name }} couldn't answer.</p></div>
+        <p class="kn-sub">Questions about your business that {{ employee.name }} still needs answered.</p></div>
       <span class="kn-count">{{ open_gaps }} open</span>
     </div>
     {% if gaps %}
@@ -42,10 +59,81 @@
       </li>
       {% endfor %}
     </ul>
-    {% else %}
+    {% elif not call_questions and not price_questions %}
     <p class="kn-sub">Nothing waiting. When a caller asks something {{ employee.name }} can't answer, it shows here.</p>
     {% endif %}
   </form>
+  {% if call_questions or price_questions %}
+  <section class="kn-card v3-card kn-calls-asked" aria-labelledby="asked-heading">
+    <div class="kn-head">
+      <span class="kn-icon" aria-hidden="true">{{ icon("chat", 20) }}</span>
+      <div><h2 id="asked-heading" class="kn-title">Asked on calls</h2>
+        <p class="kn-sub">In the last 60 days. Answer once and {{ employee.name }} can say it from the next publish.</p></div>
+      <span class="kn-count">{{ call_questions | count + price_questions | count }}</span>
+    </div>
+    <ul class="kn-gaps">
+      {% for g in call_questions[:20] %}
+      <li class="kn-gap">
+        <span class="kn-gap-icon" aria-hidden="true">{{ icon("question", 16) }}</span>
+        <span class="kn-gap-q">{{ g.text }}{% if g.n > 1 %} <span class="kn-asked-n">asked {{ g.n }} times</span>{% endif %}</span>
+        {% if editable %}
+        <details class="kn-answer">
+          <summary class="btn btn-quiet btn-small">{{ icon("pencil", 14) }}Answer</summary>
+          <form method="post" action="/employees/{{ employee.id }}/questions" class="kn-answer-box">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="questions" value="{{ g.ids | join(' ') }}">
+            <input type="hidden" name="question" value="{{ g.text }}">
+            <label class="sr-only" for="qa-{{ loop.index }}">Your answer to: {{ g.text }}</label>
+            <input id="qa-{{ loop.index }}" name="answer" class="field field-small" maxlength="500" required placeholder="Your answer, as callers should hear it">
+            <button class="btn btn-primary btn-small" type="submit">Save as a fact</button>
+          </form>
+        </details>
+        <form method="post" action="/employees/{{ employee.id }}/questions">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="questions" value="{{ g.ids | join(' ') }}">
+          <button class="btn btn-quiet btn-small kn-skip" type="submit" name="action" value="dismiss">{{ icon("close", 14) }}Not needed</button>
+        </form>
+        {% endif %}
+      </li>
+      {% endfor %}
+      {% for p in price_questions[:20] %}
+      <li class="kn-gap kn-gap-price">
+        <span class="kn-gap-icon" aria-hidden="true">{{ icon("rupee", 16) }}</span>
+        <span class="kn-gap-q">{{ p.question }} <span class="kn-asked-n">asked the price {{ p.at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }}: for your team to call back</span></span>
+        {% if p.call_id %}<a class="btn btn-quiet btn-small" href="/conversations/{{ p.call_id }}">{{ icon("conversations", 14) }}The call</a>{% endif %}
+        {% if editable %}
+        <form method="post" action="/employees/{{ employee.id }}/questions">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="questions" value="{{ p.id }}">
+          <button class="btn btn-quiet btn-small kn-skip" type="submit" name="action" value="dismiss">{{ icon("check", 14) }}Called back</button>
+        </form>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+
+  <section class="kn-card v3-card" id="prices" aria-labelledby="prices-heading">
+    <div class="kn-head">
+      <span class="kn-icon" aria-hidden="true">{{ icon("rupee", 20) }}</span>
+      <div><h2 id="prices-heading" class="kn-title">Prices</h2>
+        <p class="kn-sub">{{ price_rules.HINTS[price_policy] }}</p></div>
+    </div>
+    <form method="post" action="/employees/{{ employee.id }}/prices" class="kn-prices">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label class="kn-prices-row"><span>{{ employee.name }}</span>
+        <select name="own" class="field field-small" {% if not editable %}disabled{% endif %}>
+          <option value="" {% if not own_price_policy %}selected{% endif %}>Same as all AI employees</option>
+          {% for key in price_rules.POLICIES %}<option value="{{ key }}" {% if own_price_policy == key %}selected{% endif %}>{{ price_rules.NAMES[key] }}</option>{% endfor %}
+        </select></label>
+      <label class="kn-prices-row"><span>All AI employees</span>
+        <select name="business" class="field field-small" {% if not editable %}disabled{% endif %}>
+          {% for key in price_rules.POLICIES %}<option value="{{ key }}" {% if business_price_policy == key %}selected{% endif %}>{{ price_rules.NAMES[key] }}</option>{% endfor %}
+        </select></label>
+      {% if editable %}<button class="btn btn-quiet btn-small" type="submit">Save</button>{% endif %}
+    </form>
+  </section>
 
   <section class="kn-card v3-card" aria-labelledby="website-heading">
     <div class="kn-head">
@@ -138,7 +226,7 @@
   </section>
 </div>
 
-<section class="kn-card v3-card kn-facts" aria-labelledby="facts-heading"{% if facts %} data-fact-box data-per-page="10"{% endif %}>
+<section class="kn-card v3-card kn-facts" id="facts" aria-labelledby="facts-heading"{% if facts %} data-fact-box data-per-page="10"{% endif %}>
   <div class="kn-head">
     <span class="kn-icon" aria-hidden="true">{{ icon("clipboard", 20) }}</span>
     <div><h2 id="facts-heading" class="kn-title">Facts <small>(what {{ employee.name }} can say)</small></h2>
@@ -168,6 +256,19 @@
           <textarea class="kn-fact-text" name="text_{{ f.id }}" id="text-{{ f.id }}" rows="2" maxlength="500"
                     {% if not editable %}readonly{% endif %}>{{ f.text }}</textarea>
           {% if f.flagged %}<span class="kn-fact-flag"><span class="flag">Check this</span> <span class="fact-why">{{ f.flag_reason }}</span></span>{% endif %}
+          {% if f.state == "expired" %}<span class="kn-fact-state is-bad">Past its valid-until day: left out of calls</span>
+          {% elif f.state == "price" %}<span class="kn-fact-state is-muted">Has a price: kept off calls (your price rule)</span>{% endif %}
+          <span class="kn-fact-meta">
+            <label class="sr-only" for="topic-{{ f.id }}">Topic of fact {{ loop.index }}</label>
+            <select class="kn-fact-topic" name="topic_{{ f.id }}" id="topic-{{ f.id }}" {% if not editable %}disabled{% endif %}>
+              {% for key, name in fact_topics.items() %}<option value="{{ key }}" {% if (f.topic or "") == key %}selected{% endif %}>{{ name }}</option>{% endfor %}
+            </select>
+            <label class="kn-fact-until"><span>Valid until</span>
+              <input type="date" name="until_{{ f.id }}" value="{{ f.expires_on.isoformat() if f.expires_on else '' }}" {% if not editable %}readonly{% endif %}></label>
+            {% if f.verified_at %}<span class="kn-fact-checked" title="Marked checked">{{ icon("check", 13) }}Checked {{ f.verified_at.astimezone(tz).strftime("%-d %b %Y") }}</span>
+            {% elif editable %}<button class="btn-link kn-fact-check" type="submit" name="check" value="{{ f.id }}" formnovalidate>Mark checked</button>
+            {% else %}<span class="kn-fact-checked is-no">Not checked</span>{% endif %}
+          </span>
         </span>
         <span class="kn-switch"><input type="checkbox" name="on_{{ f.id }}" value="1" id="on-{{ f.id }}" {% if f.enabled %}checked{% endif %}
                {% if not editable %}disabled{% endif %}><label for="on-{{ f.id }}"><span class="sr-only">Say this fact on calls</span></label></span>
@@ -181,6 +282,7 @@
      (app.js fills this in; without it every fact shows and the list simply scrolls). #}
   <div class="kn-foot" data-fact-foot>
     <span data-fact-count>{{ facts | count }} fact{{ "" if facts | count == 1 else "s" }}</span>
+    {% if editable %}<button class="btn-link kn-check-all" type="submit" form="facts-form" name="check" value="all">{{ icon("check", 14) }}Mark all on calls checked</button>{% endif %}
     <nav class="lp-pager" data-fact-pager aria-label="Pages of facts" hidden></nav>
   </div>
   {% else %}

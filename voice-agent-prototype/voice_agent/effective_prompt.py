@@ -152,6 +152,7 @@ SECTION_LAYERS = {
     "Company": ("business", "Business instructions (all employees)"),
     "Business": ("employee", "This employee's instructions"),
     "Batches": ("knowledge", "Courses and batches"),
+    "Prices": ("business", "How it talks about prices"),
     "Style": ("platform", "How it sounds"),
     "Task": ("employee", "Its steps and the details it collects"),
     "Situations": ("platform", "Tricky moments"),

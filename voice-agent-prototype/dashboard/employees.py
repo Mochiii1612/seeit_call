@@ -29,8 +29,9 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from datetime import date, datetime
 
-from dashboard import activity, catalogue, compose, drafting, onboarding
+from dashboard import activity, catalogue, compose, drafting, knowledge_health, onboarding, performance
 from dashboard.assistant import FactDraft, risk
 from dashboard.clips import ClipError, Recorder
 from dashboard.auth import Session
@@ -38,6 +39,7 @@ from dashboard.compose import clean_line
 from dashboard.db import Database, Scoped
 from dashboard.usage import LimitReached, Meter
 from voice_agent import language as speech_language
+from voice_agent import prices
 from voice_agent.booking import Hours
 
 EDITORS = ("owner", "manager")
@@ -305,11 +307,25 @@ async def load(db: Database, session: Session, employee_id: str, *, require_test
                                " WHERE v.workspace_id = %(ws)s AND v.employee_id = %(id)s ORDER BY v.n DESC", id=eid)
         number = await q.one("SELECT e164 FROM phone_numbers WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
                              " AND status = 'active' ORDER BY created_at LIMIT 1", id=eid)
-        workspace = await q.one("SELECT name, city, instructions, instructions_at FROM workspaces WHERE id = %(ws)s")
+        workspace = await q.one("SELECT name, city, instructions, instructions_at, price_policy FROM workspaces"
+                                " WHERE id = %(ws)s")
+        # Questions callers asked on its calls that it couldn't answer, or (kind 'price') the price of an employee
+        # that never says one, not yet answered or dismissed (29 Dec 2026, phase 2).
+        asked = await q.all(
+            "SELECT u.id, u.question, u.kind, u.call_id, u.employee_id, '' AS employee_name,"
+            " coalesce(c.started_at, u.created_at) AS at"
+            " FROM unanswered_questions u LEFT JOIN calls c ON c.workspace_id = u.workspace_id AND c.id = u.call_id"
+            " WHERE u.workspace_id = %(ws)s AND u.employee_id = %(id)s AND NOT u.dismissed AND u.resolved_fact_id IS NULL"
+            " AND u.created_at > now() - interval '60 days' ORDER BY at DESC, u.id LIMIT 300", id=eid)
         taken = await _names_taken(q, eid)
         topics, tested = await _readiness(q, eid, employee, facts, require_test_call)
     live = next((v for v in versions if v["id"] == employee["live_version_id"]), None)
     enabled = sum(1 for f in facts if f["enabled"])
+    policy = prices.policy_of(employee["price_policy"], workspace["price_policy"])
+    on = knowledge_health.today()
+    facts = [{**f, "state": knowledge_health.fact_state(f, policy, on)} for f in facts]
+    call_questions = performance.group_questions([a for a in asked if a["kind"] != "price"])
+    price_questions = [a for a in asked if a["kind"] == "price"]
     return {
         "employee": employee, "fields": fields, "facts": facts, "sources": sources, "versions": versions,
         "gaps": gaps, "open_gaps": sum(1 for g in gaps if g["status"] == "open"),
@@ -330,6 +346,11 @@ async def load(db: Database, session: Session, employee_id: str, *, require_test
                       if topics is not None else None),
         "workspace_name": workspace["name"], "workspace_city": workspace["city"],
         "name_options": name_options(taken),
+        "price_policy": policy, "own_price_policy": employee["price_policy"],
+        "business_price_policy": workspace["price_policy"],
+        "call_questions": call_questions, "price_questions": price_questions,
+        "health": knowledge_health.health(facts, sources, len(call_questions), len(price_questions), policy, on,
+                                          datetime.now(knowledge_health.INDIA), eid),
     }
 
 
@@ -814,12 +835,13 @@ async def fail_source(db: Database, session: Session, source_id: uuid.UUID, erro
 
 
 async def save_facts(db: Database, session: Session, employee_id: str, form: dict[str, str]) -> None:
-    """The facts list as submitted: on_<id> ticked, text_<id> its (possibly edited) words; and
-    delete=<id> when a fact's own Delete button sent it."""
+    """The facts list as submitted: on_<id> ticked, text_<id> its (possibly edited) words, topic_<id> what it is
+    about and until_<id> its last valid day (YYYY-MM-DD, blank for none); delete=<id> when a fact's own Delete
+    button sent it, check=<id> its "Mark checked" (check=all: every fact on calls)."""
     eid = _editable(session, employee_id)
     async with db.workspace(session.workspace_id, session.user_id) as q:
-        facts = await q.all("SELECT id, text, enabled FROM facts WHERE workspace_id = %(ws)s AND employee_id = %(id)s",
-                            id=eid)
+        facts = await q.all("SELECT id, text, enabled, topic, expires_on FROM facts WHERE workspace_id = %(ws)s"
+                            " AND employee_id = %(id)s", id=eid)
         changed = False
         for fact in facts:
             key = str(fact["id"])
@@ -827,18 +849,32 @@ async def save_facts(db: Database, session: Session, employee_id: str, form: dic
                 continue  # not on the page that was sent
             text = clean_line(form[f"text_{key}"], catalogue.LIMITS["fact"]) or fact["text"]
             on = form.get(f"on_{key}") == "1"
-            if text == fact["text"] and on == fact["enabled"]:
+            topic = form.get(f"topic_{key}", fact["topic"] or "")
+            topic = topic if topic in knowledge_health.TOPICS else (fact["topic"] or "")
+            until = _day(form[f"until_{key}"]) if f"until_{key}" in form else fact["expires_on"]
+            if (text, on, topic, until) == (fact["text"], fact["enabled"], fact["topic"] or "", fact["expires_on"]):
                 continue
             changed = True
             if text != fact["text"]:
                 why, _ = risk(text)
                 await q.execute("UPDATE facts SET text = %(text)s, enabled = %(on)s, flagged = %(flagged)s,"
-                                " flag_reason = %(why)s, edited = true, updated_at = now()"
+                                " flag_reason = %(why)s, edited = true, topic = %(topic)s, expires_on = %(until)s,"
+                                " verified_at = NULL, verified_by = NULL, updated_at = now()"
                                 " WHERE workspace_id = %(ws)s AND id = %(fid)s",
-                                text=text, on=on, flagged=bool(why), why=why, fid=fact["id"])
+                                text=text, on=on, flagged=bool(why), why=why, topic=topic, until=until, fid=fact["id"])
             else:
-                await q.execute("UPDATE facts SET enabled = %(on)s, updated_at = now()"
-                                " WHERE workspace_id = %(ws)s AND id = %(fid)s", on=on, fid=fact["id"])
+                await q.execute("UPDATE facts SET enabled = %(on)s, topic = %(topic)s, expires_on = %(until)s,"
+                                " updated_at = now() WHERE workspace_id = %(ws)s AND id = %(fid)s",
+                                on=on, topic=topic, until=until, fid=fact["id"])
+        checked = form.get("check", "")
+        if checked:  # "Mark checked": the owner has read it and it is true today (a changed text needs it again)
+            ids = [f["id"] for f in facts if f["enabled"]] if checked == "all" else [_uuid(checked)]
+            n = (await q.one("WITH done AS (UPDATE facts SET verified_at = now(), verified_by = %(user)s"
+                             " WHERE workspace_id = %(ws)s AND employee_id = %(id)s AND id = ANY(%(ids)s) RETURNING 1)"
+                             " SELECT count(*) AS n FROM done", id=eid, ids=[i for i in ids if i], user=session.user_id))["n"]
+            if n:
+                name = (await _employee(q, eid))["name"]
+                await activity.add(q, session, "fact.checked", target=f"{name}: {n} fact{'' if n == 1 else 's'}")
         gone = _uuid(form.get("delete", "")) if form.get("delete") else None
         if gone is not None:  # the fact's own "Delete": the rest of the list is saved with it
             deleted = await q.one("DELETE FROM facts WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
@@ -851,6 +887,50 @@ async def save_facts(db: Database, session: Session, employee_id: str, form: dic
             await _touch(q, eid)
             name = (await _employee(q, eid))["name"]
             await activity.add(q, session, "employee.edited", target=f"{name}: knowledge")
+
+
+def _day(text: str) -> date | None:
+    """A "valid until" day from a date box, None when blank or not a date."""
+    try:
+        return date.fromisoformat((text or "").strip()[:10])
+    except ValueError:
+        return None
+
+
+async def set_price_policy(db: Database, session: Session, employee_id: str, own: str, business: str | None,
+                           ip: str | None = None) -> None:
+    """How it talks about prices (voice_agent/prices.py): `own` for this employee ('' = the business's), and, when
+    given, `business` for every employee of the workspace. Each reaches calls at the employee's next publish."""
+    eid = _editable(session, employee_id)
+    if own not in ("", *prices.POLICIES) or (business is not None and business not in prices.POLICIES):
+        raise Refused("Pick one of the price rules.")
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        employee = await _employee(q, eid, lock=True)
+        if employee is None:
+            raise Refused("No such employee in this workspace.")
+        workspace = await q.one("SELECT price_policy FROM workspaces WHERE id = %(ws)s FOR UPDATE")
+        if business is not None and business != workspace["price_policy"]:
+            await q.execute("UPDATE workspaces SET price_policy = %(p)s WHERE id = %(ws)s", p=business)
+            # every employee that follows the business's rule has a change to publish
+            await q.execute("UPDATE employees SET updated_at = now() WHERE workspace_id = %(ws)s AND price_policy = ''")
+            await activity.add(q, session, "business.prices", before=prices.NAMES[workspace["price_policy"]],
+                               after=prices.NAMES[business], ip=ip)
+        if own != employee["price_policy"]:
+            await q.execute("UPDATE employees SET price_policy = %(p)s WHERE workspace_id = %(ws)s AND id = %(id)s",
+                            p=own, id=eid)
+            await _touch(q, eid)
+            await activity.add(q, session, "employee.prices", target=employee["name"],
+                               before=prices.NAMES.get(employee["price_policy"], "The business's rule"),
+                               after=prices.NAMES.get(own, "The business's rule"), ip=ip)
+
+
+async def dismiss_questions(db: Database, session: Session, employee_id: str, ids: tuple[uuid.UUID, ...]) -> int:
+    """Questions from its calls the owner has dealt with (or a price question the team has called back)."""
+    eid = _editable(session, employee_id)
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        return (await q.one("WITH done AS (UPDATE unanswered_questions SET dismissed = true WHERE workspace_id = %(ws)s"
+                            " AND employee_id = %(id)s AND id = ANY(%(ids)s) AND NOT dismissed RETURNING 1)"
+                            " SELECT count(*) AS n FROM done", id=eid, ids=list(ids)))["n"]
 
 
 async def reorder_facts(db: Database, session: Session, employee_id: str, order: list[str]) -> None:
@@ -873,7 +953,7 @@ async def reorder_facts(db: Database, session: Session, employee_id: str, order:
 
 
 async def add_fact(db: Database, session: Session, employee_id: str, text: str, *,
-                   answers: tuple[uuid.UUID, ...] = ()) -> uuid.UUID:
+                   answers: tuple[uuid.UUID, ...] = (), topic: str = "", keywords: tuple[str, ...] = ()) -> uuid.UUID:
     """Adds a fact the owner wrote; returns its id. `answers`: unanswered questions of this
     employee that the fact answers (Performance's "Add the answer"), marked resolved with it.
     Calls use it once the employee is published."""
@@ -891,10 +971,12 @@ async def add_fact(db: Database, session: Session, employee_id: str, text: str, 
         if count["n"] >= catalogue.LIMITS["facts"]:
             raise Refused(f"An employee can have at most {catalogue.LIMITS['facts']} facts.")
         fact = await q.one("INSERT INTO facts (workspace_id, employee_id, text, enabled, flagged, flag_reason, source_note,"
-                           " source_kind, position, created_by) VALUES (%(ws)s, %(id)s, %(text)s, true, %(flagged)s, %(why)s,"
-                           " %(note)s, 'manual', %(position)s, %(user)s) RETURNING id", id=eid, text=text,
-                           flagged=bool(why), why=why,
-                           note=MANUAL_SOURCE, position=count["last"] + 1, user=session.user_id)
+                           " source_kind, position, created_by, topic, keywords, verified_at, verified_by)"
+                           " VALUES (%(ws)s, %(id)s, %(text)s, true, %(flagged)s, %(why)s,"
+                           " %(note)s, %(kind)s, %(position)s, %(user)s, %(topic)s, %(keywords)s, now(), %(user)s) RETURNING id",
+                           id=eid, text=text, flagged=bool(why), why=why, kind="answer" if answers else "manual",
+                           note=MANUAL_SOURCE, position=count["last"] + 1, user=session.user_id,
+                           topic=topic if topic in knowledge_health.TOPICS else "", keywords=list(keywords)[:12])
         if answers:
             await q.execute("UPDATE unanswered_questions SET resolved_fact_id = %(fact)s WHERE workspace_id = %(ws)s"
                             " AND employee_id = %(id)s AND id = ANY(%(ids)s) AND resolved_fact_id IS NULL",
@@ -1189,7 +1271,7 @@ async def _composed(q, eid, *, ready_checks: bool = False, require_test_call: bo
     employee = await _employee(q, eid, lock=True)
     if employee is None:
         raise Refused("No such employee in this workspace.")
-    workspace = await q.one("SELECT name, city, pipeline, instructions FROM workspaces WHERE id = %(ws)s")
+    workspace = await q.one("SELECT name, city, pipeline, instructions, price_policy FROM workspaces WHERE id = %(ws)s")
     fields = await q.all("SELECT key, label, ask, required, noted FROM employee_fields WHERE workspace_id = %(ws)s"
                          " AND employee_id = %(id)s ORDER BY position, key", id=eid)
     # The Pipeline's batches (25 Dec 2026) are the workspace's, spoken of only by its employees on the placement job
@@ -1197,8 +1279,12 @@ async def _composed(q, eid, *, ready_checks: bool = False, require_test_call: bo
     batches = (await q.all("SELECT course, starts_on, timing, mode, seats_total, seats_left, note FROM pipeline_batches"
                            " WHERE workspace_id = %(ws)s ORDER BY starts_on, course")
                if workspace["pipeline"] and employee["job_type"] == compose.PLACEMENT_JOB else [])
-    facts = await q.all("SELECT id, topic, text FROM facts WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
-                        " AND enabled ORDER BY position, created_at", id=eid)
+    facts = await q.all("SELECT id, topic, text, enabled, expires_on FROM facts WHERE workspace_id = %(ws)s"
+                        " AND employee_id = %(id)s AND enabled ORDER BY position, created_at", id=eid)
+    # Only what reaches calls is frozen into the version: not a fact past its valid-until day, nor one with a price
+    # for an employee that never says prices (29 Dec 2026, dashboard/knowledge_health.py).
+    facts = knowledge_health.on_calls(facts, prices.policy_of(employee["price_policy"], workspace["price_policy"]),
+                                      knowledge_health.today())
     topics, tested = (await _readiness(q, eid, employee, facts, require_test_call) if ready_checks
                       else (None, None))
     try:

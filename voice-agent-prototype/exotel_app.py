@@ -2811,7 +2811,8 @@ class LoopbackCall:
                 direction="outbound" if self.placed else "inbound",
                 outbound_id=self.placed.id if self.placed else "",
                 outbound_purpose=self.placed.purpose if self.placed else "",
-                outbound_lead=self.placed.writes_lead if self.placed else True))
+                outbound_lead=self.placed.writes_lead if self.placed else True,
+                price_team=self.routed and self.employee.price_policy == "team"))
         except Exception as exc:  # noqa: BLE001
             self.say(f"call record: could not be made ({type(exc).__name__}: {exc}); not written to Postgres")
 

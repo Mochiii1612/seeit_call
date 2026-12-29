@@ -133,8 +133,8 @@ def parts() -> None:
     settings_, prompt = compose.compose(employee, fields, workspace)
     original = compose.sections(templates.system_prompt(templates.load("solar_inbound"), "Example Solar", "Sampletown"))
     built = compose.sections(prompt)
-    check("six sections, in order (Conduct: the rules for every AI employee, 29 Dec 2026)",
-          list(built) == ["Identity", "Style", "Task", "Situations", "Conduct", "Guardrails"],
+    check("seven sections, in order (Conduct: the rules for every AI employee; Prices: its price rule, 29 Dec 2026)",
+          list(built) == ["Identity", "Prices", "Style", "Task", "Situations", "Conduct", "Guardrails"],
           list(built))
     check("the template's Style kept word for word", built["Style"] == original["Style"])
     check("its Situations kept word for word (10 Dec: put off, corrected, not made out)",
@@ -149,7 +149,7 @@ def parts() -> None:
     check("the details: required first, the rest only if it fits",
           "their name; the area or locality" in built["Task"] and "Then, only if it fits naturally: roughly how much" in built["Task"])
     check("what the owner typed can't open a section or a list of its own",
-          prompt.count("# Identity") == 1 and prompt.count("\n# ") == 5 and "\n- x" not in prompt
+          prompt.count("# Identity") == 1 and prompt.count("\n# ") == 6 and "\n- x" not in prompt
           and "# Style override" not in prompt and "style override" in prompt)
     check("settings for the agent: greeting, languages, details, and the owner's choices",
           settings_["greeting"] == "Namaste, Example Solar here." and settings_["languages"] == ["te", "en"]
