@@ -1186,7 +1186,7 @@ async def _composed(q, eid, *, ready_checks: bool = False, require_test_call: bo
     if employee is None:
         raise Refused("No such employee in this workspace.")
     workspace = await q.one("SELECT name, city, pipeline FROM workspaces WHERE id = %(ws)s")
-    fields = await q.all("SELECT key, label, ask, required FROM employee_fields WHERE workspace_id = %(ws)s"
+    fields = await q.all("SELECT key, label, ask, required, noted FROM employee_fields WHERE workspace_id = %(ws)s"
                          " AND employee_id = %(id)s ORDER BY position, key", id=eid)
     # The Pipeline's batches (25 Dec 2026) are the workspace's, spoken of by each of its employees.
     batches = (await q.all("SELECT course, starts_on, timing, mode, seats_total, seats_left, note FROM pipeline_batches"

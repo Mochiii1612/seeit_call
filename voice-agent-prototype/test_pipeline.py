@@ -275,6 +275,11 @@ def flow(urls, clips_dir: Path) -> None:
               and "- Data Science: starts 1 February 2027, Weekends, online, 4 of 10 seats left." in parts["Batches"]
               and "PCB Design: starts 1 March 2027" in parts["Batches"] and "CAD" not in parts["Batches"],
               (r.headers.get("location"), list(parts)))
+        noted = db(urls, "SELECT d->>'key' FROM employees e JOIN employee_versions v ON v.id = e.live_version_id,"
+                         " jsonb_array_elements(v.settings->'details') d WHERE e.id = %s AND d ? 'noted'", eid)
+        check("published: the noted-only details reach the version marked, and stay out of its Task (29 Dec 2026)",
+              [k for (k,) in noted] == ["objections", "interest_level", "next_step", "handoff_reason"]
+              and "how interested they sounded" not in parts["Task"] and "skills or software" in parts["Task"], noted)
         check("  their '# Guardrails' line is plain text: one Guardrails section, the template's",
               prompt.count("# Guardrails") == 1 and parts["Guardrails"].startswith("- The lines quoted"))
         html = client.get(f"/pipeline/train?employee={eid}&done=published&n=2").text
