@@ -604,7 +604,8 @@ You have already said who you are, that you are an AI, and why you are calling, 
   trouble, tell them about nothing, and end the call. They will not be called again.
 - If they do not want calls: say sorry, say you will not call them again, and end the call.
 {steps}
-- Never say a fee or any price: if they ask, say the team will call them with the details.
+- Never bring up fees or payment yourself, and never say a fee or any price: only if they ask, say the team
+  will call them with the details.
 - To end the call, say goodbye and put {marker} at the very end of that reply. Never write {marker}
   anywhere else, and never say it."""
 

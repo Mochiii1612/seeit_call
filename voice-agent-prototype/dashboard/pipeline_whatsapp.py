@@ -81,8 +81,7 @@ class Template:
 STUDENT_BROCHURE = Template(
     "placement_student_brochure", "MARKETING",
     "Hello {{1}}, thank you for calling {{2}} today.\n\n"
-    "Our placement training prepares you for jobs in core and IT companies, and our team will explain the fees "
-    "and conditions.\n\nTap View brochure to see the courses and the batches starting soon. Are you interested?",
+    "Our placement training prepares you for jobs in core and IT companies.\n\nTap View brochure to see the courses and the batches starting soon. Are you interested?",
     yes="Yes, interested", no="No, thanks", brochure="students")
 RESUME_REQUEST = Template(
     "placement_resume_request", "MARKETING",
@@ -375,7 +374,7 @@ def sample_brochure(business: str, batches: list[dict], which: str, today) -> by
               "soft-skills practice and placement support." if which == "students" else
               "Campus training for your students in the skills companies hire for, run at your college, with "
               "aptitude and soft-skills practice and placement support."),
-        ("p", "Our team will call you to explain the fees and the conditions." if which == "students" else
+        ("p", "Our team will call you about the right course and batch for you." if which == "students" else
               "Our team will call you to fix a meeting and explain the programme."),
     ]
     upcoming = [b for b in batches if b["starts_on"] >= today]
@@ -851,6 +850,11 @@ async def send_task(db: Database, graph, secret: bytes, base_url: str, ws_id, ta
                                  n=number["id"], b=template.name, l=LANGUAGE)
             state = newest["status"].lower().replace("_", " ") if newest else "not sent for review"
             return await wait(f"Waiting: Meta hasn't approved the message yet ({state})", now + WAIT_AFTER)
+        if pipeline.asked_price(live["body"] or ""):
+            # 29 Dec 2026, the owner: no fee is ever talked about by the AI. The student brochure Meta approved
+            # on 28 Dec says "you pay the fee only after you are placed"; it waits until a version without it is.
+            return await wait("Waiting: the approved message mentions the fee, which the AI never talks about. "
+                              "Send a new version without it for review", now + WAIT_AFTER)
         params = list(live["params"] or ())
         template = as_version(template, live)  # the business's newest approved wording (migrations/0060)
         token = await ensure_token(q)

@@ -82,7 +82,7 @@ def offline() -> None:
           [f["key"] for f in fields if f["required"]] == ["name", "caller_type", "college", "interest"])
     guard = compose.sections(plain)["Guardrails"]
     check("Guardrails: never a fee, never a promised job, closed batches",
-          "never say a fee" in guard and "never promise anyone a job" in guard and "start date has passed" in guard)
+          "never say a fee" in guard.lower() and "never promise anyone a job" in guard and "start date has passed" in guard)
 
     today = date(2027, 1, 1)
     batches = [{"course": "Full Stack Java", "starts_on": today + timedelta(days=12), "timing": "Mon to Sat, 10 am",
@@ -129,7 +129,8 @@ def offline() -> None:
           agent.system_prompt == prompt and len(agent.exact_line_texts) == lines * 4
           and [d.key for d in agent.details][:4] == ["name", "caller_type", "college", "interest"])
     check("money is the team's: no payment terms explained or confirmed, even where the facts mention them (29 Dec)",
-          "never explain or confirm how payment works" in prompt and "explain that in its words" not in prompt)
+          "never explain or confirm how payment works" in prompt and "explain that in its words" not in prompt
+          and "never bring up fees, prices or payment yourself" in prompt)
     campaign = outbound.campaign_prompt(prompt, None, books=False)
     check("a call that isn't a campaign's: the prompt as it is", campaign == prompt)
     swapped = outbound._TASK_SECTION.sub("# Task\nThe campaign's script.\n\n", prompt)

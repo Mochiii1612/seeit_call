@@ -148,6 +148,8 @@ def pure() -> None:
     check("a noted name said aloud only if it looks like one",
           [outbound._name(x) for x in ("Ravi Kumar", "  Asha  ", "9800000201", "R2D2", "<b>", "x" * 40)]
           == ["Ravi Kumar", "Asha", "", "", "", "x" * 30])
+    check("pipeline calls never bring up fees or payment (29 Dec: no fee talked about by the AI)",
+          "Never bring up fees or payment yourself" in outbound.PIPELINE_NOTE)
     check("callback and pipeline calls: 'cheppandi' / 'free-gaane unnanu' mean go on (29 Dec 8:42)",
           all('"Cheppandi"' in text and "free-gaane unnanu" in text and "if you can't tell, go on" in text
               for text in (outbound.NOTE, outbound.PIPELINE_NOTE)))

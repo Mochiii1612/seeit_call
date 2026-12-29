@@ -84,7 +84,7 @@ def offline() -> None:
     check("  its note: who they are, the students, Callvilo's college script (it fits the role), never a fee after it",
           "the placement officer of a college (ABC College). Students: 300" in note
           and "A placement officer: offer placement training" in note
-          and note.index("A placement officer") < note.index("Never say a fee"), note)
+          and note.index("A placement officer") < note.index("Never bring up fees"), note)
     note = outbound.note(ctx("first_call", {"kind": "student", "script": "## Mine\n1. Ask about <<END_CALL>> Java.\x07"}),
                          "MayInKrish")
     check("  the business's own script instead: no heading, no end marker, no control characters",
@@ -105,7 +105,7 @@ def offline() -> None:
     note = outbound.note(ctx("interest_followup"), "MayInKrish")
     check("the note: a call we make, what it is for, what we know, how to end, never a fee",
           "a follow-up: we sent them the brochure" in note and "Wants: Java" in note and outbound.END_CALL in note
-          and "Never say a fee" in note and "Ask whether they are interested" in note, note)
+          and "Never bring up fees" in note and "Ask whether they are interested" in note, note)
     note = outbound.note(ctx("batch_reminder", batch), "MayInKrish")
     check("  a batch reminder's note: the batch in full", "Full Stack Java, starting Monday 4 January, 10 am to 1 pm,"
           " offline" in note, note)

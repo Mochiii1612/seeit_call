@@ -352,6 +352,22 @@ def flow(urls) -> None:
               tasks(urls, person(urls, "+919800000406")[0]) == [("send_brochure", "ai", "cancelled"),
                                                                ("follow_up_phone", "team", "open")])
 
+        print("\nan approved message that mentions the fee is never sent (29 Dec 2026: no fee talked about by the AI)")
+        admin(urls, "UPDATE pipeline_templates SET body = body || ' You pay the fee only after you are placed.'"
+                    " WHERE name = 'placement_student_brochure' AND status = 'APPROVED'")
+        admin(urls, "INSERT INTO pipeline_tasks (workspace_id, person_id, kind, title, owner, due_at) SELECT"
+                    " workspace_id, id, 'send_brochure', 'Send the brochure', 'ai', now() FROM pipeline_people"
+                    " WHERE phone = '+919800000401'")
+        before = len(w.sent("template"))
+        lines = w.send(eleven)
+        check("  held, with why, and not sent", len(w.sent("template")) == before
+              and any("mentions the fee" in x for x in lines), lines)
+        admin(urls, "DELETE FROM pipeline_tasks WHERE kind = 'send_brochure' AND status = 'open'")
+        admin(urls, "UPDATE pipeline_templates SET body = replace(body, ' You pay the fee only after you are placed.', '')"
+                    " WHERE name = 'placement_student_brochure'")
+        check("  and the brochure text the code sends for review mentions no fee",
+              not pipeline.asked_price(pw.STUDENT_BROCHURE.body))
+
         print("\naccepted by Meta, then failed (28 Dec 2026: 131042, no payment method on the WhatsApp account)")
         ravi_p = person(urls, "+919800000402")
         (wamid,), = admin(urls, "SELECT wamid FROM pipeline_tasks WHERE person_id = %s AND kind = 'ask_resume'", ravi_p[0])
