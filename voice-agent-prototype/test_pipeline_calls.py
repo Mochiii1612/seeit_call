@@ -374,8 +374,8 @@ def flow(urls) -> None:
         call(urls, ws, p[9], 90, "booked", fields={"name": "Prof. Iyer", "caller_type": "HOD", "whatsapp_ok": "yes"},
              callback_at=booked_at)
         pipeline_sort()
-        check("an HOD who booked on the call: the meeting's time kept", admin(
-              urls, "SELECT segment, meeting_at FROM pipeline_people WHERE phone = %s", p[9]) == [("meeting_booked", booked_at)])
+        check("an HOD who agreed a day on the call: Meeting proposed, its time kept", admin(
+              urls, "SELECT segment, meeting_at FROM pipeline_people WHERE phone = %s", p[9]) == [("meeting_proposed", booked_at)])
         hod = person(urls, p[8])[0]
         r = post(client, f"/pipeline/people/{hod}", {"what": "meeting",
                                                      "meeting_at": meeting.strftime("%Y-%m-%dT%H:%M")})

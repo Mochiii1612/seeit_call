@@ -31,13 +31,13 @@ check the person's page, the to-dos and the sheet.
 
 | # | Call | Expect |
 |---|---|---|
-| 1 | Student, Telugu, 45 s+, interested, says yes to WhatsApp | List *Waiting for reply*; brochure with YES / NO on WhatsApp (9 AM-8 PM) |
-| 2 | Tap **YES** on that WhatsApp | *Interested*; brochure PDF + resume request |
+| 1 | Student, Telugu, 45 s+, interested, says yes to WhatsApp | List *Counselling / decision pending* (flag Waiting for reply once sent); brochure with YES / NO on WhatsApp (9 AM-8 PM) |
+| 2 | Tap **YES** on that WhatsApp | *Resume pending*; brochure PDF + resume request |
 | 3 | Send a PDF or photo as the resume | *Resume received*; team to-do "Review resume"; file on the person page |
-| 4 | Student, English, hang up under 30 s | *Call again*; one AI call next day in calling hours |
-| 5 | Student, clear no | *No*; nothing more sent or called |
-| 6 | Student asks the fee | AI says the team will call, no amount; team to-do "Price asked" |
-| 7 | HOD, yes to campus training, books a meeting | *Meeting booked*; college brochure; reminder call + WhatsApp the day before |
+| 4 | Student, English, hang up under 30 s without saying anything useful | *Contact attempted* (flag Call again); one AI call next day in calling hours |
+| 5 | Student, clear no (even under 30 s) | *Not interested*; nothing more sent or called |
+| 6 | Student asks the fee | AI never talks about fees: the team will call; flag Fee enquiry, team to-do |
+| 7 | HOD, yes to campus training, agrees a meeting day | *Meeting proposed* (team confirms: *Meeting booked*; booked straight into a connected Google Calendar: *Meeting booked*); college brochure; reminder call + WhatsApp the day before a booked meeting |
 | 8 | Team adds a test number by hand (People > Add person) | First AI call in calling hours |
 | 9 | Brochure sent, no reply for 24 h | Interest follow-up call (once) |
 | 10 | Mark a student Enrolled with a batch | Batch reminder the day before; feedback call 7 days after the start |

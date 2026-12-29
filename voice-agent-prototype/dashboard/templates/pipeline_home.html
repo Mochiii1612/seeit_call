@@ -171,13 +171,15 @@
 <details class="plx-card plx-how">
   <summary><h2>{{ icon("info", 19) }}How calls are sorted</h2></summary>
   <ul class="pl-rules">
-    <li><strong>Under 30 seconds:</strong> Contact attempted (a college: Contacted), flagged Call again. The AI calls back once, the next morning. Short again after that: Lost / inactive (a college: Follow-up later).</li>
+    <li><strong>What was said decides, not how long:</strong> a short call with a clear no, a meeting day or the course they want is sorted by that. Only a short call where nothing useful was said is a contact attempt.</li>
+    <li><strong>Under 30 seconds, nothing said:</strong> Contact attempted (a college: Contacted), flagged Call again. The AI calls back once, the next morning. Short again after that: Lost / inactive (a college: Follow-up later).</li>
     <li><strong>A student who wants a course or a job:</strong> Interested. The AI sends what they asked for and asks for their resume.</li>
     <li><strong>A student who didn't say yes or no:</strong> Counselling / decision pending. The AI sends the brochure and asks: interested? YES or NO; flagged Waiting for reply.</li>
     <li><strong>Said no, or asked not to be called:</strong> Not interested. Nothing more is sent.</li>
-    <li><strong>A college:</strong> Interested (the team fixes a meeting), Meeting booked (the team confirms it), or Not interested. Requirement identified, Meeting completed, Proposal and Partnership confirmed are set by the team.</li>
+    <li><strong>A college:</strong> Interested (the team fixes a meeting); Requirement identified once its needs are noted; Meeting proposed when a day is agreed on the call (the team confirms it, or it is booked straight into your Google Calendar: Meeting booked); or Not interested. Meeting completed, Proposal and Partnership confirmed are set by the team.</li>
     <li><strong>Asked about the fee:</strong> flagged Fee enquiry, a to-do for the team. The AI never talks about fees.</li>
-    <li><strong>Resume pending, Qualified, Enrolled:</strong> set by the team on the person's page (Move to list); a resume sent on WhatsApp moves them to Resume received.</li>
+    <li><strong>Resume pending:</strong> when the resume request goes out on WhatsApp; the resume arriving moves them to Resume received. Qualified and Enrolled are set by the team.</li>
+    <li><strong>The newest decision wins:</strong> an automatic step never moves anyone back down a list, and a call from before the team moved someone doesn't undo the team's move.</li>
   </ul>
 </details>
 {% endblock %}

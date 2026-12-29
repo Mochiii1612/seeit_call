@@ -96,6 +96,24 @@ TO_COLLEGE = {"new": "college_new", "contact_attempted": "college_contacted", "l
 TO_STUDENT = {"college_new": "new", "college_contacted": "contact_attempted", "follow_up_later": "lost",
               "college_not_interested": "not_interested"}
 EARLY_OF = {"college_new": "new", "college_contacted": "contact_attempted", "follow_up_later": "lost"}
+# How far along a list is (P2, 29 Dec 2026): an automatic step (a call sorted, a WhatsApp tap, a call not reached)
+# never moves someone to a list lower than theirs; a no, a wrong number or a later call that says yes again
+# ("newest decision wins") can. The team's own moves are not held to it.
+RANK = {"new": 0, "contact_attempted": 1, "lost": 1, "decision_pending": 2, "interested": 3, "resume_pending": 4,
+        "resume_received": 5, "qualified": 6, "enrolled": 7,
+        "college_new": 0, "college_contacted": 1, "follow_up_later": 1, "college_interested": 2,
+        "requirement_identified": 3, "meeting_proposed": 4, "meeting_booked": 5, "meeting_completed": 6, "proposal": 7,
+        "partnership_confirmed": 8}
+# What a college said about its needs on a call: Requirement identified.
+NEED_FIELDS = ("requirements", "requirement", "training_need", "training_needs", "needs", "students_count")
+
+
+def onward(current: str, new: str) -> str:
+    """The list an automatic step leaves them on: `new`, unless it is lower than where they are (a closed list,
+    Not interested or a wrong number, always goes; from one, any list does)."""
+    if new == current or new in CLOSED or current in CLOSED or current not in RANK or new not in RANK:
+        return new
+    return new if RANK[new] >= RANK[current] else current
 
 
 def list_for(kind: str, segment: str) -> str:
@@ -180,6 +198,7 @@ class CallFacts:
     opted_out: bool
     callback_at: datetime | None
     started_at: datetime
+    booked_in_calendar: bool = False  # the agent put the booking in the workspace's Google Calendar
 
 
 @dataclass
@@ -309,6 +328,20 @@ def student_messages(call: CallFacts, courses, interest: str, now: datetime) -> 
     return plans[:MAX_MESSAGES]
 
 
+def said_enough(call: "CallFacts") -> bool:
+    """They told the AI something to sort them by, however short the call (P2, 29 Dec 2026): a clear no, a
+    meeting agreed, or what they want. Only a short call with nothing like it is a contact attempt."""
+    if call.outcome in NOT_TALKED:
+        return False
+    if call.duration_s >= SHORT_S:
+        return True
+    return call.outcome in ("booked", "not_interested") or bool(_text(call.fields.get("interest")))
+
+
+def needs_noted(fields: dict) -> bool:
+    return any(_text(fields.get(k)) for k in NEED_FIELDS)
+
+
 def next_morning(now: datetime, tz: ZoneInfo) -> datetime:
     local = now.astimezone(tz)
     return datetime.combine(local.date() + timedelta(days=1), CALL_AGAIN_AT, tzinfo=tz)
@@ -319,10 +352,13 @@ def decide(call: CallFacts, person: dict | None, now: datetime, tz: ZoneInfo, ha
     """Where this call puts its person, and what is to be done next. `courses`: the workspace's courses (its
     batches); with them a student's WhatsApps follow what they asked for (student_messages), without them the
     brochure goes as before. The list is on their side: a college contact's short call is Contacted."""
-    if person and person.get("segment") in EARLY_OF:  # a college's early lists read as a student's here
-        person = {**person, "segment": EARLY_OF[person["segment"]]}
+    was = (person or {}).get("segment") or ""
+    if was in EARLY_OF:  # a college's early lists read as a student's here
+        person = {**person, "segment": EARLY_OF[was]}
     d = _decide(call, person, now, tz, had_short_callback, courses)
     d.segment = list_for(d.kind, d.segment)
+    if was:  # never back down the list
+        d.segment = onward(list_for(d.kind, was), d.segment)
     return d
 
 
@@ -343,11 +379,11 @@ def _decide(call: CallFacts, person: dict | None, now: datetime, tz: ZoneInfo, h
     # them then, in calling hours, instead of a to-do for the team. Before the 30-second rule: "call me at six" is short.
     if call.outcome == "call_back" and call.callback_at is not None and call.callback_at > now and not no_contact:
         tasks.append(TaskPlan("agreed_callback", "Call back at the time they asked for", "ai", call.callback_at))
-        if current in EARLY and (call.duration_s < SHORT_S or not _text(call.fields.get("interest"))):
+        if current in EARLY and (not said_enough(call) or not _text(call.fields.get("interest"))):
             # They didn't get to talk: on Call again, with the AI's call at their time, not the next-morning one.
             return Decision("contact_attempted", kind, tasks, cancel=("short_callback",),
                             note="Not a good time: the AI calls back when they asked")
-    if call.duration_s < SHORT_S or call.outcome in NOT_TALKED:
+    if not said_enough(call):
         if current not in EARLY:
             return Decision(current, kind, tasks, note="A short call; their list stays as it was")
         if had_short_callback and current in ("contact_attempted", "lost"):
@@ -363,20 +399,22 @@ def _decide(call: CallFacts, person: dict | None, now: datetime, tz: ZoneInfo, h
     if kind == "hod":
         if interest == "no":
             return Decision("college_not_interested", kind, tasks, cancel_ai=True, cancel=cancel, note="The HOD said no")
-        if call.outcome == "booked":
+        if call.outcome == "booked":  # a day agreed on the call: proposed; the team (or the calendar) books it
             tasks.append(TaskPlan("confirm_meeting", "Confirm the meeting with the HOD", "team", call.callback_at or now))
-            segment = current if current in ("proposal", "partnership_confirmed") else "meeting_booked"
+            segment = "meeting_booked" if call.booked_in_calendar else "meeting_proposed"
         else:
-            segment = current if current in COLLEGE_FURTHER else "college_interested"
-            if segment == "college_interested":
+            segment = "requirement_identified" if needs_noted(call.fields) else "college_interested"
+            if current not in COLLEGE_FURTHER:
                 tasks.append(TaskPlan("fix_meeting", "Call the HOD to fix a meeting", "team", now))
         if whatsapp is False:
             tasks.append(TaskPlan("follow_up_phone", "No WhatsApp: send the campus training details another way",
                                   "team", now))
         elif not no_contact:
             tasks.append(TaskPlan("send_college_brochure", "Send the college brochure on WhatsApp", "ai", now))
-        return Decision(segment, kind, tasks, cancel=cancel, note="HOD interested" if segment == "college_interested"
-                        else "Meeting booked" if call.outcome == "booked" else "")
+        return Decision(segment, kind, tasks, cancel=cancel, note={
+            "college_interested": "HOD interested", "requirement_identified": "Their training need noted",
+            "meeting_proposed": "A meeting day agreed: the team confirms it",
+            "meeting_booked": "Meeting booked in the calendar"}[segment])
     if interest == "no":
         return Decision("not_interested", kind, tasks, cancel_ai=True, cancel=cancel, note="Said no")
     if interest == "yes":
@@ -441,11 +479,13 @@ async def _facts(q, call_id) -> tuple[dict | None, CallFacts | None]:
                         " AND speaker = 'caller' ORDER BY n", id=call_id)
     opted = await q.one("SELECT 1 AS yes FROM do_not_call WHERE workspace_id = %(ws)s AND call_id = %(id)s"
                         " AND source = 'caller'", id=call_id)
+    calendar = await q.one("SELECT 1 AS yes FROM calendar_connections WHERE workspace_id = %(ws)s"
+                           " AND status = 'connected'") if call["outcome"] == "booked" else None
     return call, CallFacts(direction=call["direction"], duration_s=int(call["duration_s"] or 0),
                            outcome=call["outcome"] or "", summary=call["summary"] or "",
                            fields=(lead or {}).get("fields") or {}, caller_text=" ".join(t["text"] for t in turns),
                            opted_out=opted is not None, callback_at=(lead or {}).get("callback_at"),
-                           started_at=call["started_at"])
+                           started_at=call["started_at"], booked_in_calendar=calendar is not None)
 
 
 def _detail(fields: dict, key: str, limit: int) -> str:
@@ -519,6 +559,12 @@ async def sort_call(q, call_id, now: datetime) -> str:
     courses = tuple(r["course"] for r in await q.all(
         "SELECT course FROM pipeline_batches WHERE workspace_id = %(ws)s GROUP BY course ORDER BY min(starts_on), course"))
     d = decide(facts, person, now, tz, had, courses)
+    stale = bool(person) and person["segment_by"] == "team" and person["segment_at"] > facts.started_at
+    if stale:  # the team moved them after this call began: the newest decision stays (P2, 29 Dec 2026)
+        d.segment = person["segment"]
+        d.tasks = [t for t in d.tasks if t.owner == "team"]
+        d.cancel, d.cancel_ai = (), d.no_contact
+        d.note = "the team moved them after this call; their list stays"
     f = facts.fields
     if person is None:
         person = await q.one("INSERT INTO pipeline_people (workspace_id, phone, kind, segment) VALUES (%(ws)s, %(p)s,"
@@ -801,6 +847,8 @@ async def act(db: Database, session: Session, person_id: str, action: str, field
             await _team_event(q, session, pid, f"Opened again: {SEGMENTS[segment][0]}.")
         else:
             raise Refused("Not something that can be done here.")
+        await q.execute("UPDATE pipeline_people SET segment_by = 'team', segment_at = now() WHERE workspace_id = %(ws)s"
+                        " AND id = %(id)s AND segment <> %(was)s", id=pid, was=person["segment"])
         await refresh_summary(q, pid)
         await activity.add(q, session, f"pipeline.{action}", target=person["name"] or mask(person["phone"]), ip=ip)
 

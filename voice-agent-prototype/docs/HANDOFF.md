@@ -84,6 +84,13 @@ Short notes for whoever works on the other part. Newest first.
   pending are flags from open to-dos (`pipeline.flags`). `pipeline_people.contact_type`: student, job seeker, working
   professional, parent, college, existing student, partner college, general. The team moves people with Move to list;
   old `?list=` links still work (`OLD_LISTS`).
+- **Sorting by content** (29 Dec 2026, part 2, migration 0066): `said_enough` — a short call with a clear no, a
+  meeting agreed or an interest named is sorted by it; only an empty short call is a contact attempt. A college with
+  `NEED_FIELDS` noted is Requirement identified; a day agreed on the call is Meeting proposed (Meeting booked only
+  when the Google Calendar is connected, or by the team). The resume request sent moves a student to Resume pending
+  (back to Interested if Meta later says it failed). `pipeline.onward` keeps automatic steps from moving anyone down
+  a list (`RANK`; closed lists excepted); `segment_at`/`segment_by` (trigger + `act`) keep a call that began before
+  the team's move from undoing it.
 - **The AI's to-dos only wait** until part 3 (WhatsApp) and part 4 (automatic calls) carry them out.
 - **Test numbers** (`workspaces.pilot_numbers`, ≤50, Overview): while there are any, only these can be added by hand
   (and, in later parts, messaged or called). The overall summary is put together from the fields (no paid request).

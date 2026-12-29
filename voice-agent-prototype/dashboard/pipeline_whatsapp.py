@@ -755,6 +755,7 @@ async def _blocked(q, person: dict, ws: dict) -> str:
     return ""
 
 
+BEFORE_RESUME = ("new", "contact_attempted", "lost", "decision_pending", "interested")  # lower than Resume pending
 BROCHURES = ("send_brochure", "ask_resume", "send_college_brochure", "send_course", "send_timings", "send_course_list")
 MODE_WORDS = {"offline": "in class", "online": "online", "both": "online or in class"}
 LATER = "new batch dates will be announced soon"
@@ -884,10 +885,13 @@ async def send_task(db: Database, graph, secret: bytes, base_url: str, ws_id, ta
                             " last_error = '', wamid = %(w)s WHERE workspace_id = %(ws)s AND id = %(id)s",
                             id=task_id, w=str(wamid)[:200])
             if task["kind"] in BROCHURES:  # the clocks of the follow-up rules (pipeline_calls)
+                # the resume asked for: Resume pending, from any list before it (P2, 29 Dec 2026)
                 await q.execute("UPDATE pipeline_people SET brochure_sent_at = now(),"
-                                " resume_asked_at = CASE WHEN %(asked)s THEN now() ELSE resume_asked_at END"
+                                " resume_asked_at = CASE WHEN %(asked)s THEN now() ELSE resume_asked_at END,"
+                                " segment = CASE WHEN %(asked)s AND kind = 'student' AND segment = ANY(%(before)s)"
+                                " THEN 'resume_pending' ELSE segment END"
                                 " WHERE workspace_id = %(ws)s AND id = %(id)s", asked=task["kind"] == "ask_resume",
-                                id=person["id"])
+                                id=person["id"], before=list(BEFORE_RESUME))
             await q.execute("INSERT INTO pipeline_events (workspace_id, person_id, kind, summary) VALUES (%(ws)s, %(p)s,"
                             " 'whatsapp', %(s)s)", p=person["id"], s=SENT_LINE[task["kind"]] + ".")
             await pipeline.refresh_summary(q, person["id"])
@@ -923,6 +927,8 @@ async def delivery_failed(q, wamid: str, why: str, now: datetime) -> str:
     if task["kind"] in BROCHURES:  # it never arrived: no interest follow-up or resume chase from it
         await q.execute("UPDATE pipeline_people SET"
                         " brochure_sent_at = CASE WHEN brochure_sent_at = %(d)s THEN NULL ELSE brochure_sent_at END,"
+                        " segment = CASE WHEN segment = 'resume_pending' AND resume_asked_at = %(d)s THEN 'interested'"
+                        " ELSE segment END,"  # the request never arrived: not waiting for a resume yet
                         " resume_asked_at = CASE WHEN resume_asked_at = %(d)s THEN NULL ELSE resume_asked_at END"
                         " WHERE workspace_id = %(ws)s AND id = %(id)s", d=task["done_at"], id=task["person_id"])
     again = tries < MAX_TRIES and not await q.one(
@@ -1008,16 +1014,14 @@ async def handle_reply(db: Database, graph, secret: bytes, base_url: str, ws_id,
         lower = label.lower()
         segment, line, reply, doc, cancel_ai, no_contact, team = person["segment"], f"Replied on WhatsApp: {label}", "", None, False, False, None
         asked = False  # the reply asks for their resume: the resume reminder's clock (pipeline_calls)
-        if lower == STUDENT_BROCHURE.yes.lower():
-            if segment not in ("resume_received", "qualified", "enrolled"):
-                segment = "interested"
+        if lower == STUDENT_BROCHURE.yes.lower():  # the reply asks for the resume: Resume pending
+            segment = pipeline.onward(segment, "resume_pending")
             line, reply, asked = f'Tapped "{STUDENT_BROCHURE.yes}" on WhatsApp.', AFTER_YES, True
             doc = (brochure_url(base_url, token, "students"), f"{business} brochure.pdf")
         elif lower == STUDENT_BROCHURE.no.lower():
             segment, line, reply, cancel_ai, no_contact = "not_interested", f'Tapped "{STUDENT_BROCHURE.no}" on WhatsApp.', AFTER_NO, True, True
         elif lower == COLLEGE_BROCHURE.yes.lower():
-            if segment not in pipeline.COLLEGE_FURTHER:
-                segment = "college_interested"
+            segment = pipeline.onward(segment, "college_interested")
             line, reply = f'Tapped "{COLLEGE_BROCHURE.yes}" on WhatsApp.', AFTER_HOD_YES
             doc = (brochure_url(base_url, token, "colleges"), f"{business} college brochure.pdf")
             team = pipeline.TaskPlan("fix_meeting", "Asked on WhatsApp to be called: fix a meeting", "team", now)
@@ -1030,7 +1034,7 @@ async def handle_reply(db: Database, graph, secret: bytes, base_url: str, ws_id,
             await q.execute("UPDATE pipeline_people SET segment = %(s)s, no_contact = no_contact OR %(nc)s,"
                             " resume_asked_at = CASE WHEN %(asked)s THEN now() ELSE resume_asked_at END,"
                             " updated_at = now() WHERE workspace_id = %(ws)s AND id = %(id)s",
-                            s=segment, nc=no_contact, id=pid, asked=asked and segment == "interested")
+                            s=segment, nc=no_contact, id=pid, asked=asked and segment == "resume_pending")
             if cancel_ai:
                 await pipeline._cancel(q, pid, "Said no on WhatsApp", ai_only=True)
             if team:
@@ -1061,8 +1065,8 @@ async def handle_reply(db: Database, graph, secret: bytes, base_url: str, ws_id,
                             " VALUES (%(ws)s, %(k)s, %(p)s, %(f)s, %(m)s, %(n)s, %(d)s)",
                             k="resume" if student else "document", p=pid, f=name, m=mime, n=len(data), d=data)
             segment = person["segment"]
-            if student and segment not in ("qualified", "enrolled"):
-                segment = "resume_received"
+            if student:
+                segment = pipeline.onward(segment, "resume_received")
             await q.execute("UPDATE pipeline_people SET segment = %(s)s, resume_at = %(at)s, resume_path = 'kept',"
                             " no_contact = CASE WHEN %(s)s = 'resume_received' THEN false ELSE no_contact END,"
                             " updated_at = now() WHERE workspace_id = %(ws)s AND id = %(id)s",

@@ -346,7 +346,8 @@ def flow(urls) -> None:
         check("Move to list: Dr. Rao to Requirement identified, on his timeline", r.status_code == 303
               and admin(urls, "SELECT segment FROM pipeline_people WHERE id = %s", rao) == [("requirement_identified",)]
               and admin(urls, "SELECT count(*) FROM pipeline_events WHERE person_id = %s AND summary ="
-                              " 'Moved from Interested to Requirement identified.'", rao) == [(1,)])
+                              " 'Moved from Interested to Requirement identified.'", rao) == [(1,)]
+              and admin(urls, "SELECT segment_by FROM pipeline_people WHERE id = %s", rao) == [("team",)])
         r = post(owner, f"/pipeline/people/{rao}", {"what": "move", "segment": "qualified"})
         check("  a student's list for a college contact: refused", r.status_code == 400
               and "Pick one of their lists" in r.text)

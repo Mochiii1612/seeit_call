@@ -20,6 +20,7 @@ import json
 import sys
 import uuid
 import warnings
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -104,8 +105,8 @@ def offline() -> None:
 
     d = decide(facts(70, "booked", {"caller_type": "HOD, ECE department", "college": "RISE"}, callback_at=NOW),
                None, NOW, INDIA, False)
-    check("an HOD who agreed a meeting: Meeting booked; the team confirms, the AI sends the college brochure",
-          d.kind == "hod" and d.segment == "meeting_booked"
+    check("an HOD who agreed a meeting: Meeting proposed; the team confirms, the AI sends the college brochure",
+          d.kind == "hod" and d.segment == "meeting_proposed"
           and kinds(d) == [("confirm_meeting", "team"), ("send_college_brochure", "ai")], kinds(d))
     d = decide(facts(70, "just_asking", {"caller_type": "Placement officer"}), None, NOW, INDIA, False)
     check("  interested, no meeting yet: HOD yes; the team fixes one", d.segment == "college_interested"
@@ -141,9 +142,9 @@ def lifecycle_checks() -> None:
     check("  short again after the call back: Follow-up later", d.segment == "follow_up_later" and not d.tasks)
     d = decide(facts(60, fields={"caller_type": "HOD"}), {"segment": "proposal", "kind": "hod"}, NOW, INDIA, False)
     check("  a college further along (a proposal) stays there on a yes", d.segment == "proposal", d.segment)
-    d = decide(facts(60, "booked", {"caller_type": "HOD"}), {"segment": "meeting_proposed", "kind": "hod"}, NOW,
-               INDIA, False)
-    check("  a meeting proposed, then booked on the call: Meeting booked", d.segment == "meeting_booked", d.segment)
+    d = decide(replace(facts(60, "booked", {"caller_type": "HOD"}), booked_in_calendar=True),
+               {"segment": "meeting_proposed", "kind": "hod"}, NOW, INDIA, False)
+    check("  booked on the call into the Google Calendar: Meeting booked", d.segment == "meeting_booked", d.segment)
     d = decide(facts(60, "not_interested", {"caller_type": "principal"}), None, NOW, INDIA, False)
     check("  a college that says no: the colleges' Not interested", d.segment == "college_not_interested")
     d = decide(facts(60, fields={"interest": "Python"}), {"segment": "qualified", "kind": "student"}, NOW, INDIA, False)
@@ -175,6 +176,34 @@ def lifecycle_checks() -> None:
     check("  a call back they agreed: Callback scheduled",
           pipeline.flags(["agreed_callback", "call_back"], "interested", False)
           == [("callback_scheduled", "Callback scheduled")])
+    print("\n29 Dec, part 2: what was said decides the list, not the call's length")
+    d = decide(facts(18, "not_interested"), None, NOW, INDIA, False)
+    check("an 18-second clear no: Not interested, no call back", d.segment == "not_interested" and not d.tasks
+          and d.cancel_ai, (d.segment, kinds(d)))
+    d = decide(facts(20, fields={"interest": "Python course", "whatsapp_ok": "yes"}), None, NOW, INDIA, False,
+               ("Python and Data Analytics",))
+    check("  20 seconds naming the course they want: Interested, its details sent", d.segment == "interested"
+          and ("send_course", "ai") in kinds(d) and ("short_callback", "ai") not in kinds(d), (d.segment, kinds(d)))
+    d = decide(facts(15, fields={"caller_type": "student"}), None, NOW, INDIA, False)
+    check("  15 seconds with nothing useful said: Contact attempted, one call back", d.segment == "contact_attempted"
+          and kinds(d) == [("short_callback", "ai")], (d.segment, kinds(d)))
+    d = decide(facts(40, "closed"), None, NOW, INDIA, False)
+    check("  the line was closed: a contact attempt, however long", d.segment == "contact_attempted")
+    d = decide(facts(80, fields={"caller_type": "HOD", "students_count": "120 CSE students"}), None, NOW, INDIA, False)
+    check("a college that said what it needs: Requirement identified, the team fixes a meeting",
+          d.segment == "requirement_identified" and ("fix_meeting", "team") in kinds(d), (d.segment, kinds(d)))
+    d = decide(facts(80, "booked", {"caller_type": "HOD"}, callback_at=NOW), {"segment": "meeting_booked", "kind": "hod"},
+               NOW, INDIA, False)
+    check("  booked already: another day agreed on a call never moves it back to proposed", d.segment == "meeting_booked")
+    d = decide(facts(80, fields={"caller_type": "HOD"}), {"segment": "requirement_identified", "kind": "hod"}, NOW,
+               INDIA, False)
+    check("  a later call that says less keeps Requirement identified, and no second 'fix a meeting'",
+          d.segment == "requirement_identified" and ("fix_meeting", "team") not in kinds(d), kinds(d))
+    on = pipeline.onward
+    check("automatic steps never move down a list; a no, or a yes after a no, always counts",
+          (on("qualified", "interested"), on("interested", "resume_pending"), on("enrolled", "not_interested"),
+           on("not_interested", "interested"), on("meeting_booked", "meeting_proposed"))
+          == ("qualified", "resume_pending", "not_interested", "interested", "meeting_booked"))
     s = pipeline.overall_summary({"kind": "student", "contact_type": "parent", "name": "Ravi", "segment": "interested",
                                   "no_contact": False}, "", "")
     check("the summary says who they are", s.startswith("Parent: Ravi. Now: Interested."), s)
@@ -316,8 +345,8 @@ def flow(urls) -> None:
         check("the 12-second call: Call again, the AI's call back planned", short[1] == "contact_attempted"
               and tasks(urls, short[0]) == [("short_callback", "ai", "open")])
         hod = person(urls, "+919800000103")
-        check("the HOD: Meeting booked; the team confirms, the AI sends the college brochure", hod[1:3] ==
-              ("meeting_booked", "hod") and sorted(tasks(urls, hod[0])) == [("confirm_meeting", "team", "open"),
+        check("the HOD: Meeting proposed; the team confirms, the AI sends the college brochure", hod[1:3] ==
+              ("meeting_proposed", "hod") and sorted(tasks(urls, hod[0])) == [("confirm_meeting", "team", "open"),
                                                                          ("send_college_brochure", "ai", "open")])
         sita = person(urls, "+919800000104")
         check("Sita, neither yes nor no: Waiting for reply, the brochure planned", sita[1] == "decision_pending"
@@ -355,6 +384,31 @@ def flow(urls) -> None:
         check("an outgoing call is filed under the person's number (From), never under ours",
               person(urls, "+919800000108") is not None and person(urls, "+918000000000") is None,
               person(urls, "+918000000000"))
+
+        print("\nnewest decision wins (29 Dec, part 2)")
+        call(urls, ws, "+919800000109", 70, "booked", fields={"name": "Gita", "interest": "Java"})
+        sort(urls)
+        gita = person(urls, "+919800000109")
+        admin(urls, "UPDATE pipeline_people SET segment = 'qualified' WHERE id = %s", gita[0])
+        admin(urls, "UPDATE pipeline_people SET segment_by = 'team', segment_at = now() WHERE id = %s", gita[0])
+        check("a list change is stamped: when, and the team's marked as theirs", admin(
+            urls, "SELECT segment_by, segment_at > now() - interval '1 minute' FROM pipeline_people WHERE id = %s",
+            gita[0]) == [("team", True)])
+        call(urls, ws, "+919800000109", 60, "not_interested", fields={"name": "Gita"}, summary="Not sure now.",
+             at=datetime.now(timezone.utc) - timedelta(minutes=10))
+        sort(urls)
+        check("a call from before the team moved her, sorted late: her list stays, the call on her timeline",
+              person(urls, "+919800000109")[1] == "qualified"
+              and any("the team moved them after this call; their list stays" in e for (e,) in admin(
+                  urls, "SELECT summary FROM pipeline_events WHERE person_id = %s", gita[0])))
+        call(urls, ws, "+919800000109", 40, fields={"name": "Gita"}, at=datetime.now(timezone.utc))
+        sort(urls)
+        check("  a newer unclear call never moves her back", person(urls, "+919800000109")[1] == "qualified")
+        call(urls, ws, "+919800000109", 50, "not_interested", fields={"name": "Gita"}, at=datetime.now(timezone.utc))
+        sort(urls)
+        check("  a newer call that says no: Not interested, stamped as the AI's", person(urls, "+919800000109")[1]
+              == "not_interested" and admin(urls, "SELECT segment_by FROM pipeline_people WHERE id = %s", gita[0])
+              == [("ai",)])
 
         print("\nthe pages")
         text = client.get("/pipeline").text
@@ -436,7 +490,7 @@ def flow(urls) -> None:
               and mail.sent[0][0] == "owner@example.com", mail.sent)
         subject, body = mail.sent[0][1:]
         check("  yesterday's calls, the lists, the team's to-dos", subject.startswith("Example Placements daily: ")
-              and "Students: Interested 1" in body and "Colleges: New college contact 1, Meeting booked 1" in body
+              and "Students: Interested 1" in body and "Colleges: New college contact 1, Meeting proposed 1" in body
               and "Your to-do list" in body and "Send the joining kit" in body, body)
 
         print("\nanother workspace")

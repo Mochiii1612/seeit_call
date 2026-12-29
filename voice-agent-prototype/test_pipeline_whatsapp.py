@@ -375,6 +375,8 @@ def flow(urls) -> None:
                                     " WHERE p.phone = '+919800000405' AND t.kind = 'send_college_brochure'")
         check("a sent to-do keeps the message it sent", wamid.startswith("wamid.") and rao_wamid.startswith("wamid."),
               (wamid, rao_wamid))
+        check("  the resume request sent: Ravi is on Resume pending (29 Dec, part 2)", ravi_p[1] == "resume_pending",
+              ravi_p)
         r = w.status(rao_wamid, "delivered", "+919800000405")
         rao_task = admin(urls, "SELECT status FROM pipeline_tasks WHERE wamid = %s", rao_wamid)
         check("  delivered: the to-do stays done", r.status_code == 200 and rao_task == [("done",)], rao_task)
@@ -387,6 +389,8 @@ def flow(urls) -> None:
         clocks = admin(urls, "SELECT brochure_sent_at, resume_asked_at FROM pipeline_people WHERE id = %s", ravi_p[0])
         check("  its follow-up clocks stopped (no interest follow-up or resume chase from a message never received)",
               clocks == [(None, None)], clocks)
+        check("  and not waiting for a resume he was never asked for: back to Interested",
+              person(urls, "+919800000402")[1] == "interested")
         check("  on the timeline", admin(urls, "SELECT count(*) FROM pipeline_events WHERE person_id = %s AND summary"
                                                " LIKE 'WhatsApp didn''t arrive%%tries again.'", ravi_p[0])[0][0] == 1)
         check("  the chat shows the message failed", admin(urls, "SELECT status FROM whatsapp_messages WHERE wamid = %s",
@@ -423,8 +427,8 @@ def flow(urls) -> None:
         check("Sita taps YES: her chat moves to her WhatsApp id; the AI chat leaves it to the Pipeline",
               r.status_code == 200 and chat == [("IN.401", None)], chat)
         lines = w.replies()
-        check("  Interested; the brochure PDF and the resume request sent",
-              person(urls, "+919800000401")[1] == "interested"
+        check("  Resume pending; the brochure PDF and the resume request sent",
+              person(urls, "+919800000401")[1] == "resume_pending"
               and w.sent("document")[-1]["document"]["link"] == f"{BASE}/b/{token}/students"
               and w.sent("document")[-1]["recipient" if "recipient" in w.sent("document")[-1] else "to"]
               in ("+919800000401", "IN.401")
