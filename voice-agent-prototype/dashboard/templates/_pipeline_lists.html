@@ -33,13 +33,20 @@
       {% if sh.last %}<p class="pl-muted">Last upload: {{ sh.last.filename }}, {{ sh.last.created_at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }} ({{ sh.last.added }} of {{ sh.last.rows }} added)</p>{% endif %}
       <div class="plx-list-ready">
         {% if sh.waiting %}
-        <p><strong>{{ sh.waiting }}</strong> {{ "person waits" if sh.waiting == 1 else "people wait" }} to be called{% if sh.held %}; during the pilot {{ sh.callable }} {{ "is a test number" if sh.callable == 1 else "are test numbers" }} and only {{ "it" if sh.callable == 1 else "they" }} can be called{% endif %}.</p>
+        <p><strong>{{ sh.waiting }}</strong> {{ "person waits" if sh.waiting == 1 else "people wait" }} to be called{% if sh.held and not sh.callable %}; during the pilot only test numbers are called, and {{ "it isn't" if sh.waiting == 1 else "none of them is" }} one yet{% elif sh.held %}; during the pilot {{ sh.callable }} {{ "is a test number" if sh.callable == 1 else "are test numbers" }} and only {{ "it" if sh.callable == 1 else "they" }} can be called{% endif %}.</p>
         {% if can_edit and sh.callable %}
         {% set cost = (" It costs about " ~ (sh.estimate | rupees) ~ " in all if each call takes about 3 minutes (calls are charged by the minute)." if sh.estimate is not none and lists.balance is not none else "") %}
         <form method="post" action="/pipeline/start-calling" class="plx-list-start">
           <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="which" value="{{ sh.which }}">
           <button class="btn btn-primary" type="submit" data-confirm="Start calling {{ sh.callable }} {{ 'person' if sh.callable == 1 else 'people' }} from the {{ sh.title }} list? The AI calls them one at a time, in calling hours.{{ cost }}">{{ icon("phone", 15) }}Start calling {{ sh.callable }}</button>
           {% if sh.estimate is not none and lists.balance is not none %}<span class="pl-muted">About {{ sh.estimate | rupees }} for {{ sh.callable }} {{ "call" if sh.callable == 1 else "calls" }} of 3 minutes · your credit {{ lists.balance | rupees }}</span>{% endif %}
+        </form>
+        {% endif %}
+        {% if can_edit and sh.held %}
+        {# 29 Dec 2026: with nobody on the test numbers there was no button at all #}
+        <form method="post" action="/pipeline/start-calling" class="plx-list-start">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="which" value="{{ sh.which }}"><input type="hidden" name="add_tests" value="1">
+          <button class="btn {{ 'btn-primary' if not sh.callable else 'btn-quiet' }}" type="submit" data-confirm="Add {{ sh.held }} {{ 'person' if sh.held == 1 else 'people' }} from the {{ sh.title }} list to the test numbers and start calling {{ 'them' if not sh.callable else 'all ' ~ sh.waiting }}? Call only people who agreed to hear from you. The AI calls one at a time, in calling hours.">{{ icon("phone", 15) }}{% if sh.callable %}Add the other {{ sh.held }} to the test numbers and call all {{ sh.waiting }}{% else %}Start calling {{ sh.waiting }} (adds {{ "it" if sh.waiting == 1 else "them" }} to the test numbers){% endif %}</button>
         </form>
         {% endif %}
         {% if can_edit %}

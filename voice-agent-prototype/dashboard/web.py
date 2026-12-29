@@ -1677,7 +1677,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if session is None:
             return RedirectResponse("/login", status_code=303)
         try:
-            called, left = await pipeline_upload.start_calling(db, session, fields.get("which", ""), client_ip(request))
+            called, left = await pipeline_upload.start_calling(db, session, fields.get("which", ""), client_ip(request),
+                                                               add_tests=fields.get("add_tests") == "1")
         except pipeline.Refused as exc:
             return await people_page(request, session, {"upload_error": str(exc),
                                                         "upload_which": fields.get("which", "")}, 400)

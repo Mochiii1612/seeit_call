@@ -100,13 +100,15 @@ def offline() -> None:
         ["Bad number", "12345"],
         ["Ravi", "+91 98765-00001"],
         ["Example: another", "9876500009"],
+        ["Ravi", "98765 43210"],
         ["Mani", "919876500003"]]))
     check("the people: names, numbers as +91, details kept; the example row ignored",
           [(p["name"], p["phone"], p["row"]) for p in people] == [("Sita Devi", "+919876500001", 3),
-                                                                  ("Mani", "+919876500003", 8)]
+                                                                  ("Mani", "+919876500003", 9)]
           and people[0]["interest"] == "Python and Data Analytics" and people[0]["city"] == "Ongole", people)
     check("  the rest, each with its row and why", skipped == [(4, "No name"), (5, "Not a 10-digit mobile number"),
-                                                               (6, "This number is in the file twice")], skipped)
+                                                               (6, "This number is in the file twice"),
+        (8, "That's the example number from the sheet: put the person's own number")], skipped)
     people, skipped = pu.read_sheet("students", "s.csv", b"Student Name,Mobile Number,Course\nKiran,9876500004,Java\n")
     check("a CSV with other headings people use", [(p["name"], p["phone"], p.get("interest")) for p in people]
           == [("Kiran", "+919876500004", "Java")] and not skipped, people)
@@ -225,11 +227,25 @@ def flow(urls) -> None:
               got)
         text = client.get("/pipeline/people?done=calling&n=2&left=1").text
         check("  the page says so; the one not a test number still waits", "Calling started for 2 people" in text
-              and "1 still wait" in text and "<strong>1</strong> person waits" in text and "Start calling" not in
-              text.split('id="list-students"', 1)[1].split('id="list-colleges"', 1)[0].replace("Start calling.", ""))
+              and "1 still wait" in text and "<strong>1</strong> person waits" in text and "none of them is" not in text)
+        students = text.split('id="list-students"', 1)[1].split('id="list-colleges"', 1)[0]
+        check("  a button still: Start calling 1, adding it to the test numbers (29 Dec 2026)",
+              "it isn&#39;t one yet" in students or "it isn't one yet" in students, students[:0])
+        check("  ", "Start calling 1 (adds it to the test numbers)" in students and 'name="add_tests" value="1"'
+              in students, students[students.find("plx-list-ready"):][:1500])
         r = post(client, "/pipeline/start-calling", {"which": "students"})
-        check("  again: nobody to call now, saying why", r.status_code == 400 and "Nobody on this list can be called"
-              in r.text)
+        check("  without adding: nobody to call now, saying why", r.status_code == 400
+              and "Nobody on this list can be called" in r.text)
+        r = post(client, "/pipeline/start-calling", {"which": "students", "add_tests": "1"})
+        check("  with adding: called, nobody left", r.status_code == 303
+              and "done=calling&n=1&left=0" in r.headers["location"], r.headers.get("location"))
+        pilot, = admin(urls, "SELECT pilot_numbers FROM workspaces WHERE id = %s", ws)[0]
+        got = admin(urls, "SELECT t.kind, t.status FROM pipeline_tasks t JOIN pipeline_people p ON p.id = t.person_id"
+                          " WHERE p.phone = '+919800000699'")
+        check("  it is a test number now, with its First call", "+919800000699" in pilot
+              and got == [("first_call", "open")], (pilot, got))
+        check("  logged", admin(urls, "SELECT count(*) FROM activity_log WHERE action ="
+                                      " 'pipeline.pilot_numbers' AND after LIKE %s", "%1 added from the Students list%")[0][0] == 1)
 
         print("\nthe colleges")
         r = upload(client, "colleges", "colleges.csv",
@@ -289,10 +305,18 @@ def flow(urls) -> None:
               urls, "SELECT pipeline_scripts FROM workspaces WHERE id = %s", ws)[0][0] == {})
 
         print("\nthe wrong file")
+        # an example number already on a list (uploaded before 29 Dec 2026) is never put on the test numbers
+        admin(urls, "INSERT INTO pipeline_people (workspace_id, kind, name, phone, source, ready_to_call)"
+                    " VALUES (%s, 'student', 'Ravi', '+919876543210', 'upload', true)", ws)
+        r = post(client, "/pipeline/start-calling", {"which": "students", "add_tests": "1"})
+        check("the example number waiting: never called, saying what to do", r.status_code == 400
+              and "example number" in r.text and "+919876543210" not in admin(
+                  urls, "SELECT pilot_numbers FROM workspaces WHERE id = %s", ws)[0][0], r.text[:0])
+        upload(client, "students", "wrong.csv", b"Name,Phone\nWrong One,9800000698\n")
         r = post(client, "/pipeline/upload/clear", {"which": "students"})
-        check("taken off: only the one not called", r.status_code == 303 and "n=1" in r.headers["location"]
+        check("taken off: only the ones not called", r.status_code == 303 and "n=2" in r.headers["location"]
               and admin(urls, "SELECT count(*) FROM pipeline_people WHERE workspace_id = %s AND source = 'upload'",
-                        ws)[0][0] == 4, r.headers.get("location"))
+                        ws)[0][0] == 5, r.headers.get("location"))
 
         print("\nanother workspace")
         with psycopg.connect(urls.dashboard, autocommit=False) as conn:

@@ -34,6 +34,10 @@ from voice_agent import pricing
 
 Refused = pipeline.Refused
 MAX_ROWS = campaigns.MAX_CONTACTS  # 500 a sheet
+# The example rows' numbers (98765 43210 / 43211): a row kept with only its name changed must never be dialled,
+# the numbers belong to strangers (29 Dec 2026: "Ravi, 98765 43210" was uploaded)
+EXAMPLE_PHONES = frozenset({"+919876543210", "+919876543211"})
+MAX_TEST_NUMBERS = 50  # as on the Overview (pipeline.set_pilot_numbers)
 TYPICAL_CALL_S = 180  # the estimate on Start calling: a first call of about 3 minutes
 SHOWN_SKIPS = 50  # rows not added, listed on the page
 
@@ -265,6 +269,9 @@ def read_sheet(which: str, filename: str, data: bytes) -> tuple[list[dict], list
         if phone is None:
             skipped.append((n, "Not a 10-digit mobile number" if found.get("phone") else "No phone number"))
             continue
+        if phone in EXAMPLE_PHONES:
+            skipped.append((n, "That's the example number from the sheet: put the person's own number"))
+            continue
         if phone in seen:
             skipped.append((n, "This number is in the file twice"))
             continue
@@ -382,9 +389,12 @@ def _call_estimate(backend: str) -> int | None:
         return None
 
 
-async def start_calling(db: Database, session: Session, which: str, ip: str | None) -> tuple[int, int]:
+async def start_calling(db: Database, session: Session, which: str, ip: str | None,
+                        add_tests: bool = False) -> tuple[int, int]:
     """(called, still waiting): opens the First call to-do of everyone from this sheet waiting to be called (only
-    the test numbers during the pilot; the rest keep waiting). The automatic calls make them in calling hours."""
+    the test numbers during the pilot; the rest keep waiting). The automatic calls make them in calling hours.
+    add_tests: first put everyone waiting on the test numbers (the owner's or a manager's choice, logged), so all
+    of them are called (29 Dec 2026: the button was missing when nobody uploaded was a test number)."""
     if not pipeline.can_edit(session):
         raise Refused("Only the workspace's owner or a manager can start the calls.")
     if which not in SHEETS:
@@ -394,10 +404,28 @@ async def start_calling(db: Database, session: Session, which: str, ip: str | No
     async with db.workspace(session.workspace_id, session.user_id) as q:
         ws = await pipeline._on(q)
         pilot = list(ws["pilot_numbers"] or [])
+        if add_tests:
+            more = [r["phone"] for r in await q.all(
+                "SELECT phone FROM pipeline_people WHERE workspace_id = %(ws)s AND kind = %(k)s AND ready_to_call"
+                " AND NOT no_contact AND NOT (phone = ANY(%(pilot)s)) AND NOT (phone = ANY(%(examples)s))"
+                " ORDER BY created_at, id", k=kind, pilot=pilot, examples=list(EXAMPLE_PHONES))]
+            if len(pilot) + len(more) > MAX_TEST_NUMBERS:
+                raise Refused(f"That would make {len(pilot) + len(more)} test numbers; the pilot allows"
+                              f" {MAX_TEST_NUMBERS}. Remove some on the Overview, or upload fewer people.")
+            if more:
+                pilot += more
+                await q.execute("UPDATE workspaces SET pilot_numbers = %(n)s WHERE id = %(ws)s", n=pilot)
+                await activity.add(q, session, "pipeline.pilot_numbers", target="Test numbers",
+                                   after=f"{len(pilot)} ({len(more)} added from the {SHEET_TITLES[which]} list)", ip=ip)
         people = await q.all("SELECT id, name, phone, role FROM pipeline_people WHERE workspace_id = %(ws)s"
                              " AND kind = %(k)s AND ready_to_call AND NOT no_contact AND phone = ANY(%(pilot)s)"
                              " ORDER BY created_at, id FOR UPDATE", k=kind, pilot=pilot)
         if not people:
+            if add_tests and (await q.one(
+                    "SELECT count(*) AS n FROM pipeline_people WHERE workspace_id = %(ws)s AND kind = %(k)s"
+                    " AND ready_to_call AND phone = ANY(%(examples)s)", k=kind, examples=list(EXAMPLE_PHONES)))["n"]:
+                raise Refused("The one waiting has the sheet's example number (98765 43210), which is never called."
+                              " Press Remove the ones not called, then upload the sheet with real numbers.")
             raise Refused("Nobody on this list can be called now." + (
                 " During the pilot only the test numbers are called: add them on the Overview." if not pilot
                 or (await q.one("SELECT count(*) AS n FROM pipeline_people WHERE workspace_id = %(ws)s AND kind = %(k)s"
