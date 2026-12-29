@@ -54,7 +54,7 @@ from email.policy import HTTP
 from markupsafe import Markup, escape
 
 from dashboard import whatsapp, whatsapp_api, whatsapp_brain, whatsapp_web
-from dashboard import activity, ai_skip, pipeline, pipeline_bell, pipeline_calls, pipeline_live, pipeline_outcomes, pipeline_pilot as pilot_checklist, pipeline_sheet, pipeline_train, pipeline_upload, pipeline_wa_auto, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
+from dashboard import activity, ai_skip, pipeline, pipeline_bell, pipeline_bookings, pipeline_calls, pipeline_live, pipeline_outcomes, pipeline_pilot as pilot_checklist, pipeline_sheet, pipeline_train, pipeline_upload, pipeline_wa_auto, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, backend_of, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -1773,9 +1773,61 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if view is None:
             return RedirectResponse("/pipeline/people", status_code=303)
         outcomes = {"outcomes": await pipeline_outcomes.person_outcomes(db, session, view["person"]["id"]),
-                    "outcome_choices": pipeline_outcomes.OUTCOMES, "step_labels": pipeline.STEP_LABELS}
+                    "outcome_choices": pipeline_outcomes.OUTCOMES, "step_labels": pipeline.STEP_LABELS,
+                    "bookings": (booked := await pipeline_bookings.for_person(db, session, view["person"]["id"])),
+                    "booking_choices": pipeline_bookings.choices(view["person"]["kind"], booked),
+                    "booking_modes": pipeline_bookings.MODES}
         return await pipeline_view(request, session, "pipeline_person.html", view, {**outcomes, **(extra or {})},
                                    status)
+
+    # Bookings and admissions (Live calling, phase 4, 29 Dec 2026; dashboard/pipeline_bookings.py)
+    async def bookings_page(request: Request, session: auth.Session, extra: dict | None = None,
+                            status: int = 200) -> Response:
+        if not await pipeline_on(session):
+            return RedirectResponse("/", status_code=303)
+        qp = request.query_params
+        if request.method == "POST":
+            ref = urlsplit(request.headers.get("referer", ""))
+            qp = dict(parse_qsl(ref.query)) if ref.path == "/pipeline/bookings" else {}
+        view = await pipeline_bookings.page(db, session, qp.get("track", ""), qp.get("status", ""))
+        return await pipeline_view(request, session, "pipeline_bookings.html", view, extra, status)
+
+    @app.get("/pipeline/bookings")
+    async def pipeline_bookings_list(request: Request) -> Response:
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        return await bookings_page(request, session)
+
+    async def booking_saved(request: Request, booking_id: str = "") -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        if not await pipeline_on(session):
+            return RedirectResponse("/", status_code=303)
+        from_list = fields.get("back") == "bookings"
+        try:
+            person_id = await pipeline_bookings.save(db, session, fields.get("person", ""), fields, client_ip(request),
+                                                     booking_id)
+        except pipeline.Refused as exc:
+            if from_list or not fields.get("person"):
+                return await bookings_page(request, session, {"error": str(exc)}, 400)
+            return await person_page(request, session, fields.get("person", ""), {"error": str(exc)}, 400)
+        if from_list:
+            back = todo_back(request, "/pipeline/bookings")
+            return RedirectResponse(back + ("&" if "?" in back else "?") + "done=booking", status_code=303)
+        return RedirectResponse(f"/pipeline/people/{quote(person_id, safe='')}?done=booking#bookings", status_code=303)
+
+    @app.post("/pipeline/bookings")
+    async def pipeline_booking_add(request: Request) -> Response:
+        return await booking_saved(request)
+
+    @app.post("/pipeline/bookings/{booking_id}")
+    async def pipeline_booking_change(request: Request, booking_id: str) -> Response:
+        return await booking_saved(request, booking_id)
 
     @app.post("/pipeline/outcomes/{outcome_id}")
     async def pipeline_outcome_correct(request: Request, outcome_id: str) -> Response:

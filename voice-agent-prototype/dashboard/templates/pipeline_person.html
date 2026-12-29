@@ -9,7 +9,7 @@
   {{ ui.badge(person.segment, person.segment_label) }}
   {% if person.no_contact %}{{ ui.badge("no", "No contact") }}{% endif %}{{ ui.flags(person.flags) }}</p>
 {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
-{% if done %}<div class="alert alert-notice" role="status">{{ {"added": "Added. The AI's first call is planned.", "task": "To-do saved.", "call": "The call is queued: the AI calls in calling hours.", "note": "Note added.", "enrolled": "Marked enrolled.", "no": "Marked no.", "stop": "All contact stopped.", "reopen": "Opened again.", "meeting": "Meeting set.", "move": "Moved.", "type": "Saved.", "outcome": "The call's outcome is corrected."}.get(done, "Done.") }}</div>{% endif %}
+{% if done %}<div class="alert alert-notice" role="status">{{ {"added": "Added. The AI's first call is planned.", "task": "To-do saved.", "call": "The call is queued: the AI calls in calling hours.", "note": "Note added.", "enrolled": "Marked enrolled.", "no": "Marked no.", "stop": "All contact stopped.", "reopen": "Opened again.", "meeting": "Meeting set.", "move": "Moved.", "type": "Saved.", "outcome": "The call's outcome is corrected.", "booking": "Saved, and added to the timeline."}.get(done, "Done.") }}</div>{% endif %}
 
 <div class="plx-person">
 <div class="plx-person-main">
@@ -56,6 +56,35 @@
     <p class="pl-muted plx-small">The AI notes these from what was said; it never asks for them.</p>
   </section>
   {% endif %}
+
+  {# Bookings and admissions (29 Dec 2026, phase 4; dashboard/pipeline_bookings.py): only what the team records #}
+  {% import "_pipeline_bookings_ui.html" as bk with context %}
+  <section class="plx-card" aria-labelledby="bookings-heading" id="bookings">
+    <div class="plx-card-head">
+      <h2 id="bookings-heading">{{ "Meetings and counselling" if person.kind == "hod" else "Bookings and admission" }}</h2>
+      <p>What your team booked. A call never books anyone by itself.</p>
+    </div>
+    {% if bookings %}
+    <ul class="plx-outcomes plx-bookings">{% for b in bookings %}{{ bk.item(b) }}{% endfor %}</ul>
+    {% else %}<p class="pl-muted">Nothing booked yet.</p>{% endif %}
+    {% if can_edit and not person.no_contact and booking_choices %}
+    <div class="plx-booking-adds">
+      {% for c in booking_choices %}
+      <details class="plx-outcome-fix">
+        <summary>{{ {"counselling": "Book counselling", "meeting": "Book a meeting", "admission": "Record the admission"}[c.track] }}</summary>
+        <form method="post" action="/pipeline/bookings" class="plx-booking-form">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="person" value="{{ person.id }}">
+          <input type="hidden" name="track" value="{{ c.track }}">
+          {{ bk.fields(c.track, c.statuses) }}
+          <button class="btn btn-primary" type="submit">Save</button>
+        </form>
+        {% if c.track == "admission" %}<p class="pl-muted plx-small">Admission confirmed with a batch marks them enrolled (batch reminder and feedback call).</p>
+        {% elif c.track == "meeting" %}<p class="pl-muted plx-small">Meeting booked with a time sets their meeting: the AI calls the day before to remind them.</p>{% endif %}
+      </details>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </section>
 
   {# Call outcomes (29 Dec 2026, phase 2; dashboard/pipeline_outcomes.py): one row a call or try, the team can correct #}
   <section class="plx-card" aria-labelledby="outcomes-heading" id="outcomes">

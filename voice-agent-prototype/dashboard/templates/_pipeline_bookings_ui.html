@@ -1,0 +1,47 @@
+{#- Bookings and admissions (Live calling, phase 4, 29 Dec 2026; dashboard/pipeline_bookings.py): a booking's row and
+    its forms, on the Bookings page and a person's page. Needs csrf, can_edit, batches, team and booking_modes. -#}
+
+{% macro item(b, with_person=false, back="") -%}
+<li class="plx-booking{% if b.late %} is-late{% endif %}">
+  <div class="plx-outcome-top">
+    {% if with_person %}<a class="plx-booking-who" href="/pipeline/people/{{ b.person_id }}"><strong>{{ b.who }}</strong></a>{% if b.college %}<span class="pl-muted">{{ b.college }}</span>{% endif %}
+    {% else %}<span class="plx-flag">{{ b.track_name }}</span>{% endif %}
+    <span class="plx-badge plx-seg-{{ b.tone }}">{{ b.label }}</span>
+    <span class="plx-outcome-when">
+      {%- if b.when %}{{ icon("calendar", 13) }}{{ b.when }}{% if b.late %} · <strong class="field-error">time passed: update it</strong>{% endif %}{% endif %}
+      {%- if b.mode_label %} · {{ b.mode_label }}{% endif %}
+      {%- if b.course %}{{ icon("book", 13) }}{{ b.course }}, starts {{ b.starts_on.strftime("%-d %b %Y") }}{% endif %}
+      {%- if b.assignee_name %} · with {{ b.assignee_name }}{% endif %}</span>
+  </div>
+  {% if b.note %}<p class="plx-outcome-sum">{{ b.note }}</p>{% endif %}
+  <p class="plx-booking-by">Booked by {{ b.created_by_name or "the team" }}{% if b.updated_by_name and b.updated_at > b.created_at %} · last changed by {{ b.updated_by_name }}, {{ b.updated_at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }}{% endif %}</p>
+  {% if can_edit %}
+  <details class="plx-outcome-fix">
+    <summary>Change</summary>
+    <form method="post" action="/pipeline/bookings/{{ b.id }}" class="plx-booking-form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">{% if back %}<input type="hidden" name="back" value="{{ back }}">{% endif %}
+      {{ fields(b.track, b.statuses, b) }}
+      <button class="btn btn-quiet" type="submit">Save</button>
+    </form>
+  </details>
+  {% endif %}
+</li>
+{%- endmacro %}
+
+{% macro fields(track, statuses, b=none) -%}
+<label><span class="plx-booking-l">Status</span>
+  <select class="field" name="status">{% for key, name in statuses %}<option value="{{ key }}"{% if b and key == b.status %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+{% if track == "admission" %}
+<label><span class="plx-booking-l">Batch</span>
+  <select class="field" name="batch"><option value="">{{ "Keep as it is" if b and b.batch_id else "No batch yet" }}</option>
+    {% for x in batches %}<option value="{{ x.id }}"{% if b and b.batch_id == x.id %} selected{% endif %}>{{ x.course }}, {{ x.starts_on.strftime("%-d %b %Y") }}</option>{% endfor %}</select></label>
+{% else %}
+<label><span class="plx-booking-l">Date and time</span><input class="field" type="datetime-local" name="at" value="{{ b.at_local if b else '' }}"></label>
+<label><span class="plx-booking-l">How</span>
+  <select class="field" name="mode">{% for key, name in booking_modes.items() %}<option value="{{ key }}"{% if b and key == b.mode %} selected{% endif %}>{{ name or "Not set" }}</option>{% endfor %}</select></label>
+{% endif %}
+<label><span class="plx-booking-l">With</span>
+  <select class="field" name="assignee"><option value="">{{ "Keep as it is" if b and b.assignee else "Nobody yet" }}</option>
+    {% for m in team %}<option value="{{ m.id }}"{% if b and b.assignee == m.id %} selected{% endif %}>{{ m.label }}</option>{% endfor %}</select></label>
+<label class="plx-booking-note"><span class="plx-booking-l">Note</span><input class="field" name="note" maxlength="500" placeholder="Optional"></label>
+{%- endmacro %}

@@ -3,6 +3,20 @@
 Short notes for whoever works on the other part. Newest first.
 
 
+## 29 Dec 2026: Bookings and admissions (Live Campaign Monitor, phase 4) → anything touching Set meeting, Mark enrolled or meeting_at
+
+- **What:** `dashboard/pipeline_bookings.py`, migration 0073 (`pipeline_bookings`), page `/pipeline/bookings` (a
+  Pipeline tab), a section on the person page, tiles on the Live page. Three tracks: counselling (any person),
+  meeting (HODs), admission (students), each with the statuses in the 0073 comment. Only the team writes rows;
+  calls never do. One open booking a person a track, one admission a person (unique indexes).
+- **Tied in both ways:** a meeting booked with a time calls `pipeline.set_meeting` (meeting_at, Meeting booked,
+  reminder clock), cancelled clears meeting_at; Set meeting (`act` "meeting") writes the booked meeting via `mirror`.
+  An admission confirmed with a batch calls `pipeline.enrol`; Mark enrolled writes the confirmed admission. Both
+  helpers were split out of `pipeline.act` (behaviour kept; a batch that isn't the workspace's is now refused).
+- **Not counted:** the Bookings page suggests people who look ready (by their list) with an Add button; they are
+  never in the figures until added.
+
+
 ## 29 Dec 2026: WhatsApp after a call (Live Campaign Monitor, phase 3) → anything touching sort_call's to-dos or pipeline_rules
 
 - **What:** `dashboard/pipeline_wa_auto.py`, no migration. A switch per call outcome (interested, needs counselling,

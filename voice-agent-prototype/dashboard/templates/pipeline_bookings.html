@@ -1,0 +1,61 @@
+{% extends "app.html" %}
+{% block title %}Callvilo · Pipeline bookings{% endblock %}
+{% block inner_class %} pl-page{% endblock %}
+{% block main %}
+{#- Bookings and admissions (Live calling, phase 4, 29 Dec 2026; dashboard/pipeline_bookings.py) -#}
+{% import "_pipeline_ui.html" as ui with context %}
+{% import "_pipeline_bookings_ui.html" as bk with context %}
+{% call ui.head("bookings", "Bookings", "Counselling, meetings with colleges and admissions, as your team records them. A call never books anyone by itself: an interested student isn't a booking, and a booking isn't an admission.") %}
+{% endcall %}
+{% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+{% if done == "booking" %}<div class="alert alert-notice" role="status">Saved, and added to their timeline.</div>{% endif %}
+
+{% set f = figures %}
+<div class="plx-kpis plx-kpis-6">
+  {{ ui.kpi("blue", "users", "Counselling bookings", f.counselling, f.completed ~ " completed", "/pipeline/bookings?track=counselling") }}
+  {{ ui.kpi("violet", "calendar", "Upcoming", f.upcoming, "Confirmed or booked, still ahead") }}
+  {{ ui.kpi("amber", "clock", "Pending confirmation", f.pending, "Requested, not confirmed yet") }}
+  {{ ui.kpi("pink", "x-circle", "Cancelled", f.cancelled, "Counselling and meetings") }}
+  {{ ui.kpi("blue", "building", "Meetings booked", f.meetings, "With college HODs", "/pipeline/bookings?track=meeting") }}
+  {{ ui.kpi("green", "trophy", "Admissions confirmed", f.admissions, "Confirmed by your team", "/pipeline/bookings?track=admission") }}
+</div>
+
+<div class="plx-bookings-page">
+<section class="plx-card" aria-label="Bookings">
+  <nav class="plx-big-tabs" aria-label="Kinds of booking">
+    {% for key, name in tracks.items() %}
+    <a href="/pipeline/bookings?track={{ key }}"{% if track == key %} class="is-on" aria-current="page"{% endif %}>
+      {{ icon({"counselling": "users", "meeting": "building", "admission": "trophy"}[key], 16) }}{{ name }} <span>{{ track_counts[key] }}</span></a>
+    {% endfor %}
+  </nav>
+  <nav class="plx-chips plx-booking-chips" aria-label="By status">
+    <a href="/pipeline/bookings?track={{ track }}"{% if not status %} class="is-on" aria-current="true"{% endif %}>All <span>{{ track_total }}</span></a>
+    {% for s in status_counts %}<a href="/pipeline/bookings?track={{ track }}&amp;status={{ s.key }}"{% if status == s.key %} class="is-on" aria-current="true"{% endif %}>{{ s.label }} <span>{{ s.n }}</span></a>{% endfor %}
+  </nav>
+  {% if rows %}
+  <ul class="plx-outcomes plx-bookings">
+    {% for b in rows %}{{ bk.item(b, true, "bookings") }}{% endfor %}
+  </ul>
+  {% else %}
+  {{ ui.empty("Nothing here yet" if not status else "None with this status",
+              "Add one from the list on the right, or from a person's page." if can_edit else "") }}
+  {% endif %}
+</section>
+
+<aside class="plx-card plx-booking-ready" aria-labelledby="ready-heading">
+  <h2 id="ready-heading">{{ icon("sparkles", 18) }}Ready for {{ "an admission" if track == "admission" else ("a meeting" if track == "meeting" else "counselling") }}?</h2>
+  <p class="card-sub">{% if track == "counselling" %}Undecided or interested after a call, with no counselling booked.{% elif track == "meeting" %}College HODs who are interested or were offered a meeting, with none booked.{% else %}Students who sent a resume or are ready to enrol, with no admission yet.{% endif %} Suggestions only: they aren't counted until you add one.</p>
+  {% if ready %}
+  <ul class="plx-booking-ready-list">
+    {% for p in ready %}
+    <li>{{ ui.avatar(p.who) }}<span><a href="/pipeline/people/{{ p.id }}"><strong>{{ p.who }}</strong></a><small>{{ p.list }}{% if p.college %} · {{ p.college }}{% endif %}</small></span>
+      {% if can_edit %}<form method="post" action="/pipeline/bookings">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="bookings">
+        <input type="hidden" name="person" value="{{ p.id }}"><input type="hidden" name="track" value="{{ track }}">
+        <button class="btn btn-quiet btn-small" type="submit">{{ icon("plus", 14) }}Add</button></form>{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% else %}<p class="pl-muted">Nobody right now.</p>{% endif %}
+</aside>
+</div>
+{% endblock %}

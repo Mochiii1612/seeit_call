@@ -819,6 +819,35 @@ async def _team_event(q, session: Session, person_id, text: str) -> None:
                     a=(session.name or "The team")[:120])
 
 
+async def enrol(q, session: Session, person: dict, batch_raw) -> dict | None:
+    """Enrolled (in a batch, if one is given): their list, the steps that no longer apply cancelled, the timeline.
+    Mark enrolled and a confirmed admission (dashboard/pipeline_bookings.py). The batch, or None."""
+    pid = person["id"]
+    batch = await q.one("SELECT id, course, starts_on FROM pipeline_batches WHERE workspace_id = %(ws)s"
+                        " AND id = %(b)s", b=_uuid(batch_raw)) if batch_raw else None
+    if batch_raw and batch is None:
+        raise Refused("That batch isn't one of yours.")
+    await q.execute("UPDATE pipeline_people SET segment = 'enrolled', batch_id = %(b)s, updated_at = now()"
+                    " WHERE workspace_id = %(ws)s AND id = %(id)s", id=pid, b=batch["id"] if batch else None)
+    await _cancel(q, pid, "Enrolled", kinds=("send_brochure", "ask_resume", "short_callback", "follow_up_phone",
+                                             "interest_followup", "resume_chase", "first_call"))
+    await _team_event(q, session, pid, "Enrolled" + (f" in {batch['course']}, starting "
+                                                    f"{batch['starts_on']:%-d %B %Y}" if batch else "") + ".")
+    return batch
+
+
+async def set_meeting(q, session: Session, person: dict, at: datetime) -> None:
+    """An HOD's meeting at `at`: on Meeting booked, the team's fix / confirm to-dos done, the old reminders gone (the
+    reminder rule makes new ones from meeting_at). Set meeting and a booked meeting (dashboard/pipeline_bookings.py)."""
+    pid = person["id"]
+    await q.execute("UPDATE pipeline_people SET meeting_at = %(m)s, segment = 'meeting_booked', updated_at = now()"
+                    " WHERE workspace_id = %(ws)s AND id = %(id)s", id=pid, m=at)
+    await q.execute("UPDATE pipeline_tasks SET status = 'done', result = 'Meeting set', done_at = now(),"
+                    " done_by = %(u)s WHERE workspace_id = %(ws)s AND person_id = %(p)s AND status = 'open'"
+                    " AND kind IN ('fix_meeting', 'confirm_meeting')", p=pid, u=session.user_id)
+    await _cancel(q, pid, "The meeting moved", kinds=("meeting_reminder", "wa_meeting_reminder"))
+
+
 async def add_person(db: Database, session: Session, fields: dict, ip: str | None) -> uuid.UUID:
     """A student or HOD the team adds by hand; the AI makes the first call (the automatic calls, next part)."""
     if not can_edit(session):
@@ -891,14 +920,10 @@ async def act(db: Database, session: Session, person_id: str, action: str, field
                 raise Refused("Write the note first.")
             await _team_event(q, session, pid, f"Note: {note}")
         elif action == "enrolled":
-            batch = await q.one("SELECT id, course, starts_on FROM pipeline_batches WHERE workspace_id = %(ws)s"
-                                " AND id = %(b)s", b=_uuid(fields.get("batch"))) if fields.get("batch") else None
-            await q.execute("UPDATE pipeline_people SET segment = 'enrolled', batch_id = %(b)s, updated_at = now()"
-                            " WHERE workspace_id = %(ws)s AND id = %(id)s", id=pid, b=batch["id"] if batch else None)
-            await _cancel(q, pid, "Enrolled", kinds=("send_brochure", "ask_resume", "short_callback", "follow_up_phone",
-                                                     "interest_followup", "resume_chase", "first_call"))
-            await _team_event(q, session, pid, "Enrolled" + (f" in {batch['course']}, starting "
-                                                            f"{batch['starts_on']:%-d %B %Y}" if batch else "") + ".")
+            batch = await enrol(q, session, person, fields.get("batch"))
+            from dashboard import pipeline_bookings  # the admission it is (Live calling, phase 4, 29 Dec 2026)
+            await pipeline_bookings.mirror(q, session, person, "admission", "confirmed",
+                                           batch_id=batch["id"] if batch else None)
         elif action == "no":
             segment = list_for(person["kind"], "not_interested")
             await q.execute("UPDATE pipeline_people SET segment = %(s)s, updated_at = now() WHERE workspace_id = %(ws)s"
@@ -923,15 +948,12 @@ async def act(db: Database, session: Session, person_id: str, action: str, field
                 raise Refused("Give the meeting's date and time.") from None
             if at <= datetime.now(tz):
                 raise Refused("The meeting's time has passed.")
-            await q.execute("UPDATE pipeline_people SET meeting_at = %(m)s, segment = 'meeting_booked', updated_at = now()"
-                            " WHERE workspace_id = %(ws)s AND id = %(id)s", id=pid, m=at)
-            await q.execute("UPDATE pipeline_tasks SET status = 'done', result = 'Meeting set', done_at = now(),"
-                            " done_by = %(u)s WHERE workspace_id = %(ws)s AND person_id = %(p)s AND status = 'open'"
-                            " AND kind IN ('fix_meeting', 'confirm_meeting')", p=pid, u=session.user_id)
-            await _cancel(q, pid, "The meeting moved", kinds=("meeting_reminder", "wa_meeting_reminder"))
+            await set_meeting(q, session, person, at)
             hour = at.hour % 12 or 12
             await _team_event(q, session, pid, f"Meeting set for {at:%A} {at.day} {at:%B}, {hour}:{at.minute:02d} "
                                                f"{'am' if at.hour < 12 else 'pm'}.")
+            from dashboard import pipeline_bookings  # the booked meeting it is (Live calling, phase 4, 29 Dec 2026)
+            await pipeline_bookings.mirror(q, session, person, "meeting", "booked", at=at)
         elif action == "move":
             segment = _text(fields.get("segment"))
             if segment not in (COLLEGE_LISTS if person["kind"] == "hod" else STUDENT_LISTS + ("wrong_number",)):

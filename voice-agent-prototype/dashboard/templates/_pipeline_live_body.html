@@ -119,6 +119,18 @@
   </section>
   </div>
 
+  {# Bookings the team made for this run's people (phase 4, 29 Dec 2026; dashboard/pipeline_bookings.py) #}
+  {% set k = booked %}
+  <section class="plx-card plx-live-booked" aria-labelledby="live-booked-heading">
+    <div class="plx-card-head"><h2 id="live-booked-heading">{{ icon("calendar", 18) }}Bookings and admissions</h2><p>Recorded by your team for this run's people. An interested student isn't counted as booked. <a href="/pipeline/bookings">Open Bookings</a></p></div>
+    <ul class="plx-live-tiles plx-live-booked-tiles">
+      <li class="plx-tile-blue"><strong>{{ k.counselling }}</strong><span>Counselling booked</span><small>{{ k.counselling_done }} completed</small></li>
+      <li class="plx-tile-violet"><strong>{{ k.meetings }}</strong><span>Meetings booked</span><small>With college HODs</small></li>
+      <li class="plx-tile-amber"><strong>{{ k.in_progress }}</strong><span>Admissions in progress</span><small>Application or documents</small></li>
+      <li class="plx-tile-green"><strong>{{ k.admissions }}</strong><span>Admissions confirmed</span><small>Confirmed by your team</small></li>
+    </ul>
+  </section>
+
   {# WhatsApp to this run's people (phase 3, 29 Dec 2026; dashboard/pipeline_wa_auto.py): by what Meta last said #}
   {% set w = wa.counts %}
   <section class="plx-card plx-live-wa" aria-labelledby="live-wa-heading">

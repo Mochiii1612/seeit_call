@@ -6989,3 +6989,48 @@ html[data-theme="dark"] .plx-live-wa-rules li { border-color: #2A3150; color: #D
 html[data-theme="dark"] .plx-wa-auto .plx-rule.is-fixed { background: #171D33; }
 .plx-live-wa-waiting small { display: block; font-size: 12px; }
 .plx-live-wa-cols .pl-muted a { color: var(--v3-blue); font-weight: 600; }
+
+/* ------------------------------------------------------------------ Pipeline: bookings and admissions (29 Dec 2026) */
+.plx-tone-green { background: linear-gradient(135deg, #1F9D55, #4CC27F); --plx-glow: rgba(31, 157, 85, 0.6); }
+.plx-kpis-6 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.plx-kpis-6 .plx-kpi-value { font-size: 26px; }
+.plx-bookings-page { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: var(--plx-gap); align-items: start; }
+.plx-bookings-page > .plx-card { margin: 0; }
+.plx-booking-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 16px; }
+.plx-booking-chips a { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--v3-line);
+  font-size: 13px; font-weight: 600; color: var(--v3-ink); text-decoration: none; }
+.plx-booking-chips a span { color: var(--v3-muted); font-weight: 600; }
+.plx-booking-chips a.is-on { background: var(--v3-blue); border-color: var(--v3-blue); color: #FFFFFF; }
+.plx-booking-chips a.is-on span { color: #DCE5FF; }
+.plx-booking .plx-outcome-when .icon { vertical-align: -2px; margin: 0 3px 0 0; }
+.plx-booking .plx-outcome-when .icon + * { margin-left: 0; }
+.plx-booking.is-late { background: linear-gradient(90deg, #FFF6F5, transparent 60%); }
+.plx-booking-who strong { color: var(--v3-ink); }
+.plx-booking-by { margin: 0; font-size: 12px; color: var(--v3-muted); }
+.plx-booking-form { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; align-items: end; margin-top: 10px; }
+.plx-booking-form label { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.plx-booking-form .field { width: 100%; }
+.plx-booking-l { font-size: 12px; font-weight: 600; color: var(--v3-muted); }
+.plx-booking-note { grid-column: 1 / -1; }
+.plx-booking-form .btn { justify-self: start; }
+.plx-booking-adds { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--v3-line); }
+.plx-booking-adds summary .icon { vertical-align: -2px; margin-right: 4px; }
+.plx-booking-ready h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; font-size: 17px; }
+.plx-booking-ready h2 .icon { color: var(--v3-blue); }
+.plx-booking-ready-list { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.plx-booking-ready-list li { display: flex; align-items: center; gap: 10px; }
+.plx-booking-ready-list li > span { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 13.5px; }
+.plx-booking-ready-list small { color: var(--v3-muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plx-booking-ready-list a strong { color: var(--v3-ink); }
+.plx-live-booked { margin-bottom: var(--plx-gap); }
+.plx-live-booked .plx-card-head p a { color: var(--v3-blue); font-weight: 600; }
+.plx-live-booked-tiles { margin-top: 6px; }
+@media (max-width: 1280px) { .plx-kpis-6 { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 1100px) { .plx-bookings-page { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 760px) { .plx-kpis-6 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+html[data-theme="dark"] .plx-kpi.plx-tone-green { background: linear-gradient(135deg, #17804A, #2FA567); }
+html[data-theme="dark"] .plx-booking-chips a { border-color: #2A3150; color: #D9DCEA; }
+html[data-theme="dark"] .plx-booking.is-late { background: linear-gradient(90deg, #2A1C22, transparent 60%); }
+.plx-booking .plx-outcome-when { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
+.plx-booking-ready-list .plx-avatar { flex: none; }
+.plx-booking-ready-list form { flex: none; }
