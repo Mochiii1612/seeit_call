@@ -1,0 +1,159 @@
+{% extends "app.html" %}
+{% block title %}Callvilo · Pipeline reports{% endblock %}
+{% block inner_class %} pl-page{% endblock %}
+{% block main %}
+{#- Reports (Live calling, phase 6, 29 Dec 2026; dashboard/pipeline_reports.py) -#}
+{% import "_pipeline_ui.html" as ui with context %}
+{% set qs = f.query() | urlencode %}
+{% call ui.head("reports", "Reports", "Calls, WhatsApp and bookings over the days you choose, counted from your records.") %}
+  <a class="btn btn-quiet" href="/pipeline/reports.csv?{{ qs }}">{{ icon("download", 16) }}CSV</a>
+  <a class="btn btn-quiet" href="/pipeline/reports.xlsx?{{ qs }}">{{ icon("download", 16) }}Excel</a>
+{% endcall %}
+
+<form class="plx-card plx-report-filters" method="get" action="/pipeline/reports" aria-label="Filters">
+  <label>From<input type="date" name="from" value="{{ f.start.isoformat() }}"></label>
+  <label>To<input type="date" name="to" value="{{ f.end.isoformat() }}"></label>
+  <label>Run<select name="run"><option value="">All runs and incoming calls</option>
+    {% for v, l in choices.runs %}<option value="{{ v }}"{% if f.run == v %} selected{% endif %}>{{ l }}</option>{% endfor %}</select></label>
+  <label>AI employee<select name="employee"><option value="">Everyone</option>
+    {% for v, l in choices.employees %}<option value="{{ v }}"{% if f.employee == v %} selected{% endif %}>{{ l }}</option>{% endfor %}</select></label>
+  <label>Call outcome<select name="outcome"><option value="">Any</option>
+    {% for v, l in choices.outcomes %}<option value="{{ v }}"{% if f.outcome == v %} selected{% endif %}>{{ l }}</option>{% endfor %}</select></label>
+  <label>WhatsApp<select name="wa"><option value="">Any</option>
+    {% for v, l in choices.wa %}<option value="{{ v }}"{% if f.wa == v %} selected{% endif %}>{{ l }}</option>{% endfor %}</select></label>
+  <label>Booking<select name="booking"><option value="">Any</option>
+    {% for v, l in choices.bookings %}<option value="{{ v }}"{% if f.booking == v %} selected{% endif %}>{{ l }}</option>{% endfor %}</select></label>
+  <div class="plx-report-filter-btns"><button class="btn btn-primary" type="submit">Show</button>
+    <a class="btn btn-quiet" href="/pipeline/reports">Reset</a></div>
+</form>
+<p class="plx-report-range">{{ range }}{% if f.run or f.employee or f.outcome or f.wa or f.booking %} · filtered{% endif %} · {{ kpis.people }} {{ "person" if kpis.people == 1 else "people" }}</p>
+
+{% set k = kpis %}
+<div class="plx-kpis plx-kpis-5">
+  {{ ui.kpi("blue", "phone", "Calls", k.tries, (k.reach ~ "% picked up") if k.reach is not none else "None in these days") }}
+  {{ ui.kpi("violet", "users", "Talked", k.talked, "people · " ~ k.avg ~ " average") }}
+  {{ ui.kpi("amber", "spark", "Interested", k.interested, (k.interest_rate ~ "% of those who talked") if k.interest_rate is not none else "—") }}
+  {{ ui.kpi("pink", "calendar", "Counselling or meeting", k.counselling, (k.counselling_rate ~ "% of the interested") if k.counselling_rate is not none else "Booked by your team") }}
+  {{ ui.kpi("green", "trophy", "Admissions", k.admissions, (k.admission_rate ~ "% of the interested") if k.admission_rate is not none else "Confirmed by your team") }}
+</div>
+
+<div class="plx-live-grid plx-live-grid-2">
+  <section class="plx-card plx-live-outcomes" aria-labelledby="rep-out-heading">
+    <div class="plx-card-head"><h2 id="rep-out-heading">{{ icon("funnel", 18) }}Call outcomes</h2><p>Every AI try and every call to you in these days</p></div>
+    {% if dist %}
+    <div class="plx-donut-wrap">
+      <svg class="plx-donut" viewBox="0 0 42 42" role="img" aria-label="{% for d in dist %}{{ d.label }} {{ d.n }}{{ ', ' if not loop.last }}{% endfor %}">
+        <circle class="plx-donut-hole" cx="21" cy="21" r="15.915" fill="none" stroke-width="5"></circle>
+        {% set ns = namespace(at=0) %}
+        {% for d in dist %}
+        <circle class="plx-oc-{{ d.key }}" cx="21" cy="21" r="15.915" fill="none" stroke-width="5"
+                stroke-dasharray="{{ d.pct }} {{ 100 - d.pct }}" stroke-dashoffset="{{ 25 - ns.at }}"></circle>
+        {% set ns.at = ns.at + d.pct %}
+        {% endfor %}
+        <text x="21" y="21" class="plx-donut-n">{{ dist_total }}</text>
+        <text x="21" y="26.5" class="plx-donut-l">{{ "call" if dist_total == 1 else "calls" }}</text>
+      </svg>
+      <ul class="plx-donut-legend">
+        {% for d in dist %}<li><span class="plx-dot plx-oc-{{ d.key }}" aria-hidden="true"></span>{{ d.label }}<strong>{{ d.n }}</strong><small>{{ d.pct | round(1) }}%</small></li>{% endfor %}
+      </ul>
+    </div>
+    {% else %}{{ ui.empty("No calls in these days", "Try a longer range or fewer filters.") }}{% endif %}
+  </section>
+
+  <section class="plx-card" aria-labelledby="rep-funnel-heading">
+    <div class="plx-card-head"><h2 id="rep-funnel-heading">{{ icon("funnel", 18) }}From a call to an admission</h2><p>People, each counted once</p></div>
+    <ol class="plx-report-funnel">
+      {% for st in funnel %}
+      <li><span>{{ st.label }}</span><strong>{{ st.n }}</strong>
+        <svg class="plx-report-meter" viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true"><rect class="plx-meter-bg" width="100" height="6" rx="3"></rect><rect class="plx-meter-{{ 'end' if loop.last else 'on' }}" width="{{ st.bar }}" height="6" rx="3"></rect></svg>
+        <small>{{ st.note or "Everyone in the report" }}</small></li>
+      {% endfor %}
+    </ol>
+  </section>
+</div>
+
+<section class="plx-card" aria-labelledby="rep-day-heading">
+  <div class="plx-card-head"><h2 id="rep-day-heading">{{ icon("chart", 18) }}{{ "Week by week" if weekly else "Day by day" }}</h2>
+    <p><span class="plx-key plx-key-tries" aria-hidden="true"></span>Calls <span class="plx-key plx-key-talked" aria-hidden="true"></span>Talked</p></div>
+  <ol class="plx-report-days" aria-label="Calls and talked, {{ 'by week' if weekly else 'by day' }}">
+    {% for d in days %}
+    <li><svg viewBox="0 0 20 100" preserveAspectRatio="none" role="img" aria-label="{{ d.label }}: {{ d.tries }} calls, {{ d.talked }} talked">
+        <rect class="plx-bar-tries" x="0" y="{{ 100 - d.h_tries }}" width="20" height="{{ d.h_tries }}"></rect>
+        <rect class="plx-bar-talked" x="5" y="{{ 100 - d.h_talked }}" width="10" height="{{ d.h_talked }}"></rect></svg>
+      <strong>{{ d.tries }}</strong><small>{{ d.label }}</small></li>
+    {% endfor %}
+  </ol>
+  <div class="plx-table-wrap">
+  <table class="plx-table plx-report-table">
+    <thead><tr><th scope="col">{{ "Week of" if weekly else "Day" }}</th><th scope="col">Calls</th><th scope="col">Picked up</th><th scope="col">Talked</th><th scope="col">Interested</th><th scope="col">Average talk</th></tr></thead>
+    <tbody>
+      {% for d in days | reverse %}{% if d.tries %}
+      <tr><th scope="row">{{ d.label }}</th><td>{{ d.tries }}</td><td>{{ d.picked }}{% if d.reach is not none %} <small>({{ d.reach }}%)</small>{% endif %}</td><td>{{ d.talked }}</td><td>{{ d.interested }}</td><td>{{ d.avg }}</td></tr>
+      {% endif %}{% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<div class="plx-live-grid plx-live-grid-2">
+  <section class="plx-card" aria-labelledby="rep-wa-heading">
+    <div class="plx-card-head"><h2 id="rep-wa-heading">{{ icon("whatsapp", 18) }}WhatsApp delivery</h2><p>The AI's messages to these people. Sent counts as delivered only when WhatsApp says so.</p></div>
+    {% set w = wa %}
+    <ul class="plx-live-tiles plx-report-wa">
+      <li class="plx-tile-plain"><strong>{{ w.attempted }}</strong><span>Sent</span><small>By the AI</small></li>
+      <li class="plx-tile-green"><strong>{{ w.delivered }}</strong><span>Delivered</span><small>{% if w.delivery_rate is not none %}{{ w.delivery_rate }}%{% else %}—{% endif %}</small></li>
+      <li class="plx-tile-green"><strong>{{ w.read }}</strong><span>Read</span><small>{% if w.read_rate is not none %}{{ w.read_rate }}% of delivered{% else %}—{% endif %}</small></li>
+      <li class="plx-tile-blue"><strong>{{ w.sent + w.sending }}</strong><span>Not delivered yet</span><small>Waiting on WhatsApp</small></li>
+      <li class="plx-tile-red"><strong>{{ w.failed }}</strong><span>Failed</span><small>Reasons below</small></li>
+    </ul>
+    {% if w.by_message %}<h3 class="plx-report-sub">Which messages</h3>
+    <ul class="plx-report-list">{% for name, n in w.by_message %}<li><span>{{ name }}</span><strong>{{ n }}</strong></li>{% endfor %}</ul>{% endif %}
+    {% if w.reasons %}<h3 class="plx-report-sub">Why they failed</h3>
+    <ul class="plx-report-list">{% for why, n in w.reasons %}<li><span>{{ why }}</span><strong>{{ n }}</strong></li>{% endfor %}</ul>{% endif %}
+  </section>
+
+  <section class="plx-card" aria-labelledby="rep-fail-heading">
+    <div class="plx-card-head"><h2 id="rep-fail-heading">{{ icon("missed", 18) }}Calls that didn't connect</h2>
+      <p>{% if failed.total %}{{ failed.total }} of {{ k.tries }} calls ({{ failed.share }}%){% else %}None in these days{% endif %}</p></div>
+    {% if failed.reasons %}
+    <ul class="plx-report-list">{% for r in failed.reasons %}<li><span><span class="plx-dot plx-oc-{{ r.key }}" aria-hidden="true"></span>{{ r.label }}</span><strong>{{ r.n }}</strong><small>{{ r.pct }}% of calls</small></li>{% endfor %}</ul>
+    {% endif %}
+    {% if failed.causes %}<h3 class="plx-report-sub">What the phone network said</h3>
+    <ul class="plx-report-list">{% for why, n in failed.causes %}<li><span>{{ why }}</span><strong>{{ n }}</strong></li>{% endfor %}</ul>{% endif %}
+    {% if failed.hours %}<h3 class="plx-report-sub">Picked up, by the hour of the AI's call</h3>
+    <ul class="plx-report-list">{% for h in failed.hours %}<li><span>{{ h.hour }}</span><strong>{{ h.reach }}%</strong><small>{{ h.picked }} of {{ h.tries }}</small></li>{% endfor %}</ul>{% endif %}
+  </section>
+</div>
+
+<section class="plx-card" aria-labelledby="rep-emp-heading">
+  <div class="plx-card-head"><h2 id="rep-emp-heading">{{ icon("employees", 18) }}AI employees</h2><p>The run's employee for the AI's calls; the one who answered for calls to you</p></div>
+  {% if employees %}
+  <div class="plx-table-wrap">
+  <table class="plx-table plx-report-table">
+    <thead><tr><th scope="col">Employee</th><th scope="col">Calls</th><th scope="col">People</th><th scope="col">Picked up</th><th scope="col">Talked</th><th scope="col">Interested</th><th scope="col">Booked</th><th scope="col">Average talk</th></tr></thead>
+    <tbody>{% for e in employees %}
+      <tr><th scope="row">{{ e.name }}</th><td>{{ e.tries }}</td><td>{{ e.people }}</td><td>{% if e.reach is not none %}{{ e.reach }}%{% else %}—{% endif %}</td><td>{{ e.talked }}</td><td>{{ e.interested }}{% if e.interest_rate is not none %} <small>({{ e.interest_rate }}%)</small>{% endif %}</td><td>{{ e.booked }}</td><td>{{ e.avg }}</td></tr>
+    {% endfor %}</tbody>
+  </table>
+  </div>
+  {% else %}{{ ui.empty("No calls in these days", "") }}{% endif %}
+</section>
+
+<section class="plx-card" aria-labelledby="rep-people-heading" id="contacts">
+  <div class="plx-card-head"><h2 id="rep-people-heading">{{ icon("users", 18) }}Each person</h2><p>{{ contacts | count }} · the latest call in these days</p></div>
+  {% if shown %}
+  <div class="plx-table-wrap">
+  <table class="plx-table plx-report-table plx-report-people">
+    <thead><tr><th scope="col">Person</th><th scope="col">List</th><th scope="col">Calls</th><th scope="col">Last outcome</th><th scope="col">WhatsApp</th><th scope="col">Booking</th></tr></thead>
+    <tbody>{% for r in shown %}
+      <tr><th scope="row"><a href="/pipeline/people/{{ r.id }}#journey">{{ r.name or r.phone }}</a><small>{{ r.kind }}{% if r.name %} · {{ r.phone }}{% endif %}{% if r.college %} · {{ r.college }}{% endif %}</small></th>
+        <td>{{ r.list }}</td><td>{{ r.tries }}</td>
+        <td>{{ ui.badge(r.tone, r.outcome) }}<small>{{ r.last_at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }}{% if r.employee %} · {{ r.employee }}{% endif %}</small></td>
+        <td>{{ r.wa or "—" }}</td><td>{{ r.booking or "—" }}</td></tr>
+    {% endfor %}</tbody>
+  </table>
+  </div>
+  {{ ui.pager(page, pages, "/pipeline/reports?" ~ qs) }}
+  {% else %}{{ ui.empty("Nobody here", "Nobody was called in these days with these filters.") }}{% endif %}
+</section>
+{% endblock %}

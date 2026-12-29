@@ -59,6 +59,19 @@
 
   {# Bookings and admissions (29 Dec 2026, phase 4; dashboard/pipeline_bookings.py): only what the team records #}
   {% import "_pipeline_bookings_ui.html" as bk with context %}
+  {% if journey %}
+  {% set reached = journey | selectattr("done") | list | count %}
+  <section class="plx-card plx-journey" aria-labelledby="journey-heading" id="journey">
+    <div class="plx-card-head"><h2 id="journey-heading">{{ icon("activity", 18) }}Journey</h2><p>{{ reached }} of {{ journey | count }} steps</p></div>
+    <ol class="plx-journey-steps">
+      {% for s in journey %}
+      <li class="{{ 'is-done' if s.done else 'is-todo' }}"><span class="plx-journey-dot" aria-hidden="true">{% if s.done %}{{ icon("tick", 12) }}{% endif %}</span>
+        <strong>{{ s.label }}</strong><small>{{ s.when or ("Done" if s.done else "Not yet") }}</small>{% if s.detail %}<small class="plx-journey-detail">{{ s.detail }}</small>{% endif %}
+        <span class="sr-only">{{ "done" if s.done else "not yet" }}</span></li>
+      {% endfor %}
+    </ol>
+  </section>
+  {% endif %}
   <section class="plx-card" aria-labelledby="bookings-heading" id="bookings">
     <div class="plx-card-head">
       <h2 id="bookings-heading">{{ "Meetings and counselling" if person.kind == "hod" else "Bookings and admission" }}</h2>

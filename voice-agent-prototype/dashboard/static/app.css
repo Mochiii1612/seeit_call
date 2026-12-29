@@ -7063,3 +7063,55 @@ html[data-theme="dark"] .plx-team-approval { background: #171D33; border-color: 
 html[data-theme="dark"] .plx-team-sample { background: #10152A; border-color: #2A3150; color: #D9DCEA; }
 html[data-theme="dark"] .plx-team-check, html[data-theme="dark"] .plx-team-log li { border-color: #2A3150; }
 html[data-theme="dark"] .plx-team legend { color: #D9DCEA; }
+
+/* ------------------------------------------------------------------ Pipeline: reports and the journey (29 Dec 2026) */
+.plx-kpis-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.plx-kpis-5 .plx-kpi-value { font-size: 26px; }
+.plx-report-filters { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px 14px; align-items: end; margin-bottom: 10px; }
+.plx-report-filters label { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; font-weight: 600; color: var(--v3-muted); }
+.plx-report-filters input, .plx-report-filters select { font: inherit; font-size: 13.5px; font-weight: 400; color: var(--v3-ink); padding: 8px 10px; border: 1px solid var(--v3-line); border-radius: 10px; background: #FFFFFF; min-width: 0; }
+.plx-report-filter-btns { display: flex; gap: 8px; }
+.plx-report-range { margin: 0 0 14px; font-size: 13px; color: var(--v3-muted); }
+.plx-report-funnel { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.plx-report-funnel li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; }
+.plx-report-funnel span { font-size: 13.5px; font-weight: 600; color: var(--v3-ink); }
+.plx-report-funnel strong { font-family: var(--heading); font-size: 20px; color: var(--v3-ink); }
+.plx-report-meter { grid-column: 1 / -1; width: 100%; height: 8px; display: block; }
+.plx-meter-bg { fill: #EEF1FA; } .plx-meter-on { fill: var(--v3-blue); } .plx-meter-end { fill: var(--v3-green); }
+.plx-report-funnel small { grid-column: 1 / -1; font-size: 12px; color: var(--v3-muted); }
+.plx-report-days { list-style: none; margin: 4px 0 16px; padding: 0; display: flex; align-items: flex-end; gap: 6px; overflow-x: auto; }
+.plx-report-days li { flex: 1 0 38px; max-width: 90px; display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.plx-report-days svg { width: 60%; height: 110px; display: block; }
+.plx-report-days strong { font-size: 13px; color: var(--v3-ink); }
+.plx-report-days small { font-size: 11px; color: var(--v3-muted); text-align: center; line-height: 1.2; }
+.plx-bar-tries { fill: #C9D5FA; } .plx-bar-talked { fill: var(--v3-blue); }
+.plx-key { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin: 0 4px 0 10px; vertical-align: -1px; }
+.plx-key-tries { background: #C9D5FA; } .plx-key-talked { background: var(--v3-blue); }
+.plx-report-table td small, .plx-report-table th small { display: block; font-size: 12px; font-weight: 400; color: var(--v3-muted); }
+.plx-report-table td small { display: inline; }
+.plx-report-people td small { display: block; margin-top: 4px; }
+.plx-report-people th a { color: var(--v3-ink); font-weight: 600; }
+.plx-report-wa { grid-template-columns: repeat(5, minmax(0, 1fr)); margin-bottom: 6px; }
+.plx-report-sub { font-size: 13.5px; margin: 16px 0 8px; }
+.plx-report-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.plx-report-list li { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--v3-line); border-radius: 10px; font-size: 13px; color: var(--v3-ink); }
+.plx-report-list li > span { flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: 8px; }
+.plx-report-list small { color: var(--v3-muted); font-size: 12px; min-width: 76px; text-align: right; }
+.plx-journey-steps { list-style: none; margin: 4px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.plx-journey-steps li { position: relative; display: flex; flex-direction: column; gap: 2px; padding: 10px 12px 10px 40px; border: 1px solid var(--v3-line); border-radius: 12px; font-size: 13px; }
+.plx-journey-steps li.is-done { background: var(--v3-green-tint); border-color: #CDEBD9; }
+.plx-journey-steps li.is-todo { color: var(--v3-muted); }
+.plx-journey-steps strong { font-weight: 600; color: var(--v3-ink); }
+.plx-journey-steps li.is-todo strong { color: var(--v3-muted); font-weight: 500; }
+.plx-journey-steps small { font-size: 12px; color: var(--v3-muted); }
+.plx-journey-dot { position: absolute; left: 12px; top: 12px; width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; border: 2px solid var(--v3-line); color: #FFFFFF; }
+.plx-journey-steps li.is-done .plx-journey-dot { background: var(--v3-green); border-color: var(--v3-green); }
+@media (max-width: 1100px) { .plx-kpis-5 { grid-template-columns: repeat(3, minmax(0, 1fr)); } .plx-report-wa { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 760px) { .plx-kpis-5, .plx-report-wa { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+html[data-theme="dark"] .plx-report-filters input, html[data-theme="dark"] .plx-report-filters select { background: #10152A; border-color: #2A3150; color: #D9DCEA; }
+html[data-theme="dark"] .plx-meter-bg { fill: #1D2440; } html[data-theme="dark"] .plx-report-days strong { color: #D9DCEA; }
+html[data-theme="dark"] .plx-report-funnel span, html[data-theme="dark"] .plx-report-funnel strong, html[data-theme="dark"] .plx-report-list li,
+html[data-theme="dark"] .plx-journey-steps strong, html[data-theme="dark"] .plx-report-people th a { color: #D9DCEA; }
+html[data-theme="dark"] .plx-report-list li, html[data-theme="dark"] .plx-journey-steps li { border-color: #2A3150; }
+html[data-theme="dark"] .plx-journey-steps li.is-done { background: #14302A; border-color: #1F5A45; }
+html[data-theme="dark"] .plx-bar-tries { fill: #2A3A78; } html[data-theme="dark"] .plx-key-tries { background: #2A3A78; }

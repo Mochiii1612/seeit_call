@@ -54,7 +54,7 @@ from email.policy import HTTP
 from markupsafe import Markup, escape
 
 from dashboard import whatsapp, whatsapp_api, whatsapp_brain, whatsapp_web
-from dashboard import activity, ai_skip, pipeline, pipeline_bell, pipeline_bookings, pipeline_calls, pipeline_live, pipeline_outcomes, pipeline_pilot as pilot_checklist, pipeline_sheet, pipeline_team_updates, pipeline_train, pipeline_upload, pipeline_wa_auto, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
+from dashboard import activity, ai_skip, pipeline, pipeline_bell, pipeline_bookings, pipeline_calls, pipeline_live, pipeline_outcomes, pipeline_pilot as pilot_checklist, pipeline_reports, pipeline_sheet, pipeline_team_updates, pipeline_train, pipeline_upload, pipeline_wa_auto, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, backend_of, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -1781,7 +1781,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                     "outcome_choices": pipeline_outcomes.OUTCOMES, "step_labels": pipeline.STEP_LABELS,
                     "bookings": (booked := await pipeline_bookings.for_person(db, session, view["person"]["id"])),
                     "booking_choices": pipeline_bookings.choices(view["person"]["kind"], booked),
-                    "booking_modes": pipeline_bookings.MODES}
+                    "booking_modes": pipeline_bookings.MODES,
+                    "journey": await pipeline_reports.person_journey(db, session, view["person"])}  # phase 6
         return await pipeline_view(request, session, "pipeline_person.html", view, {**outcomes, **(extra or {})},
                                    status)
 
@@ -1796,6 +1797,45 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             qp = dict(parse_qsl(ref.query)) if ref.path == "/pipeline/bookings" else {}
         view = await pipeline_bookings.page(db, session, qp.get("track", ""), qp.get("status", ""))
         return await pipeline_view(request, session, "pipeline_bookings.html", view, extra, status)
+
+    # ------------------------------------------------------------------ the Pipeline: reports (phase 6, 29 Dec 2026)
+
+    async def report_data(request: Request, session: auth.Session) -> dict:
+        ws_tz = await pipeline_reports_tz(session)
+        f = pipeline_reports.parse(request.query_params, datetime.now(ws_tz).date())
+        page = request.query_params.get("page", "1")
+        return await pipeline_reports.report(db, session, f, int(page) if page.isdigit() else 1)
+
+    async def pipeline_reports_tz(session: auth.Session) -> ZoneInfo:
+        async with db.workspace(session.workspace_id, session.user_id) as q:
+            row = await q.one("SELECT timezone FROM workspaces WHERE id = %(ws)s")
+        return ZoneInfo((row or {}).get("timezone") or "Asia/Kolkata")
+
+    @app.get("/pipeline/reports")
+    async def pipeline_reports_page(request: Request) -> Response:
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        if not await pipeline_on(session):
+            return RedirectResponse("/", status_code=303)
+        return await pipeline_view(request, session, "pipeline_reports.html", await report_data(request, session))
+
+    @app.get("/pipeline/reports.{ext}")
+    async def pipeline_reports_file(request: Request, ext: str) -> Response:
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        if ext not in ("csv", "xlsx") or not await pipeline_on(session):
+            return refused("Not found", 404)
+        data = await report_data(request, session)
+        if ext == "csv":
+            body, media = pipeline_reports.csv_text(data).encode("utf-8"), "text/csv; charset=utf-8"
+            name = pipeline_reports.filename(data["f"], "csv")
+        else:
+            name, body = pipeline_reports.xlsx(data)
+            media = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        return Response(body, media_type=media,
+                        headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
 
     @app.get("/pipeline/bookings")
     async def pipeline_bookings_list(request: Request) -> Response:

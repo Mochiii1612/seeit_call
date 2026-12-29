@@ -3,6 +3,14 @@
 Short notes for whoever works on the other part. Newest first.
 
 
+## 29 Dec 2026: Reports and the contact journey (Live Campaign Monitor, phase 6) → anything touching pipeline_call_outcomes or pipeline_bookings
+
+- `dashboard/pipeline_reports.py`, page /pipeline/reports (a "Reports" tab), downloads /pipeline/reports.csv and .xlsx (three sheets: contacts, calls, by day). No migration.
+- Everything is counted from `pipeline_call_outcomes` (0072): calls sorted before 29 Dec have no outcome row, so they're not in the reports. The journey falls back to a 30 s+ call on the timeline for "Talked".
+- Employee = the run's employee for AI calls, the call's employee for incoming ones. Bookings count when made on or after the range's first day.
+- Phone numbers are masked in the page and both downloads. CSV cells go through `leads._cell`; xlsx cells are inline strings, so nothing in a name runs as a formula.
+- The Jinja `length` filter is overridden in this app (a call's length). Use `count`.
+
 ## 29 Dec 2026: Team updates on WhatsApp (Live Campaign Monitor, phase 5) → anything touching pipeline_team_*
 
 - `dashboard/pipeline_team_updates.py`, migration 0074. Updates go to chosen members' own phones (max 5; the WhatsApp API can't post to groups) as one UTILITY template, `callvilo_team_update`. It is kept OUT of `pipeline_whatsapp.TEMPLATES` on purpose: the tests and the pilot checklist count those eight. It has its own "Send it to Meta for review" button.
