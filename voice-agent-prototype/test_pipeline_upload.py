@@ -128,6 +128,14 @@ def offline() -> None:
     check("the Students sheet in the Colleges box", "Upload it in the Students box" in refused(
           "colleges", "s.xlsx", xlsx("students", [["A", "9876500011"]])))
     check("no Phone column", "no Phone column" in refused("students", "x.csv", b"Name,City\nA,B\n"))
+    # 29 Dec 2026: a phone number typed over the Name heading in A1
+    typed_over = refused("students", "x.csv", "+91 84389 07419,Phone,Course\nAnu,9876500004,Java\n".encode())
+    check("a heading typed over: says which cell and what to type back",
+          "A1 has “+91 84389 07419” where “Name” should be" in typed_over
+          and "Type “Name” back in A1" in typed_over, typed_over)
+    no_headings = refused("students", "x.csv", b"Anu,9876500004,Java\nRavi,9876500005,CAD\n")
+    check("  no heading row at all: the plain message, not 'A1 has Anu'",
+          "no Name or Phone column" in no_headings and "A1 has" not in no_headings, no_headings)
     check("over 500 rows", "more than 500 rows" in refused(
           "students", "x.csv", b"Name,Phone\n" + b"".join(b"A,98765%05d\n" % n for n in range(501))))
     check("not a sheet", "Upload a .csv or .xlsx" in refused("students", "x.pdf", b"%PDF-1.4"))

@@ -236,6 +236,18 @@ def read_sheet(which: str, filename: str, data: bytes) -> tuple[list[dict], list
     if missing:
         hint = (" Is this the Students sheet? Upload it in the Students box." if which == "colleges"
                 and "Role" in missing else f" Download the {SHEET_TITLES[which]} sheet and keep its headings.")
+        # 29 Dec 2026: a heading typed over (a number in A1) said only "no Name or Phone column"; say which cell
+        # and what to type back. A first row holding a phone number reads as data (headings "Column 1" on), so
+        # look at that row itself; only when the row's other headings are ours (a heading row, one typed over).
+        first = rows[0] if rows and header == [f"Column {i + 1}" for i in range(len(header))] else header
+        first_keys = [_key_of(columns, h) for h in first]
+        for n, c in enumerate(columns):
+            typed = first[n].strip() if n < len(first) else ""
+            if (c.required and c.key not in first_keys and typed and not first_keys[n] and n < 26
+                    and any(k for k in first_keys)):
+                cell = f"{chr(65 + n)}1"
+                raise Refused(f"The first row must keep the headings: {cell} has “{typed[:40]}” where “{c.header}”"
+                              f" should be. Type “{c.header}” back in {cell}, and put the people from row 2 down.")
         raise Refused(f"This file has no {' or '.join(missing)} column." + hint)
     limits = {c.key: c.limit for c in columns}
     people, skipped, seen = [], [], set()
