@@ -1161,7 +1161,8 @@ class LoopbackCall:
             self.say("caller memory: no earlier calls from this number (CALLER_MEMORY)")
             return
         self.past = past
-        self.past_note = caller_memory.note(past, self.employee.details, self.employee.business, india_now())
+        self.past_note = caller_memory.note(past, self.employee.details, self.employee.business, india_now(),
+                                            calling=self.placed is not None)
         if self.checklist is not None:
             self.checklist.update(past.known)
         self.say(f"caller memory: {past.calls} earlier call(s)"

@@ -304,6 +304,9 @@ def opening(ctx: Outbound, agent_name: str, business: str, language: str) -> tup
 NOTE = """This is a call you are making, not one you received. {who} called {business} on {when} and asked
 to be called back{said}.{wanted} You have already said who you are, that you are an AI, and why you are
 calling, and asked if it is a good time.
+- "Cheppandi", "cheppu", "free-gaane unnanu", "haa", "bolo", "boliye", "sollunga", "go ahead", "yes" mean
+  it is a good time: go straight on with why you called. It is not a good time only when they say so
+  (busy, driving, in class, "later", "call after some time"); if you can't tell, go on.
 - If it is not a good time: ask when to call back, thank them and end the call.
 - If they say it's a wrong number, or they are not the person you meant to call: say sorry for the
   trouble, tell them about nothing, and end the call. They will not be called again.
@@ -593,6 +596,9 @@ def pipeline_opening(ctx: Outbound, agent: str, business: str, lang: str, name_q
 
 PIPELINE_NOTE = """This is a call you are making, not one you received: {what}. {who} is {kind}{known}.
 You have already said who you are, that you are an AI, and why you are calling, and asked if it is a good time.
+- "Cheppandi", "cheppu", "free-gaane unnanu", "haa", "bolo", "boliye", "sollunga", "go ahead", "yes" mean
+  it is a good time: go straight on with why you called. It is not a good time only when they say so
+  (busy, driving, in class, "later", "call after some time"); if you can't tell, go on.
 - If it is not a good time: ask when to call back, thank them and end the call. The AI calls them then.
 - If they say it's a wrong number, or they are not the person you meant to call: say sorry for the
   trouble, tell them about nothing, and end the call. They will not be called again.

@@ -148,6 +148,9 @@ def pure() -> None:
     check("a noted name said aloud only if it looks like one",
           [outbound._name(x) for x in ("Ravi Kumar", "  Asha  ", "9800000201", "R2D2", "<b>", "x" * 40)]
           == ["Ravi Kumar", "Asha", "", "", "", "x" * 30])
+    check("callback and pipeline calls: 'cheppandi' / 'free-gaane unnanu' mean go on (29 Dec 8:42)",
+          all('"Cheppandi"' in text and "free-gaane unnanu" in text and "if you can't tell, go on" in text
+              for text in (outbound.NOTE, outbound.PIPELINE_NOTE)))
     note = outbound.note(ctx, "Example Solar")
     check("the note: who, when (India's day), what they said and wanted, and how to end the call",
           "Ravi called Example Solar on Monday 14 December" in note and '("tomorrow evening")' in note

@@ -101,7 +101,7 @@ def _when(at: datetime, now: datetime) -> str:
     return f"{day} ({at:%a} {at.day} {at:%b}) at {clock(at)}" if gap in (0, 1, -1) else f"{day} at {clock(at)}"
 
 
-def note(past: Past | None, details, business: str, now: datetime) -> str:
+def note(past: Past | None, details, business: str, now: datetime, *, calling: bool = False) -> str:
     """The note the model gets on every turn, or '' when the number has not called before. What is
     already known is not read back (28 Dec 2026: on the owner's MayInKrish test call, the agent greeted
     "Parthiv గారు" from memory and near the end asked "Parthiv గారు, మీ పేరు సరిగ్గా చెప్పానా?", a name
@@ -119,7 +119,12 @@ def note(past: Past | None, details, business: str, now: datetime) -> str:
              for k, v in past.known.items() if k in labels]
     if known:
         lines.append("- Already known: " + "; ".join(known) + ".")
-    if past.callback_at is not None:
+    if past.callback_at is not None and calling:
+        # 29 Dec 2026: on a call we made at 8:42, the caller said "free-gaane unnaa, cheppandi" (I'm free, go
+        # on) and the agent promised the 11 AM call back already due, and hung up.
+        lines.append(f"- A call back was due {_when(past.callback_at, now)}. This call you are making now is that "
+                     "call back: never promise another one, and if they can talk, help them now.")
+    elif past.callback_at is not None:
         lines.append(f"- The team is due to call them back {_when(past.callback_at, now)}.")
     elif past.followed_up:
         lines.append("- The team has already followed up their last enquiry.")
