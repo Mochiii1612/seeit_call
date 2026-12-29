@@ -25,7 +25,7 @@ from dashboard.auth import Session
 from dashboard.db import Database
 from voice_agent import outbound
 
-PLACEMENT_JOB = "education_placement"
+PLACEMENT_JOB = compose.PLACEMENT_JOB
 HISTORY_SHOWN = 10
 MAX_BATCHES = 40
 MODES = (("offline", "In class"), ("online", "Online"), ("both", "In class or online"))

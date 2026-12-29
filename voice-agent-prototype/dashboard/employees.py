@@ -1192,9 +1192,11 @@ async def _composed(q, eid, *, ready_checks: bool = False, require_test_call: bo
     workspace = await q.one("SELECT name, city, pipeline, instructions FROM workspaces WHERE id = %(ws)s")
     fields = await q.all("SELECT key, label, ask, required, noted FROM employee_fields WHERE workspace_id = %(ws)s"
                          " AND employee_id = %(id)s ORDER BY position, key", id=eid)
-    # The Pipeline's batches (25 Dec 2026) are the workspace's, spoken of by each of its employees.
+    # The Pipeline's batches (25 Dec 2026) are the workspace's, spoken of only by its employees on the placement job
+    # (29 Dec 2026): a solar or clinic employee in a Pipeline workspace never offers a course.
     batches = (await q.all("SELECT course, starts_on, timing, mode, seats_total, seats_left, note FROM pipeline_batches"
-                           " WHERE workspace_id = %(ws)s ORDER BY starts_on, course") if workspace["pipeline"] else [])
+                           " WHERE workspace_id = %(ws)s ORDER BY starts_on, course")
+               if workspace["pipeline"] and employee["job_type"] == compose.PLACEMENT_JOB else [])
     facts = await q.all("SELECT id, topic, text FROM facts WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
                         " AND enabled ORDER BY position, created_at", id=eid)
     topics, tested = (await _readiness(q, eid, employee, facts, require_test_call) if ready_checks

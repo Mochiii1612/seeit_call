@@ -207,6 +207,18 @@ def flow(urls, clips_dir: Path) -> None:
         post(client, f"{page}/instructions", {"scope": "business", "text": BUSINESS_2, "summary": ""})
         check("a business change after the publish makes the employee unpublished again",
               "Publish version 3" in client.get(tab).text)
+
+        print("\ncourses and batches: only the placement job")
+        db(urls, "UPDATE workspaces SET pipeline = true WHERE id = %s", ws)
+        db(urls, "INSERT INTO pipeline_batches (workspace_id, course, starts_on) VALUES (%s, 'Full Stack Java', current_date + 9)", ws)
+        draft = client.get(tab + "&view=draft").text
+        check("a solar employee in a Pipeline workspace is not given the batches", "Full Stack Java" not in draft
+              and "Courses and batches" not in draft)
+        db(urls, "UPDATE employees SET job_type = %s WHERE id = %s", compose.PLACEMENT_JOB, eid)
+        draft = client.get(tab + "&view=draft").text
+        check("  an employee on the placement job is", "Full Stack Java" in draft and "Courses and batches" in draft)
+        db(urls, "UPDATE employees SET job_type = 'solar_enquiry' WHERE id = %s", eid)
+        db(urls, "UPDATE workspaces SET pipeline = false WHERE id = %s", ws)
         owner = dict(client.cookies)
 
     viewer = db(urls, "INSERT INTO users (phone) VALUES ('+919800000042') RETURNING id")[0][0]

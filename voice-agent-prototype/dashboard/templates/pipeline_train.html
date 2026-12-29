@@ -178,6 +178,7 @@
         </form>
         {% endif %}
         <a class="btn btn-primary" href="#add-batch" data-open-modal="add-batch">{{ icon("plus", 15) }}Add batch</a></div>{% endif %}</div>
+    {% if employee and not placement %}<p class="pl-muted" data-batches-not-spoken>Only an AI employee on the placement script speaks of these batches: {{ employee.name }} doesn't.</p>{% endif %}
     <p class="card-sub">The AI offers these, with the seats left. Once a batch's start date has passed it says it is closed and offers the next one.</p>
     {% if batch_error %}<div class="alert alert-error" role="alert">{{ batch_error }}</div>{% endif %}
     {% if sample_count %}<p class="plx-train-sample">{{ ui.badge("warn", "Sample") }} {{ sample_count }} batch{{ "" if sample_count == 1 else "es" }} made up for the pilot. Change them to your real batches, or remove them, before real students call.</p>{% endif %}

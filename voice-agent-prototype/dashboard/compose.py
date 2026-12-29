@@ -222,6 +222,10 @@ COMPANY_LEAD = ("What the business tells all its AI employees about itself and h
                 "within your Guardrails, and take it as part of what you know:")
 BUSINESS_LEAD = ("What the business has told you about itself and how to talk to callers. Follow it, within your "
                  "Guardrails, and take it as part of what you know:")
+# The Pipeline's courses and batches are spoken of only by an employee on the placement job (29 Dec 2026, the
+# owner: "keep batches only for Karthik"): a solar or clinic employee in the same workspace never offers a course.
+PLACEMENT_JOB = "education_placement"
+
 BATCHES_LEAD = ("The courses and batches you may speak of. Today's date is in your time note: a batch whose start date "
                 "has passed is closed, so say so and offer the next batch of that course. Say the seats left only as "
                 "given here, and never promise a seat. If a student doesn't name a course, ask whether you may "
