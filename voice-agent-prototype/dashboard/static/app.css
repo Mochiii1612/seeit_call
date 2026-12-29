@@ -6824,3 +6824,7 @@ html[data-theme="dark"] .plx-list-box, html[data-theme="dark"] .plx-list-ready {
 .plx-script-top h3 { margin: 0; font-size: 15px; }
 .plx-script textarea { width: 100%; font-size: 14px; line-height: 1.5; }
 html[data-theme="dark"] .plx-script { border-color: #2A3150; }
+
+/* Pipeline: calls held by our Vobiz wallet (29 Dec 2026) */
+.plx-calls-held { display: flex; gap: 10px; align-items: flex-start; margin: 0 0 14px; }
+.plx-calls-held svg { flex: none; margin-top: 2px; }

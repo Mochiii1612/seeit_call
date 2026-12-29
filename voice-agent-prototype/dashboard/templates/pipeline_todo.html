@@ -106,7 +106,7 @@
         </td>
         <td data-label="Actions" class="plx-actions-cell">
           {% if show == "ai" %}
-            {% if t.queue == "calling" %}{{ ui.badge("info", "Calling") }}{% elif t.queue in ("queued", "retry") %}{{ ui.badge("info", "In queue") }}{% elif t.is_call %}{{ ui.badge("quiet", "Scheduled") }}{% else %}{{ ui.badge("ok", "WhatsApp") }}{% endif %}
+            {% if t.queue == "calling" %}{{ ui.badge("info", "Calling") }}{% elif t.queue in ("queued", "retry") %}{{ ui.badge("warn", "On hold") if calls_held() else ui.badge("info", "In queue") }}{% elif t.is_call %}{{ ui.badge("quiet", "Scheduled") }}{% else %}{{ ui.badge("ok", "WhatsApp") }}{% endif %}
             <a class="plx-icon-link" href="/pipeline/people/{{ t.person_id }}" title="View person">{{ icon("user", 16) }}<span class="sr-only">View {{ t.name or "person" }}</span></a>
           {% elif show == "done" %}
             <a class="plx-icon-link" href="/pipeline/people/{{ t.person_id }}" title="View person">{{ icon("user", 16) }}<span class="sr-only">View {{ t.name or "person" }}</span></a>

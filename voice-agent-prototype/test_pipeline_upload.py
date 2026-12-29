@@ -248,6 +248,17 @@ def flow(urls) -> None:
         check("  logged", admin(urls, "SELECT count(*) FROM activity_log WHERE action ="
                                       " 'pipeline.pilot_numbers' AND after LIKE %s", "%1 added from the Students list%")[0][0] == 1)
 
+        print("\ncalls held by our Vobiz wallet (29 Dec 2026)")
+        app.state.templates.env.globals["calls_held"] = lambda: True
+        text = client.get("/pipeline/people?done=calling&n=1&left=0").text
+        check("the People page: Calls are on hold, nothing lost", "Calls are on hold." in text
+              and "They are on hold for now" in text and "within 5 minutes of a top-up" in text, text[:0])
+        text = client.get("/pipeline").text
+        check("  Overview: the note on Up next for the AI", "Calls are on hold." in text, text[:0])
+        app.state.templates.env.globals["calls_held"] = lambda: False
+        text = client.get("/pipeline").text
+        check("  dialling: no note", "Calls are on hold." not in text, text[:0])
+
         print("\nsomeone already called, uploaded again (29 Dec 2026: the user, testing)")
         admin(urls, "UPDATE pipeline_tasks SET status = 'done' WHERE workspace_id = %s", ws)
         r = upload(client, "students", "again.csv", b"Name,Phone\nSita again,9800000601\n")

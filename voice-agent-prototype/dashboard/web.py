@@ -742,6 +742,10 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     templates.env.filters["pretty_phone"] = auth.pretty_phone
     templates.env.filters["wa_number"] = whatsapp.shown_number
     templates.env.globals["google_enabled"] = settings.google_enabled
+    # 29 Dec 2026: Start calling looked as if it called while our Vobiz wallet held every call back; the pages
+    # say so (dialer.WalletGuard's last reading, refreshed every 5 minutes by the dialler)
+    templates.env.globals["calls_held"] = lambda: bool(wallet_guard is not None and wallet_guard.why)
+    app.state.templates = templates  # tests set calls_held
     templates.env.globals["catalogue"] = catalogue
 
     def voice_price(backend: str) -> dict | None:

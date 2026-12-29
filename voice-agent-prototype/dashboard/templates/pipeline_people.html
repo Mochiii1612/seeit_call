@@ -7,7 +7,7 @@
   {% if can_edit %}<a class="btn btn-primary" href="#add" data-open-modal="add">{{ icon("plus", 16) }}Add a person</a>{% endif %}
 {% endcall %}
 {% if error and not typed %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
-{% if done == "calling" %}<div class="alert alert-notice" role="status">Calling started for {{ n }} {{ "person" if n == "1" else "people" }}: the AI calls them one at a time, in calling hours.{% if left and left != "0" %} {{ left }} still wait: during the pilot only the test numbers are called.{% endif %}</div>
+{% if done == "calling" %}<div class="alert alert-notice" role="status">Calling started for {{ n }} {{ "person" if n == "1" else "people" }}: the AI calls them one at a time, in calling hours.{% if calls_held() %} They are on hold for now: see the note below.{% endif %}{% if left and left != "0" %} {{ left }} still wait: during the pilot only the test numbers are called.{% endif %}</div>
 {% elif done == "cleared" %}<div class="alert alert-notice" role="status">{{ n }} {{ "person" if n == "1" else "people" }} not yet called taken off the list.</div>{% endif %}
 
 <div class="plx-kpis">

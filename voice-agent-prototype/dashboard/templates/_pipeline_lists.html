@@ -3,6 +3,7 @@
 <section class="plx-card plx-lists" aria-labelledby="lists-heading" id="lists">
   <h2 id="lists-heading">{{ icon("upload", 18) }}Lists from Excel</h2>
   <p class="card-sub">Download a sheet, fill in one person a row, and upload it in its box. Nobody is called until you press Start calling; then the AI calls them one at a time, in calling hours.</p>
+  {% if calls_held() %}<div class="alert alert-pending plx-calls-held" role="status">{{ icon("alert", 16) }}<span><strong>Calls are on hold.</strong> Callvilo's calling balance is low, so no call goes out right now. Your calls stay in the queue, nothing is lost, and they start by themselves within 5 minutes of a top-up.</span></div>{% endif %}
   {% if upload_error %}<div class="alert alert-error" role="alert">{{ upload_error }}</div>{% endif %}
   {% if report %}
   <div class="alert alert-notice plx-report" role="status">

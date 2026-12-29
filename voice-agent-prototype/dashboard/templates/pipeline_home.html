@@ -98,13 +98,14 @@
       <div><h2 id="upcoming-heading">{{ icon("calendar", 19) }}Up next for the AI</h2><p>Calls it makes by rule, in the calling hours, and WhatsApp messages it sends</p></div>
       <a class="plx-link" href="/pipeline/todo?show=ai">Full schedule {{ icon("chev-right", 15) }}</a>
     </div>
+    {% if calls_held() %}<div class="alert alert-pending plx-calls-held" role="status">{{ icon("alert", 16) }}<span><strong>Calls are on hold.</strong> Callvilo's calling balance is low, so no call goes out right now. Your calls stay in the queue, nothing is lost, and they start by themselves within 5 minutes of a top-up.</span></div>{% endif %}
     {% if upcoming %}
     <ul class="plx-feed">
       {% for u in upcoming %}
       <li><span class="plx-feed-icon {{ 'plx-feed-call' if u.is_call else 'plx-feed-whatsapp' }}">{{ icon("phone" if u.is_call else "whatsapp", 16) }}</span>
         <span class="plx-feed-text"><a href="/pipeline/people/{{ u.person_id }}"><strong>{{ u.name or (u.phone | mask) }}</strong></a>
           <span>{{ u.step }}{% if u.due_at %} · {{ u.due_at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }}{% endif %}</span></span>
-        {% if not u.is_call %}{{ ui.badge("ok", "WhatsApp") }}{% elif u.queue == "calling" %}{{ ui.badge("ok", "Calling") }}{% elif u.queue == "queued" %}{{ ui.badge("info", "In queue") }}{% else %}{{ ui.badge("quiet", "Scheduled") }}{% endif %}</li>
+        {% if not u.is_call %}{{ ui.badge("ok", "WhatsApp") }}{% elif u.queue == "calling" %}{{ ui.badge("ok", "Calling") }}{% elif u.queue == "queued" %}{{ ui.badge("warn", "On hold") if calls_held() else ui.badge("info", "In queue") }}{% else %}{{ ui.badge("quiet", "Scheduled") }}{% endif %}</li>
       {% endfor %}
     </ul>
     {% else %}{{ ui.empty("Nothing planned for the AI", "Calls back, follow-ups, reminders and WhatsApp messages appear here when a rule plans one.") }}{% endif %}
