@@ -69,10 +69,10 @@ if (resend) {
   tick();
 }
 
-// An employee's tabs on a phone scroll sideways: bring the open one into view.
-for (const tab of document.querySelectorAll('.tabs a[aria-current="page"]')) {
+// An employee's tabs and the Pipeline's tabs scroll sideways on a phone: bring the open one into view.
+for (const tab of document.querySelectorAll('.tabs a[aria-current="page"], .plx-tabs a[aria-current="page"]')) {
   const bar = tab.parentElement;
-  bar.scrollLeft = tab.offsetLeft - (bar.clientWidth - tab.offsetWidth) / 2;
+  bar.scrollLeft += tab.getBoundingClientRect().left - bar.getBoundingClientRect().left - (bar.clientWidth - tab.offsetWidth) / 2;
 }
 
 // Voice previews: ▶ plays the voice's recorded sample (one at a time); pressing it again stops it.
@@ -1646,3 +1646,6 @@ for (const menu of document.querySelectorAll("details[data-insert-variable]")) {
     } catch (err) { /* offline for a moment: the next turn tries again */ }
   }, 5000);
 })();
+
+// The report's day strip scrolls sideways on a phone: start at its end, the latest days.
+for (const strip of document.querySelectorAll(".plx-report-days")) strip.scrollLeft = strip.scrollWidth;

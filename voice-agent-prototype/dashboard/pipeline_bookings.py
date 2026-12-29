@@ -169,6 +169,9 @@ async def save(db: Database, session: Session, person_id: str, fields: dict, ip:
             if other is not None and other["id"] != row["id"]:
                 raise Refused(f"They have another open {ONE[track].lower()}: change that one.")
         was = row["status"] if row else ""
+        if row is not None and was == status and (at is None or at == row["at"]) and mode in ("", row["mode"]) \
+                and not batch and not note and not member:
+            return str(person["id"])  # nothing changed (a second click on the same form): nothing written
         saved = await _write(q, session, person, track, status, row=row, at=at, mode=mode,
                              batch_id=batch["id"] if batch else None, note=note,
                              assignee=member["id"] if member else None)

@@ -21,6 +21,7 @@ import sys
 import warnings
 import zipfile
 from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from call_fakes import FakeLLM  # noqa: F401,E402  (sets fake keys first)
 
@@ -239,6 +240,13 @@ def flow(urls) -> None:
         part = page.split('id="journey"', 1)[1].split("</section>", 1)[0] if 'id="journey"' in page else ""
         check("Farah: a call from before outcomes were kept still counts as talked", "2 of 10 steps" in part
               and "1:10" in part, part[:1500])
+        admin(urls, "UPDATE pipeline_people SET source = 'call' WHERE id = %s", farah)
+        page = client.get(f"/pipeline/people/{farah}").text
+        part = page.split('id="journey"', 1)[1].split("</section>", 1)[0] if 'id="journey"' in page else ""
+        then = datetime.now(ZoneInfo("Asia/Kolkata")) - timedelta(days=3)
+        first = part.split("Called us first", 1)[1][:300] if "Called us first" in part else ""
+        check("  sorted after her call: 'Called us first' is the call's day, not the day she was sorted",
+              f"{then:%-d %b}," in first, first)
 
     print("\nanother workspace")
     sender2 = FakeSender()

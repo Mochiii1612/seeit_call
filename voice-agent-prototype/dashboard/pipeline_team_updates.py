@@ -504,11 +504,13 @@ async def send_test(db: Database, graph, secret: bytes, session: Session, ip: st
                            after=f"to {len(people)}", ip=ip)
     if run is not None:
         figs = run_lines(await pipeline_live.view(db, _system(session.workspace_id), str(run["id"]), now, False))
-    lines = await _send(db, graph, secret, session.workspace_id, number, live, business, "test", now.isoformat(),
+    # one test a minute: a double click doesn't send (and charge for) two
+    lines = await _send(db, graph, secret, session.workspace_id, number, live, business, "test",
+                        now.strftime("%Y-%m-%dT%H:%M"),
                         str(run["id"]) if run else None, "a test of the team updates, sent from the WhatsApp page",
                         figs, people, tz, now)
     if not lines:
-        raise Refused("Nothing was sent.")
+        raise Refused("A test went less than a minute ago: wait a moment before sending another.")
     failed = [line for line in lines if ": failed" in line or "not sent" in line]
     if len(failed) == len(lines):
         raise Refused("WhatsApp didn't take it: " + failed[0].split(": ", 1)[-1])

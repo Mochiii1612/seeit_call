@@ -3,6 +3,14 @@
 Short notes for whoever works on the other part. Newest first.
 
 
+## 29 Dec 2026: Live Campaign Monitor QA (phase 7) → anything touching the Pipeline's calling, bookings or team updates
+
+- `test_pipeline_journey.py` (in deploy.sh) runs one person end to end: upload, Start calling, an invalid number, a talked call, WhatsApp delivered then read, a YES tap, counselling, admission, the run completing, team updates. It then checks that Live, Reports, Bookings and the Journey agree, and that running every worker again, two team-update workers at once, a second Start calling and a restart change no count.
+- Saving a booking with nothing changed (a second click on the same form) writes nothing: no event, no activity line, no team update.
+- A team-update test goes at most once a minute (its key is the minute).
+- The Journey's "Called us first" is the earlier of the person's created_at and their first call on the timeline (people sorted after an older call).
+- On a phone, the open Pipeline tab and the report's latest days scroll into view (`app.js`, with the employee tabs).
+
 ## 29 Dec 2026: Reports and the contact journey (Live Campaign Monitor, phase 6) → anything touching pipeline_call_outcomes or pipeline_bookings
 
 - `dashboard/pipeline_reports.py`, page /pipeline/reports (a "Reports" tab), downloads /pipeline/reports.csv and .xlsx (three sheets: contacts, calls, by day). No migration.

@@ -446,8 +446,15 @@ async def journey(q, person: dict, tz: ZoneInfo) -> list[dict]:
         """When a booking reached a status: known only while it is still in it (its last change)."""
         return b["updated_at"] if b and b["status"] in now_in else None
 
-    step("Added" if person["source"] == "team" else "Called us first", person["created_at"],
-         "Added by the team or from an upload" if person["source"] == "team" else "Their first call to us")
+    if person["source"] == "team":
+        step("Added", person["created_at"], "Added by the team or from an upload")
+    else:
+        # a person sorted after their call (an older call sorted later) has a later created_at than the call
+        first = await q.one("SELECT min(c.started_at) AS at FROM pipeline_events e JOIN calls c ON c.id = e.call_id"
+                            " AND c.workspace_id = e.workspace_id WHERE e.workspace_id = %(ws)s AND e.person_id = %(p)s",
+                            p=pid)
+        step("Called us first", min([x for x in (person["created_at"], first["at"] if first else None) if x]),
+             "Their first call to us")
     first_out = next((o for o in outcomes if o["direction"] == "outbound"), None)
     first_try = min([x for x in (tried["at"] if tried else None, first_out["started_at"] if first_out else None) if x],
                     default=None)
