@@ -276,6 +276,11 @@ async def _messages(db: Database, value: dict, now: datetime, out: Ingested) -> 
                     st=s["status"], order=list(STATUS_ORDER), cat=clip(pricing.get("category"), 40),
                     billable=pricing.get("billable") if isinstance(pricing.get("billable"), bool) else None,
                     why=clip(why, 300), wamid=str(s["id"])[:200])
+                if not n:  # not a chat message: one of the team's updates (Live calling, phase 5)?
+                    from dashboard import pipeline_team_updates  # here: it imports this module's importers
+                    n = await pipeline_team_updates.status(q, str(s["id"])[:200], s["status"], why)
+                    out.statuses += n
+                    continue
                 out.statuses += n
                 if n and s["status"] == "failed":
                     # One of the Pipeline's, accepted and then failed: its to-do is tried again (migrations/0058).

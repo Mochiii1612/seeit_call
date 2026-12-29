@@ -163,6 +163,7 @@
           {% for r in wa_rules %}<li><span class="plx-dot plx-oc-{{ r.outcome }}" aria-hidden="true"></span>{{ r.label }}<span class="plx-badge plx-seg-{{ 'ok' if r.on else 'quiet' }}">{{ "On" if r.on else "Off" }}</span></li>{% endfor %}
         </ul>
         <p class="pl-muted">Not interested and wrong numbers never get one. <a href="/pipeline/whatsapp#after-calls">Change the WhatsApp rules</a></p>
+        <p class="plx-live-team">{{ icon("users", 15) }}Team updates on WhatsApp: {% if team.on %}<strong>on</strong>, to {{ team.people }} {{ "person" if team.people == 1 else "people" }}{% else %}<strong>off</strong>{% endif %}. <a href="/pipeline/whatsapp#team-updates">{{ "Change" if team.on else "Set up" }}</a></p>
         {% if wa.waiting %}
         <h3>Waiting to be sent</h3>
         <ul class="plx-live-wa-waiting">

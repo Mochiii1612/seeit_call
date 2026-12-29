@@ -7034,3 +7034,32 @@ html[data-theme="dark"] .plx-booking.is-late { background: linear-gradient(90deg
 .plx-booking .plx-outcome-when { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
 .plx-booking-ready-list .plx-avatar { flex: none; }
 .plx-booking-ready-list form { flex: none; }
+
+/* ------------------------------------------------------------------ Pipeline: team updates on WhatsApp (29 Dec 2026) */
+.plx-team-approval { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--v3-line); border-radius: 12px; background: #F8F9FD; margin: 0 0 16px; }
+.plx-team-approval > div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.plx-team-sample { margin: 0; white-space: pre-wrap; font: inherit; font-size: 13px; line-height: 1.5; color: var(--v3-ink); background: #FFFFFF; border: 1px solid var(--v3-line); border-radius: 10px; padding: 12px 14px; max-width: 640px; }
+.plx-inline-form { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 12px 0 0; }
+.plx-team fieldset { border: 0; padding: 0; margin: 18px 0 0; min-width: 0; }
+.plx-team legend { font-weight: 700; font-size: 14px; color: var(--v3-ink); margin: 0 0 8px; padding: 0; }
+.plx-team-who { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; }
+.plx-team-who legend { grid-column: 1 / -1; }
+.plx-team-check { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid var(--v3-line); border-radius: 10px; cursor: pointer; font-size: 13.5px; }
+.plx-team-check input { margin-top: 3px; accent-color: var(--v3-blue); }
+.plx-team-check small { display: block; }
+.plx-team-check.is-off { cursor: default; opacity: 0.6; }
+.plx-team-fields { display: flex; flex-wrap: wrap; gap: 12px 24px; margin-top: 12px; font-size: 13.5px; }
+.plx-team-fields label { display: inline-flex; align-items: center; gap: 8px; }
+.plx-team-fields input { width: auto; min-width: 84px; padding: 6px 8px; }
+.plx-team-log-head { font-size: 14px; margin: 22px 0 8px; }
+.plx-team-log { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.plx-team-log li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 8px 10px; border: 1px solid var(--v3-line); border-radius: 10px; font-size: 13px; }
+.plx-team-log-what { min-width: 0; flex: 1 1 320px; }
+.plx-team-log-meta { display: inline-flex; align-items: center; gap: 8px; color: var(--v3-muted); }
+.plx-team-log-error { flex-basis: 100%; color: #C2363B; }
+.plx-live-team { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 12.5px; color: var(--v3-muted); }
+.plx-live-team a { color: var(--v3-blue); font-weight: 600; }
+html[data-theme="dark"] .plx-team-approval { background: #171D33; border-color: #2A3150; }
+html[data-theme="dark"] .plx-team-sample { background: #10152A; border-color: #2A3150; color: #D9DCEA; }
+html[data-theme="dark"] .plx-team-check, html[data-theme="dark"] .plx-team-log li { border-color: #2A3150; }
+html[data-theme="dark"] .plx-team legend { color: #D9DCEA; }

@@ -54,7 +54,7 @@ from email.policy import HTTP
 from markupsafe import Markup, escape
 
 from dashboard import whatsapp, whatsapp_api, whatsapp_brain, whatsapp_web
-from dashboard import activity, ai_skip, pipeline, pipeline_bell, pipeline_bookings, pipeline_calls, pipeline_live, pipeline_outcomes, pipeline_pilot as pilot_checklist, pipeline_sheet, pipeline_train, pipeline_upload, pipeline_wa_auto, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
+from dashboard import activity, ai_skip, pipeline, pipeline_bell, pipeline_bookings, pipeline_calls, pipeline_live, pipeline_outcomes, pipeline_pilot as pilot_checklist, pipeline_sheet, pipeline_team_updates, pipeline_train, pipeline_upload, pipeline_wa_auto, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, backend_of, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -473,7 +473,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         """The Pipeline (dashboard/pipeline.py): every SORT_EVERY_S the calls not sorted yet, the WhatsApp to-dos
         and replies, the automatic calls' rules and queue (pipeline_calls); every minute the Google Sheets
         (pipeline_sheet); every few minutes the owners' 9 AM summaries due."""
-        mail_at = checked_at = 0.0
+        mail_at = checked_at = team_at = 0.0
         messaging = settings.whatsapp != "off"  # Meta faked (mock) or real (live); off: nothing is sent
         calling = settings.outbound != "off"  # the AI's follow-up calls (pipeline_calls): queued for the dialer
         sheets, sheet_at = settings.google_enabled, 0.0  # the lists in Google Sheets (pipeline_sheet)
@@ -486,6 +486,11 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                         log.info("pipeline %s", line)
                     for line in await pipeline_whatsapp.send_once(db, wa_graph, settings.secret, settings.dashboard_url):
                         log.info("pipeline %s", line)
+                    if time.monotonic() >= team_at:  # the team's WhatsApp updates (Live calling, phase 5)
+                        team_at = time.monotonic() + pipeline_team_updates.EVERY_S
+                        held_why = wallet_guard.why if wallet_guard is not None else ""
+                        for line in await pipeline_team_updates.once(db, wa_graph, settings.secret, held_why=held_why):
+                            log.info("pipeline %s", line)
                     if time.monotonic() >= checked_at:
                         checked_at = time.monotonic() + pipeline_whatsapp.CHECK_EVERY_S
                         for line in await pipeline_whatsapp.check_templates(db, wa_graph, settings.secret):
@@ -2055,6 +2060,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             qp = dict(parse_qsl(ref.query)) if ref.path == "/pipeline/whatsapp" else {}
         view = await pipeline_whatsapp.templates_view(db, session, settings.dashboard_url)
         view |= await pipeline_wa_auto.view(db, session)
+        view |= await pipeline_team_updates.settings_view(db, session)
         view |= await pipeline_whatsapp.inbox(db, session, show=qp.get("show", ""), search=qp.get("q", "")[:80],
                                              opened=qp.get("chat", ""))
         query = {k: v for k, v in (("show", "" if view["show"] == "all" else view["show"]), ("q", view["search"])) if v}
@@ -2113,6 +2119,55 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         except pipeline.Refused as exc:
             return await wa_page(request, session, {"error": str(exc)}, 400)
         return RedirectResponse("/pipeline/whatsapp?done=wa_rules#after-calls", status_code=303)
+
+    async def team_form(request: Request):
+        fields = await form(request)
+        if fields is None:
+            return None, forbidden()
+        session = await app_session(request)
+        if session is None:
+            return None, RedirectResponse("/login", status_code=303)
+        if not await pipeline_on(session):
+            return None, RedirectResponse("/", status_code=303)
+        return (fields, session), None
+
+    @app.post("/pipeline/team-updates")
+    async def pipeline_team_save(request: Request) -> Response:
+        """Team updates on WhatsApp (Live calling, phase 5, 29 Dec 2026)."""
+        got, answer = await team_form(request)
+        if answer is not None:
+            return answer
+        fields, session = got
+        try:
+            await pipeline_team_updates.save(db, session, fields, client_ip(request))
+        except pipeline.Refused as exc:
+            return await wa_page(request, session, {"error": str(exc)}, 400)
+        return RedirectResponse("/pipeline/whatsapp?done=team#team-updates", status_code=303)
+
+    @app.post("/pipeline/team-updates/submit")
+    async def pipeline_team_submit(request: Request) -> Response:
+        got, answer = await team_form(request)
+        if answer is not None:
+            return answer
+        _fields, session = got
+        try:
+            await pipeline_team_updates.submit_template(db, wa_graph, settings.secret, session,
+                                                        settings.dashboard_url, client_ip(request))
+        except pipeline.Refused as exc:
+            return await wa_page(request, session, {"error": str(exc)}, 400)
+        return RedirectResponse("/pipeline/whatsapp?done=team_submitted#team-updates", status_code=303)
+
+    @app.post("/pipeline/team-updates/test")
+    async def pipeline_team_test(request: Request) -> Response:
+        got, answer = await team_form(request)
+        if answer is not None:
+            return answer
+        _fields, session = got
+        try:
+            await pipeline_team_updates.send_test(db, wa_graph, settings.secret, session, client_ip(request))
+        except pipeline.Refused as exc:
+            return await wa_page(request, session, {"error": str(exc)}, 400)
+        return RedirectResponse("/pipeline/whatsapp?done=team_test#team-updates", status_code=303)
 
     @app.get("/pipeline/whatsapp")
     async def pipeline_wa(request: Request) -> Response:

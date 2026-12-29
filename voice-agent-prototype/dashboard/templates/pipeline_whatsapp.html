@@ -6,6 +6,7 @@
 {% set plx_sub %}After a call, the AI sends the brochure on WhatsApp, asks "Interested?" and asks for a resume. Here are the chats, the brochures and the messages it sends.{% endset %}
 {% call ui.head("whatsapp", "WhatsApp", plx_sub) %}
   <a class="btn btn-quiet" href="#after-calls">{{ icon("sliders", 16) }}After each call</a>
+  <a class="btn btn-quiet" href="#team-updates">{{ icon("users", 16) }}Team updates</a>
   <a class="btn btn-quiet" href="#brochures">{{ icon("file", 16) }}Brochures</a>
   <a class="btn btn-quiet" href="#templates">{{ icon("check", 16) }}Message approval</a>
 {% endcall %}
@@ -22,7 +23,10 @@
                   "course_pdf_removed": "PDF removed from the course's page.",
                   "submitted": "Sent to Meta for review. Approval usually takes from a few minutes to a day; this page shows it.",
                   "published": "Your wording is with Meta for review. The message before it keeps going out until Meta approves it.",
-                  "wa_rules": "WhatsApp rules saved. They apply to calls sorted from now on."} %}
+                  "wa_rules": "WhatsApp rules saved. They apply to calls sorted from now on.",
+                  "team": "Team updates saved.",
+                  "team_submitted": "The team update is with Meta for review. Nothing is sent until Meta approves it.",
+                  "team_test": "Test sent. It reaches WhatsApp within a minute; the list below shows what WhatsApp said of it."} %}
 {% if done in notices %}<div class="alert alert-notice" role="status">{{ notices[done] }}</div>{% endif %}
 {% if not number %}<div class="alert alert-notice" role="status">No WhatsApp number is connected to this workspace yet. Messages wait until one is.</div>{% endif %}
 {% if not pilot_numbers %}<div class="alert alert-error" role="alert">There are no test numbers yet, so nothing is sent to anyone. Add them on the <a href="/pipeline#pilot">Overview</a>.</div>{% endif %}
@@ -215,6 +219,86 @@
     {% if can_edit %}<div class="plx-rules-foot"><button class="btn btn-primary" type="submit">Save WhatsApp rules</button>
       <span class="pl-muted">For calls sorted from now on; messages already planned still go.</span></div>{% endif %}
   </form>
+</section>
+
+{% set t = team %}
+<section class="plx-card plx-rules plx-team" id="team-updates" aria-labelledby="team-heading">
+  <div class="plx-card-head">
+    <div><h2 id="team-heading">{{ icon("users", 18) }}Team updates on WhatsApp</h2>
+      <p>Your team hears how the calling goes on their own WhatsApp, with the figures from your records. WhatsApp doesn't let a business post into groups, so each update goes to each person you choose (at most {{ t.max }}). Each one is a WhatsApp message Meta charges for, about ₹0.12 to ₹0.86.</p></div>
+    {% if t.on %}<span class="plx-badge plx-seg-ok">On, to {{ t.chosen }}</span>{% else %}<span class="plx-badge plx-seg-quiet">Off</span>{% endif %}
+  </div>
+
+  <div class="plx-team-approval">
+    <div>
+      <strong>The message</strong>
+      {% if not t.number %}<span class="plx-badge plx-seg-quiet">No WhatsApp number</span>
+      {% elif t.approved %}<span class="plx-badge plx-seg-ok">Approved by Meta</span>
+      {% elif t.template %}<span class="plx-badge plx-seg-{{ 'no' if t.state in ('Rejected', 'Paused', 'Disabled') else 'warn' }}">{{ t.state }}</span>
+      {% else %}<span class="plx-badge plx-seg-warn">Not sent to Meta yet</span>{% endif %}
+      {% if t.template and t.template.reason %}<small class="pl-muted">{{ t.template.reason }}</small>{% endif %}
+    </div>
+    <pre class="plx-team-sample">{{ t.sample }}</pre>
+    {% if t.can_edit and t.number and not t.template %}
+    <form method="post" action="/pipeline/team-updates/submit" class="plx-inline-form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="btn btn-quiet" type="submit">{{ icon("check", 16) }}Send it to Meta for review</button>
+      <span class="pl-muted">Nothing is sent until Meta approves it, usually within a day.</span>
+    </form>
+    {% endif %}
+  </div>
+
+  <form method="post" action="/pipeline/team-updates">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <ul class="plx-rule-list">
+      <li><label class="plx-rule"><span class="plx-rule-text"><strong>Send team updates</strong><small>Only what happens after you switch them on is reported.</small></span>
+        <input class="plx-switch" type="checkbox" name="on" value="1"{% if t.on %} checked{% endif %}{% if not t.can_edit %} disabled{% endif %}>
+        <span class="plx-switch-ui" aria-hidden="true"></span></label></li>
+    </ul>
+
+    <fieldset class="plx-team-who">
+      <legend>Who gets them</legend>
+      {% for m in t.members %}
+      <label class="plx-team-check{% if not m.has_phone %} is-off{% endif %}"><input type="checkbox" name="to_{{ m.id }}" value="1"{% if m.chosen %} checked{% endif %}{% if not m.has_phone or not t.can_edit %} disabled{% endif %}>
+        <span>{{ m.name }} <small class="pl-muted">{{ m.role | capitalize }}{% if m.phone %} · {{ m.phone }}{% else %} · no phone number{% endif %}</small></span></label>
+      {% endfor %}
+    </fieldset>
+
+    <fieldset class="plx-team-when">
+      <legend>When</legend>
+      <ul class="plx-rule-list">
+        {% for sw in t.switches %}
+        <li><label class="plx-rule"><span class="plx-rule-text"><strong>{{ sw.label }}</strong></span>
+          <input class="plx-switch" type="checkbox" name="{{ sw.key }}" value="1"{% if sw.on %} checked{% endif %}{% if not t.can_edit %} disabled{% endif %}>
+          <span class="plx-switch-ui" aria-hidden="true"></span></label></li>
+        {% endfor %}
+      </ul>
+      <div class="plx-team-fields">
+        <label>Progress every <input type="number" name="every_n" min="0" max="1000" value="{{ t.every_n }}"{% if not t.can_edit %} disabled{% endif %}> people called <small class="pl-muted">0: never</small></label>
+        <label>Daily summary at <input type="time" name="daily_at" value="{{ t.daily_at }}"{% if not t.can_edit %} disabled{% endif %}> <small class="pl-muted">empty: none</small></label>
+      </div>
+    </fieldset>
+    {% if t.can_edit %}<div class="plx-rules-foot"><button class="btn btn-primary" type="submit">Save team updates</button>
+      {% if t.updated_by %}<span class="pl-muted">Last changed by {{ t.updated_by }}</span>{% endif %}</div>{% endif %}
+  </form>
+  {% if t.can_edit and t.approved and t.chosen %}
+  <form method="post" action="/pipeline/team-updates/test" class="plx-inline-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button class="btn btn-quiet" type="submit">{{ icon("whatsapp", 16) }}Send a test now</button>
+    <span class="pl-muted">To the {{ t.chosen }} chosen, with the latest run's figures.</span>
+  </form>
+  {% endif %}
+
+  <h3 class="plx-team-log-head">Latest updates</h3>
+  {% if t.recent %}
+  <ul class="plx-team-log">
+    {% for r in t.recent %}
+    <li><span class="plx-team-log-what"><strong>{{ r.trigger }}</strong> · {{ r.headline }}</span>
+      <span class="plx-team-log-meta">{{ r.who }} · {{ r.at.strftime("%-d %b, %-I:%M %p") }} {{ ui.badge(r.tone, r.state) }}</span>
+      {% if r.error %}<small class="plx-team-log-error">{{ r.error }}</small>{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% else %}<p class="pl-muted">None yet.</p>{% endif %}
 </section>
 
 <section class="plx-card" aria-labelledby="brochure-heading" id="brochures">

@@ -129,6 +129,10 @@ def make_workspace(conn, name: str, phone: str) -> dict:
                  " VALUES (%s, %s, 'inbound', 'talked', 'interested', 'interested')", (ws, ids["person"]))
     conn.execute("INSERT INTO pipeline_bookings (workspace_id, person_id, track, status) VALUES (%s, %s, 'counselling',"
                  " 'requested')", (ws, ids["person"]))
+    conn.execute("INSERT INTO pipeline_team_settings (workspace_id, recipients) VALUES (%s, ARRAY[%s]::uuid[])",
+                 (ws, ids["user"]))
+    conn.execute("INSERT INTO pipeline_team_updates (workspace_id, trigger, key, phone) VALUES (%s, 'test', 'k',"
+                 " '+919800000001')", (ws,))
     return ids
 
 

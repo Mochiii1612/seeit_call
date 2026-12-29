@@ -3,6 +3,14 @@
 Short notes for whoever works on the other part. Newest first.
 
 
+## 29 Dec 2026: Team updates on WhatsApp (Live Campaign Monitor, phase 5) → anything touching pipeline_team_*
+
+- `dashboard/pipeline_team_updates.py`, migration 0074. Updates go to chosen members' own phones (max 5; the WhatsApp API can't post to groups) as one UTILITY template, `callvilo_team_update`. It is kept OUT of `pipeline_whatsapp.TEMPLATES` on purpose: the tests and the pilot checklist count those eight. It has its own "Send it to Meta for review" button.
+- What triggers one: run started / every N done / paused / held by the wallet guard (once a day per run) / completed or stopped; a counselling confirmed, a meeting booked or an admission confirmed; an interested call outcome (unless interest_level says low/medium); a daily summary at `daily_at`. Only what happened after `since` (switch-on) and in the last 2 h is reported.
+- Idempotent: the row is inserted (unique workspace, trigger, key, phone) BEFORE sending. A failed send is never retried; the page shows the reason. At most 40 a day to one number.
+- Statuses: `whatsapp.py`'s status loop falls through to `pipeline_team_updates.status` when no chat message matches the wamid.
+- A team member who replies gets an ordinary inbox chat, which the AI answers like anyone else. They can be added to Settings > "Numbers the AI doesn't answer" if needed.
+
 ## 29 Dec 2026: Bookings and admissions (Live Campaign Monitor, phase 4) → anything touching Set meeting, Mark enrolled or meeting_at
 
 - **What:** `dashboard/pipeline_bookings.py`, migration 0073 (`pipeline_bookings`), page `/pipeline/bookings` (a
