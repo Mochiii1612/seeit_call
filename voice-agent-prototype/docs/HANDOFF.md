@@ -3,6 +3,21 @@
 Short notes for whoever works on the other part. Newest first.
 
 
+## 29 Dec 2026: Live calling (Live Campaign Monitor, phase 1) → anything touching the dialler or pipeline call to-dos
+
+- **What:** `dashboard/pipeline_live.py`, migration 0071. Start calling now makes a **run** (`pipeline_runs`: list,
+  state running/paused/stopped/completed, who started it, the AI employee) and tags the first calls it opens
+  (`pipeline_tasks.run_id`); the browser goes to `/pipeline/live/<run>`. Pressing Start calling again while the
+  list's run is running adds to it; while it is paused it is refused (one live run per list, a unique index).
+- **Pause** moves the run's queued `outbound_calls` 100 years ahead (never claimed) and `pipeline_calls.queue_for`
+  skips to-dos of a paused run; **Resume** brings them back (now, or after the retry gap of their last try);
+  **Stop** cancels the to-dos not being dialled and their queued calls, and puts those people back to waiting
+  (`ready_to_call`). A run with no open first call is marked completed when its page is read.
+- **The page** counts only from records (to-dos, their latest outbound call, `calls.duration_s`, people's lists,
+  `pipeline_events`); its body refreshes every 5 s with `X-Part: live` (static/app.js) and the page reloads when
+  the state changes. While `dialer.WalletGuard` holds calls back it says so (`calls_held` template global).
+
+
 ## 26 Dec 2026: the Pipeline, part 5 (MayInKrish pilot): the lists in a Google Sheet → anything touching Google sign-in or the OAuth client
 
 - **What:** `dashboard/pipeline_sheet.py`: the owner (or a manager) connects a Google account on the Pipeline's Overview;

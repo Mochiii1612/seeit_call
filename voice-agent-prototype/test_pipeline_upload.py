@@ -219,7 +219,7 @@ def flow(urls) -> None:
         print("\nStart calling")
         r = post(client, "/pipeline/start-calling", {"which": "students"})
         check("Start calling: the 2 test numbers' first calls, 1 left waiting", r.status_code == 303
-              and "done=calling&n=2&left=1" in r.headers["location"], r.headers.get("location"))
+              and "done=started&n=2&left=1" in r.headers["location"], r.headers.get("location"))
         got = admin(urls, "SELECT p.phone, t.kind, t.owner, t.status, t.title, p.ready_to_call FROM pipeline_tasks t"
                           " JOIN pipeline_people p ON p.id = t.person_id WHERE t.workspace_id = %s ORDER BY p.phone", ws)
         check("  a First call to-do for the AI each; no longer waiting", got == [
@@ -239,7 +239,7 @@ def flow(urls) -> None:
               and "Nobody on this list can be called" in r.text)
         r = post(client, "/pipeline/start-calling", {"which": "students", "add_tests": "1"})
         check("  with adding: called, nobody left", r.status_code == 303
-              and "done=calling&n=1&left=0" in r.headers["location"], r.headers.get("location"))
+              and "done=started&n=1&left=0" in r.headers["location"], r.headers.get("location"))
         pilot, = admin(urls, "SELECT pilot_numbers FROM workspaces WHERE id = %s", ws)[0]
         got = admin(urls, "SELECT t.kind, t.status FROM pipeline_tasks t JOIN pipeline_people p ON p.id = t.person_id"
                           " WHERE p.phone = '+919800000699'")

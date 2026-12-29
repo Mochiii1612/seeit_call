@@ -1,0 +1,97 @@
+{#- Live calling's body (dashboard/pipeline_live.py view): sent alone, with X-Part: live, every 5 seconds while the
+    run is live. data-state tells the page to reload when the state changes (its buttons are outside). -#}
+{% import "_pipeline_ui.html" as ui with context %}
+{% set f = figures %}
+<div class="plx-live-body" data-state="{{ state }}">
+  <p class="plx-live-reason plx-live-reason-{{ state }}{{ ' is-held' if held and state == 'running' and not current }}" role="status">{{ icon("alert" if held and state == "running" and not current else "info", 16) }}<span>{{ reason }}</span></p>
+
+  <div class="plx-live-grid">
+    <section class="plx-card plx-live-progress" aria-label="Progress">
+      <div class="plx-card-head"><h2>Progress</h2></div>
+      <p class="plx-live-pct"><strong>{{ f.percent }}%</strong> <span>{{ f.done }} of {{ f.total }} {{ "person" if f.total == 1 else "people" }} done</span></p>
+      <progress class="plx-live-bar" max="{{ f.total or 1 }}" value="{{ f.done }}" aria-label="{{ f.done }} of {{ f.total }} done">{{ f.percent }}%</progress>
+      <dl class="plx-live-meta">
+        <div><dt>{{ icon("clock", 15) }}Running time</dt><dd>{{ f.running }}</dd></div>
+        <div><dt>{{ icon("phone", 15) }}Average talk</dt><dd>{{ f.avg }}</dd></div>
+        <div><dt>{{ icon("bolt", 15) }}Calls an hour</dt><dd>{{ f.per_hour }}</dd></div>
+      </dl>
+    </section>
+
+    <section class="plx-card plx-live-numbers" aria-label="The calls">
+      <ul class="plx-live-tiles">
+        <li class="plx-tile-blue"><strong>{{ f.talked }}</strong><span>Talked</span><small>Picked up and spoke</small></li>
+        <li class="plx-tile-violet"><strong>{{ f.calling }}</strong><span>Calling now</span><small>One at a time</small></li>
+        <li class="plx-tile-plain"><strong>{{ f.remaining }}</strong><span>Waiting</span><small>Not called yet</small></li>
+        <li class="plx-tile-amber"><strong>{{ f.not_reached }}</strong><span>Not reached</span><small>No answer after the tries</small></li>
+        <li class="plx-tile-green"><strong>{{ f.interested }}</strong><span>Interested</span><small>{% if f.interest_rate is not none %}{{ f.interest_rate }}% of those talked to{% else %}After the call{% endif %}</small></li>
+        <li class="plx-tile-plain"><strong>{{ f.deciding }}</strong><span>Deciding</span><small>Talked, not decided</small></li>
+        <li class="plx-tile-amber"><strong>{{ f.callbacks }}</strong><span>Call back</span><small>A call back is planned</small></li>
+        <li class="plx-tile-red"><strong>{{ f.not_interested }}</strong><span>Not interested</span><small>Said no</small></li>
+      </ul>
+    </section>
+
+    <section class="plx-card plx-live-now" aria-label="Call in progress">
+      <div class="plx-card-head"><h2>{{ icon("phone", 18) }}Call in progress</h2>{% if current %}<span class="plx-live-state plx-live-running"><span class="plx-live-dot" aria-hidden="true"></span>{{ "Connected" if current[0].connected else "Ringing" }}</span>{% endif %}</div>
+      {% if current %}{% set c = current[0] %}
+      <div class="plx-live-caller">
+        {{ ui.avatar(c.who) }}
+        <div><a href="/pipeline/people/{{ c.person_id }}"><strong>{{ c.who }}</strong></a><span>{{ c.phone }}</span></div>
+        <time class="plx-live-timer" data-since="{{ c.since }}">00:00</time>
+      </div>
+      <p class="plx-live-note">{% if c.connected %}The AI is talking with them{% else %}Dialling: waiting for them to pick up{% endif %}{% if employee %} · {{ employee.name }}{% endif %}</p>
+      {% else %}
+      {{ ui.empty("No call right now", "Calls go out one at a time; the next one shows here as it rings.") }}
+      {% endif %}
+    </section>
+  </div>
+
+  <div class="plx-live-grid plx-live-grid-3">
+    <section class="plx-card" aria-label="Who is next">
+      <div class="plx-card-head"><h2>{{ icon("list", 18) }}Calling queue</h2>{% if f.remaining %}<p>Next {{ queue | count }} of {{ f.remaining }}</p>{% endif %}</div>
+      {% if queue %}
+      <ol class="plx-live-queue">
+        {% for item in queue %}
+        <li{% if item.next %} class="is-next"{% endif %}><span class="plx-live-n">{{ loop.index }}</span><a href="/pipeline/people/{{ item.person_id }}">{{ item.who }}</a><span class="plx-live-phone">{{ item.phone }}</span><span class="plx-badge plx-seg-{{ 'ok' if item.next else ('warn' if item.label == 'Paused' else 'info') }}">{{ item.label }}</span></li>
+        {% endfor %}
+      </ol>
+      {% if queue_more %}<p class="pl-muted">and {{ queue_more }} more</p>{% endif %}
+      {% else %}{{ ui.empty("Nobody waiting", "Everyone in this run has been called.") }}{% endif %}
+    </section>
+
+    <section class="plx-card" aria-label="Latest results">
+      <div class="plx-card-head"><h2>{{ icon("check", 18) }}How the calls ended</h2></div>
+      {% if results %}
+      <ul class="plx-feed">
+        {% for r in results %}
+        <li><span class="plx-feed-icon{{ ' plx-feed-late' if r.tone == 'warn' else (' plx-feed-team' if r.tone == 'quiet' else '') }}">{{ icon("phone" if r.tone == "ok" else ("missed" if r.tone == "warn" else "x-circle"), 16) }}</span>
+          <span class="plx-feed-text"><a href="/pipeline/people/{{ r.person_id }}"><strong>{{ r.who }}</strong></a><span>{{ r.what }}</span></span>
+          {% if r.at %}<time>{{ r.at.astimezone(tz).strftime("%-I:%M %p") }}</time>{% endif %}</li>
+        {% endfor %}
+      </ul>
+      {% else %}{{ ui.empty("No call has ended yet") }}{% endif %}
+    </section>
+
+    <section class="plx-card" aria-label="Activity">
+      <div class="plx-card-head"><h2>{{ icon("activity", 18) }}Live activity</h2></div>
+      {% if feed %}
+      <ul class="plx-feed">
+        {% for e in feed %}
+        <li><span class="plx-feed-icon plx-feed-{{ e.kind }}">{{ icon({"call": "phone", "whatsapp": "whatsapp", "resume": "file", "rule": "clock"}.get(e.kind, "user"), 16) }}</span>
+          <span class="plx-feed-text"><a href="/pipeline/people/{{ e.person_id }}"><strong>{{ e.who }}</strong></a><span title="{{ e.summary }}">{{ e.summary }}</span></span>
+          <time>{{ e.at.astimezone(tz).strftime("%-I:%M %p") }}</time></li>
+        {% endfor %}
+      </ul>
+      {% else %}{{ ui.empty("Nothing yet", "Calls, WhatsApp messages and changes for these people show here.") }}{% endif %}
+    </section>
+  </div>
+
+  <section class="plx-card plx-live-funnel" aria-label="From the list to interested">
+    <div class="plx-card-head"><h2>{{ icon("funnel", 18) }}From the list to interested</h2>{% if f.reach_rate is not none %}<p>{{ f.reach_rate }}% of the calls tried were picked up</p>{% endif %}</div>
+    <ol>
+      <li><strong>{{ f.total }}</strong><span>In the run</span></li>
+      <li><strong>{{ f.talked + f.not_reached }}</strong><span>Called</span></li>
+      <li><strong>{{ f.talked }}</strong><span>Talked</span></li>
+      <li><strong>{{ f.interested }}</strong><span>Interested</span></li>
+    </ol>
+  </section>
+</div>

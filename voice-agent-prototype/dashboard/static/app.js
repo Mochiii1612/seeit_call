@@ -1616,3 +1616,33 @@ for (const menu of document.querySelectorAll("details[data-insert-variable]")) {
     dialog.querySelector("[data-print]").focus();
   });
 })();
+
+// Pipeline Live calling (29 Dec 2026): the call timer ticks every second; while the run is running or paused the
+// body is fetched again every 5 seconds (X-Part: live), and the page reloads when the run's state changes, so its
+// Pause / Resume / Stop buttons are right
+(() => {
+  const box = document.querySelector("[data-live]");
+  if (!box) return;
+  const tick = () => {
+    for (const el of box.querySelectorAll("[data-since]")) {
+      const s = Math.max(0, Math.floor((Date.now() - Date.parse(el.dataset.since)) / 1000));
+      el.textContent = `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+    }
+  };
+  tick();
+  setInterval(tick, 1000);
+  if (box.dataset.liveOn !== "1") return;
+  setInterval(async () => {
+    if (document.hidden) return;
+    try {
+      const r = await fetch(box.dataset.live, { credentials: "same-origin", headers: { "X-Part": "live" } });
+      if (!r.ok) return;
+      const html = await r.text();
+      const part = new DOMParser().parseFromString(html, "text/html").querySelector(".plx-live-body");
+      if (!part) return;
+      if (part.dataset.state !== box.dataset.state) { window.location.reload(); return; }
+      box.replaceChildren(document.adoptNode(part));
+      tick();
+    } catch (err) { /* offline for a moment: the next turn tries again */ }
+  }, 5000);
+})();

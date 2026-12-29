@@ -1,0 +1,58 @@
+{% extends "app.html" %}
+{% block title %}Callvilo · Live calling{% endblock %}
+{% block inner_class %} pl-page{% endblock %}
+{% block main %}
+{% import "_pipeline_ui.html" as ui with context %}
+{#- Live calling (29 Dec 2026, the Live Campaign Monitor's phase 1; dashboard/pipeline_live.py). The body below
+    (_pipeline_live_body.html) refreshes every 5 seconds while the run is running or paused (static/app.js); the
+    buttons stay outside it. -#}
+{% set plx_sub %}The calls Start calling makes: what is happening now, who is next and how each call ended. Counted from the call records, never estimated.{% endset %}
+{% call ui.head("live", "Live calling", plx_sub) %}
+  {% if runs | count > 1 %}
+  <form method="get" action="/pipeline/live" class="plx-live-pick" data-autosubmit>
+    <label><span class="sr-only">Calling run</span>
+      <select name="run">{% for r in runs %}<option value="{{ r.id }}"{% if run and r.id == run.id %} selected{% endif %}>{{ "Students" if r.sheet == "students" else "Colleges" }} · {{ r.started_at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }} · {{ r.people }} · {{ {"running": "Running", "paused": "Paused", "stopped": "Stopped", "completed": "Completed"}[r.state] }}</option>{% endfor %}</select></label>
+    <noscript><button class="btn btn-quiet" type="submit">Open</button></noscript>
+  </form>
+  {% endif %}
+  <a class="btn btn-quiet" href="/pipeline/people#lists">{{ icon("upload", 16) }}Upload a list</a>
+{% endcall %}
+{% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+{% if done == "started" %}<div class="alert alert-notice" role="status">Calling started{% if request.query_params.get("n") %} for {{ request.query_params.get("n") }} {{ "person" if request.query_params.get("n") == "1" else "people" }}{% endif %}. This page follows the calls as they happen.</div>
+{% elif done == "paused" %}<div class="alert alert-notice" role="status">Paused: nothing new is dialled until you resume. A call already in progress finishes.</div>
+{% elif done == "resumed" %}<div class="alert alert-notice" role="status">Resumed: the calls go out again, one at a time, in calling hours.</div>
+{% elif done == "stopped" %}<div class="alert alert-notice" role="status">Stopped. {{ request.query_params.get("n", "0") }} {{ "call wasn't" if request.query_params.get("n") == "1" else "calls weren't" }} made; those people wait for Start calling again on People.</div>{% endif %}
+
+{% if not run %}
+<section class="plx-card">
+  {{ ui.empty("No calls started yet", "Upload a Students or Colleges sheet on People and press Start calling: the calls show here as they happen.") }}
+  <p><a class="btn btn-primary" href="/pipeline/people#lists">{{ icon("upload", 16) }}Go to the lists</a></p>
+</section>
+{% else %}
+<section class="plx-card plx-live-top" aria-label="This calling run">
+  <div class="plx-live-title">
+    <span class="plx-live-mark" aria-hidden="true">{{ icon("phone", 20) }}</span>
+    <div>
+      <h2>{{ sheet_title }} list <span class="plx-live-state plx-live-{{ state }}">{% if state == "running" %}<span class="plx-live-dot" aria-hidden="true"></span>{% endif %}{{ state_label }}</span></h2>
+      <p>Started {{ run.started_at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }} by {{ run.started_by_name or "the team" }}{% if employee %} · AI employee {{ employee.name }}{% endif %}</p>
+    </div>
+  </div>
+  {% if can_edit and live %}
+  <div class="plx-live-controls">
+    {% if state == "running" %}
+    <form method="post" action="/pipeline/live/{{ run.id }}/pause"><input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="btn btn-quiet" type="submit">{{ icon("pause", 16) }}Pause</button></form>
+    {% else %}
+    <form method="post" action="/pipeline/live/{{ run.id }}/resume"><input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="btn btn-primary" type="submit">{{ icon("play", 16) }}Resume</button></form>
+    {% endif %}
+    <form method="post" action="/pipeline/live/{{ run.id }}/stop"><input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="btn btn-quiet plx-live-stop" type="submit" data-confirm="Stop these calls? The calls not made yet are cancelled and those people wait for Start calling again. A call in progress finishes.">{{ icon("x-circle", 16) }}Stop</button></form>
+  </div>
+  {% endif %}
+</section>
+<div id="plx-live" data-live="/pipeline/live/{{ run.id }}" data-live-on="{{ '1' if live else '0' }}" data-state="{{ state }}" aria-live="polite">
+{% include "_pipeline_live_body.html" %}
+</div>
+{% endif %}
+{% endblock %}

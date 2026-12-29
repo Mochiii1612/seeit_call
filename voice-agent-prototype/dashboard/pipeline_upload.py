@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from xml.sax.saxutils import escape
 
-from dashboard import activity, ai_skip, campaigns, credits, pipeline, pipeline_train
+from dashboard import activity, ai_skip, campaigns, credits, pipeline, pipeline_live, pipeline_train
 from dashboard.auth import Session
 from dashboard.db import Database
 from dashboard.leads import mask
@@ -407,8 +407,8 @@ def _call_estimate(backend: str) -> int | None:
 
 
 async def start_calling(db: Database, session: Session, which: str, ip: str | None,
-                        add_tests: bool = False) -> tuple[int, int]:
-    """(called, still waiting): opens the First call to-do of everyone from this sheet waiting to be called (only
+                        add_tests: bool = False) -> tuple[int, int, str]:
+    """(called, still waiting, the run): opens the First call to-do of everyone from this sheet waiting to be called (only
     the test numbers during the pilot; the rest keep waiting). The automatic calls make them in calling hours.
     add_tests: first put everyone waiting on the test numbers (the owner's or a manager's choice, logged), so all
     of them are called (29 Dec 2026: the button was missing when nobody uploaded was a test number)."""
@@ -447,6 +447,8 @@ async def start_calling(db: Database, session: Session, which: str, ip: str | No
                 " During the pilot only the test numbers are called: add them on the Overview." if not pilot
                 or (await q.one("SELECT count(*) AS n FROM pipeline_people WHERE workspace_id = %(ws)s AND kind = %(k)s"
                                 " AND ready_to_call", k=kind))["n"] else ""))
+        # Live calling (29 Dec 2026): the calls are one run of this list; a running run gets them added
+        run_id = await pipeline_live.run_for(q, session, which, len(people))
         for p in people:
             what = {"hod": "campus training", "placement_officer": "campus training and placements",
                     "principal": "campus training"}.get(p["role"], "training and placement")
@@ -454,13 +456,15 @@ async def start_calling(db: Database, session: Session, which: str, ip: str | No
                             " WHERE workspace_id = %(ws)s AND id = %(id)s", id=p["id"])
             await pipeline._open_task(q, p["id"], pipeline.TaskPlan("first_call", f"First call: introduce the {what}",
                                                                     "ai", now))
+            await q.execute("UPDATE pipeline_tasks SET run_id = %(r)s WHERE workspace_id = %(ws)s AND person_id = %(p)s"
+                            " AND kind = 'first_call' AND status = 'open' AND run_id IS NULL", r=run_id, p=p["id"])
             await pipeline._team_event(q, session, p["id"], f"Calling started by {session.name or 'the team'}.")
             await pipeline.refresh_summary(q, p["id"])
         left = (await q.one("SELECT count(*) AS n FROM pipeline_people WHERE workspace_id = %(ws)s AND kind = %(k)s"
                             " AND ready_to_call AND NOT no_contact", k=kind))["n"]
         await activity.add(q, session, "pipeline.start_calling", target=f"The {SHEET_TITLES[which]} list",
                            after=f"{len(people)} to call" + (f", {left} waiting" if left else ""), ip=ip)
-    return len(people), left
+    return len(people), left, run_id
 
 
 async def clear_waiting(db: Database, session: Session, which: str, ip: str | None) -> int:

@@ -54,7 +54,7 @@ from email.policy import HTTP
 from markupsafe import Markup, escape
 
 from dashboard import whatsapp, whatsapp_api, whatsapp_brain, whatsapp_web
-from dashboard import activity, ai_skip, pipeline, pipeline_bell, pipeline_calls, pipeline_pilot as pilot_checklist, pipeline_sheet, pipeline_train, pipeline_upload, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
+from dashboard import activity, ai_skip, pipeline, pipeline_bell, pipeline_calls, pipeline_live, pipeline_pilot as pilot_checklist, pipeline_sheet, pipeline_train, pipeline_upload, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, backend_of, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -1681,12 +1681,75 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if session is None:
             return RedirectResponse("/login", status_code=303)
         try:
-            called, left = await pipeline_upload.start_calling(db, session, fields.get("which", ""), client_ip(request),
-                                                               add_tests=fields.get("add_tests") == "1")
+            called, left, run_id = await pipeline_upload.start_calling(
+                db, session, fields.get("which", ""), client_ip(request), add_tests=fields.get("add_tests") == "1")
         except pipeline.Refused as exc:
             return await people_page(request, session, {"upload_error": str(exc),
                                                         "upload_which": fields.get("which", "")}, 400)
-        return RedirectResponse(f"/pipeline/people?done=calling&n={called}&left={left}#lists", status_code=303)
+        # Live calling (29 Dec 2026): the calls just started, as they happen
+        return RedirectResponse(f"/pipeline/live/{run_id}?done=started&n={called}&left={left}", status_code=303)
+
+    async def live_page(request: Request, session: auth.Session, run_id: str | None, extra: dict | None = None,
+                        status: int = 200) -> Response:
+        """Live calling (dashboard/pipeline_live.py): the page, or with X-Part: live only its body."""
+        if not await pipeline_on(session):
+            return RedirectResponse("/", status_code=303)
+        try:
+            view = await pipeline_live.view(db, session, run_id, datetime.now(timezone.utc),
+                                            bool(templates.env.globals["calls_held"]()))
+        except pipeline.Refused as exc:
+            return RedirectResponse("/pipeline/live?bad=run", status_code=303) if request.method == "GET" \
+                else await live_page(request, session, None, {"error": str(exc)}, 400)
+        context = {"can_edit": pipeline.can_edit(session), **(extra or {})}
+        if request.headers.get("X-Part") == "live" and view.get("run"):
+            return templates.TemplateResponse(request, "_pipeline_live_body.html",
+                                              {**view, **context, "csrf": request.cookies.get("cv_csrf", "")},
+                                              headers={"Cache-Control": "no-store"})
+        if request.query_params.get("bad") == "run":
+            context.setdefault("error", "That calling run isn't in this workspace.")
+        return await pipeline_view(request, session, "pipeline_live.html", view, context, status)
+
+    @app.get("/pipeline/live")
+    async def pipeline_live_latest(request: Request) -> Response:
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        picked = request.query_params.get("run", "")
+        if picked:
+            return RedirectResponse(f"/pipeline/live/{quote(picked, safe='')}", status_code=303)
+        if not await pipeline_on(session):
+            return RedirectResponse("/", status_code=303)
+        latest = await pipeline_live.latest(db, session)
+        if latest and request.query_params.get("bad") != "run":
+            return RedirectResponse(f"/pipeline/live/{latest}", status_code=303)
+        return await live_page(request, session, None)
+
+    @app.get("/pipeline/live/{run_id}")
+    async def pipeline_live_run(request: Request, run_id: str) -> Response:
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        return await live_page(request, session, run_id)
+
+    @app.post("/pipeline/live/{run_id}/{action}")
+    async def pipeline_live_act(request: Request, run_id: str, action: str) -> Response:
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        if action not in ("pause", "resume", "stop"):
+            return RedirectResponse(f"/pipeline/live/{quote(run_id, safe='')}", status_code=303)
+        try:
+            if action == "stop":
+                n = await pipeline_live.stop(db, session, run_id, client_ip(request))
+                return RedirectResponse(f"/pipeline/live/{quote(run_id, safe='')}?done=stopped&n={n}", status_code=303)
+            await (pipeline_live.pause if action == "pause" else pipeline_live.resume)(db, session, run_id,
+                                                                                     client_ip(request))
+        except pipeline.Refused as exc:
+            return await live_page(request, session, run_id, {"error": str(exc)}, 400)
+        return RedirectResponse(f"/pipeline/live/{quote(run_id, safe='')}?done={action}d", status_code=303)
 
     @app.post("/pipeline/upload/clear")
     async def pipeline_upload_clear(request: Request) -> Response:

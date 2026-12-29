@@ -260,6 +260,9 @@ async def queue_for(q, ws: dict, now: datetime) -> list[str]:
         " WHERE t.workspace_id = %(ws)s AND t.status = 'open' AND t.owner = 'ai' AND t.kind = ANY(%(k)s)"
         " AND coalesce(t.due_at, t.created_at) <= %(now)s"
         " AND NOT EXISTS (SELECT 1 FROM outbound_calls o WHERE o.workspace_id = %(ws)s AND o.pipeline_task_id = t.id)"
+        # a paused run's calls wait (Live calling, dashboard/pipeline_live.py)
+        " AND NOT EXISTS (SELECT 1 FROM pipeline_runs r WHERE r.workspace_id = %(ws)s AND r.id = t.run_id"
+        " AND r.state = 'paused')"
         " ORDER BY coalesce(t.due_at, t.created_at) LIMIT %(n)s", k=list(CALL_KINDS), now=now, n=QUEUE_AT_ONCE)
     if tasks:
         await q.execute("INSERT INTO callout_settings (workspace_id) VALUES (%(ws)s) ON CONFLICT DO NOTHING")
@@ -405,6 +408,8 @@ async def calls_view(db: Database, session: Session, now: datetime | None = None
         w["step"] = STEPS[w["kind"]].label
         if w["call_status"] == "calling":
             w["state"] = "Calling now"
+        elif w["call_status"] == "queued" and w["call_due"] > now + timedelta(days=3650):
+            w["state"] = "Paused on Live calling"
         elif w["call_status"] == "queued":
             w["state"] = (f"Queued for {_when(w['call_due'], tz)}" if w["call_due"] > now else "Queued: in calling hours")
             if w["attempts"]:

@@ -1,6 +1,6 @@
 {#- The Pipeline's shared parts (27 Dec 2026, the Pipeline redesign). Import with context:
       {% import "_pipeline_ui.html" as ui with context %}
-    head(tab, title, sub, crumb): breadcrumb, title, search, the bell, the six tabs; what is passed in a call
+    head(tab, title, sub, crumb): breadcrumb, title, search, the bell, the seven tabs; what is passed in a call
       block goes at the right of the tabs (the page's own buttons). Needs bell and csrf (pipeline_view gives them).
     kpis / kpi(tone, icon, label, value, note, href): the four coloured cards (tone violet, blue, amber, pink).
     badge(segment, label), avatar(name), pager(page, pages, base), empty(title, text). -#}
@@ -9,7 +9,8 @@
 
 {% macro head(tab, title, sub="", crumb="") -%}
 {% set PL_TABS = (("home", "/pipeline", "Overview", "home"), ("people", "/pipeline/people", "People", "users"),
-                  ("todo", "/pipeline/todo", "To-do", "clipboard"), ("calls", "/pipeline/calls", "Calls", "phone"),
+                  ("todo", "/pipeline/todo", "To-do", "clipboard"), ("live", "/pipeline/live", "Live calling", "activity"),
+                  ("calls", "/pipeline/calls", "Calls", "phone"),
                   ("whatsapp", "/pipeline/whatsapp", "WhatsApp", "whatsapp"), ("train", "/pipeline/train", "Train the AI", "bulb")) %}
 <header class="plx-head">
   <div class="plx-head-top">
