@@ -204,6 +204,10 @@ def flow(urls) -> None:
         check("  cancelled on Google's screen: said so", r.status_code == 400 and "was cancelled" in r.text)
         r = post(owner, "/pipeline/sheet/connect", {})
         q = {k: v[0] for k, v in parse_qs(urlsplit(r.headers["location"]).query).items()}
+        policy = owner.get("/pipeline").headers["content-security-policy"]
+        check("  the page lets its Connect form go on to Google (form-action covers the redirect)",
+              r.headers["location"].startswith("https://accounts.google.com/")
+              and "form-action 'self' https://accounts.google.com;" in policy, policy)
         fake.nonce, fake.scope = q["nonce"], "openid email"
         r = owner.get(f"/pipeline/sheet/callback?state={q['state']}&code=abc")
         check("  the Drive box left unticked: asked to tick it", r.status_code == 400 and "tick the box" in r.text)

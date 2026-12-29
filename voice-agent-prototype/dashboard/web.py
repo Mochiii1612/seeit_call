@@ -128,7 +128,10 @@ PAY_SOURCES = {"script-src": ("https://checkout.razorpay.com", "https://api.razo
 HOST_NAME = re.compile(r"[A-Za-z0-9.-]+(:[0-9]{1,5})?")  # a Host header fit to go into a header
 SECURITY_HEADERS = {
     "Content-Security-Policy": ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
-                                "font-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"),
+                                # Google's sign-in page: Connect Google Sheet is a form whose answer sends the browser
+                                # there, and form-action covers that redirect too (29 Dec 2026: the button did nothing)
+                                "font-src 'self'; form-action 'self' https://accounts.google.com; frame-ancestors 'none';"
+                                " base-uri 'none'"),
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "same-origin",
     "X-Frame-Options": "DENY",
