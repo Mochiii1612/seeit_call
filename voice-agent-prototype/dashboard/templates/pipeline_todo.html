@@ -73,6 +73,7 @@
         <td data-label="Task" class="plx-task-cell">
           <span class="plx-task-kind" aria-hidden="true">{{ icon("sparkles" if t.owner == "ai" else "user", 14) }}</span>
           <span><strong>{{ t.title }}</strong>
+          {% if t.reason %}<small class="plx-task-reason">{{ t.reason }}</small>{% endif %}
           {% if t.late %}<small class="plx-late-tag">Overdue</small>{% endif %}
           {% if show == "done" and t.result %}<small>{{ t.result }}</small>{% endif %}</span></td>
         <td data-label="Related person"><a class="plx-who" href="/pipeline/people/{{ t.person_id }}">{{ ui.avatar(t.name) }}

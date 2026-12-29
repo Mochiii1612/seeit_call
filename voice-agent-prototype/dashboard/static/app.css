@@ -6200,6 +6200,7 @@ html[data-theme="dark"] .plx-bell-dot { border-color: #141625; }
 .plx-feed-text { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 13.5px; }
 .plx-feed-text a strong { color: var(--v3-ink); }
 .plx-feed-text > span { color: var(--v3-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plx-task-reason { display: block; color: var(--v3-muted); font-size: 12px; font-weight: 400; }
 .plx-feed time { flex: 0 0 auto; font-size: 12.5px; color: var(--v3-muted); white-space: nowrap; }
 .plx-feed time.is-late { color: #B42318; font-weight: 600; }
 .plx-ov-settings textarea { width: 100%; min-height: 120px; }

@@ -72,15 +72,15 @@ BROKEN = "Google stopped Callvilo's access to the sheet. Connect it again."
 GONE = "The sheet was deleted in Google Drive. Connect again to make a new one."
 UNREADABLE = "The saved connection can't be read any more. Connect Google Sheets again."
 
-TABS = ("Interested", "Waiting for reply", "Call again", "No", "HODs", "To-do", "All calls")
-STUDENT_TABS = {"Interested": ("interested", "resume_pending", "resume_received", "qualified", "enrolled"),
-                "Waiting for reply": ("decision_pending",), "Call again": ("contact_attempted", "new"),
-                "No": ("not_interested", "lost", "wrong_number")}
+TABS = ("Interested", "Deciding", "Call again", "Enrolled", "Closed", "Colleges", "To-do", "All calls")
+STUDENT_TABS = {"Interested": ("interested", "resume_pending", "resume_received", "qualified"),
+                "Deciding": ("decision_pending",), "Call again": ("contact_attempted", "new"),
+                "Enrolled": ("enrolled",), "Closed": ("not_interested", "lost", "wrong_number")}
 STUDENT_HEAD = ["Name", "Phone", "List", "College", "Branch", "Year of passing", "Wants", "WhatsApp", "Resume", "Batch",
                 "Last call", "Next step", "Summary", "Open in Callvilo"]
 HOD_HEAD = ["Name", "Phone", "List", "College", "Meeting", "WhatsApp", "Last call", "Next step", "Summary",
             "Open in Callvilo"]
-TODO_HEAD = ["Who", "Phone", "To-do", "For", "Due", "Open in Callvilo"]
+TODO_HEAD = ["Who", "Phone", "To-do", "Priority", "Why", "For", "Due", "Open in Callvilo"]
 CALLS_HEAD = ["When", "Who", "Phone", "Call", "Summary", "Open in Callvilo"]
 
 
@@ -412,14 +412,16 @@ async def tables(q, full_numbers: bool, base_url: str, tz: ZoneInfo) -> dict[str
             rows.append([p["name"] or "", phone(p["phone"]), pipeline.SEGMENTS[p["segment"]][0], p["college"] or "",
                          _at(p["meeting_at"], tz), "" if p["whatsapp_ok"] is None else "Yes" if p["whatsapp_ok"] else "No",
                          _at(p["last_call_at"], tz), p["next_step"] or "", text(p["summary"]), link("p", p["id"])])
-    out["HODs"] = rows[:MAX_ROWS + 1]
+    out["Colleges"] = rows[:MAX_ROWS + 1]
     todo = await q.all(
-        "SELECT t.title, t.owner, t.due_at, p.id AS person_id, p.name, p.phone FROM pipeline_tasks t"
+        f"SELECT t.title, t.owner, t.due_at, t.reason, {pipeline.PRIORITY_SQL} AS priority, p.id AS person_id,"
+        " p.name, p.phone FROM pipeline_tasks t"
         " JOIN pipeline_people p ON p.id = t.person_id AND p.workspace_id = t.workspace_id"
-        " WHERE t.workspace_id = %(ws)s AND t.status = 'open' ORDER BY t.owner DESC, t.due_at NULLS LAST, t.created_at"
-        " LIMIT %(n)s", n=MAX_ROWS)
-    out["To-do"] = [TODO_HEAD] + [[t["name"] or "", phone(t["phone"]), t["title"], "Team" if t["owner"] == "team"
-                                   else "AI", _at(t["due_at"], tz), link("p", t["person_id"])] for t in todo]
+        f" WHERE t.workspace_id = %(ws)s AND t.status = 'open' ORDER BY t.owner DESC, {pipeline.PRIORITY_ORDER},"
+        " t.due_at NULLS LAST, t.created_at LIMIT %(n)s", n=MAX_ROWS, now=datetime.now(timezone.utc))
+    out["To-do"] = [TODO_HEAD] + [[t["name"] or "", phone(t["phone"]), t["title"], t["priority"].capitalize(),
+                                   text(t["reason"]), "Team" if t["owner"] == "team" else "AI", _at(t["due_at"], tz),
+                                   link("p", t["person_id"])] for t in todo]
     calls = await q.all(
         "SELECT e.at, e.summary, p.id AS person_id, p.name, p.phone FROM pipeline_events e"
         " JOIN pipeline_people p ON p.id = e.person_id AND p.workspace_id = e.workspace_id"

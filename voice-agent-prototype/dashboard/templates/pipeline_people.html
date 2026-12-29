@@ -41,6 +41,21 @@
         <option value="">Any time</option>
         {% for key, (label, _) in since_options.items() %}<option value="{{ key }}"{% if since == key %} selected{% endif %}>{{ label }}</option>{% endfor %}
       </select></label>
+    <label><span class="sr-only">Flag</span>
+      <select name="flag">
+        <option value="">Any flag</option>
+        {% for key, label in flag_options.items() %}<option value="{{ key }}"{% if flag == key %} selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select></label>
+    <label><span class="sr-only">Who they are</span>
+      <select name="who">
+        <option value="">Anyone</option>
+        {% for key, label in contact_types.items() %}<option value="{{ key }}"{% if who == key %} selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select></label>
+    <label><span class="sr-only">Interest</span>
+      <select name="level">
+        <option value="">Any interest</option>
+        {% for key, label in level_options.items() %}<option value="{{ key }}"{% if level == key %} selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select></label>
     <details class="plx-more"{% if more %} open{% endif %}>
       <summary>{{ icon("sliders", 15) }}More filters{% if more %} <span class="plx-more-n">{{ more | count }}</span>{% endif %}</summary>
       <div class="plx-more-menu">

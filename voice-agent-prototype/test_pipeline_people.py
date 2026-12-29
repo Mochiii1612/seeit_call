@@ -89,6 +89,33 @@ def offline() -> None:
     check("a student who wants a course: Interested; brochure + resume by the AI; the fee and the call back for the team",
           d.segment == "interested" and d.kind == "student"
           and kinds(d) == [("price_callback", "team"), ("call_back", "team"), ("ask_resume", "ai")], kinds(d))
+    pr = {t.kind: (t.priority, t.reason) for t in d.tasks if t.owner == "team"}
+    check("  P4: the team's to-dos get a priority and a reason: the fee high, the call back medium",
+          pr == {"price_callback": ("high", "Asked about the fee: only the team talks about fees"),
+                 "call_back": ("medium", "A call back agreed on the call")}, pr)
+    hot = {"caller_type": "College student", "interest": "Java course", "interest_level": "Hot: ready to join"}
+    d = decide(facts(60, "call_back", hot, callback_at=NOW), None, NOW, INDIA, False)
+    t = next(t for t in d.tasks if t.kind == "call_back")
+    check("  a hot caller's call back is high, and says why", (t.priority, t.reason)
+          == ("high", "A call back agreed on the call; Interest: hot"), (t.priority, t.reason))
+    d = decide(facts(60, "call_back", hot | {"interest_level": "cold, not sure"}, callback_at=NOW), None, NOW, INDIA,
+               False)
+    t = next(t for t in d.tasks if t.kind == "call_back")
+    check("  a cold one's is low", t.priority == "low" and t.reason.endswith("Interest: cold"), (t.priority, t.reason))
+    check("  the interest level read from what was noted", [pipeline.interest_level({"interest_level": x}) for x in
+          ("Warm", "  hot!", "Lukewarm", "", None)] == ["warm", "hot", "", "", ""])
+    d = decide(facts(60, "just_asking", {"handoff_reason": "Wants to talk to a counsellor about the batch"}), None,
+               NOW, INDIA, False)
+    t = next((t for t in d.tasks if t.kind == "handoff"), None)
+    check("  why a person is needed: a high to-do for the team of its own, with the reason", t is not None
+          and t.owner == "team" and t.priority == "high" and t.title.startswith("Talk to them: Wants to talk")
+          and t.reason.startswith("Why a person is needed: "), kinds(d))
+    d = decide(facts(60, "just_asking", {"handoff_reason": "Fee details"}, "What is the fee?"), None, NOW, INDIA, False)
+    check("  with a fee question: the reason goes on the fee to-do, no second to-do", not any(
+          t.kind == "handoff" for t in d.tasks) and next(t for t in d.tasks if t.kind == "price_callback").reason
+          == "Asked about the fee. Why a person is needed: Fee details", kinds(d))
+    d = decide(facts(50, "not_interested", {"handoff_reason": "Angry"}), None, NOW, INDIA, False)
+    check("  a no: no handoff to-do", not d.tasks, kinds(d))
     d = decide(facts(60, "just_asking"), None, NOW, INDIA, False)
     check("a student who didn't say yes or no: Waiting for reply, the brochure with YES / NO",
           d.segment == "decision_pending" and kinds(d) == [("send_brochure", "ai")], kinds(d))
@@ -427,6 +454,33 @@ def flow(urls) -> None:
               and "Asked about the fee" in text and f"/conversations/{ravi}" in text, text[:0])
         check("  someone else's person: back to People",
               client.get(f"/pipeline/people/{uuid.uuid4()}").headers.get("location") == "/pipeline/people")
+        check("P4: the fee to-do is high priority, with why", admin(
+              urls, "SELECT priority, reason FROM pipeline_tasks WHERE person_id = %s AND kind = 'price_callback'", p[0])
+              == [("high", "Asked about the fee: only the team talks about fees")])
+        check("  on his page and the To-do list: the reason shown", "only the team talks about fees" in text
+              and "only the team talks about fees" in client.get("/pipeline/todo").text)
+        check("  his page: the team's own steps (Qualified, Lost / inactive)", 'value="qualified"' in text
+              and 'value="lost"' in text and "data-confirm=\"Move Ravi to Lost" in text, text[:0])
+        text = without_bell(client.get("/pipeline/people?flag=fee_enquiry").text)
+        check("People, flag Fee enquiry: Ravi, not Sita", "Ravi" in text and "Sita" not in text, text[:0])
+        text = without_bell(client.get("/pipeline/people?who=parent").text)
+        check("  who they are, Parent: nobody", "0 people match" in text and "Ravi" not in text, text[:0])
+        text = without_bell(client.get("/pipeline/people?level=hot&flag=nonsense&who=x").text)
+        check("  interest Hot: nobody noted hot; an unknown flag or type is ignored", "0 people match" in text
+              and 'value="hot" selected' in text, text[:0])
+        text = client.get(f"/pipeline/people/{hod[0]}").text
+        check("the HOD's page: Meeting completed, Proposal, Partnership confirmed, Follow-up later", all(
+              f'value="{k}"' in text for k in ("meeting_completed", "proposal", "partnership_confirmed",
+                                               "follow_up_later")), text[:0])
+        was = person(urls, "+919800000103")[1]
+        r = post(client, f"/pipeline/people/{hod[0]}", {"what": "move", "segment": "meeting_completed"})
+        check("  Meeting completed: moved, by the team; the meeting to-dos cancelled", r.status_code == 303
+              and admin(urls, "SELECT segment, segment_by FROM pipeline_people WHERE id = %s", hod[0])
+              == [("meeting_completed", "team")] and not any(k in ("fix_meeting", "confirm_meeting") and st == "open"
+                                                             for k, _, st in tasks(urls, hod[0])), tasks(urls, hod[0]))
+        r = post(client, f"/pipeline/people/{hod[0]}", {"what": "move", "segment": "qualified"})
+        check("  a student's list for a college: refused", r.status_code == 400 and "Pick one of their lists" in r.text)
+        post(client, f"/pipeline/people/{hod[0]}", {"what": "move", "segment": was})
 
         print("\nthe team")
         batch = admin(urls, "INSERT INTO pipeline_batches (workspace_id, course, starts_on, mode) VALUES (%s,"
@@ -492,6 +546,8 @@ def flow(urls) -> None:
         check("  yesterday's calls, the lists, the team's to-dos", subject.startswith("Example Placements daily: ")
               and "Students: Interested 1" in body and "Colleges: New college contact 1, Meeting proposed 1" in body
               and "Your to-do list" in body and "Send the joining kit" in body, body)
+        check("  P4: the flags counted, the team's to-dos highest priority first", "\nFlags: " in body
+              and "WhatsApp pending" in body, body)
 
         print("\nanother workspace")
         with psycopg.connect(urls.dashboard, autocommit=False) as conn:

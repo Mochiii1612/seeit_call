@@ -2,7 +2,7 @@
 
 Against a throwaway database, Google faked with httpx.MockTransport (no network, nothing sent to Google): the Overview
 offers Connect Google Sheet (owner or manager only); off to Google asking for drive.file only (and email), offline,
-with PKCE; back: a wrong state, a cancel and an unticked box refused; connected: one sheet made with the seven tabs,
+with PKCE; back: a wrong state, a cancel and an unticked box refused; connected: one sheet made with the eight tabs,
 the token sealed (never stored plain); the first sync writes every tab RAW, phone numbers masked (also inside a
 summary) unless full numbers were chosen (who and when kept, logged); an unchanged minute writes nothing, a change
 writes again; a tab deleted in the sheet is made again; Google refusing the token, or the sheet deleted, marks it
@@ -214,7 +214,7 @@ def flow(urls) -> None:
         check("connected: back to the Overview", r.status_code == 303 and r.headers["location"]
               == "/pipeline?done=sheet#sheet", (r.status_code, r.text[-300:]))
         row = admin(urls, "SELECT google_email, spreadsheet_id, refresh_token, full_numbers, rows_hash FROM pipeline_sheets")
-        check("one sheet made, named for the business, the seven tabs, header rows frozen", fake.made == 1
+        check("one sheet made, named for the business, the eight tabs, header rows frozen", fake.made == 1
               and list(fake.sheets["sheet1"]) == list(ps.TABS) and fake.frozen
               and fake.title == "Example Placements: Callvilo Pipeline" and row[0][:2] == (EMAIL, "sheet1"), row)
         check("  the token sealed, never plain", REFRESH.encode() not in bytes(row[0][2])
@@ -228,9 +228,11 @@ def flow(urls) -> None:
               and "9876543210" not in ravi[12] and "+91 98••• ••210" in ravi[12] and ravi[2] == "Interested"
               and ravi[13].startswith("http://127.0.0.1:8090/pipeline/people/"), ravi)
         check("  a name that looks like a formula is written as it is (RAW)",
-              tabs["Waiting for reply"][1][0] == '=HYPERLINK("x")', tabs["Waiting for reply"])
-        check("  the HOD on HODs; to-dos and calls on theirs", tabs["HODs"][1][0] == "Dr. K. Rao"
-              and tabs["HODs"][1][3] == "RISE" and len(tabs["To-do"]) > 2 and len(tabs["All calls"]) == 4, tabs["HODs"])
+              tabs["Deciding"][1][0] == '=HYPERLINK("x")', tabs["Deciding"])
+        check("  the HOD on Colleges; to-dos and calls on theirs", tabs["Colleges"][1][0] == "Dr. K. Rao"
+              and tabs["Colleges"][1][3] == "RISE" and len(tabs["To-do"]) > 2 and len(tabs["All calls"]) == 4, tabs["Colleges"])
+        check("  the To-do tab: each to-do with its priority (High / Medium / Low)", tabs["To-do"][0] == ps.TODO_HEAD
+              and all(r[3] in ("High", "Medium", "Low") for r in tabs["To-do"][1:]), tabs["To-do"])
         page = owner.get("/pipeline").text
         check("the Overview: the account, Open the sheet, masked numbers, Disconnect", EMAIL in page
               and "https://docs.google.com/spreadsheets/d/sheet1/edit" in page and "masked" in page

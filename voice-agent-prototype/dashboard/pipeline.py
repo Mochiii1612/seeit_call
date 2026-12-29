@@ -116,6 +116,47 @@ def onward(current: str, new: str) -> str:
     return new if RANK[new] >= RANK[current] else current
 
 
+# A team to-do's own priority and reason, by kind (migrations/0068); the call's interest level moves the rest.
+TASK_PRIORITY = {"price_callback": ("high", "Asked about the fee: only the team talks about fees"),
+                 "handoff": ("high", "Needs someone from the team"),
+                 "confirm_meeting": ("high", "A meeting day agreed on the call"),
+                 "call_back": ("medium", "A call back agreed on the call"),
+                 "fix_meeting": ("medium", "A college interested in campus training"),
+                 "follow_up_phone": ("medium", "No WhatsApp: the team follows up by phone"),
+                 "review_resume": ("medium", "Their resume came on WhatsApp"),
+                 "review_file": ("low", "A file came on WhatsApp")}
+LEVELS = ("hot", "warm", "cold")
+
+
+def interest_level(fields: dict) -> str:
+    """'hot', 'warm', 'cold' or '' from the noted interest level ("Hot: ready to join")."""
+    said = _text(fields.get("interest_level")).lower()
+    return next((w for w in LEVELS if said.startswith(w) or re.match(rf"\W*{w}\b", said)), "")
+
+
+def _prioritise(d: "Decision", fields: dict, now: datetime) -> None:
+    """The team's to-dos from a call get their priority and reason: the kind's own, then the caller's interest
+    level (hot is high, cold is low); why a person is needed becomes a to-do of its own, or the fee one's reason."""
+    why = _text(fields.get("handoff_reason"))[:200]
+    if why and not d.cancel_ai:
+        fee = next((t for t in d.tasks if t.kind == "price_callback"), None)
+        if fee is not None:
+            fee.reason = f"Asked about the fee. Why a person is needed: {why}"
+        else:
+            d.tasks.append(TaskPlan("handoff", f"Talk to them: {why}"[:200], "team", now,
+                                    reason=f"Why a person is needed: {why}"))
+    level = interest_level(fields)
+    for t in d.tasks:
+        if t.owner != "team":
+            continue
+        priority, reason = TASK_PRIORITY.get(t.kind, ("", ""))
+        t.priority, t.reason = t.priority or priority, t.reason or reason
+        if level == "hot" and t.priority != "high":
+            t.priority, t.reason = "high", (t.reason + "; " if t.reason else "") + "Interest: hot"
+        elif level == "cold" and t.priority == "medium":
+            t.priority, t.reason = "low", (t.reason + "; " if t.reason else "") + "Interest: cold"
+
+
 def list_for(kind: str, segment: str) -> str:
     """The list on their side: a college contact's "Contact attempted" is "Contacted", a student's "Meeting booked"
     is "Interested"."""
@@ -208,6 +249,8 @@ class TaskPlan:
     owner: str  # 'ai' or 'team'
     due_at: datetime | None = None
     detail: str = ""  # what it is about, where one kind has several: the course of a send_course (migrations/0059)
+    priority: str = ""  # 'high', 'medium', 'low'; '' is the kind's own (TASK_PRIORITY), else from the due time
+    reason: str = ""  # why it is there, in a few words (migrations/0068)
 
 
 @dataclass
@@ -359,6 +402,7 @@ def decide(call: CallFacts, person: dict | None, now: datetime, tz: ZoneInfo, ha
     d.segment = list_for(d.kind, d.segment)
     if was:  # never back down the list
         d.segment = onward(list_for(d.kind, was), d.segment)
+    _prioritise(d, call.fields, now)
     return d
 
 
@@ -511,10 +555,12 @@ async def refresh_summary(q, person_id) -> None:
 
 
 async def _open_task(q, person_id, plan: TaskPlan) -> None:
-    await q.execute("INSERT INTO pipeline_tasks (workspace_id, person_id, kind, title, owner, due_at, detail)"
-                    " VALUES (%(ws)s, %(p)s, %(k)s, %(t)s, %(o)s, %(d)s, %(x)s)"
+    priority, reason = TASK_PRIORITY.get(plan.kind, ("", ""))
+    await q.execute("INSERT INTO pipeline_tasks (workspace_id, person_id, kind, title, owner, due_at, detail, priority,"
+                    " reason) VALUES (%(ws)s, %(p)s, %(k)s, %(t)s, %(o)s, %(d)s, %(x)s, %(pr)s, %(why)s)"
                     " ON CONFLICT (person_id, kind, detail) WHERE status = 'open' DO NOTHING",
-                    p=person_id, k=plan.kind, t=plan.title[:200], o=plan.owner, d=plan.due_at, x=plan.detail[:120])
+                    p=person_id, k=plan.kind, t=plan.title[:200], o=plan.owner, d=plan.due_at, x=plan.detail[:120],
+                    pr=plan.priority or priority, why=(plan.reason or reason)[:300])
 
 
 async def _cancel(q, person_id, why: str, *, ai_only: bool = False, kinds: tuple[str, ...] = ()) -> None:
@@ -775,6 +821,17 @@ CALL_NOTES = {"interest_level": "Interest level", "objections": "Objections", "n
               "handoff_reason": "Why a person is needed"}
 ROLE_NAMES = {"hod": "HOD", "placement_officer": "Placement officer", "principal": "Principal"}  # a college contact's
 
+# The steps only the team takes, a button each on a person's page (part 4); Enrolled has its own, with the batch.
+TEAM_STEPS = {"student": ("qualified", "lost"),
+              "hod": ("meeting_completed", "proposal", "partnership_confirmed", "follow_up_later")}
+# What a team move makes needless: a meeting held or past it, no reminders or meeting to-dos; enrolled, the chasing.
+MOVE_DONE = {"meeting_completed": ("meeting_reminder", "wa_meeting_reminder", "fix_meeting", "confirm_meeting"),
+             "proposal": ("meeting_reminder", "wa_meeting_reminder", "fix_meeting", "confirm_meeting"),
+             "partnership_confirmed": ("meeting_reminder", "wa_meeting_reminder", "fix_meeting", "confirm_meeting",
+                                       "first_call", "short_callback"),
+             "enrolled": ("send_brochure", "ask_resume", "short_callback", "follow_up_phone", "interest_followup",
+                          "resume_chase", "first_call"),
+             "qualified": ("interest_followup", "short_callback", "first_call")}
 ACTIONS = {"enrolled": "Marked enrolled", "no": "Marked no", "stop": "Stopped all contact", "reopen": "Opened again",
            "meeting": "Set the meeting", "move": "Moved to a list", "type": "Changed who they are"}
 
@@ -845,6 +902,8 @@ async def act(db: Database, session: Session, person_id: str, action: str, field
                             " AND id = %(id)s", id=pid, s=segment)
             if segment in CLOSED:
                 await _cancel(q, pid, f"Moved to {SEGMENTS[segment][0]} by the team", ai_only=True)
+            elif segment in MOVE_DONE:
+                await _cancel(q, pid, f"Moved to {SEGMENTS[segment][0]} by the team", kinds=MOVE_DONE[segment])
             await _team_event(q, session, pid, f"Moved from {_label(person['segment'])} to {SEGMENTS[segment][0]}.")
         elif action == "type":
             ctype = _text(fields.get("contact_type"))
@@ -961,10 +1020,11 @@ async def home(db: Database, session: Session, now: datetime, funnel_range: str 
             "SELECT segment, count(*) AS n FROM pipeline_people WHERE workspace_id = %(ws)s GROUP BY segment")}
         end_of_day = datetime.combine(now.astimezone(tz).date() + timedelta(days=1), time(0), tzinfo=tz)
         team = await q.all(
-            "SELECT t.id, t.title, t.due_at, p.id AS person_id, p.name, p.phone, p.segment FROM pipeline_tasks t"
+            f"SELECT t.id, t.title, t.due_at, t.reason, ({PRIORITY_SQL}) AS priority, p.id AS person_id, p.name, p.phone,"
+            " p.segment FROM pipeline_tasks t"
             " JOIN pipeline_people p ON p.id = t.person_id WHERE t.workspace_id = %(ws)s AND t.status = 'open'"
-            " AND t.owner = 'team' AND (t.due_at IS NULL OR t.due_at < %(end)s) ORDER BY t.due_at NULLS LAST LIMIT 30",
-            end=end_of_day)
+            " AND t.owner = 'team' AND (t.due_at IS NULL OR t.due_at < %(end)s)"
+            f" ORDER BY {PRIORITY_ORDER}, t.due_at NULLS LAST LIMIT 30", end=end_of_day, now=now)
         ai = await q.all(
             "SELECT t.id, t.title, t.due_at, p.id AS person_id, p.name, p.phone FROM pipeline_tasks t"
             " JOIN pipeline_people p ON p.id = t.person_id WHERE t.workspace_id = %(ws)s AND t.status = 'open'"
@@ -1020,9 +1080,12 @@ PEOPLE_MORE = {"resume": "Sent a resume", "whatsapp": "WhatsApp allowed", "stopp
 
 
 async def people(db: Database, session: Session, list_key: str, search: str, page: int, kind: str = "",
-                 since: str = "", more: tuple[str, ...] = (), now: datetime | None = None) -> dict:
-    """People, filtered by list (stage), kind, last activity and the "More filters" (resume, WhatsApp allowed,
-    contact stopped), searched by name, number (spaces and +91 ignored) or college."""
+                 since: str = "", more: tuple[str, ...] = (), now: datetime | None = None, flag: str = "",
+                 who: str = "", level: str = "") -> dict:
+    """People, filtered by list (stage), kind, last activity, a flag (Call again, Fee enquiry ...), who they are
+    (contact type), how interested they sounded on the calls (hot, warm, cold: the noted interest_level) and the
+    "More filters" (resume, WhatsApp allowed, contact stopped), searched by name, number (spaces and +91 ignored) or
+    college."""
     if list_key in ("students", "hods"):  # the old list links: a kind
         kind, list_key = list_key[:-1], ""
     list_key = OLD_LISTS.get(list_key, list_key)
@@ -1030,6 +1093,9 @@ async def people(db: Database, session: Session, list_key: str, search: str, pag
     kind = kind if kind in ("student", "hod") else ""
     since = since if since in PEOPLE_SINCE else ""
     more = tuple(m for m in PEOPLE_MORE if m in more)
+    flag = flag if flag in FLAGS else ""
+    who = who if who in CONTACT_TYPES else ""
+    level = level if level in LEVELS else ""
     search = _text(search)[:60]
     now = now or datetime.now(INDIA)
     async with db.workspace(session.workspace_id, session.user_id) as q:
@@ -1042,6 +1108,15 @@ async def people(db: Database, session: Session, list_key: str, search: str, pag
             where += " AND p.segment = %(seg)s"
         if since:
             where += " AND p.updated_at >= %(from)s"
+        if flag == "waiting_reply":
+            where += " AND p.segment = 'decision_pending' AND p.brochure_sent_at IS NOT NULL"
+        elif flag:
+            where += (" AND EXISTS (SELECT 1 FROM pipeline_tasks x WHERE x.workspace_id = %(ws)s AND x.person_id = p.id"
+                      " AND x.status = 'open' AND x.kind = ANY(%(flag_of)s))")
+        if who:
+            where += " AND p.contact_type = %(who)s"
+        if level:
+            where += " AND p.fields->>'interest_level' ~* %(level_re)s"
         if "resume" in more:
             where += (" AND EXISTS (SELECT 1 FROM pipeline_files f WHERE f.workspace_id = %(ws)s AND f.person_id = p.id"
                       " AND f.kind = 'resume')")
@@ -1057,7 +1132,8 @@ async def people(db: Database, session: Session, list_key: str, search: str, pag
         days = PEOPLE_SINCE[since][1] if since else 0
         start = datetime.combine((now.astimezone(tz) - timedelta(days=days)).date(), time(0), tz)
         args = {"kind": kind, "seg": list_key, "from": start, "like": like, "digits": f"%{digits[-10:]}%",
-                "flag_kinds": list(FLAG_OF_TASK)}
+                "flag_kinds": list(FLAG_OF_TASK), "flag_of": [k for k, f in FLAG_OF_TASK.items() if f == flag],
+                "who": who, "level_re": rf"^\W*{level}\M"}
         total = (await q.one("SELECT count(*) AS n FROM pipeline_people p" + where, **args))["n"]
         rows = await q.all(
             "SELECT p.id, p.name, p.phone, p.kind, p.role, p.college, p.segment, p.no_contact, p.whatsapp_ok, p.summary,"
@@ -1091,13 +1167,16 @@ async def people(db: Database, session: Session, list_key: str, search: str, pag
         + ([("wrong_number", _label("wrong_number"), counts["wrong_number"])] if counts.get("wrong_number") else [])
     college_stages = [(k, _label(k), counts.get(k, 0)) for k in COLLEGE_LISTS]
     stages = student_stages + college_stages
-    filtered = bool(list_key or kind or since or more or search)
+    filtered = bool(list_key or kind or since or more or search or flag or who or level)
     return {"rows": rows, "total": total, "list": list_key, "kind": kind, "since": since, "more": more,
             "search": search, "page": max(1, page), "pages": max(1, -(-total // PAGE_SIZE)), "counts": counts,
             "stages": stages, "stage_groups": [("Students", student_stages), ("Colleges", college_stages)],
             "since_options": PEOPLE_SINCE, "contact_types": CONTACT_TYPES, "more_options": PEOPLE_MORE, "filtered": filtered,
+            "flag": flag, "who": who, "level": level, "flag_options": FLAGS,
+            "level_options": {"hot": "Hot", "warm": "Warm", "cold": "Cold"},
             "kpi": {"total": sum(counts.values()), "students": kinds.get("student", 0), "hods": kinds.get("hod", 0)},
-            "query": {k: v for k, v in (("list", list_key), ("kind", kind), ("since", since), ("q", search))
+            "query": {k: v for k, v in (("list", list_key), ("kind", kind), ("since", since), ("q", search),
+                                        ("flag", flag), ("who", who), ("level", level))
                       if v} | ({"more": list(more)} if more else {}),
             "can_edit": can_edit(session)}
 
@@ -1138,9 +1217,11 @@ async def person(db: Database, session: Session, person_id: str, show: str = "")
         events = await q.all("SELECT at, kind, summary, actor, call_id FROM pipeline_events WHERE workspace_id = %(ws)s"
                              " AND person_id = %(id)s ORDER BY at DESC LIMIT 100", id=pid)
         tasks = await q.all("SELECT t.id, t.kind, t.title, t.owner, t.due_at, t.status, t.result, t.done_at, t.assignee,"
+                            f" t.reason, ({PRIORITY_SQL}) AS priority,"
                             " u.name AS assignee_name, u.phone AS assignee_phone FROM pipeline_tasks t"
                             " LEFT JOIN users u ON u.id = t.assignee WHERE t.workspace_id = %(ws)s AND t.person_id = %(id)s"
-                            " ORDER BY t.status = 'open' DESC, t.due_at NULLS LAST, t.created_at DESC LIMIT 50", id=pid)
+                            " ORDER BY t.status = 'open' DESC, t.due_at NULLS LAST, t.created_at DESC LIMIT 50", id=pid,
+                            now=datetime.now(INDIA))
         team = await members(q)
         for t in tasks:
             t["assignee_name"] = t["assignee_name"] or (mask(t["assignee_phone"]) if t["assignee_phone"] else "")
@@ -1179,6 +1260,7 @@ async def person(db: Database, session: Session, person_id: str, show: str = "")
     open_tasks = [t for t in tasks if t["status"] == "open"]
     return {"person": found, "events": shown, "all_events": len(events), "tasks": tasks, "open_count": len(open_tasks),
             "batches": batches, "can_edit": can_edit(session), "files": files,
+            "team_steps": [(k, _label(k)) for k in TEAM_STEPS[found["kind"]] if k != found["segment"]],
             "move_to": [(k, _label(k)) for k in (COLLEGE_LISTS if found["kind"] == "hod"
                                                  else STUDENT_LISTS + ("wrong_number",)) if k != found["segment"]],
             "contact_types": [(k, v) for k, v in CONTACT_TYPES.items()
@@ -1209,10 +1291,13 @@ TASK_TYPE_SQL = (
     " THEN 'brochure'"
     " WHEN t.kind IN ('first_call', 'short_callback', 'interest_followup') THEN 'ai_call'"
     " ELSE 'other' END")
-# Priority, from when it is due (no column of its own): late is high, due within a day medium, later or undated low.
+# Priority (migrations/0068): late is always high; then the one set from what was said (TaskPlan.priority); with
+# none set, from when it is due: within a day medium, later or undated low.
 PRIORITIES = {"high": "High", "medium": "Medium", "low": "Low"}
 PRIORITY_SQL = ("CASE WHEN t.status <> 'open' THEN '' WHEN t.due_at < %(now)s THEN 'high'"
+                " WHEN t.priority <> '' THEN t.priority"
                 " WHEN t.due_at < %(now)s + interval '24 hours' THEN 'medium' ELSE 'low' END")
+PRIORITY_ORDER = f"array_position(ARRAY['high', 'medium', 'low'], ({PRIORITY_SQL}))"
 TODO_DUE = {"overdue": "Overdue", "today": "Today", "tomorrow": "Tomorrow", "week": "Next 7 days", "none": "No date"}
 TODO_TABS = {"open": "The team's to-dos", "ai": "Planned for the AI", "done": "Done"}
 
@@ -1268,14 +1353,15 @@ async def todo(db: Database, session: Session, show: str, *, assignee: str = "",
         page = min(max(1, page), pages)
         rows = await q.all(
             f"SELECT t.id, t.kind, t.title, t.owner, t.due_at, t.status, t.result, t.done_at, t.created_at,"
-            f" t.person_id, t.assignee, ({TASK_TYPE_SQL}) AS type, ({PRIORITY_SQL}) AS priority,"
+            f" t.person_id, t.assignee, t.reason, ({TASK_TYPE_SQL}) AS type, ({PRIORITY_SQL}) AS priority,"
             " p.name, p.phone, p.kind AS person_kind, p.segment, a.name AS assignee_name, a.phone AS assignee_phone,"
             " d.name AS done_by_name, d.phone AS done_by_phone, o.status AS queue"
             " FROM pipeline_tasks t JOIN pipeline_people p ON p.workspace_id = t.workspace_id AND p.id = t.person_id"
             " LEFT JOIN users a ON a.id = t.assignee LEFT JOIN users d ON d.id = t.done_by"
             " LEFT JOIN LATERAL (SELECT status FROM outbound_calls WHERE workspace_id = %(ws)s"
             " AND pipeline_task_id = t.id ORDER BY created_at DESC LIMIT 1) o ON true" + where
-            + " ORDER BY " + ("t.done_at DESC NULLS LAST" if show == "done" else "t.due_at NULLS LAST, t.created_at")
+            + " ORDER BY " + ("t.done_at DESC NULLS LAST" if show == "done"
+                              else f"{PRIORITY_ORDER}, t.due_at NULLS LAST, t.created_at")
             + ", t.id LIMIT %(n)s OFFSET %(off)s", **args, n=PAGE_SIZE, off=(page - 1) * PAGE_SIZE)
         kpi = await q.one(
             "SELECT count(*) FILTER (WHERE status = 'open' AND owner = 'team') AS team,"
@@ -1379,9 +1465,21 @@ async def daily_body(q, tz: ZoneInfo, now: datetime, name: str) -> tuple[str, st
                          " AND at >= %(s)s AND at < %(e)s", s=start, e=end))["n"]
     counts = {r["segment"]: r["n"] for r in await q.all(
         "SELECT segment, count(*) AS n FROM pipeline_people WHERE workspace_id = %(ws)s GROUP BY segment")}
-    team = await q.all("SELECT t.title, t.due_at, p.name, p.phone FROM pipeline_tasks t JOIN pipeline_people p"
+    team = await q.all(f"SELECT t.title, t.due_at, t.reason, {PRIORITY_SQL} AS priority, p.name, p.phone"
+                       " FROM pipeline_tasks t JOIN pipeline_people p"
                        " ON p.id = t.person_id WHERE t.workspace_id = %(ws)s AND t.status = 'open' AND t.owner = 'team'"
-                       " ORDER BY t.due_at NULLS LAST LIMIT 30")
+                       f" ORDER BY {PRIORITY_ORDER}, t.due_at NULLS LAST LIMIT 30", now=now)
+    flagged = {r["kind"]: r["n"] for r in await q.all(
+        "SELECT kind, count(DISTINCT person_id) AS n FROM pipeline_tasks WHERE workspace_id = %(ws)s"
+        " AND status = 'open' AND kind = ANY(%(k)s) GROUP BY kind", k=list(FLAG_OF_TASK))}
+    flag_n: dict[str, int] = {}
+    for kind_, n in flagged.items():
+        flag_n[FLAG_OF_TASK[kind_]] = flag_n.get(FLAG_OF_TASK[kind_], 0) + n
+    waiting = (await q.one("SELECT count(*) AS n FROM pipeline_people WHERE workspace_id = %(ws)s"
+                           " AND segment = 'decision_pending' AND brochure_sent_at IS NOT NULL"))["n"]
+    if waiting:
+        flag_n["waiting_reply"] = waiting
+    high = sum(1 for t in team if t["priority"] == "high")
     ai = (await q.one("SELECT count(*) AS n FROM pipeline_tasks WHERE workspace_id = %(ws)s AND status = 'open'"
                       " AND owner = 'ai'"))["n"]
     if not (calls or team or ai):
@@ -1390,14 +1488,18 @@ async def daily_body(q, tz: ZoneInfo, now: datetime, name: str) -> tuple[str, st
              "Students: " + (", ".join(f"{_label(k)} {counts[k]}" for k in STUDENT_LISTS if counts.get(k)) or "none"),
              "Colleges: " + (", ".join(f"{_label(k)} {counts[k]}" for k in COLLEGE_LISTS if counts.get(k)) or "none"),
              ""]
+    if flag_n:
+        lines += ["Flags: " + ", ".join(f"{FLAGS[k]} {flag_n[k]}" for k in FLAGS if flag_n.get(k)), ""]
     if team:
-        lines.append(f"Your to-do list ({len(team)}):")
-        lines += [f"  - {t['title']}: {t['name'] or mask(t['phone'])}" for t in team]
+        lines.append(f"Your to-do list ({len(team)}" + (f", {high} high priority" if high else "") + "):")
+        lines += [f"  - {'[High] ' if t['priority'] == 'high' else ''}{t['title']}: {t['name'] or mask(t['phone'])}"
+                  + (f" ({t['reason']})" if t["reason"] else "") for t in team]
         lines.append("")
     if ai:
         lines.append(f"Planned for the AI: {ai}.")
     lines.append("Open the Pipeline in Callvilo for the details.")
-    subject = f"{name} daily: {calls} call{'' if calls == 1 else 's'}, {len(team)} to-do{'' if len(team) == 1 else 's'}"
+    subject = (f"{name} daily: {calls} call{'' if calls == 1 else 's'}, {len(team)} to-do{'' if len(team) == 1 else 's'}"
+               + (f" ({high} high priority)" if high else ""))
     return subject, "\n".join(lines) + "\n"
 
 

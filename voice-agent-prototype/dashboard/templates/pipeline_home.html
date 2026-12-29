@@ -63,7 +63,7 @@
       <ul class="plx-feed">
         {% for t in team_tasks[:6] %}
         <li><span class="plx-feed-icon{% if t.due_at and t.due_at < now %} plx-feed-late{% endif %}">{{ icon("alert" if t.due_at and t.due_at < now else "check", 16) }}</span>
-          <span class="plx-feed-text"><a href="/pipeline/people/{{ t.person_id }}"><strong>{{ t.name or (t.phone | mask) }}</strong></a><span>{{ t.title }}</span></span>
+          <span class="plx-feed-text"><a href="/pipeline/people/{{ t.person_id }}"><strong>{{ t.name or (t.phone | mask) }}</strong></a><span>{{ t.title }}{% if t.priority == "high" %} {{ ui.badge("high", "High") }}{% endif %}</span>{% if t.reason %}<small class="plx-task-reason">{{ t.reason }}</small>{% endif %}</span>
           {% if t.due_at %}<time class="{{ 'is-late' if t.due_at < now }}" datetime="{{ t.due_at.isoformat() }}">{{ t.due_at.astimezone(tz).strftime("%-I:%M %p") if t.due_at.astimezone(tz).date() == now.date() else t.due_at.astimezone(tz).strftime("%-d %b") }}</time>{% endif %}</li>
         {% endfor %}
       </ul>

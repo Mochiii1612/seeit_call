@@ -6,8 +6,8 @@ Short notes for whoever works on the other part. Newest first.
 ## 26 Dec 2026: the Pipeline, part 5 (MayInKrish pilot): the lists in a Google Sheet → anything touching Google sign-in or the OAuth client
 
 - **What:** `dashboard/pipeline_sheet.py`: the owner (or a manager) connects a Google account on the Pipeline's Overview;
-  Callvilo makes one spreadsheet in its Drive (tabs Interested, Waiting for reply, Call again, No, HODs, To-do, All
-  calls) and `pipeline_forever` rewrites it every minute when the lists changed (`pipeline_sheets.rows_hash`), RAW
+  Callvilo makes one spreadsheet in its Drive (tabs Interested, Deciding, Call again, Enrolled, Closed, Colleges,
+  To-do, All calls since 29 Dec) and `pipeline_forever` rewrites it every minute when the lists changed (`pipeline_sheets.rows_hash`), RAW
   (no formulas). Nothing is read back. Migration 0053.
 - **Google:** scope `drive.file` only (+ openid email), same OAuth client as sign-in and Calendar, redirect
   `DASHBOARD_URL/pipeline/sheet/callback`: **add it to the client's redirect URIs, enable the Google Sheets API in the
@@ -98,6 +98,16 @@ Short notes for whoever works on the other part. Newest first.
   Task's details to collect, never "still needed" on the goal checklist, never told back on a later call, but noted
   after the call like the rest. A person's page shows them under "Noted from the calls". An employee hired before
   keeps its own details until they are changed and it is published again.
+- **The team's steps and priorities** (29 Dec 2026, part 4, migration 0068): `pipeline_tasks.priority` (high,
+  medium, low) and `reason`. `TASK_PRIORITY` gives each team to-do kind its own (a fee question high); a noted
+  interest level of hot raises it to high, cold lowers medium to low (`_prioritise`); a noted reason why a person is
+  needed becomes a high "Talk to them" to-do (kind `handoff`), or the fee to-do's reason. An overdue to-do is always
+  high (`PRIORITY_SQL`); the To-do list, Overview, a person's page, the sheet and the 9 AM email go highest first and
+  show the reason. A person's page has the team-only steps as buttons (`TEAM_STEPS`: Qualified and Lost for a
+  student; Meeting completed, Proposal, Partnership confirmed and Follow-up later for a college); `MOVE_DONE` cancels
+  the to-dos a step makes needless. People filters: flag, who they are, interest (hot, warm, cold). The sheet's tabs
+  are now Interested, Deciding, Call again, Enrolled, Closed, Colleges, To-do (with Priority and Why), All calls; a
+  sheet made before gets the new tabs added and keeps its old ones, no longer written.
 - **The AI's to-dos only wait** until part 3 (WhatsApp) and part 4 (automatic calls) carry them out.
 - **Test numbers** (`workspaces.pilot_numbers`, ≤50, Overview): while there are any, only these can be added by hand
   (and, in later parts, messaged or called). The overall summary is put together from the fields (no paid request).

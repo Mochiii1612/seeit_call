@@ -1592,7 +1592,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         except ValueError:
             number = 1
         view = await pipeline.people(db, session, qp.get("list", ""), qp.get("q", ""), number, qp.get("kind", ""),
-                                     qp.get("since", ""), tuple(qp.getlist("more")), datetime.now(pipeline_tz()))
+                                     qp.get("since", ""), tuple(qp.getlist("more")), datetime.now(pipeline_tz()),
+                                     qp.get("flag", ""), qp.get("who", ""), qp.get("level", ""))
         view |= {"lists": await pipeline_upload.ready_view(db, session), "n": qp.get("n", "")[:6],
                  "left": qp.get("left", "")[:6]}
         return await pipeline_view(request, session, "pipeline_people.html", view, {"typed": {}, **(extra or {})}, status)

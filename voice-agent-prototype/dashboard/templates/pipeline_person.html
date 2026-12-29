@@ -130,6 +130,12 @@
         <button class="btn btn-danger" type="submit" name="what" value="stop" data-confirm="Stop all contact with {{ person.name or 'this person' }}? No more calls or WhatsApp messages, and the number goes on the do-not-call list.">{{ icon("x-circle", 15) }}Stop all contact</button></form>
       {% endif %}
     </div>
+    {% if team_steps %}
+    <form method="post" action="/pipeline/people/{{ person.id }}" class="plx-act-row plx-team-steps">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="what" value="move">
+      {% for key, label in team_steps %}<button class="btn btn-quiet" type="submit" name="segment" value="{{ key }}"{% if key == "lost" %} data-confirm="Move {{ person.name or 'them' }} to Lost / inactive? The AI's calls and messages for them stop."{% endif %}>{{ label }}</button>{% endfor %}
+    </form>
+    {% endif %}
     <form method="post" action="/pipeline/people/{{ person.id }}" class="plx-act">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <label class="field-label" for="move-to">Move to list</label>
@@ -161,7 +167,9 @@
         <div class="plx-task-top">
           <span class="plx-owner{% if t.owner == 'ai' %} plx-owner-ai{% endif %}">{{ "AI" if t.owner == "ai" else (t.assignee_name or "Team") }}</span>
           <span class="plx-task-title">{{ t.title }}</span>
+          {% if t.status == "open" and t.owner == "team" and t.priority == "high" %}{{ ui.badge("high", "High") }}{% endif %}
         </div>
+        {% if t.reason and t.status == "open" %}<p class="plx-small pl-muted plx-task-reason">{{ t.reason }}</p>{% endif %}
         {% if t.due_at and t.status == "open" %}<p class="plx-small pl-muted">Due {{ t.due_at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }}</p>{% endif %}
         {% if t.status != "open" %}<p class="plx-small pl-muted">{{ "Done" if t.status == "done" else "Dropped" }}{% if t.result %}: {{ t.result }}{% endif %}</p>{% endif %}
         {% if can_edit and t.status == "open" %}
