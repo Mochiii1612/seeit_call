@@ -6,7 +6,7 @@
   {% if upload_error %}<div class="alert alert-error" role="alert">{{ upload_error }}</div>{% endif %}
   {% if report %}
   <div class="alert alert-notice plx-report" role="status">
-    <p><strong>{{ report.added }} of {{ report.rows }} {{ "row" if report.rows == 1 else "rows" }} added</strong> from the {{ "Students" if report.sheet == "students" else "Colleges" }} sheet{% if report.added %}, waiting for Start calling{% endif %}.</p>
+    <p><strong>{{ report.added }} of {{ report.rows }} {{ "row" if report.rows == 1 else "rows" }} added</strong> from the {{ "Students" if report.sheet == "students" else "Colleges" }} sheet{% if report.added %}, waiting for Start calling{% endif %}.{% if report.again %} {{ report.again }} {{ "was" if report.again == 1 else "were" }} already on your list and will be called again.{% endif %}</p>
     {% if report.skipped_text %}
     <details{% if report.skipped_text | count <= 5 %} open{% endif %}><summary>{{ report.skipped_text | count + report.more_skipped }} not added, and why</summary>
       <ul>{% for line in report.skipped_text %}<li>{{ line }}</li>{% endfor %}{% if report.more_skipped %}<li>and {{ report.more_skipped }} more</li>{% endif %}</ul>

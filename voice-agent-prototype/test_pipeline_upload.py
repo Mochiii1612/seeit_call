@@ -176,7 +176,8 @@ def flow(urls) -> None:
         pilot = ["+919800000601", "+919800000602", "+919800000603", "+919800000604"]
         admin(urls, "UPDATE workspaces SET name = 'Example Placements', pipeline = true, pipeline_since = now(),"
                     " pilot_numbers = %s WHERE id = %s", pilot, ws)
-        admin(urls, "INSERT INTO pipeline_people (workspace_id, phone, name) VALUES (%s, '+919800000609', 'Old')", ws)
+        admin(urls, "INSERT INTO pipeline_people (workspace_id, phone, name, kind) VALUES (%s, '+919800000609', 'Old',"
+                    " 'hod')", ws)
         admin(urls, "INSERT INTO do_not_call (workspace_id, number, source) VALUES (%s, '+919800000608', 'caller')", ws)
 
         print("\nthe People page")
@@ -196,7 +197,7 @@ def flow(urls) -> None:
             ["Said no", "9800000608"],
             ["", "9800000607"]]))
         check("an upload: 3 added, the rest said with why", r.status_code == 200 and "3 of 6 rows added" in r.text
-              and "Row 6: Old one: Already on your list" in r.text and "Row 7: Said no: Asked not to be called"
+              and "Row 6: Old one: On your list as a college contact" in r.text and "Row 7: Said no: Asked not to be called"
               in r.text and "Row 8: No name" in r.text, r.text[r.text.find("Lists from"):][:1500])
         rows = admin(urls, "SELECT phone, source, ready_to_call, interest, fields->>'city' FROM pipeline_people"
                            " WHERE workspace_id = %s AND source = 'upload' ORDER BY phone", ws)
@@ -246,6 +247,19 @@ def flow(urls) -> None:
               and got == [("first_call", "open")], (pilot, got))
         check("  logged", admin(urls, "SELECT count(*) FROM activity_log WHERE action ="
                                       " 'pipeline.pilot_numbers' AND after LIKE %s", "%1 added from the Students list%")[0][0] == 1)
+
+        print("\nsomeone already called, uploaded again (29 Dec 2026: the user, testing)")
+        admin(urls, "UPDATE pipeline_tasks SET status = 'done' WHERE workspace_id = %s", ws)
+        r = upload(client, "students", "again.csv", b"Name,Phone\nSita again,9800000601\n")
+        check("added again: waits to be called, the page says so", "1 of 1 row added" in r.text
+              and "1 was already on your list and will be called again" in r.text, r.text[r.text.find("plx-report"):][:600])
+        name, ready = admin(urls, "SELECT name, ready_to_call FROM pipeline_people WHERE phone = '+919800000601'")[0]
+        check("  the same person, details kept, waiting", (name, ready) == ("Sita", True), (name, ready))
+        r = post(client, "/pipeline/start-calling", {"which": "students"})
+        got = admin(urls, "SELECT count(*) FROM pipeline_tasks t JOIN pipeline_people p ON p.id = t.person_id"
+                          " WHERE p.phone = '+919800000601' AND t.kind = 'first_call' AND t.status = 'open'")[0][0]
+        check("  Start calling: a new call for them", "n=1" in r.headers.get("location", "") and got == 1,
+              (r.headers.get("location"), got))
 
         print("\nthe colleges")
         r = upload(client, "colleges", "colleges.csv",

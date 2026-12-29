@@ -293,7 +293,8 @@ def read_sheet(which: str, filename: str, data: bytes) -> tuple[list[dict], list
 
 async def import_sheet(db: Database, session: Session, which: str, filename: str, data: bytes,
                        ip: str | None) -> dict:
-    """Adds the sheet's people (waiting for Start calling) and records the upload: {"added", "rows", "skipped":
+    """Adds the sheet's people (waiting for Start calling; someone already on the list waits to be called again,
+    "again" of "added") and records the upload: {"added", "again", "rows", "skipped":
     [(row, name or number, why)]}."""
     if not pipeline.can_edit(session):
         raise Refused("Only the workspace's owner or a manager can upload lists.")
@@ -303,21 +304,36 @@ async def import_sheet(db: Database, session: Session, which: str, filename: str
         raise Refused("Choose a file first.")
     people, bad = read_sheet(which, filename, data)
     skipped = [(n, "", why) for n, why in bad]
-    added = 0
+    added = again = 0
     kind = "student" if which == "students" else "hod"
     async with db.workspace(session.workspace_id, session.user_id) as q:
         await pipeline._on(q)
-        have = {r["phone"] for r in await q.all("SELECT phone FROM pipeline_people WHERE workspace_id = %(ws)s"
-                                                 " AND phone = ANY(%(p)s)", p=[p["phone"] for p in people])}
+        have = {r["phone"]: r for r in await q.all(
+            "SELECT id, phone, kind, no_contact FROM pipeline_people WHERE workspace_id = %(ws)s"
+            " AND phone = ANY(%(p)s)", p=[p["phone"] for p in people])}
         blocked = {r["number"] for r in await q.all("SELECT number FROM do_not_call WHERE workspace_id = %(ws)s"
                                                      " AND number = ANY(%(p)s)", p=[p["phone"] for p in people])}
         for p in people:
             who = p["name"]
-            if p["phone"] in have:
-                skipped.append((p["row"], who, "Already on your list"))
-                continue
-            if p["phone"] in blocked or await ai_skip.skips(q, p["phone"]):
+            if p["phone"] in blocked or await ai_skip.skips(q, p["phone"]) or have.get(p["phone"], {}).get("no_contact"):
                 skipped.append((p["row"], who, "Asked not to be called"))
+                continue
+            if p["phone"] in have:
+                # 29 Dec 2026 (the user, testing): someone already on the list, called or not, waits to be called
+                # again; their details and lists stay as they are
+                old = have[p["phone"]]
+                if old["kind"] != kind:
+                    skipped.append((p["row"], who, "On your list as a college contact: upload them in the Colleges box"
+                                    if old["kind"] == "hod" else "On your list as a student: upload them in the"
+                                    " Students box"))
+                    continue
+                await q.execute("UPDATE pipeline_people SET ready_to_call = true, updated_at = now()"
+                                " WHERE workspace_id = %(ws)s AND id = %(id)s", id=old["id"])
+                await pipeline._team_event(q, session, old["id"], f"In the {SHEET_TITLES[which]} sheet again"
+                                           f" ({_safe_name(filename)}), uploaded by {session.name or 'the team'}:"
+                                           " waits for Start calling.")
+                added += 1
+                again += 1
                 continue
             extra = {k: p[k] for k in ("city", "email", "notes", "students_count") if p.get(k)}
             row = await q.one(
@@ -343,7 +359,8 @@ async def import_sheet(db: Database, session: Session, which: str, filename: str
                         k=json.dumps([{"row": n, "who": w, "why": y} for n, w, y in skipped[:200]]), u=session.user_id)
         await activity.add(q, session, "pipeline.uploaded", target=f"The {SHEET_TITLES[which]} sheet",
                            after=f"{added} added, {len(skipped)} not", ip=ip)
-    return {"sheet": which, "added": added, "rows": len(people) + len(bad), "skipped": skipped[:SHOWN_SKIPS],
+    return {"sheet": which, "added": added, "again": again, "rows": len(people) + len(bad),
+            "skipped": skipped[:SHOWN_SKIPS],
             "more_skipped": max(0, len(skipped) - SHOWN_SKIPS)}
 
 
