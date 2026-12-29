@@ -125,6 +125,8 @@ def make_workspace(conn, name: str, phone: str) -> dict:
     conn.execute("INSERT INTO pipeline_uploads (workspace_id, sheet, filename) VALUES (%s, 'students', 's.xlsx')",
                  (ws,))
     conn.execute("INSERT INTO pipeline_runs (workspace_id, sheet) VALUES (%s, 'students')", (ws,))
+    conn.execute("INSERT INTO pipeline_call_outcomes (workspace_id, person_id, direction, status, outcome, auto_outcome)"
+                 " VALUES (%s, %s, 'inbound', 'talked', 'interested', 'interested')", (ws, ids["person"]))
     return ids
 
 

@@ -54,7 +54,7 @@ from email.policy import HTTP
 from markupsafe import Markup, escape
 
 from dashboard import whatsapp, whatsapp_api, whatsapp_brain, whatsapp_web
-from dashboard import activity, ai_skip, pipeline, pipeline_bell, pipeline_calls, pipeline_live, pipeline_pilot as pilot_checklist, pipeline_sheet, pipeline_train, pipeline_upload, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
+from dashboard import activity, ai_skip, pipeline, pipeline_bell, pipeline_calls, pipeline_live, pipeline_outcomes, pipeline_pilot as pilot_checklist, pipeline_sheet, pipeline_train, pipeline_upload, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, backend_of, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -1772,7 +1772,26 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         view = await pipeline.person(db, session, person_id, request.query_params.get("show", ""))
         if view is None:
             return RedirectResponse("/pipeline/people", status_code=303)
-        return await pipeline_view(request, session, "pipeline_person.html", view, extra, status)
+        outcomes = {"outcomes": await pipeline_outcomes.person_outcomes(db, session, view["person"]["id"]),
+                    "outcome_choices": pipeline_outcomes.OUTCOMES, "step_labels": pipeline.STEP_LABELS}
+        return await pipeline_view(request, session, "pipeline_person.html", view, {**outcomes, **(extra or {})},
+                                   status)
+
+    @app.post("/pipeline/outcomes/{outcome_id}")
+    async def pipeline_outcome_correct(request: Request, outcome_id: str) -> Response:
+        """The team corrects a call's outcome (phase 2, dashboard/pipeline_outcomes.py)."""
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        try:
+            person_id = await pipeline_outcomes.correct(db, session, outcome_id, fields.get("outcome", ""),
+                                                        fields.get("note", ""), client_ip(request))
+        except pipeline.Refused as exc:
+            return Response(str(exc), status_code=400, media_type="text/plain")
+        return RedirectResponse(f"/pipeline/people/{quote(person_id, safe='')}?done=outcome#outcomes", status_code=303)
 
     @app.get("/pipeline/people/{person_id}")
     async def pipeline_person(request: Request, person_id: str) -> Response:
@@ -2900,10 +2919,23 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if not dialer.token_ok(settings.secret, oid, given):
             log.warning("outbound: REJECTED a hang-up callback for %s with a wrong token", oid[:8])
             return Response(status_code=404)
-        await request.body()  # read and dropped: the queue row knows the rest
-        status = await dialer.hung_up(db, oid)
-        log.info("outbound %s: Vobiz says the call ended; %s", oid[:8],
-                 f"not answered, now {status}" if status else "answered or already closed: nothing to do")
+        # 29 Dec 2026: the hang-up cause tells busy, no answer and a number that doesn't exist apart (only the
+        # cause fields are read and logged, never the numbers)
+        try:
+            said = {k: v[:80] for k, v in parse_qsl((await request.body()).decode("utf-8", "replace")[:20000])
+                    if "hangupcause" in k.lower().replace("_", "")}
+        except Exception:  # noqa: BLE001 - not a form: as before, a no answer
+            said = {}
+        outcome, cause = pipeline_outcomes.hangup_status(said)
+        why = {"busy": "Busy", "invalid_number": "Invalid number", "failed": "Call failed"}.get(outcome, "No answer")
+        status, ws = await dialer.hung_up_why(db, oid, why, cause, outcome == "invalid_number")
+        log.info("outbound %s: Vobiz says the call ended (%s); %s", oid[:8], cause or "no cause given",
+                 f"not answered ({why}), now {status}" if status else "answered or already closed: nothing to do")
+        if status and ws:
+            try:
+                await pipeline_outcomes.record_try(db, ws, oid, outcome, cause=cause, why=why)
+            except Exception as exc:  # noqa: BLE001 - the outcome is a record; Vobiz gets its answer
+                log.warning("outbound %s: outcome not written: %s", oid[:8], type(exc).__name__)
         return Response("ok\n", media_type="text/plain")
 
     CALLS_OUT_DONE = {"on": "AI callbacks are on.", "off": "AI callbacks are off. Calls waiting stay in the queue, paused.",

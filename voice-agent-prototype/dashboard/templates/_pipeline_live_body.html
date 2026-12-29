@@ -22,7 +22,7 @@
         <li class="plx-tile-blue"><strong>{{ f.talked }}</strong><span>Talked</span><small>Picked up and spoke</small></li>
         <li class="plx-tile-violet"><strong>{{ f.calling }}</strong><span>Calling now</span><small>One at a time</small></li>
         <li class="plx-tile-plain"><strong>{{ f.remaining }}</strong><span>Waiting</span><small>Not called yet</small></li>
-        <li class="plx-tile-amber"><strong>{{ f.not_reached }}</strong><span>Not reached</span><small>No answer after the tries</small></li>
+        <li class="plx-tile-amber"><strong>{{ f.not_reached }}</strong><span>Not reached</span><small>{{ f.not_reached_why or "No answer after the tries" }}</small></li>
         <li class="plx-tile-green"><strong>{{ f.interested }}</strong><span>Interested</span><small>{% if f.interest_rate is not none %}{{ f.interest_rate }}% of those talked to{% else %}After the call{% endif %}</small></li>
         <li class="plx-tile-plain"><strong>{{ f.deciding }}</strong><span>Deciding</span><small>Talked, not decided</small></li>
         <li class="plx-tile-amber"><strong>{{ f.callbacks }}</strong><span>Call back</span><small>A call back is planned</small></li>
@@ -85,6 +85,29 @@
     </section>
   </div>
 
+  <div class="plx-live-grid plx-live-grid-2">
+  <section class="plx-card plx-live-outcomes" aria-label="How the calls ended, by outcome">
+    <div class="plx-card-head"><h2>{{ icon("funnel", 18) }}Call outcomes</h2><p>The latest outcome of each person's call in this run</p></div>
+    {% if dist %}
+    <div class="plx-donut-wrap">
+      <svg class="plx-donut" viewBox="0 0 42 42" role="img" aria-label="{% for d in dist %}{{ d.label }} {{ d.n }}{{ ', ' if not loop.last }}{% endfor %}">
+        <circle class="plx-donut-hole" cx="21" cy="21" r="15.915" fill="none" stroke-width="5"></circle>
+        {% set ns = namespace(at=0) %}
+        {% for d in dist %}
+        <circle class="plx-oc-{{ d.key }}" cx="21" cy="21" r="15.915" fill="none" stroke-width="5"
+                stroke-dasharray="{{ d.pct }} {{ 100 - d.pct }}" stroke-dashoffset="{{ 25 - ns.at }}"></circle>
+        {% set ns.at = ns.at + d.pct %}
+        {% endfor %}
+        <text x="21" y="21" class="plx-donut-n">{{ dist_total }}</text>
+        <text x="21" y="26.5" class="plx-donut-l">{{ "call" if dist_total == 1 else "calls" }}</text>
+      </svg>
+      <ul class="plx-donut-legend">
+        {% for d in dist %}<li><span class="plx-dot plx-oc-{{ d.key }}" aria-hidden="true"></span>{{ d.label }}<strong>{{ d.n }}</strong><small>{{ d.pct | round(1) }}%</small></li>{% endfor %}
+      </ul>
+    </div>
+    {% else %}{{ ui.empty("No outcomes yet", "Each call's outcome shows here as it ends.") }}{% endif %}
+  </section>
+
   <section class="plx-card plx-live-funnel" aria-label="From the list to interested">
     <div class="plx-card-head"><h2>{{ icon("funnel", 18) }}From the list to interested</h2>{% if f.reach_rate is not none %}<p>{{ f.reach_rate }}% of the calls tried were picked up</p>{% endif %}</div>
     <ol>
@@ -94,4 +117,5 @@
       <li><strong>{{ f.interested }}</strong><span>Interested</span></li>
     </ol>
   </section>
+  </div>
 </div>

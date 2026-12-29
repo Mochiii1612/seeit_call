@@ -9,7 +9,7 @@
   {{ ui.badge(person.segment, person.segment_label) }}
   {% if person.no_contact %}{{ ui.badge("no", "No contact") }}{% endif %}{{ ui.flags(person.flags) }}</p>
 {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
-{% if done %}<div class="alert alert-notice" role="status">{{ {"added": "Added. The AI's first call is planned.", "task": "To-do saved.", "call": "The call is queued: the AI calls in calling hours.", "note": "Note added.", "enrolled": "Marked enrolled.", "no": "Marked no.", "stop": "All contact stopped.", "reopen": "Opened again.", "meeting": "Meeting set.", "move": "Moved.", "type": "Saved."}.get(done, "Done.") }}</div>{% endif %}
+{% if done %}<div class="alert alert-notice" role="status">{{ {"added": "Added. The AI's first call is planned.", "task": "To-do saved.", "call": "The call is queued: the AI calls in calling hours.", "note": "Note added.", "enrolled": "Marked enrolled.", "no": "Marked no.", "stop": "All contact stopped.", "reopen": "Opened again.", "meeting": "Meeting set.", "move": "Moved.", "type": "Saved.", "outcome": "The call's outcome is corrected."}.get(done, "Done.") }}</div>{% endif %}
 
 <div class="plx-person">
 <div class="plx-person-main">
@@ -56,6 +56,50 @@
     <p class="pl-muted plx-small">The AI notes these from what was said; it never asks for them.</p>
   </section>
   {% endif %}
+
+  {# Call outcomes (29 Dec 2026, phase 2; dashboard/pipeline_outcomes.py): one row a call or try, the team can correct #}
+  <section class="plx-card" aria-labelledby="outcomes-heading" id="outcomes">
+    <div class="plx-card-head">
+      <h2 id="outcomes-heading">Calls and outcomes</h2>
+      <p>Every call and try, how it ended and what the AI noted. Correct an outcome if it's wrong.</p>
+    </div>
+    {% if outcomes %}
+    <ul class="plx-outcomes">
+      {% for o in outcomes %}
+      <li>
+        <div class="plx-outcome-top">
+          <span class="plx-badge plx-seg-{{ o.tone }}">{{ o.label }}</span>
+          {% for t in o.tag_labels %}<span class="plx-flag">{{ t }}</span>{% endfor %}
+          <span class="plx-outcome-when">{{ o.started_at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }} · {{ "Outgoing" if o.direction == "outbound" else "Incoming" }}{% if o.step %} ({{ step_labels.get(o.step, o.step) }}){% endif %}{% if o.attempt and o.direction == "outbound" %} · try {{ o.attempt }}{% endif %}{% if o.duration_s %} · {{ "%d:%02d" | format(o.duration_s // 60, o.duration_s % 60) }}{% endif %}</span>
+        </div>
+        {% if o.summary %}<p class="plx-outcome-sum">{{ o.summary }}</p>{% endif %}
+        {% if o.intent or o.interest_level or o.questions or o.next_action or o.hangup_cause %}
+        <dl class="plx-outcome-notes">
+          {% if o.intent %}<div><dt>Intent</dt><dd>{{ o.intent }}</dd></div>{% endif %}
+          {% if o.interest_level %}<div><dt>Interest</dt><dd>{{ o.interest_level | capitalize }}</dd></div>{% endif %}
+          {% if o.questions %}<div><dt>Concerns and questions</dt><dd>{{ o.questions }}</dd></div>{% endif %}
+          {% if o.next_action %}<div><dt>Next</dt><dd>{{ o.next_action }}</dd></div>{% endif %}
+          {% if o.hangup_cause %}<div><dt>Line said</dt><dd>{{ o.hangup_cause }}</dd></div>{% endif %}
+        </dl>
+        {% endif %}
+        {% if o.corrected_at %}<p class="plx-outcome-fixed">{{ icon("pencil", 13) }}Corrected by {{ o.corrected_by_name }}, {{ o.corrected_at.astimezone(tz).strftime("%-d %b, %-I:%M %p") }} (Callvilo said {{ o.auto_label }}){% if o.correction_note %}: {{ o.correction_note }}{% endif %}</p>{% endif %}
+        {% if can_edit %}
+        <details class="plx-outcome-fix">
+          <summary>Correct the outcome</summary>
+          <form method="post" action="/pipeline/outcomes/{{ o.id }}">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <label><span class="sr-only">Outcome</span>
+              <select name="outcome">{% for key, (name, _) in outcome_choices.items() %}<option value="{{ key }}"{% if key == o.outcome %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+            <label><span class="sr-only">Why (optional)</span><input class="field" name="note" maxlength="300" placeholder="Why (optional)"></label>
+            <button class="btn btn-quiet" type="submit">Save</button>
+          </form>
+        </details>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}{{ ui.empty("No calls yet.", "Each call and try shows here with how it ended.") }}{% endif %}
+  </section>
 
   <section class="plx-card" aria-labelledby="time-heading" id="timeline">
     <div class="plx-card-head">

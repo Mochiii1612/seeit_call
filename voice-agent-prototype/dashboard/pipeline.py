@@ -618,7 +618,7 @@ async def sort_call(q, call_id, now: datetime) -> str:
     tz = ZoneInfo(place["timezone"] if place and place["timezone"] else "Asia/Kolkata")
     person = await q.one("SELECT * FROM pipeline_people WHERE workspace_id = %(ws)s AND phone = %(p)s FOR UPDATE",
                          p=phone)
-    placed = await q.one("SELECT o.status, o.pipeline_step, o.pipeline_task_id FROM outbound_calls o"
+    placed = await q.one("SELECT o.id, o.status, o.pipeline_step, o.pipeline_task_id FROM outbound_calls o"
                          " WHERE o.workspace_id = %(ws)s AND o.purpose = 'pipeline' AND o.result_call_id = %(c)s",
                          c=call_id) if facts.direction == "outbound" else None
     if placed is not None and person is not None:
@@ -627,6 +627,9 @@ async def sort_call(q, call_id, now: datetime) -> str:
             again = "; the AI will try again" if placed["status"] == "queued" else ""
             await _event(q, person["id"], call_id, facts.started_at,
                          f"Outgoing call ({step}), {duration_text(facts.duration_s)}: nobody spoke{again}.")
+            from dashboard import pipeline_outcomes  # its outcome (phase 2, 29 Dec 2026)
+            await pipeline_outcomes.record_call(q, person_id=person["id"], call_id=call_id, facts=facts, d=None,
+                                                placed=placed)
             return f"call {str(call_id)[:8]} ({mask(phone)}): {step}, nobody spoke"
         await q.execute("UPDATE pipeline_tasks SET status = 'done', result = %(r)s, done_at = now()"
                         " WHERE workspace_id = %(ws)s AND id = %(id)s AND status = 'open'", id=placed["pipeline_task_id"],
@@ -695,6 +698,8 @@ async def sort_call(q, call_id, now: datetime) -> str:
     if named:
         line += f" Asked about: {', '.join(named)}{' (timings)' if any(p.kind == 'send_timings' for p in d.tasks) else ''}."
     await _event(q, person["id"], call_id, facts.started_at, line)
+    from dashboard import pipeline_outcomes  # the call's outcome (Live calling, phase 2, 29 Dec 2026)
+    await pipeline_outcomes.record_call(q, person_id=person["id"], call_id=call_id, facts=facts, d=d, placed=placed)
     return f"call {str(call_id)[:8]} ({mask(phone)}): {SEGMENTS[d.segment][0]}, {len(d.tasks)} to-do(s)"
 
 

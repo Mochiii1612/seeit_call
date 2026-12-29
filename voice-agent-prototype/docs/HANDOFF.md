@@ -3,6 +3,21 @@
 Short notes for whoever works on the other part. Newest first.
 
 
+## 29 Dec 2026: Call outcomes (Live Campaign Monitor, phase 2) → anything touching sort_call, the dialler's hang-up or the person page
+
+- **What:** `dashboard/pipeline_outcomes.py`, migration 0072. Every pipeline call and every try that nobody picks up
+  gets one row in `pipeline_call_outcomes`: status (talked/short/no_answer/busy/invalid/failed), one of 12 outcomes,
+  tags (e.g. fee question), the AI's summary, intent, interest, questions, next action, and the hang-up cause.
+- **Where rows come from:** `pipeline.sort_call` (talked calls and the nobody-spoke path), the outbound hang-up route
+  in `web.py` (body read with `parse_qsl`; Vobiz cause fields mapped by keyword in `hangup_status`, unknown → No
+  answer; invalid number is final, no retry) via the SQL `outbound_hangup_why`, and `dialer.py` when a call can't be
+  placed (failed). One row per call id, or per (outbound id, attempt) for tries with no call.
+- **Corrections:** the person page's "Calls and outcomes" section; owners and managers can change the outcome
+  (`auto_outcome` keeps Callvilo's), which writes a team timeline entry and `pipeline.outcome_corrected` activity.
+- **Live page:** results say the outcome, "Not reached" says why (no answer / busy / invalid / failed), and a donut
+  shows the latest outcome per person in the run.
+
+
 ## 29 Dec 2026: Live calling (Live Campaign Monitor, phase 1) → anything touching the dialler or pipeline call to-dos
 
 - **What:** `dashboard/pipeline_live.py`, migration 0071. Start calling now makes a **run** (`pipeline_runs`: list,

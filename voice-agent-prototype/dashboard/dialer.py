@@ -230,6 +230,11 @@ async def dial_once(db: Database, calls, settings, prices: pricing.Pricing | Non
             async with db.identity() as q:
                 await q.one("SELECT outbound_not_placed(%(id)s, %(why)s, %(retry)s) AS s", id=row["id"],
                             why=str(exc), retry=exc.retry)
+            try:  # a Pipeline call's outcome: failed (29 Dec 2026)
+                from dashboard import pipeline_outcomes
+                await pipeline_outcomes.record_try(db, row["workspace_id"], oid, "failed", why=str(exc))
+            except Exception as err:  # noqa: BLE001 - the outcome is a record; the dialling goes on
+                log.warning("outbound %s: outcome not written: %s", oid[:8], type(err).__name__)
             out.append((oid, f"not placed: {exc}" + (" (back in the queue)" if exc.retry else " (given up)")))
             if exc.retry and alert is not None:
                 await alert(f"a callback could not be placed: {exc}")
@@ -246,6 +251,16 @@ async def dial_once(db: Database, calls, settings, prices: pricing.Pricing | Non
         else:
             out.append((oid, f"placed (try {row['attempts']}), Vobiz request {request_uuid[:8]}"))
     return out
+
+
+async def hung_up_why(db: Database, outbound_id: str, why: str, cause: str, final: bool) -> tuple[str | None, object]:
+    """hung_up with what Vobiz said (29 Dec 2026, dashboard/pipeline_outcomes.py hangup_status): the queue row's new
+    status and its workspace, or (None, None) when there was nothing to do. `final`: not tried again (a number
+    that doesn't exist)."""
+    async with db.identity() as q:
+        row = await q.one("SELECT * FROM outbound_hangup_why(%(id)s, %(why)s, %(cause)s, %(final)s)", id=outbound_id,
+                          why=why, cause=cause, final=final)
+    return (row["status"], row["workspace_id"]) if row else (None, None)
 
 
 async def hung_up(db: Database, outbound_id: str) -> str | None:

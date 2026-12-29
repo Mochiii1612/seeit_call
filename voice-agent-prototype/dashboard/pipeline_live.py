@@ -19,7 +19,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from dashboard import activity, calls_out, pipeline, pipeline_calls, pipeline_train
+from dashboard import activity, calls_out, pipeline, pipeline_calls, pipeline_outcomes, pipeline_train
 from dashboard.auth import Session
 from dashboard.db import Database
 
@@ -215,6 +215,10 @@ async def view(db: Database, session: Session, run_id: str | None, now: datetime
             " LEFT JOIN calls c ON c.id = o.result_call_id AND c.workspace_id = t.workspace_id"
             " WHERE t.workspace_id = %(ws)s AND t.run_id = %(id)s ORDER BY coalesce(o.due_at, t.due_at), t.created_at",
             id=run["id"])
+        latest_outcome = {r["task_id"]: r["outcome"] for r in await q.all(
+            "SELECT DISTINCT ON (task_id) task_id, outcome FROM pipeline_call_outcomes WHERE workspace_id = %(ws)s"
+            " AND run_id = %(id)s AND task_id IS NOT NULL ORDER BY task_id, started_at DESC, created_at DESC",
+            id=run["id"])}
         person_ids = list({r["person_id"] for r in rows})
         callbacks = (await q.one(
             "SELECT count(DISTINCT person_id) AS n FROM pipeline_tasks WHERE workspace_id = %(ws)s"
@@ -299,7 +303,16 @@ async def view(db: Database, session: Session, run_id: str | None, now: datetime
     results = []
     for r in sorted((r for r in rows if r["status"] != "open"), key=lambda r: r["done_at"] or r["closed_at"] or now,
                     reverse=True)[:RESULTS_SHOWN]:
-        if r["answered_at"] is not None:
+        said = latest_outcome.get(r["id"])
+        if said and r["answered_at"] is not None:
+            what, tone = "Talked" + (f" {_clock(r['duration_s'])}" if r["duration_s"] else "") \
+                + f" · {pipeline_outcomes.label(said)}", "ok"
+        elif said and r in not_reached:
+            name = pipeline_outcomes.label(said)
+            what = r["call_result"] if (r["call_result"] or "").startswith(name) else \
+                name + (f" ({r['call_result']})" if r["call_result"] else "")
+            tone = "warn"
+        elif r["answered_at"] is not None:
             what, tone = "Talked" + (f" {_clock(r['duration_s'])}" if r["duration_s"] else "") + (
                 f" · {pipeline._label(r['segment'])}" if r["segment"] else ""), "ok"
         elif r in not_reached:
@@ -310,7 +323,11 @@ async def view(db: Database, session: Session, run_id: str | None, now: datetime
                         "what": what, "tone": tone, "at": r["done_at"] or r["closed_at"]})
     feed = [{"kind": e["kind"], "summary": e["summary"], "at": e["at"], "person_id": e["person_id"],
              "who": e["name"] or pipeline_calls.mask(e["phone"])} for e in events]
-    return {"run": run, "runs": runs, "tz": tz, "state": state, "state_label": STATES[state], "reason": reason,
+    unreached = [latest_outcome.get(r["id"]) for r in not_reached]
+    figures["not_reached_why"] = " · ".join(f"{pipeline_outcomes.label(k)} {unreached.count(k)}"
+                                            for k in ("no_answer", "busy", "invalid_number", "failed") if k in unreached)
+    dist = pipeline_outcomes.distribution([latest_outcome[r["id"]] for r in rows if r["id"] in latest_outcome])
+    return {"dist": dist, "dist_total": sum(d["n"] for d in dist), "run": run, "runs": runs, "tz": tz, "state": state, "state_label": STATES[state], "reason": reason,
             "sheet_title": SHEET_TITLES[run["sheet"]], "employee": employee, "figures": figures, "current": current,
             "queue": queue, "queue_more": max(0, len(waiting) - QUEUE_SHOWN), "results": results, "feed": feed,
             "live": state in ("running", "paused"), "held": held}
