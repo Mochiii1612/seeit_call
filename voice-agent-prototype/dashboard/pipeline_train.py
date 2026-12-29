@@ -256,9 +256,10 @@ async def use_placement_script(db: Database, session: Session, employee_id: str,
         await q.execute("DELETE FROM employee_fields WHERE workspace_id = %(ws)s AND employee_id = %(id)s",
                         id=employee["id"])
         for n, f in enumerate(draft.fields[:catalogue.LIMITS["fields"]]):
-            await q.execute("INSERT INTO employee_fields (workspace_id, employee_id, key, label, ask, required, position)"
-                            " VALUES (%(ws)s, %(id)s, %(key)s, %(label)s, %(ask)s, %(req)s, %(n)s)", id=employee["id"],
-                            key=f["key"], label=f["label"], ask=f["ask"], req=bool(f["required"]), n=n)
+            await q.execute("INSERT INTO employee_fields (workspace_id, employee_id, key, label, ask, required, position,"
+                            " noted) VALUES (%(ws)s, %(id)s, %(key)s, %(label)s, %(ask)s, %(req)s, %(n)s, %(noted)s)",
+                            id=employee["id"], key=f["key"], label=f["label"], ask=f["ask"],
+                            req=bool(f["required"]) and not f.get("noted"), n=n, noted=bool(f.get("noted")))
         await activity.add(q, session, "employee.job", target=employee["name"], after=job.title, ip=ip)
 
 

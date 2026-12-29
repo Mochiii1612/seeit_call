@@ -107,7 +107,7 @@ def from_version(settings: Settings, version: dict, facts: list[Fact], *, label:
         template = templates.load(s["template"])
         business, city = s["business"], s.get("city", "")
         languages = tuple(s["languages"])
-        details = tuple(Detail(d["key"], d["label"], d["ask"]) for d in s.get("details", ()))
+        details = tuple(Detail(d["key"], d["label"], d["ask"], bool(d.get("noted"))) for d in s.get("details", ()))
     except (KeyError, TypeError, OSError) as exc:
         raise ValueError(f"version settings unusable: {type(exc).__name__}: {exc}") from None
     if not version.get("system_prompt") or not s.get("greeting") or not languages:

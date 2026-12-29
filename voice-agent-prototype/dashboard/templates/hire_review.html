@@ -46,7 +46,8 @@
           <label for="mode-{{ f.key }}">{{ f.label }}</label>
           <select id="mode-{{ f.key }}" name="mode_{{ f.key }}" class="mode" {% if not editable %}disabled{% endif %}>
             <option value="required"{% if f.required %} selected{% endif %}>Required</option>
-            <option value="optional"{% if not f.required %} selected{% endif %}>If they share</option>
+            <option value="optional"{% if not f.required and not f.noted %} selected{% endif %}>If they share</option>
+            <option value="noted"{% if f.noted %} selected{% endif %}>Noted, never asked</option>
             <option value="off">Don't collect</option>
           </select>
         </li>

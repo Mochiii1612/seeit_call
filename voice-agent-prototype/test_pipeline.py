@@ -80,6 +80,19 @@ def offline() -> None:
           list(compose.sections(plain)))
     check("its details: name, student or college, college, what they want first",
           [f["key"] for f in fields if f["required"]] == ["name", "caller_type", "college", "interest"])
+    keys = [f["key"] for f in fields]
+    check("29 Dec: skills, goal, location and a college's requirements are asked for; objections, interest level,"
+          " next step and why a person is needed are only noted",
+          {"skills", "goal", "location", "requirements"} <= set(keys)
+          and [f["key"] for f in fields if f["noted"]] == ["objections", "interest_level", "next_step",
+                                                             "handoff_reason"]
+          and not any(f["required"] for f in fields if f["noted"]) and len(fields) <= catalogue.LIMITS["fields"])
+    task = compose.sections(plain)["Task"]
+    check("  the noted ones are never in the details to collect", "the skills or software they already know" in task
+          and "objections" not in task.lower() and "how interested they sounded" not in task, task[-700:])
+    check("  but go to the phone agent, marked, to be noted after the call",
+          [d["key"] for d in plain_settings["details"] if d.get("noted")]
+          == ["objections", "interest_level", "next_step", "handoff_reason"])
     guard = compose.sections(plain)["Guardrails"]
     check("Guardrails: never a fee, never a promised job, closed batches",
           "never say a fee" in guard.lower() and "never promise anyone a job" in guard and "start date has passed" in guard)

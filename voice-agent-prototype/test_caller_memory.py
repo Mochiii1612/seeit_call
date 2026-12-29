@@ -105,6 +105,17 @@ def checklist_rules() -> None:
     c.update({"monthly_bill": "2000", "roof_type": "concrete", "callback_time": "tomorrow 6 pm"})
     check("all known: no refresh, and agree the next step", not c.due(100.0, 5) and "Nothing more is needed" in c.note())
     check("an employee that collects nothing has no note", Checklist(()).note() == "")
+    noted = DETAILS + (Detail("objections", "Objections", "any doubts they raised", noted=True),)
+    c = Checklist(noted, known={"objections": "too far"})
+    check("a detail only noted from the call (29 Dec 2026) is never still needed, nor said as known",
+          all(d.key != "objections" for d in c.needed()) and "Objections" not in c.note()
+          and "Still needed" in c.note(), c.note())
+    c.update({k: "x" for k in ("name", "locality", "monthly_bill", "roof_type", "callback_time")})
+    check("  the rest known: nothing more is needed, whatever the noted one", "Nothing more is needed" in c.note())
+    past = caller_memory.Past(calls=1, last_at=None, last_summary="", known={"name": "Ravi", "objections": "too far"},
+                              checks={}, callback_at=None, followed_up=False)
+    memo = caller_memory.note(past, noted, "Example Solar", datetime(2026, 12, 29, 10, 0))
+    check("  nor told to the AI on a later call", "Name: Ravi" in memo and "too far" not in memo, memo)
     check("on by default", checklist_on())
 
 

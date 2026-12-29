@@ -50,7 +50,8 @@ class Checklist:
         self.refreshes = 0
 
     def needed(self) -> list:
-        return [d for d in self.details if d.key not in self.known]
+        """What is still to be asked: never a detail the AI only notes from the call (Detail.noted)."""
+        return [d for d in self.details if d.key not in self.known and not d.noted]
 
     def due(self, now: float, caller_words: int) -> bool:
         """A refresh is worth starting now: something is still needed, none is running, the last
@@ -75,7 +76,8 @@ class Checklist:
         if not self.details:
             return ""
         labels = {d.key: d.label for d in self.details}
-        known = "; ".join(f"{labels[k]}: {v}" for k, v in self.known.items())
+        noted = {d.key for d in self.details if d.noted}
+        known = "; ".join(f"{labels[k]}: {v}" for k, v in self.known.items() if k not in noted)
         needed = "; ".join(f"{d.label} ({d.ask})" for d in self.needed())
         lines = ["GOAL: what the team needs from this caller, so they can follow up."]
         lines.append(f"Known: {known}." if known else "Known: nothing yet.")

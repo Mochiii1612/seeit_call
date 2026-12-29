@@ -118,7 +118,8 @@
       <label class="sr-only" for="mode-{{ f.key }}">When to collect {{ f.label }}</label>
       <select id="mode-{{ f.key }}" name="mode_{{ f.key }}" class="mode" {% if not editable %}disabled{% endif %}>
         <option value="required"{% if f.required %} selected{% endif %}>Required</option>
-        <option value="optional"{% if not f.required %} selected{% endif %}>If they share</option>
+        <option value="optional"{% if not f.required and not f.noted %} selected{% endif %}>If they share</option>
+            <option value="noted"{% if f.noted %} selected{% endif %}>Noted, never asked</option>
         <option value="off">Don't collect</option>
       </select>
     </div>
@@ -130,7 +131,7 @@
       <label class="sr-only" for="new-ask">How to ask for it</label>
       <input id="new-ask" name="new_ask" class="field field-small" maxlength="200" placeholder="e.g. roughly how big the roof is">
       <label class="sr-only" for="new-mode">When</label>
-      <select id="new-mode" name="new_mode" class="mode"><option value="optional">If they share</option><option value="required">Required</option></select>
+      <select id="new-mode" name="new_mode" class="mode"><option value="optional">If they share</option><option value="required">Required</option><option value="noted">Noted, never asked</option></select>
     </div>
     {% endif %}
   </div>
@@ -312,6 +313,7 @@
     <thead><tr><th scope="col">Information</th>
       <th scope="col" title="Asked on every call">Required {{ icon("info", 12) }}</th>
       <th scope="col" title="Asked only when it fits naturally">If they share {{ icon("info", 12) }}</th>
+      <th scope="col" title="Not asked: the AI notes it from what was said on the call">Noted, never asked {{ icon("info", 12) }}</th>
       <th scope="col" title="Never asked">Don't collect {{ icon("info", 12) }}</th></tr></thead>
     <tbody>
     {% for f in fields %}
@@ -321,9 +323,9 @@
       <th scope="row"><span class="cs-detail"><span class="cs-detail-icon" aria-hidden="true">{{ icon(glyph, 16) }}</span>
         <label class="sr-only" for="label-{{ f.key }}">Detail</label>
         <input id="label-{{ f.key }}" name="label_{{ f.key }}" class="cs-plain" maxlength="60" value="{{ f.label }}" {% if not editable %}readonly{% else %}data-autosubmit{% endif %}></span></th>
-      {% for mode, on in (("required", f.required), ("optional", not f.required), ("off", false)) %}
+      {% for mode, on in (("required", f.required), ("optional", not f.required and not f.noted), ("noted", f.noted), ("off", false)) %}
       <td><label class="cs-radio"><input type="radio" name="mode_{{ f.key }}" value="{{ mode }}"{% if on %} checked{% endif %}{% if not editable %} disabled{% else %} data-autosubmit{% endif %}>
-        <span class="sr-only">{{ f.label }}: {{ {"required": "required", "optional": "if they share", "off": "don't collect"}[mode] }}</span></label></td>
+        <span class="sr-only">{{ f.label }}: {{ {"required": "required", "optional": "if they share", "noted": "noted, never asked", "off": "don't collect"}[mode] }}</span></label></td>
       {% endfor %}
     </tr>
     {% endfor %}
@@ -347,7 +349,7 @@
       <label class="sr-only" for="new-ask">How to ask for it</label>
       <input id="new-ask" name="new_ask" class="field field-small" maxlength="200" placeholder="How to ask for it, e.g. what time suits them">
       <label class="sr-only" for="new-mode">When</label>
-      <select id="new-mode" name="new_mode" class="mode"><option value="optional">If they share</option><option value="required">Required</option></select>
+      <select id="new-mode" name="new_mode" class="mode"><option value="optional">If they share</option><option value="required">Required</option><option value="noted">Noted, never asked</option></select>
       <button class="btn btn-primary btn-small" type="submit">Add</button>
     </div>
   </details>

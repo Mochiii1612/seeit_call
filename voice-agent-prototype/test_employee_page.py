@@ -152,8 +152,8 @@ def flow(urls, clips_dir: Path) -> None:
         check("  always on: a solar job keeps its subsidy line", "Never promise the subsidy" in text)
         check("  script style: Professional chosen, and saved when another is picked", 'value="professional" checked' in text
               and all(w in text for w in ("Friendly", "Brief", "Transfer to a person")))
-        check("  details: Required, If they share, Don't collect for each detail", 'type="radio" name="mode_name"' in text
-              and text.count('name="mode_name"') == 3 and "Don't collect" in text)
+        check("  details: Required, If they share, Noted, Don't collect for each detail", 'type="radio" name="mode_name"' in text
+              and text.count('name="mode_name"') == 4 and "Don't collect" in text and "Noted, never asked" in text)
         check("Voice & languages: the voice, the languages it speaks and the one it opens in",
               all(w in client.get(f"{page}?tab=voice").text for w in ('id="voice-pick"', 'name="lang_en"', 'id="primary-lang"')))
         text = client.get(f"{page}?tab=knowledge").text
@@ -175,6 +175,17 @@ def flow(urls, clips_dir: Path) -> None:
         r = post(client, f"{page}/save/details", {"label_name": "Name", "ask_name": "your name", "mode_name": "required"})
         check("details saved: back to Behaviour, at the details", r.headers["location"] == f"{page}?tab=behaviour&saved=1#details",
               r.headers["location"])
+        r = post(client, f"{page}/save/details", {"new_label": "Objections", "new_ask": "any doubts they raised",
+                                                   "new_mode": "noted"})
+        check("a detail only noted from the call (29 Dec 2026): saved as noted, never required",
+              db(urls, "SELECT noted, required FROM employee_fields WHERE employee_id = %s AND label = 'Objections'", eid)
+              == [(True, False)])
+        key = db(urls, "SELECT key FROM employee_fields WHERE employee_id = %s AND label = 'Objections'", eid)[0][0]
+        post(client, f"{page}/save/details", {f"label_{key}": "Objections", f"ask_{key}": "any doubts they raised",
+                                              f"mode_{key}": "optional"})
+        check("  changed to If they share: asked again", db(urls, "SELECT noted FROM employee_fields WHERE"
+                                                              " employee_id = %s AND key = %s", eid, key) == [(False,)])
+        post(client, f"{page}/save/details", {f"mode_{key}": "off"})
         r = post(client, f"{page}/save/rules", {"new_rule": "Discounts on old panels"})
         check("a rule added: at never-say", r.headers["location"] == f"{page}?tab=behaviour&saved=1#never",
               r.headers["location"])

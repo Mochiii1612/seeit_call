@@ -290,7 +290,7 @@ def load_employee(settings: Settings, employee_id: str | None = None) -> Employe
         style_notes=dict(template.get("style_notes") or {}),
         conversations=templates.conversations(template, business, city),
         exact_lines=exact_lines,
-        details=tuple(Detail(d["key"], d["label"], d["ask"]) for d in template.get("details", ())),
+        details=tuple(Detail(d["key"], d["label"], d["ask"], bool(d.get("noted"))) for d in template.get("details", ())),
         stt_keyterms=tuple(keyterms_for(business, config.get("areas") or ())),
         # Its greeting names the business, so its clip lives with its other private files.
         greeting_path=folder / greeting_file(greeting, voice.backend),

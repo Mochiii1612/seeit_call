@@ -91,6 +91,13 @@ Short notes for whoever works on the other part. Newest first.
   (back to Interested if Meta later says it failed). `pipeline.onward` keeps automatic steps from moving anyone down
   a list (`RANK`; closed lists excepted); `segment_at`/`segment_by` (trigger + `act`) keep a call that began before
   the team's move from undoing it.
+- **More detail from each call** (29 Dec 2026, part 3, migration 0067): the placement template collects 18 details
+  (`LIMITS["fields"]` is 20): who they are (with a college contact's designation), current or passing year, skills,
+  career goal (core or IT), location and a college's requirements are asked; objections, interest level, next step
+  and why a person is needed are `noted` (employee_fields.noted, "Noted, never asked" in the editor): never in the
+  Task's details to collect, never "still needed" on the goal checklist, never told back on a later call, but noted
+  after the call like the rest. A person's page shows them under "Noted from the calls". An employee hired before
+  keeps its own details until they are changed and it is published again.
 - **The AI's to-dos only wait** until part 3 (WhatsApp) and part 4 (automatic calls) carry them out.
 - **Test numbers** (`workspaces.pilot_numbers`, ≤50, Overview): while there are any, only these can be added by hand
   (and, in later parts, messaged or called). The overall summary is put together from the fields (no paid request).

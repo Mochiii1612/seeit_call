@@ -54,10 +54,11 @@ class Detail:
     key: str  # e.g. "monthly_bill", the field name in the call's record
     label: str  # how /ops shows it, e.g. "Monthly electricity bill"
     ask: str  # what it is, for the request that notes it, e.g. "roughly how much their monthly bill is"
+    noted: bool = False  # noted from the call, never asked for (objections, interest level: 29 Dec 2026)
 
 
-MAX_TOKENS = 650  # the JSON is ~120 tokens; the rest is room for the model's reasoning
-NOTES_MAX_TOKENS = 750  # with the summary (~40 tokens) and the outcome
+MAX_TOKENS = 850  # the JSON is ~120-300 tokens (up to 20 details, 29 Dec 2026); the rest is room for reasoning
+NOTES_MAX_TOKENS = 950  # with the summary (~40 tokens) and the outcome
 MAX_SUMMARY_CHARS = 300
 # The outcome of a call, as the dashboard filters leads by it. Values, then what they mean.
 OUTCOMES = {

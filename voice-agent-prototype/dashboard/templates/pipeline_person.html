@@ -47,6 +47,16 @@
     {% else %}<p class="pl-muted">Nothing collected yet: the AI asks on the call.</p>{% endif %}
   </section>
 
+  {% if call_notes %}
+  <section class="plx-card" aria-labelledby="notes-heading">
+    <h2 id="notes-heading">Noted from the calls</h2>
+    <dl class="plx-details">
+      {% for label, value in call_notes %}<div><dt>{{ label }}</dt><dd>{{ value }}</dd></div>{% endfor %}
+    </dl>
+    <p class="pl-muted plx-small">The AI notes these from what was said; it never asks for them.</p>
+  </section>
+  {% endif %}
+
   <section class="plx-card" aria-labelledby="time-heading" id="timeline">
     <div class="plx-card-head">
       <h2 id="time-heading">Timeline</h2>

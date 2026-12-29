@@ -99,8 +99,9 @@ def task(steps: list[dict], fields: list[dict], strictness: str, unknown: str = 
             lines.append(f"{n}. {title}: {_sentence(body)}")
         elif title or body:
             lines.append(f"{n}. {_sentence(title or body)}")
-    required = [f["ask"] or f["label"].lower() for f in fields if f["required"]]
-    optional = [f["ask"] or f["label"].lower() for f in fields if not f["required"]]
+    asked = [f for f in fields if not f.get("noted")]  # a noted one is never asked: the AI notes it from the call
+    required = [f["ask"] or f["label"].lower() for f in asked if f["required"]]
+    optional = [f["ask"] or f["label"].lower() for f in asked if not f["required"]]
     if required or optional:
         line = "The details to collect, one at a time, skipping anything the caller already said: "
         line += "; ".join(clean_line(x, catalogue.LIMITS["ask"]) for x in required) if required else ""
@@ -299,7 +300,8 @@ def compose(employee: dict, fields: list[dict], workspace: dict, facts: int = 1,
         "greeting": clean_line(employee["opening_line"], catalogue.LIMITS["opening"]),
         "languages": list(employee["languages"]),
         "details": [{"key": f["key"], "label": clean_line(f["label"], catalogue.LIMITS["label"]),
-                     "ask": clean_line(f["ask"] or f["label"].lower(), catalogue.LIMITS["ask"])} for f in fields],
+                     "ask": clean_line(f["ask"] or f["label"].lower(), catalogue.LIMITS["ask"]),
+                     **({"noted": True} if f.get("noted") else {})} for f in fields],
         "web_search": bool(template.get("web_search", False)),
         "keeps_locality": bool(template.get("keeps_locality", False)),
         "refusal_line": bool(template.get("refusal_line", True)),

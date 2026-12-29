@@ -109,6 +109,7 @@ def note(past: Past | None, details, business: str, now: datetime, *, calling: b
     if past is None:
         return ""
     labels = {d.key: d.label for d in details}
+    noted = {d.key for d in details if getattr(d, "noted", False)}  # the team's notes (interest level...): not said
     times = "once" if past.calls == 1 else f"{past.calls} times" if past.calls else "before"
     lines = [f"CALLER WHO HAS CALLED BEFORE: this number has called {business} {times}"
              + (f", the last {_when(past.last_at, now)}." if past.last_at else ".")]
@@ -116,7 +117,7 @@ def note(past: Past | None, details, business: str, now: datetime, *, calling: b
         lines.append(f"- Last call: {past.last_summary}")
     known = [f"{labels.get(k, k.replace('_', ' ').capitalize())}: {v}"
              + (" (not yet confirmed)" if past.checks.get(k) == "unconfirmed" else "")
-             for k, v in past.known.items() if k in labels]
+             for k, v in past.known.items() if k in labels and k not in noted]
     if known:
         lines.append("- Already known: " + "; ".join(known) + ".")
     if past.callback_at is not None and calling:

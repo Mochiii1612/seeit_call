@@ -597,10 +597,10 @@ async def _opened(q, ref: str, tz: ZoneInfo) -> dict | None:
         panel["turns"] = await q.all("SELECT n, speaker, text FROM transcript_turns WHERE workspace_id = %(ws)s"
                                      " AND call_id = %(id)s ORDER BY n", id=key)
         lead = await q.one("SELECT fields FROM leads WHERE workspace_id = %(ws)s AND call_id = %(id)s", id=key)
-        shown = {"name": "Name", "caller_type": "Student or HOD", "college": "College", "branch": "Branch or department",
-                 "year_of_passing": "Year of passing", "interest": "What they want", "whatsapp_ok": "WhatsApp on this number",
-                 "department": "Department", "students_count": "Students", "meeting_time": "Meeting time",
-                 "callback_time": "Call back at"}
+        shown = {"name": "Name", "caller_type": "Who they are", "college": "College", "branch": "Branch or department",
+                 "year_of_passing": "Year (current or passing)", "interest": "What they want",
+                 "whatsapp_ok": "WhatsApp on this number", "department": "Department"} \
+            | pipeline.PERSON_FIELDS | pipeline.CALL_NOTES
         fields = (lead or {}).get("fields") or {}
         panel["fields"] = [(label, fields[k]) for k, label in shown.items() if fields.get(k)] + [
             (k.replace("_", " ").capitalize(), v) for k, v in fields.items() if k not in shown and v

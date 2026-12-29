@@ -367,10 +367,11 @@ async def create(db: Database, session: Session, job_key: str, language: str, *,
         for n, field in enumerate(draft.fields[:catalogue.LIMITS["fields"]]):
             key = field.get("key") or field_key(field["label"], taken)
             taken.add(key)
-            await q.execute("INSERT INTO employee_fields (workspace_id, employee_id, key, label, ask, required, position)"
-                            " VALUES (%(ws)s, %(id)s, %(key)s, %(label)s, %(ask)s, %(required)s, %(n)s)",
+            await q.execute("INSERT INTO employee_fields (workspace_id, employee_id, key, label, ask, required, position,"
+                            " noted) VALUES (%(ws)s, %(id)s, %(key)s, %(label)s, %(ask)s, %(required)s, %(n)s, %(noted)s)",
                             id=row["id"], key=key, label=field["label"], ask=field.get("ask", ""),
-                            required=bool(field.get("required")), n=n)
+                            required=bool(field.get("required")) and not field.get("noted"), n=n,
+                            noted=bool(field.get("noted")))
         await activity.add(q, session, "employee.started", target=name, after=job.title)
     return row["id"]
 
@@ -438,10 +439,11 @@ async def _put_fields(q: Scoped, eid: uuid.UUID, fields: list[dict]) -> None:
         if key in taken:
             key = field_key(field["label"], taken)
         taken.add(key)
-        await q.execute("INSERT INTO employee_fields (workspace_id, employee_id, key, label, ask, required, position)"
-                        " VALUES (%(ws)s, %(id)s, %(key)s, %(label)s, %(ask)s, %(required)s, %(n)s)",
+        await q.execute("INSERT INTO employee_fields (workspace_id, employee_id, key, label, ask, required, position,"
+                        " noted) VALUES (%(ws)s, %(id)s, %(key)s, %(label)s, %(ask)s, %(required)s, %(n)s, %(noted)s)",
                         id=eid, key=key, label=field["label"], ask=field.get("ask", ""),
-                        required=bool(field.get("required")), n=n)
+                        required=bool(field.get("required")) and not field.get("noted"), n=n,
+                        noted=bool(field.get("noted")))
 
 
 async def drafting_inputs(db: Database, session: Session, employee_id: str) -> dict | None:
@@ -936,8 +938,9 @@ def _steps(form: dict[str, str], current: list[dict]) -> list[dict]:
 
 
 async def _fields(q: Scoped, eid: uuid.UUID, form: dict[str, str]) -> bool:
-    """mode_<key>: required, optional or off (removed); label_<key>, ask_<key>; new_label adds one."""
-    fields = await q.all("SELECT key, label, ask, required FROM employee_fields WHERE workspace_id = %(ws)s"
+    """mode_<key>: required, optional, noted (noted from the call, never asked) or off (removed); label_<key>,
+    ask_<key>; new_label adds one."""
+    fields = await q.all("SELECT key, label, ask, required, noted FROM employee_fields WHERE workspace_id = %(ws)s"
                          " AND employee_id = %(id)s ORDER BY position, key", id=eid)
     changed = False
     keep = []
@@ -953,11 +956,11 @@ async def _fields(q: Scoped, eid: uuid.UUID, form: dict[str, str]) -> bool:
             continue
         label = clean_line(form.get(f"label_{field['key']}", field["label"]), catalogue.LIMITS["label"]) or field["label"]
         ask = clean_line(form.get(f"ask_{field['key']}", field["ask"]), catalogue.LIMITS["ask"])
-        required = mode == "required"
-        if (label, ask, required) != (field["label"], field["ask"], field["required"]):
-            await q.execute("UPDATE employee_fields SET label = %(label)s, ask = %(ask)s, required = %(required)s"
-                            " WHERE workspace_id = %(ws)s AND employee_id = %(id)s AND key = %(key)s",
-                            label=label, ask=ask, required=required, id=eid, key=field["key"])
+        required, noted = mode == "required", mode == "noted"
+        if (label, ask, required, noted) != (field["label"], field["ask"], field["required"], field["noted"]):
+            await q.execute("UPDATE employee_fields SET label = %(label)s, ask = %(ask)s, required = %(required)s,"
+                            " noted = %(noted)s WHERE workspace_id = %(ws)s AND employee_id = %(id)s AND key = %(key)s",
+                            label=label, ask=ask, required=required, noted=noted, id=eid, key=field["key"])
             changed = True
         keep.append(field)
     label = clean_line(form.get("new_label", ""), catalogue.LIMITS["label"])
@@ -965,10 +968,11 @@ async def _fields(q: Scoped, eid: uuid.UUID, form: dict[str, str]) -> bool:
         if len(keep) >= catalogue.LIMITS["fields"]:
             raise Refused(f"An employee can collect at most {catalogue.LIMITS['fields']} details.")
         key = field_key(label, {f["key"] for f in fields})
-        await q.execute("INSERT INTO employee_fields (workspace_id, employee_id, key, label, ask, required, position)"
-                        " VALUES (%(ws)s, %(id)s, %(key)s, %(label)s, %(ask)s, %(required)s, %(n)s)",
+        await q.execute("INSERT INTO employee_fields (workspace_id, employee_id, key, label, ask, required, position,"
+                        " noted) VALUES (%(ws)s, %(id)s, %(key)s, %(label)s, %(ask)s, %(required)s, %(n)s, %(noted)s)",
                         id=eid, key=key, label=label, ask=clean_line(form.get("new_ask", ""), catalogue.LIMITS["ask"]),
-                        required=form.get("new_mode") == "required", n=len(fields) + 1)
+                        required=form.get("new_mode") == "required", n=len(fields) + 1,
+                        noted=form.get("new_mode") == "noted")
         changed = True
     return changed
 
@@ -1238,7 +1242,8 @@ async def discard(db: Database, session: Session, employee_id: str, ip: str | No
             " FROM jsonb_populate_record(NULL::employees, %(emp)s::jsonb) r WHERE e.workspace_id = %(ws)s AND e.id = %(id)s",
             id=eid, emp=json.dumps(snap["employee"]))
         await q.execute("DELETE FROM employee_fields WHERE workspace_id = %(ws)s AND employee_id = %(id)s", id=eid)
-        await q.execute("INSERT INTO employee_fields SELECT (jsonb_populate_record(NULL::employee_fields, x)).*"
+        await q.execute("INSERT INTO employee_fields SELECT (jsonb_populate_record(NULL::employee_fields,"
+                        " jsonb_build_object('noted', false) || x)).*"  # a version from before 0067 has no 'noted'
                         " FROM jsonb_array_elements(%(rows)s::jsonb) x WHERE x->>'workspace_id' = %(ws)s::text", rows=json.dumps(snap["fields"]))
         ids = [f["id"] for f in snap["facts"]]
         await q.execute("DELETE FROM facts WHERE workspace_id = %(ws)s AND employee_id = %(id)s AND NOT (id::text = ANY(%(ids)s))",

@@ -445,13 +445,19 @@ def duration_text(seconds: int) -> str:
     return f"{seconds} s" if seconds < 60 else f"{seconds // 60} min" + (f" {seconds % 60} s" if seconds % 60 else "")
 
 
+def _year(said: str) -> str:
+    """"passing 2026" for a year; a current year ("3rd year") as it was said."""
+    said = _text(said)
+    return f"passing {said}" if re.fullmatch(r"(19|20)\d\d", said) else said
+
+
 def overall_summary(person: dict, last_event: str, next_task: str) -> str:
     """Who they are, what they want, where they are, the latest step and the next one."""
     ctype = person.get("contact_type") or ""
     who = "College HOD" if person["kind"] == "hod" and ctype in ("", "college") else \
         CONTACT_TYPES.get(ctype, "Student") if ctype else "Student"
     bits = [b for b in (person.get("name"), person.get("college"), person.get("branch"),
-                        f"passing {person['year_of_passing']}" if person.get("year_of_passing") else "") if b]
+                        _year(person.get("year_of_passing") or "")) if b]
     parts = [f"{who}{': ' + ', '.join(bits) if bits else ''}."]
     if person.get("interest"):
         parts.append(f"Wants: {person['interest']}.")
@@ -760,6 +766,13 @@ async def add_person(db: Database, session: Session, fields: dict, ip: str | Non
     return row["id"]
 
 
+# The details from their calls shown on their page (the placement template's, migrations/0067), and the ones the
+# AI only notes from what was said, for the team.
+PERSON_FIELDS = {"skills": "Skills", "goal": "Career goal", "location": "Location", "city": "City",
+                 "students_count": "Students", "requirements": "College requirements", "email": "Email",
+                 "notes": "Notes", "meeting_time": "Meeting time", "callback_time": "Call back at"}
+CALL_NOTES = {"interest_level": "Interest level", "objections": "Objections", "next_step": "Next step",
+              "handoff_reason": "Why a person is needed"}
 ROLE_NAMES = {"hod": "HOD", "placement_officer": "Placement officer", "principal": "Principal"}  # a college contact's
 
 ACTIONS = {"enrolled": "Marked enrolled", "no": "Marked no", "stop": "Stopped all contact", "reopen": "Opened again",
@@ -1175,10 +1188,11 @@ async def person(db: Database, session: Session, person_id: str, show: str = "")
             "recordings": sum(1 for e in events if e["recorded"]),
             "details": ([("Role", ROLE_NAMES[found["role"]])] if found.get("role") in ROLE_NAMES else [])
             + [(label, found[key]) for key, label in (("college", "College"), ("branch", "Branch or department"),
-                                                                ("year_of_passing", "Year of passing"),
+                                                                ("year_of_passing", "Year (current or passing)"),
                                                                 ("interest", "What they want")) if found[key]]
-            + [(k.replace("_", " ").capitalize(), v) for k, v in (found["fields"] or {}).items()
-               if k in ("students_count", "city", "email", "notes", "meeting_time", "callback_time") and v]}
+            + [(PERSON_FIELDS[k], (found["fields"] or {})[k]) for k in PERSON_FIELDS if (found["fields"] or {}).get(k)],
+            "call_notes": [(CALL_NOTES[k], (found["fields"] or {})[k]) for k in CALL_NOTES
+                           if (found["fields"] or {}).get(k)]}
 
 
 # A to-do's type, worked out from its kind (no column of its own): the SQL and the labels.

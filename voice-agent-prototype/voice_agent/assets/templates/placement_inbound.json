@@ -11,8 +11,8 @@
     },
     {
       "key": "caller_type",
-      "label": "Student or college",
-      "ask": "whether they are a student or calling from a college (HOD or placement officer)"
+      "label": "Who they are",
+      "ask": "who they are: a student, a job seeker, a working professional, a parent asking for their child, or someone from a college (and their designation: HOD, placement officer or principal)"
     },
     {
       "key": "college",
@@ -31,13 +31,33 @@
     },
     {
       "key": "year_of_passing",
-      "label": "Year of passing",
-      "ask": "the year they passed or will pass out"
+      "label": "Year (current or passing)",
+      "ask": "their current year of study, or the year they passed or will pass out"
+    },
+    {
+      "key": "skills",
+      "label": "Skills",
+      "ask": "the skills or software they already know"
+    },
+    {
+      "key": "goal",
+      "label": "Career goal",
+      "ask": "their career goal, and the side they lean to: core (design, manufacturing, analysis) or IT"
+    },
+    {
+      "key": "location",
+      "label": "Location",
+      "ask": "the town or city they are from"
     },
     {
       "key": "students_count",
       "label": "Number of students",
       "ask": "roughly how many students, for a college"
+    },
+    {
+      "key": "requirements",
+      "label": "College requirements",
+      "ask": "for a college: what training they need, for which students, and when"
     },
     {
       "key": "whatsapp_ok",
@@ -53,6 +73,30 @@
       "key": "callback_time",
       "label": "Preferred callback time",
       "ask": "when the team should call them back"
+    },
+    {
+      "key": "objections",
+      "label": "Objections",
+      "ask": "any doubts or objections they raised (time, distance, cost, trust, not sure yet), in a few words",
+      "noted": true
+    },
+    {
+      "key": "interest_level",
+      "label": "Interest level",
+      "ask": "how interested they sounded: hot (ready to join or meet), warm (interested, deciding) or cold (not now)",
+      "noted": true
+    },
+    {
+      "key": "next_step",
+      "label": "Next step",
+      "ask": "the next step agreed on the call, in a few words",
+      "noted": true
+    },
+    {
+      "key": "handoff_reason",
+      "label": "Why a person is needed",
+      "ask": "why someone from the team needs to talk to them, if they do (asked about fees, wants a human, a complaint, a question the AI couldn't answer)",
+      "noted": true
     }
   ],
   "enquiry_kinds": [

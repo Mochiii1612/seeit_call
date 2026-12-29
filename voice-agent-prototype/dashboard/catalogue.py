@@ -349,7 +349,7 @@ STYLES = {
 }
 
 LIMITS = {"name": 40, "opening": 300, "title": 60, "body": 400, "steps": 12, "rule": 120, "rules": 12,
-          "label": 60, "ask": 200, "fields": 15, "fact": 500, "facts": 200, "description": 1000,
+          "label": 60, "ask": 200, "fields": 20, "fact": 500, "facts": 200, "description": 1000,
           "business": 80, "area": 60, "areas": 40}
 
 
@@ -413,8 +413,8 @@ def language_name(code: str) -> str:
 def details(the_job: Job) -> list[dict]:
     """The details its template notes after a call, required first-asked ones marked."""
     template = templates.load(the_job.template)
-    return [{"key": d["key"], "label": d["label"], "ask": d["ask"], "required": d["key"] in the_job.required}
-            for d in template.get("details", ())]
+    return [{"key": d["key"], "label": d["label"], "ask": d["ask"], "required": d["key"] in the_job.required,
+             "noted": bool(d.get("noted"))} for d in template.get("details", ())]
 
 
 def opening_line(the_job: Job, language: str, business: str, city: str = "") -> str:
