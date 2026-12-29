@@ -5,6 +5,7 @@
 {% import "_pipeline_ui.html" as ui with context %}
 {% set plx_sub %}After a call, the AI sends the brochure on WhatsApp, asks "Interested?" and asks for a resume. Here are the chats, the brochures and the messages it sends.{% endset %}
 {% call ui.head("whatsapp", "WhatsApp", plx_sub) %}
+  <a class="btn btn-quiet" href="#after-calls">{{ icon("sliders", 16) }}After each call</a>
   <a class="btn btn-quiet" href="#brochures">{{ icon("file", 16) }}Brochures</a>
   <a class="btn btn-quiet" href="#templates">{{ icon("check", 16) }}Message approval</a>
 {% endcall %}
@@ -20,7 +21,8 @@
                   "course_pdf": "PDF saved: the course's page now shows it.",
                   "course_pdf_removed": "PDF removed from the course's page.",
                   "submitted": "Sent to Meta for review. Approval usually takes from a few minutes to a day; this page shows it.",
-                  "published": "Your wording is with Meta for review. The message before it keeps going out until Meta approves it."} %}
+                  "published": "Your wording is with Meta for review. The message before it keeps going out until Meta approves it.",
+                  "wa_rules": "WhatsApp rules saved. They apply to calls sorted from now on."} %}
 {% if done in notices %}<div class="alert alert-notice" role="status">{{ notices[done] }}</div>{% endif %}
 {% if not number %}<div class="alert alert-notice" role="status">No WhatsApp number is connected to this workspace yet. Messages wait until one is.</div>{% endif %}
 {% if not pilot_numbers %}<div class="alert alert-error" role="alert">There are no test numbers yet, so nothing is sent to anyone. Add them on the <a href="/pipeline#pilot">Overview</a>.</div>{% endif %}
@@ -188,6 +190,31 @@
     {% endfor %}
   </ul>
   {% endif %}
+</section>
+
+{# WhatsApp after a call, by its outcome (Live calling, phase 3, 29 Dec 2026; dashboard/pipeline_wa_auto.py) #}
+<section class="plx-card plx-rules plx-wa-auto" id="after-calls" aria-labelledby="after-calls-heading">
+  <div class="plx-card-head">
+    <div><h2 id="after-calls-heading">{{ icon("sliders", 18) }}After each call</h2>
+      <p>What the AI sends on WhatsApp after a call, by how the call ended. Switched off, nothing goes after such calls, so the follow-up calls that wait on a message (interest follow-up, resume reminder) don't start either. The rules above still apply: only people who said yes to WhatsApp, on a test number.</p></div>
+    {% set switchable = wa_rules | selectattr("switchable") | list %}
+    <span class="plx-badge plx-seg-info">{{ switchable | selectattr("on") | list | count }} of {{ switchable | count }} on</span>
+  </div>
+  <form method="post" action="/pipeline/whatsapp/rules">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <ul class="plx-rule-list">
+      {% for r in wa_rules %}
+      <li>{% if r.switchable %}<label class="plx-rule">{% else %}<div class="plx-rule is-fixed">{% endif %}
+        <span class="plx-rule-text"><strong><span class="plx-dot plx-oc-{{ r.outcome }}" aria-hidden="true"></span>{{ r.label }}</strong><small>{{ r.sends }}</small></span>
+        {% if r.switchable %}
+        <input class="plx-switch" type="checkbox" name="on_{{ r.outcome }}" value="1"{% if r.on %} checked{% endif %}{% if not can_edit %} disabled{% endif %}>
+        <span class="plx-switch-ui" aria-hidden="true"></span></label>
+        {% else %}<span class="plx-badge plx-seg-quiet">{{ "Never" if r.sends.startswith("Never") else "None" }}</span></div>{% endif %}</li>
+      {% endfor %}
+    </ul>
+    {% if can_edit %}<div class="plx-rules-foot"><button class="btn btn-primary" type="submit">Save WhatsApp rules</button>
+      <span class="pl-muted">For calls sorted from now on; messages already planned still go.</span></div>{% endif %}
+  </form>
 </section>
 
 <section class="plx-card" aria-labelledby="brochure-heading" id="brochures">

@@ -19,7 +19,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from dashboard import activity, calls_out, pipeline, pipeline_calls, pipeline_outcomes, pipeline_train
+from dashboard import (activity, calls_out, pipeline, pipeline_calls, pipeline_outcomes, pipeline_train,
+                       pipeline_wa_auto)
 from dashboard.auth import Session
 from dashboard.db import Database
 
@@ -229,6 +230,9 @@ async def view(db: Database, session: Session, run_id: str | None, now: datetime
             " JOIN pipeline_people p ON p.id = e.person_id AND p.workspace_id = e.workspace_id"
             " WHERE e.workspace_id = %(ws)s AND e.person_id = ANY(%(p)s) AND e.at >= %(since)s"
             " ORDER BY e.at DESC LIMIT %(n)s", p=person_ids, since=run["started_at"], n=ACTIVITY_SHOWN)
+        wa = await pipeline_wa_auto.run_messages(q, run, person_ids, tz)  # phase 3: the run's WhatsApps
+        wa_rules = pipeline_wa_auto.rules_view((await q.one("SELECT pipeline_rules FROM workspaces"
+                                                            " WHERE id = %(ws)s"))["pipeline_rules"])
 
     total = len(rows)
     calling = [r for r in rows if r["call_status"] == "calling"]
@@ -327,7 +331,8 @@ async def view(db: Database, session: Session, run_id: str | None, now: datetime
     figures["not_reached_why"] = " · ".join(f"{pipeline_outcomes.label(k)} {unreached.count(k)}"
                                             for k in ("no_answer", "busy", "invalid_number", "failed") if k in unreached)
     dist = pipeline_outcomes.distribution([latest_outcome[r["id"]] for r in rows if r["id"] in latest_outcome])
-    return {"dist": dist, "dist_total": sum(d["n"] for d in dist), "run": run, "runs": runs, "tz": tz, "state": state, "state_label": STATES[state], "reason": reason,
+    return {"wa": wa, "wa_rules": [r for r in wa_rules if r["switchable"]],
+            "dist": dist, "dist_total": sum(d["n"] for d in dist), "run": run, "runs": runs, "tz": tz, "state": state, "state_label": STATES[state], "reason": reason,
             "sheet_title": SHEET_TITLES[run["sheet"]], "employee": employee, "figures": figures, "current": current,
             "queue": queue, "queue_more": max(0, len(waiting) - QUEUE_SHOWN), "results": results, "feed": feed,
             "live": state in ("running", "paused"), "held": held}

@@ -3,6 +3,20 @@
 Short notes for whoever works on the other part. Newest first.
 
 
+## 29 Dec 2026: WhatsApp after a call (Live Campaign Monitor, phase 3) → anything touching sort_call's to-dos or pipeline_rules
+
+- **What:** `dashboard/pipeline_wa_auto.py`, no migration. A switch per call outcome (interested, needs counselling,
+  call back, fee question, wants the brochure) on the WhatsApp page ("After each call"), saved in
+  `workspaces.pipeline_rules` as `wa_<outcome>: false`. `pipeline.sort_call` takes the AI's WhatsApp to-dos
+  (`SENT_ONCE` kinds) out of the decision when it is off for the call's outcome, and the timeline says so. The other
+  outcomes are shown as Never / None and can't be switched.
+- **`pipeline_calls.save_rules` now merges**: it replaces only the call rules' keys, so the `wa_*` keys survive.
+  Anything else writing `pipeline_rules` must do the same.
+- **Live page panel:** the AI's WhatsApps to the run's people since the run began (until the list's next run), from
+  `whatsapp_messages.status`: pending (open send to-dos + sending), sent (never counted as delivered), delivered
+  (read included), read, failed (with Meta's reason). Messages are matched to people by chat phone.
+
+
 ## 29 Dec 2026: Call outcomes (Live Campaign Monitor, phase 2) → anything touching sort_call, the dialler's hang-up or the person page
 
 - **What:** `dashboard/pipeline_outcomes.py`, migration 0072. Every pipeline call and every try that nobody picks up

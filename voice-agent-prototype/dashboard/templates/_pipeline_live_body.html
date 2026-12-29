@@ -118,4 +118,46 @@
     </ol>
   </section>
   </div>
+
+  {# WhatsApp to this run's people (phase 3, 29 Dec 2026; dashboard/pipeline_wa_auto.py): by what Meta last said #}
+  {% set w = wa.counts %}
+  <section class="plx-card plx-live-wa" aria-labelledby="live-wa-heading">
+    <div class="plx-card-head"><h2 id="live-wa-heading">{{ icon("whatsapp", 18) }}WhatsApp follow-ups</h2><p>The AI's WhatsApps to this run's people since it began. A message counts as delivered only when WhatsApp says it was.</p></div>
+    <ul class="plx-live-tiles plx-live-wa-tiles">
+      <li class="plx-tile-plain"><strong>{{ w.attempted }}</strong><span>Attempted</span><small>Sent, or planned to be</small></li>
+      <li class="plx-tile-violet"><strong>{{ w.pending }}</strong><span>Pending</span><small>Not sent yet</small></li>
+      <li class="plx-tile-blue"><strong>{{ w.sent }}</strong><span>Sent</span><small>Not delivered yet</small></li>
+      <li class="plx-tile-green"><strong>{{ w.delivered }}</strong><span>Delivered</span><small>On their phone{% if w.read %} ({{ w.read }} read){% endif %}</small></li>
+      <li class="plx-tile-green"><strong>{{ w.read }}</strong><span>Read</span><small>{% if w.delivered %}{{ (100 * w.read / w.delivered) | round | int }}% of those delivered{% else %}Blue ticks{% endif %}</small></li>
+      <li class="plx-tile-red"><strong>{{ w.failed }}</strong><span>Failed</span><small>Tried again, then the team</small></li>
+    </ul>
+    <div class="plx-live-wa-cols">
+      <div>
+        <h3>Latest messages</h3>
+        {% if wa.recent %}
+        <ul class="plx-feed">
+          {% for m in wa.recent %}
+          <li><span class="plx-feed-icon plx-feed-whatsapp">{{ icon("whatsapp", 16) }}</span>
+            <span class="plx-feed-text"><a href="/pipeline/people/{{ m.person_id }}"><strong>{{ m.who }}</strong></a><span>{{ m.what }} <span class="plx-badge plx-seg-{{ m.tone }}">{{ m.state }}</span></span>{% if m.error %}<small class="field-error">{{ m.error }}</small>{% endif %}</span>
+            <time>{{ m.at.astimezone(tz).strftime("%-I:%M %p") }}</time></li>
+          {% endfor %}
+        </ul>
+        {% if wa.more %}<p class="pl-muted">and {{ wa.more }} earlier</p>{% endif %}
+        {% else %}{{ ui.empty("No WhatsApp yet", "After a call the AI's messages show here with what WhatsApp said of them.") }}{% endif %}
+      </div>
+      <div>
+        <h3>Sent after a call</h3>
+        <ul class="plx-live-wa-rules">
+          {% for r in wa_rules %}<li><span class="plx-dot plx-oc-{{ r.outcome }}" aria-hidden="true"></span>{{ r.label }}<span class="plx-badge plx-seg-{{ 'ok' if r.on else 'quiet' }}">{{ "On" if r.on else "Off" }}</span></li>{% endfor %}
+        </ul>
+        <p class="pl-muted">Not interested and wrong numbers never get one. <a href="/pipeline/whatsapp#after-calls">Change the WhatsApp rules</a></p>
+        {% if wa.waiting %}
+        <h3>Waiting to be sent</h3>
+        <ul class="plx-live-wa-waiting">
+          {% for t in wa.waiting %}<li><a href="/pipeline/people/{{ t.person_id }}"><strong>{{ t.who }}</strong></a> <span>{{ t.what }}</span>{% if t.why %} <small class="pl-muted">{{ t.why }}</small>{% endif %}</li>{% endfor %}
+        </ul>
+        {% endif %}
+      </div>
+    </div>
+  </section>
 </div>

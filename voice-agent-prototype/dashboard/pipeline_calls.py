@@ -445,7 +445,9 @@ async def save_rules(db: Database, session: Session, on: set[str], ip: str | Non
     off = {r.key: False for r in RULES if r.key not in on}
     async with db.workspace(session.workspace_id, session.user_id) as q:
         await pipeline._on(q)
-        await q.execute("UPDATE workspaces SET pipeline_rules = %(r)s::jsonb WHERE id = %(ws)s", r=json.dumps(off))
+        # only the call rules' keys: the WhatsApp rules (wa_*, dashboard/pipeline_wa_auto.py) stay as they are
+        await q.execute("UPDATE workspaces SET pipeline_rules = (pipeline_rules - %(keys)s::text[]) || %(r)s::jsonb"
+                        " WHERE id = %(ws)s", keys=[r.key for r in RULES], r=json.dumps(off))
         await activity.add(q, session, "pipeline.rules", target="Automatic calls",
                            after=", ".join(STEPS[k].label for k in off) + " off" if off else "all on", ip=ip)
 

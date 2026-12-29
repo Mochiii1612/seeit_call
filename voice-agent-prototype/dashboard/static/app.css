@@ -6962,3 +6962,30 @@ html[data-theme="dark"] .plx-script { border-color: #2A3150; }
 .plx-live-grid-2 .plx-live-funnel li + li::before { display: none; }
 .plx-live-grid-2 .plx-live-funnel strong { order: 2; font-size: 20px; }
 .plx-live-grid-2 > .plx-card { margin: 0; }
+
+/* ------------------------------------------------------------------ Pipeline: WhatsApp follow-ups (29 Dec 2026) */
+.plx-live-wa { margin-bottom: var(--plx-gap); }
+.plx-live-wa-tiles { grid-template-columns: repeat(6, minmax(0, 1fr)); margin-top: 6px; }
+.plx-live-wa-cols { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 28px; margin-top: 18px; }
+.plx-live-wa-cols h3 { margin: 0 0 8px; font-size: 14px; color: var(--v3-ink); }
+.plx-live-wa-cols h3 + .plx-feed { margin-top: 0; }
+.plx-live-wa .plx-feed-text > span .plx-badge { margin-left: 6px; font-size: 11px; padding: 1px 8px; }
+.plx-live-wa .plx-feed-text small { font-size: 12px; overflow-wrap: anywhere; }
+.plx-live-wa-rules { list-style: none; margin: 0 0 10px; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; }
+.plx-live-wa-rules li { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--v3-line); border-radius: 10px; font-size: 13px; color: var(--v3-ink); }
+.plx-live-wa-rules .plx-badge { margin-left: auto; }
+.plx-live-wa-cols .pl-muted { font-size: 12.5px; margin: 0 0 14px; }
+.plx-live-wa-waiting { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.plx-live-wa-waiting span { color: var(--v3-muted); }
+.plx-wa-auto .plx-rule.is-fixed { cursor: default; background: #F8F9FD; }
+.plx-wa-auto .plx-rule.is-fixed:hover { border-color: var(--v3-line); }
+.plx-wa-auto .plx-rule-text strong { display: flex; align-items: center; gap: 8px; }
+@media (max-width: 1100px) {
+  .plx-live-wa-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .plx-live-wa-cols { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 760px) { .plx-live-wa-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+html[data-theme="dark"] .plx-live-wa-rules li { border-color: #2A3150; color: #D9DCEA; }
+html[data-theme="dark"] .plx-wa-auto .plx-rule.is-fixed { background: #171D33; }
+.plx-live-wa-waiting small { display: block; font-size: 12px; }
+.plx-live-wa-cols .pl-muted a { color: var(--v3-blue); font-weight: 600; }

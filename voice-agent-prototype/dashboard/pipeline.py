@@ -641,7 +641,7 @@ async def sort_call(q, call_id, now: datetime) -> str:
                                         p=person["id"]))["n"] > 0
     courses = tuple(r["course"] for r in await q.all(
         "SELECT course FROM pipeline_batches WHERE workspace_id = %(ws)s GROUP BY course ORDER BY min(starts_on), course"))
-    saved = await q.one("SELECT pipeline_timings FROM workspaces WHERE id = %(ws)s")
+    saved = await q.one("SELECT pipeline_timings, pipeline_rules FROM workspaces WHERE id = %(ws)s")
     d = decide(facts, person, now, tz, had, courses, timings((saved or {}).get("pipeline_timings"))["call_again_hour"])
     stale = bool(person) and person["segment_by"] == "team" and person["segment_at"] > facts.started_at
     if stale:  # the team moved them after this call began: the newest decision stays (P2, 29 Dec 2026)
@@ -649,6 +649,11 @@ async def sort_call(q, call_id, now: datetime) -> str:
         d.tasks = [t for t in d.tasks if t.owner == "team"]
         d.cancel, d.cancel_ai = (), d.no_contact
         d.note = "the team moved them after this call; their list stays"
+    # WhatsApp after a call, by its outcome (Live calling, phase 3, 29 Dec 2026): off for this outcome, the AI's
+    # WhatsApp to-dos aren't opened (dashboard/pipeline_wa_auto.py)
+    from dashboard import pipeline_outcomes, pipeline_wa_auto
+    outcome = pipeline_outcomes.talked_outcome(facts, d)[1]
+    held = pipeline_wa_auto.hold(d, outcome, (saved or {}).get("pipeline_rules"))
     f = facts.fields
     if person is None:
         person = await q.one("INSERT INTO pipeline_people (workspace_id, phone, kind, segment) VALUES (%(ws)s, %(p)s,"
@@ -697,8 +702,9 @@ async def sort_call(q, call_id, now: datetime) -> str:
     named = [p.detail for p in d.tasks if p.kind in ("send_course", "send_timings")]
     if named:
         line += f" Asked about: {', '.join(named)}{' (timings)' if any(p.kind == 'send_timings' for p in d.tasks) else ''}."
+    if held:
+        line += f" No WhatsApp: switched off after {pipeline_outcomes.label(outcome)} calls."
     await _event(q, person["id"], call_id, facts.started_at, line)
-    from dashboard import pipeline_outcomes  # the call's outcome (Live calling, phase 2, 29 Dec 2026)
     await pipeline_outcomes.record_call(q, person_id=person["id"], call_id=call_id, facts=facts, d=d, placed=placed)
     return f"call {str(call_id)[:8]} ({mask(phone)}): {SEGMENTS[d.segment][0]}, {len(d.tasks)} to-do(s)"
 

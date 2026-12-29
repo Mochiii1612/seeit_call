@@ -54,7 +54,7 @@ from email.policy import HTTP
 from markupsafe import Markup, escape
 
 from dashboard import whatsapp, whatsapp_api, whatsapp_brain, whatsapp_web
-from dashboard import activity, ai_skip, pipeline, pipeline_bell, pipeline_calls, pipeline_live, pipeline_outcomes, pipeline_pilot as pilot_checklist, pipeline_sheet, pipeline_train, pipeline_upload, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
+from dashboard import activity, ai_skip, pipeline, pipeline_bell, pipeline_calls, pipeline_live, pipeline_outcomes, pipeline_pilot as pilot_checklist, pipeline_sheet, pipeline_train, pipeline_upload, pipeline_wa_auto, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, backend_of, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -2002,6 +2002,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             ref = urlsplit(request.headers.get("referer", ""))
             qp = dict(parse_qsl(ref.query)) if ref.path == "/pipeline/whatsapp" else {}
         view = await pipeline_whatsapp.templates_view(db, session, settings.dashboard_url)
+        view |= await pipeline_wa_auto.view(db, session)
         view |= await pipeline_whatsapp.inbox(db, session, show=qp.get("show", ""), search=qp.get("q", "")[:80],
                                              opened=qp.get("chat", ""))
         query = {k: v for k, v in (("show", "" if view["show"] == "all" else view["show"]), ("q", view["search"])) if v}
@@ -2042,6 +2043,24 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if not await change(db, session, chat_id, client_ip(request)):
             return refused("Not allowed", 403)
         return wa_back(request, how.replace("-", "_"))
+
+    @app.post("/pipeline/whatsapp/rules")
+    async def pipeline_wa_rules(request: Request) -> Response:
+        """WhatsApp after a call, by its outcome (Live calling, phase 3, 29 Dec 2026)."""
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        if not await pipeline_on(session):
+            return RedirectResponse("/", status_code=303)
+        try:
+            await pipeline_wa_auto.save(db, session, {o for o in pipeline_wa_auto.SWITCHABLE if fields.get(f"on_{o}")},
+                                        client_ip(request))
+        except pipeline.Refused as exc:
+            return await wa_page(request, session, {"error": str(exc)}, 400)
+        return RedirectResponse("/pipeline/whatsapp?done=wa_rules#after-calls", status_code=303)
 
     @app.get("/pipeline/whatsapp")
     async def pipeline_wa(request: Request) -> Response:
