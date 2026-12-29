@@ -382,11 +382,24 @@ async def only_agreed() -> None:
         del os.environ["AGREED_ONLY"]
 
 
+def voicemail() -> None:
+    print("\na voicemail box is nobody, never a wrong number (29 Dec: a friend went on the do-not-call list)")
+    vm = {"turns": [{"transcript": "Your call has been forwarded to voicemail. The person you're trying to reach is not "
+                                   "available at the tone. Please record your message."}]}
+    check("the 29 Dec voicemail: only a voicemail", details.voicemail_only(vm))
+    check("  a network message too", details.voicemail_only({"turns": [{"transcript": "The number you have dialled is switched off."}]}))
+    check("  a person who said anything else: not", not details.voicemail_only(
+        {"turns": vm["turns"] + [{"transcript": "Hello? Who is this?"}]}))
+    check("  'wrong number, I'm not Ravi': not", not details.voicemail_only({"turns": [{"transcript": "Wrong number, I'm not Ravi."}]}))
+    check("  nobody spoke at all: not", not details.voicemail_only({"turns": [{"transcript": ""}]}))
+
+
 def main() -> None:
     parsing()
     asyncio.run(only_agreed())
     asyncio.run(callback_times())
     transcript()
+    voicemail()
     asyncio.run(extracting())
     asyncio.run(summary_and_outcome())
     asyncio.run(reading_back())

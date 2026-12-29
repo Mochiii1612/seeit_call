@@ -128,6 +128,8 @@ def offline() -> None:
     check("the phone agent loads it, every exact line in every language",
           agent.system_prompt == prompt and len(agent.exact_line_texts) == lines * 4
           and [d.key for d in agent.details][:4] == ["name", "caller_type", "college", "interest"])
+    check("money is the team's: no payment terms explained or confirmed, even where the facts mention them (29 Dec)",
+          "never explain or confirm how payment works" in prompt and "explain that in its words" not in prompt)
     campaign = outbound.campaign_prompt(prompt, None, books=False)
     check("a call that isn't a campaign's: the prompt as it is", campaign == prompt)
     swapped = outbound._TASK_SECTION.sub("# Task\nThe campaign's script.\n\n", prompt)

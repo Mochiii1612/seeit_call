@@ -81,8 +81,8 @@ class Template:
 STUDENT_BROCHURE = Template(
     "placement_student_brochure", "MARKETING",
     "Hello {{1}}, thank you for calling {{2}} today.\n\n"
-    "Our placement training prepares you for jobs in core and IT companies, and you pay the fee only after you "
-    "are placed.\n\nTap View brochure to see the courses and the batches starting soon. Are you interested?",
+    "Our placement training prepares you for jobs in core and IT companies, and our team will explain the fees "
+    "and conditions.\n\nTap View brochure to see the courses and the batches starting soon. Are you interested?",
     yes="Yes, interested", no="No, thanks", brochure="students")
 RESUME_REQUEST = Template(
     "placement_resume_request", "MARKETING",
@@ -375,7 +375,7 @@ def sample_brochure(business: str, batches: list[dict], which: str, today) -> by
               "soft-skills practice and placement support." if which == "students" else
               "Campus training for your students in the skills companies hire for, run at your college, with "
               "aptitude and soft-skills practice and placement support."),
-        ("p", "You pay the fee only after you are placed." if which == "students" else
+        ("p", "Our team will call you to explain the fees and the conditions." if which == "students" else
               "Our team will call you to fix a meeting and explain the programme."),
     ]
     upcoming = [b for b in batches if b["starts_on"] >= today]

@@ -63,8 +63,7 @@ Companies we work with include Hyundai, Renault, Ford, LG, CADFEM and DesignTech
 
 For students
 We train students in technical skills with practical projects, and get them ready for interviews: aptitude, communication and resume preparation are part of every course.
-Our promise: you pay the course fee only after you are placed in a company. If you are not placed, you pay nothing. [CONFIRM the exact words of this policy]
-If they ask what the fee is: never give an amount. Say our team will call them and explain the fee details.
+Fees and payment terms are explained only by our team: if they ask about the fee, upfront payment, discounts or instalments, never give an amount or confirm any terms. Say our team will call them and explain the fee details and conditions.
 If they are interested, ask whether we may send the brochure on WhatsApp, and tell them to send their resume there.
 
 For colleges (HODs and placement officers)

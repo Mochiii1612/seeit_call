@@ -407,6 +407,26 @@ def caller_spoke(call: dict) -> bool:
     return any((t.get("transcript") or "").strip() for t in call.get("turns") or [])
 
 
+# What a voicemail box or the network says when nobody takes the call. On 29 Dec 2026 a call we made reached
+# "Your call has been forwarded to voicemail ... Please record your message", the notes called it a wrong
+# number, and the friend who owns the phone went on the do-not-call list. NATIVE REVIEW NEEDED for the
+# Indian-language ones.
+VOICEMAIL_WORDS = (
+    "voicemail", "voice mail", "record your message", "at the tone", "after the tone", "after the beep",
+    "is not available", "not reachable", "switched off", "is busy on another call", "please try again later",
+    "the number you have dialled", "the number you have dialed", "the person you are calling",
+    "the person you're trying to reach", "the subscriber you", "आप जिस नंबर", "स्विच ऑफ", "पहुंच से बाहर",
+    "మీరు కాల్ చేసిన", "స్విచ్ ఆఫ్", "అందుబాటులో లేరు", "நீங்கள் அழைக்கும்", "சுவிட்ச் ஆஃப்",
+)
+
+
+def voicemail_only(call: dict) -> bool:
+    """Everything said on the caller's side is a voicemail box or a network message: nobody took the call."""
+    said = [(t.get("transcript") or "").strip().lower() for t in call.get("turns") or []]
+    said = [s for s in said if s]
+    return bool(said) and all(any(w in s for w in VOICEMAIL_WORDS) for s in said)
+
+
 async def extract(llm, details, business: str, call: dict, greeting: str = "",
                   purpose: str = "details") -> dict[str, str | None] | None:
     """The details the caller gave, or None if the request failed or came back unreadable.

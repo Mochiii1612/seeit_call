@@ -2936,6 +2936,9 @@ class LoopbackCall:
                 if notes.do_not_call:
                     self.do_not_call = True
                     self.say("details: the caller asked not to be called; their number goes on the do-not-call list")
+                elif self.placed is not None and notes.outcome == "wrong_number" and caller_details.voicemail_only(call):
+                    self.outcome = ""
+                    self.say("details: only a voicemail answered; not a wrong number, so not on the do-not-call list")
                 elif self.placed is not None and notes.outcome == "wrong_number":
                     self.wrong_number = True
                     self.say("details: a wrong number; it goes on the do-not-call list and is never called again")
