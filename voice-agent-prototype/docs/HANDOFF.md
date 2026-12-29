@@ -3,6 +3,15 @@
 Short notes for whoever works on the other part. Newest first.
 
 
+## 30 Dec 2026: AI Employee 2.0, phase 3 (the Actions tab) → anything adding an action, a switch or an integration
+
+- **What it is.** A new employee tab, Actions (`?tab=actions`, between Instructions and Call settings), built by `dashboard/actions.py view()` and shown by `templates/_employee_actions.html`. It lists what the employee may do (answer calls, take a message, book on the call, call-backs, reminders, campaign calls, Pipeline calls, WhatsApp replies, passing price questions to the team), what it needs (phone line, credit, WhatsApp, Google Calendar, Google Sheet, team updates) and what went wrong in the last 7 days.
+- **No new switches, no migration.** Each action reads the switches that already decide it (employee settings, `callout_settings`, campaigns, `workspaces.pipeline_rules`, its WhatsApp number, the server flags in `actions.Flags`) and the records its runs leave. Nothing is changed on this tab: each row links to the page where it is set.
+- **States.** `on`, `off` (switched off by the business), `blocked` (switched on but something is missing: no number, credit below ₹50, paused, not published; the reason is in `why`), `server` (the server flag is off: OUTBOUND / CALLS_OUT / WHATSAPP).
+- **Adding an action:** add a `_action(...)` in `view()` with its state, its `why`, its last run and 7-day counts, and a link. Phone numbers in "What went wrong" go through `leads.mask`.
+- Tests: `test_actions.py` (in deploy.sh LOCAL_TESTS).
+
+
 ## 29 Dec 2026: AI Employee 2.0, phase 2 (knowledge you can trust) → anything touching facts, compose.py's sections or call questions
 
 - **Price rule.** Each business has a price rule (`workspaces.price_policy`), and an employee can override it (`employees.price_policy`, '' = the business's). The three rules (`voice_agent/prices.py`):

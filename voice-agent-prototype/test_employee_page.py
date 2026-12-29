@@ -135,10 +135,10 @@ def flow(urls, clips_dir: Path) -> None:
 
         print("\nthe tabs")
         tabs = {"overview": "Status", "knowledge": "what Asha can say", "instructions": "What Asha is told",
-                "behaviour": "How the call goes",
+                "actions": "What Asha does", "behaviour": "How the call goes",
                 "versions": "Each version is frozen", "calls": "No calls yet"}
         text = client.get(f"{page}?tab=overview").text
-        check("six tabs, in order", re.findall(r'\?tab=(\w+)"(?: aria-current="page")?>', text)[:6] == list(tabs),
+        check("seven tabs, in order", re.findall(r'\?tab=(\w+)"(?: aria-current="page")?>', text)[:7] == list(tabs),
               re.findall(r'\?tab=(\w+)"(?: aria-current="page")?>', text))
         check("  Call settings has the voice, languages and phone number; their old links open it",
               all(w in client.get(f"{page}?tab={t}").text for t in ("behaviour", "voice", "phone")

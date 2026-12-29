@@ -577,7 +577,7 @@
 </form>
 {% endif %}
 
-{% set tab_icons = {"overview": "home", "knowledge": "book", "instructions": "layers", "behaviour": "sliders", "versions": "history", "calls": "activity"} %}
+{% set tab_icons = {"overview": "home", "knowledge": "book", "instructions": "layers", "actions": "bolt", "behaviour": "sliders", "versions": "history", "calls": "activity"} %}
 <nav class="tabs{% if hire_v2 %} ep-tabs ep-pills{% endif %}" aria-label="{{ employee.name }}">
   {% for key, label in tabs.items() %}
   <a href="/employees/{{ employee.id }}?tab={{ key }}"{% if key == tab %} aria-current="page"{% endif %}>{% if hire_v2 %}{{ icon(tab_icons.get(key, "info"), 16) }}{% endif %}{{ label }}</a>
@@ -619,6 +619,8 @@
 
 {% elif tab == "instructions" %}
 {% include "_employee_instructions.html" %}
+{% elif tab == "actions" %}
+{% include "_employee_actions.html" %}
 
 {% elif tab == "details" %}
 {{ details_form() }}

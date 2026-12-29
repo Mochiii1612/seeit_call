@@ -54,7 +54,7 @@ from email.policy import HTTP
 from markupsafe import Markup, escape
 
 from dashboard import whatsapp, whatsapp_api, whatsapp_brain, whatsapp_web
-from dashboard import activity, ai_skip, knowledge_health, pipeline, pipeline_bell, pipeline_bookings, pipeline_calls, pipeline_live, pipeline_outcomes, pipeline_pilot as pilot_checklist, pipeline_reports, pipeline_sheet, pipeline_team_updates, pipeline_train, pipeline_upload, pipeline_wa_auto, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, instructions, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
+from dashboard import actions, activity, ai_skip, knowledge_health, pipeline, pipeline_bell, pipeline_bookings, pipeline_calls, pipeline_live, pipeline_outcomes, pipeline_pilot as pilot_checklist, pipeline_reports, pipeline_sheet, pipeline_team_updates, pipeline_train, pipeline_upload, pipeline_wa_auto, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, instructions, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, backend_of, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -4318,7 +4318,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     # voice, languages and number), Versions, Activity. "voice" and "phone" open Call settings.
     # 29 Dec 2026 (AI Employee 2.0): Instructions, what it is told, layer by layer (dashboard/instructions.py).
     EMPLOYEE_TABS_V2 = {"overview": "Overview", "knowledge": "Knowledge", "instructions": "Instructions",
-                        "behaviour": "Call settings", "versions": "Versions", "calls": "Activity"}
+                        "actions": "Actions", "behaviour": "Call settings", "versions": "Versions", "calls": "Activity"}
     TAB_ALIASES_V2 = {"voice": "behaviour", "phone": "behaviour"}
     # Where each part of the page is, as (tab, anchor), with the old tabs and with the new: so a
     # form's "tab", an old link or a new one each land where that part now is.
@@ -4333,6 +4333,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         "phone": (("settings", "phone-number"), ("behaviour", "phone-number")),
         "knowledge": (("knowledge", ""), ("knowledge", "")),
         "instructions": (("instructions", ""), ("instructions", "")),
+        "actions": (("settings", ""), ("actions", "")),
         "voice": (("voice", ""), ("behaviour", "voice")),
         "versions": (("settings", ""), ("versions", "")),
         "calls": (("script", ""), ("calls", "")),
@@ -4642,6 +4643,11 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if request.query_params.get("moved_from"):  # a number just moved here: the notice, with Undo
             extra["moved_from"] = await number_requests.moved_from(db, session, employee_id,
                                                                    request.query_params["moved_from"])
+        if tab == "actions":  # 29 Dec 2026 (AI Employee 2.0 phase 3): what it may do, what it needs, how it went
+            extra["act"] = await actions.view(db, session, employee_id, actions.Flags(
+                credits_on=settings.credits_on, whatsapp_on=settings.whatsapp != "off",
+                outbound_on=settings.outbound != "off", google_on=settings.google_enabled,
+                calls_out_on=settings.calls_out_on, campaigns_on=settings.campaigns_on), datetime.now(timezone.utc))
         if tab == "instructions":
             extra["ins"] = await instructions.view(db, session, employee_id, which=request.query_params.get("view", ""),
                                                    language=request.query_params.get("lang", ""))

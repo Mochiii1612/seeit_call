@@ -1,0 +1,68 @@
+{# The employee page's Actions tab (29 Dec 2026, AI Employee 2.0 phase 3; dashboard/actions.py): what it may do,
+   each with whether it runs (and why not), when it last did and the last 7 days; what it needs (the phone line,
+   credit, WhatsApp, Google); and what went wrong. Nothing is switched here: each links to where it is set. #}
+{% set state_names = {"on": "On", "off": "Off", "blocked": "Can't run", "server": "Not available yet"} %}
+{% set state_icons = {"on": "check", "off": "pause", "blocked": "alert", "server": "clock"} %}
+<section class="v3-card act-summary" aria-labelledby="act-title">
+  <div class="act-summary-head">
+    <span class="kn-icon{% if act.blocked or act.problems %} is-warn{% endif %}" aria-hidden="true">{{ icon("bolt", 20) }}</span>
+    <div><h2 id="act-title" class="kn-title">What {{ employee.name }} does</h2>
+      <p class="kn-sub">{{ act.on }} of {{ act.actions | count }} actions on{% if act.blocked %}, {{ act.blocked }} can't run{% endif %}{% if act.problems %}; {{ act.problems }} connection{{ "" if act.problems == 1 else "s" }} need{{ "s" if act.problems == 1 else "" }} fixing{% endif %}. Each is changed where it is set: follow its link.</p></div>
+  </div>
+</section>
+
+<div class="act-grid">
+  <section class="v3-card act-card" aria-labelledby="act-list-title">
+    <h2 id="act-list-title" class="act-h">Actions</h2>
+    <ul class="act-list">
+      {% for a in act.actions %}
+      <li class="act-item is-{{ a.state }}" id="action-{{ a.key }}">
+        <div class="act-item-main">
+          <div class="act-item-top">
+            <strong class="act-name">{{ a.title }}</strong>
+            <span class="act-state is-{{ a.state }}">{{ icon(state_icons[a.state], 13) }}{{ state_names[a.state] }}</span>
+            {% if a.scope %}<span class="act-scope">{{ a.scope }}</span>{% endif %}
+          </div>
+          <p class="act-what">{{ a.what }}</p>
+          {% if a.why %}<p class="act-why">{{ a.why }}</p>{% endif %}
+          <p class="act-stats">
+            {% if a.last_at %}Last: {{ when(a.last_at, tz) }}{% else %}Not run yet{% endif %}
+            {% if a.runs is not none %} · {{ a.runs }} in the last {{ act.window }} days{% endif %}
+            {% if a.fails %} · <span class="act-fails">{{ a.fails }} failed</span>{% endif %}
+          </p>
+        </div>
+        <a class="btn btn-quiet btn-small act-link" href="{{ a.href }}">{{ a.link }}{{ icon("chev-right", 14) }}</a>
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+
+  <div class="act-side">
+    <section class="v3-card act-card" aria-labelledby="act-needs-title">
+      <h2 id="act-needs-title" class="act-h">What it needs</h2>
+      <ul class="act-needs">
+        {% for i in act.integrations %}
+        <li class="act-need is-{{ i.state }}">
+          <span class="kn-health-dot" aria-hidden="true"></span>
+          <span class="act-need-main"><strong>{{ i.name }}</strong><span>{{ i.text }}</span></span>
+          <a class="act-need-link" href="{{ i.href }}" aria-label="{{ i.name }}: open its settings">{{ icon("chev-right", 15) }}</a>
+        </li>
+        {% endfor %}
+      </ul>
+    </section>
+
+    <section class="v3-card act-card" aria-labelledby="act-fail-title">
+      <h2 id="act-fail-title" class="act-h">What went wrong <small>(last {{ act.window }} days)</small></h2>
+      {% if act.failures %}
+      <ul class="act-fails-list">
+        {% for f in act.failures %}
+        <li><a href="{{ f.href }}"><strong>{{ f.what }}</strong></a>
+          <span>{{ when(f.at, tz) }}{% if f.why %} · {{ f.why | truncate(140, end="…") }}{% endif %}</span></li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="kn-sub">Nothing failed.</p>
+      {% endif %}
+    </section>
+  </div>
+</div>
