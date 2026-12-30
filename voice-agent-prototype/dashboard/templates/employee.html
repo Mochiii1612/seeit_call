@@ -632,7 +632,10 @@
 {% elif tab == "runtime" %}
 {% include "_employee_runtime.html" %}
 {% elif tab == "actions" %}
-{% include "_employee_actions.html" %}
+{% if tools_on %}{% include "_employee_tools_nav.html" %}{% endif %}
+{% if tools_view == "inventory" %}{% include "_employee_tools.html" %}
+{% elif tools_view == "detail" %}{% include "_employee_tool_detail.html" %}
+{% else %}{% include "_employee_actions.html" %}{% endif %}
 
 {% elif tab == "details" %}
 {{ details_form() }}

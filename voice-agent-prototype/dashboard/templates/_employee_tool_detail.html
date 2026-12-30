@@ -1,0 +1,48 @@
+{# One capability, in full (Phase 2a). Where each fact comes from is stated on the line. Execution history arrives in a later phase: until then
+   the page says where the capability is recorded today, and does not pretend to have a last run. #}
+{% set pill_class = {"on": "is-on", "test": "is-on", "off": "is-off", "blocked": "is-blocked", "server": "is-server", "unknown": "is-server", "always": "is-on", "on_demand": "is-server", "operator": "is-server"} %}
+<p class="tl-back"><a href="/employees/{{ employee.id }}?tab=actions&amp;view=inventory#cat-{{ tool.category }}">{{ icon("chev-right", 14) }} Back to the inventory</a></p>
+<section class="v3-card act-card tl-detail" id="tool-detail" aria-labelledby="tool-title">
+  <p class="tl-kind">{{ tool.category_title }}{% if tool.group %} · {{ tool.group | replace("_", " ") | title }}{% endif %}</p>
+  <h2 id="tool-title" class="act-h">{{ tool.name }}</h2>
+  <p class="kn-sub">{{ tool.summary }}</p>
+  <dl class="tl-dl">
+    <dt>Right now</dt>
+    <dd id="tool-availability"><span class="act-state {{ pill_class[tool.availability.state] }}">{{ tool.availability.state_text }}</span>
+      {% if tool.availability.text and tool.availability.text != tool.availability.state_text %} {{ tool.availability.text }}.{% endif %}
+      {% if tool.availability.why %} {{ tool.availability.why }}{% endif %}
+      <span class="tl-src">From {{ tool.availability.source or "the code" }}.</span></dd>
+    <dt>Started by</dt><dd>{{ tool.initiated_by }}</dd>
+    <dt>Runs in</dt><dd>{{ tool.executed_by }}</dd>
+    <dt>How it runs</dt><dd>{{ tool.execution_text }}{% if tool.schedule %}. <strong>Schedule:</strong> {{ tool.schedule }}{% endif %}</dd>
+    <dt>Who may start it</dt>
+    <dd id="tool-permission">{{ tool.permission_text }}{% if tool.permission_note %}. {{ tool.permission_note }}{% endif %}
+      {% if tool.permission_basis != "not applicable" %}<span class="tl-src">Basis: {{ tool.permission_basis }} (not yet verified by a test that tries it).</span>{% endif %}</dd>
+    {% if tool.inputs %}<dt>Input</dt><dd>{{ tool.inputs }}</dd>{% endif %}
+    {% if tool.outputs %}<dt>Output</dt><dd>{{ tool.outputs }}</dd>{% endif %}
+    <dt>Its result comes from</dt><dd>{{ tool.result_source }}</dd>
+    {% if tool.depends_on %}<dt>Depends on</dt><dd class="tl-chips">{% for d in tool.depends_on %}<span class="tl-chip">{{ d.label }}</span>{% endfor %}</dd>{% endif %}
+    {% if tool.timeout_s %}<dt>Time limit</dt><dd>{{ tool.timeout_s }} s</dd>{% endif %}
+    <dt>Retries</dt><dd>{{ tool.retry }}</dd>
+    {% if tool.failure %}<dt>If it fails</dt><dd>{{ tool.failure }}</dd>{% endif %}
+    <dt>Its control</dt>
+    <dd>{% if tool.control.kind == "link" %}<a href="{{ tool.control.href | replace('{employee_id}', employee.id | string) }}">{{ tool.control.label }}</a>
+      {% elif tool.control.kind == "server" %}Managed by server configuration. {{ tool.control.label }}
+      {% elif tool.control.kind == "protected" %}Protected runtime configuration. {{ tool.control.label }}
+      {% else %}None: it is not something to switch.{% endif %}</dd>
+    <dt>Recorded today in</dt>
+    <dd id="tool-tracking">{{ tool.tracking }}{% if tool.records_in %} <span class="tl-chips">{% for t in tool.records_in %}<span class="tl-chip">{{ t }}</span>{% endfor %}</span>{% endif %}
+      <span class="tl-src">There is no separate execution history yet, so no "last run" is shown.</span></dd>
+    <dt>Related records</dt>
+    <dd id="tool-correlation">{% if tool.correlation_root %}Related records can be joined on <code>{{ tool.correlation_root }}</code>.{% else %}Not available: there is no shared id that reliably connects this to other records, so none are guessed.{% endif %}</dd>
+    {% if tool.audit_action %}<dt>Activity log name</dt><dd><code>{{ tool.audit_action }}</code></dd>{% endif %}
+    <dt>Where it lives in the code</dt>
+    <dd><ul class="tl-handlers">{% for h in tool.handlers %}<li><span class="tl-kindtag">{{ h.kind }}</span> <code>{{ h.target }}</code></li>{% endfor %}</ul></dd>
+    <dt>Implementation</dt>
+    <dd>{{ "Implemented" if tool.implementation == "implemented" else "Implemented, with known gaps" }}{% for g in tool.known_gaps %}<p class="act-why tl-gapnote">{{ g }}</p>{% endfor %}</dd>
+  </dl>
+  {% if tool.schema %}
+  <h3 class="rt-h3">The function schema the model is offered (the real object the agent sends)</h3>
+  <pre class="tl-schema" id="tool-schema">{{ tool.schema_text }}</pre>
+  {% endif %}
+</section>

@@ -1,0 +1,53 @@
+{# The Inventory (30 Dec 2026, Phase 2a; dashboard/tools.py over voice_agent/capabilities/): every tool and action Callvilo has, in eight kinds
+   that are never mixed. Whether each is on comes from live state, not from being listed. Read-only: each links to the control that already
+   exists, or says it is managed by server configuration. #}
+{% set pill_class = {"on": "is-on", "test": "is-on", "off": "is-off", "blocked": "is-blocked", "server": "is-server", "unknown": "is-server", "always": "is-on", "on_demand": "is-server", "operator": "is-server"} %}
+{% macro state_pill(a) %}<span class="act-state {{ pill_class[a.state] }}">{{ a.state_text }}</span>{% endmacro %}
+{% macro entry_row(e) %}
+<li class="tl-item" id="cap-{{ e.id | replace('.', '-') }}">
+  <div class="tl-main">
+    <div class="tl-top">
+      <a class="tl-name" href="/employees/{{ employee.id }}?tab=actions&amp;view=detail&amp;id={{ e.id }}">{{ e.name }}</a>
+      {{ state_pill(e.availability) }}
+      {% if e.implementation != "implemented" %}<span class="tl-gap">Known gap</span>{% endif %}
+    </div>
+    <p class="tl-sum">{{ e.summary }}</p>
+    <p class="tl-meta"><span>Started by {{ e.initiated_by }}</span><span>Runs in {{ e.executed_by }}</span><span>{{ e.execution_text }}</span></p>
+    {% if e.control.kind == "link" %}<p class="tl-control">Where it is switched: <a href="{{ e.control.href | replace('{employee_id}', employee.id | string) }}">{{ e.control.label }}</a></p>
+    {% elif e.control.kind in ("server", "protected") %}<p class="tl-control">{{ "Managed by server configuration." if e.control.kind == "server" else "Protected runtime configuration." }} {{ e.control.label }}</p>{% endif %}
+    {% if e.availability.why %}<p class="tl-why">{{ e.availability.why }}</p>{% endif %}
+  </div>
+</li>
+{% endmacro %}
+
+<section class="v3-card act-summary" id="tl-summary" aria-labelledby="tl-title">
+  <div class="act-summary-head">
+    <span class="kn-icon" aria-hidden="true">{{ icon("bolt", 20) }}</span>
+    <div>
+      <h2 id="tl-title" class="kn-title">Everything Callvilo can do</h2>
+      <p class="kn-sub">{{ tools.total }} capabilities in {{ tools.categories | count }} kinds, read from the code and checked by tests. A capability is shown as on only when something real says so;
+        otherwise it says <strong>Unknown</strong>, <strong>Always on</strong> (the code has no switch) or <strong>Runs when used</strong>. Nothing here changes anything.</p>
+      <ul class="tl-jump">
+        {% for c in tools.categories %}<li><a href="#cat-{{ c.key }}">{{ c.title }} <span>{{ c.count }}</span></a></li>{% endfor %}
+      </ul>
+      {% if not tools.agent_reporting %}<p class="kn-sub tl-note">{% if tools.agent_report_known %}The phone agent is not reporting now, so what depends on its settings is what it last said.{% else %}No phone agent has reported, so what depends on its settings is Unknown (see the Runtime tab).{% endif %}</p>{% endif %}
+    </div>
+  </div>
+</section>
+
+{% for c in tools.categories %}
+<section class="v3-card act-card tl-cat" id="cat-{{ c.key }}" aria-labelledby="cat-{{ c.key }}-title">
+  <h2 id="cat-{{ c.key }}-title" class="act-h">{{ c.title }} <small>{{ c.count }}</small></h2>
+  <p class="kn-sub">{{ c.blurb }}</p>
+  {% for s in c.sections %}
+    {% if s.heading %}
+    <details class="tl-group" id="group-{{ s.key }}">
+      <summary>{{ s.heading }} <span>{{ s.entries | count }}</span></summary>
+      <ul class="act-list tl-list">{% for e in s.entries %}{{ entry_row(e) }}{% endfor %}</ul>
+    </details>
+    {% else %}
+    <ul class="act-list tl-list">{% for e in s.entries %}{{ entry_row(e) }}{% endfor %}</ul>
+    {% endif %}
+  {% endfor %}
+</section>
+{% endfor %}

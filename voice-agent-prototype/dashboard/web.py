@@ -54,7 +54,7 @@ from email.policy import HTTP
 from markupsafe import Markup, escape
 
 from dashboard import whatsapp, whatsapp_api, whatsapp_brain, whatsapp_web
-from dashboard import actions, activity, ai_skip, business, knowledge_health, pipeline, pipeline_bell, pipeline_bookings, pipeline_calls, pipeline_live, pipeline_outcomes, pipeline_pilot as pilot_checklist, pipeline_reports, pipeline_sheet, pipeline_team_updates, pipeline_train, pipeline_upload, pipeline_wa_auto, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, instructions, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, runtime, schedule, test_calls, wallets
+from dashboard import actions, activity, ai_skip, business, knowledge_health, pipeline, pipeline_bell, pipeline_bookings, pipeline_calls, pipeline_live, pipeline_outcomes, pipeline_pilot as pilot_checklist, pipeline_reports, pipeline_sheet, pipeline_team_updates, pipeline_train, pipeline_upload, pipeline_wa_auto, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, instructions, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, runtime, schedule, test_calls, tools, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, backend_of, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -4729,6 +4729,17 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                 credits_on=settings.credits_on, whatsapp_on=settings.whatsapp != "off",
                 outbound_on=settings.outbound != "off", google_on=settings.google_enabled,
                 calls_out_on=settings.calls_out_on, campaigns_on=settings.campaigns_on), datetime.now(timezone.utc))
+            # 30 Dec 2026 (Phase 2a): the Inventory view of the same tab. Without ?view= the tab is exactly what it was.
+            extra["tools_on"] = settings.tools_tab
+            extra["tools_view"] = ""
+            wanted = request.query_params.get("view", "")
+            if settings.tools_tab and wanted in ("inventory", "detail") and extra["act"] is not None:
+                extra["tools"] = await tools.view(db, session, employee_id, settings, act=extra["act"])
+                extra["tools_view"] = wanted
+                if wanted == "detail":
+                    extra["tool"] = tools.detail(extra["tools"], request.query_params.get("id", ""))
+                    if extra["tool"] is None:
+                        return refused("No such capability.", 404)
         if tab == "runtime":  # 30 Dec 2026: what it runs on, and which version each running agent serves (read-only)
             extra["rt"] = await runtime.view(db, session, employee_id, settings,
                                              unpublished=bool(context.get("unpublished")))
@@ -4748,9 +4759,29 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                                                  "state_names": employees.STATE_NAMES,
                                                  "went_live": request.query_params.get("live") == "1", "when": leads.when,
                                                  "published": request.query_params.get("published", "")})
-        if tab == "runtime":
+        if tab == "runtime" or (tab == "actions" and extra.get("tools_view")):
             page.headers["Cache-Control"] = "no-store"
         return page
+
+    @app.get("/employees/{employee_id}/tools.json")
+    async def employee_tools_json(request: Request, employee_id: str) -> Response:
+        """The Inventory as JSON (all of it, or one capability with ?id=): the same sign-in, workspace and role rule as the tab (any member,
+        read-only; another workspace's employee is a 404), the same facts, no more."""
+        session = await app_session(request)
+        if session is None:
+            return JSONResponse({"error": "Sign in again."}, status_code=401, headers={"Cache-Control": "no-store"})
+        if not (settings.hire_v2 and settings.tools_tab):
+            return JSONResponse({"error": "Not found."}, status_code=404, headers={"Cache-Control": "no-store"})
+        data = await tools.view(db, session, employee_id, settings)
+        if data is None:
+            return JSONResponse({"error": "No such employee in this workspace."}, status_code=404, headers={"Cache-Control": "no-store"})
+        wanted = request.query_params.get("id", "")
+        if wanted:
+            one = tools.detail(data, wanted)
+            if one is None:
+                return JSONResponse({"error": "No such capability."}, status_code=404, headers={"Cache-Control": "no-store"})
+            return JSONResponse({"schema": data["schema"], "employee": data["employee"], "capability": one}, headers={"Cache-Control": "no-store"})
+        return JSONResponse(tools.to_json(data), headers={"Cache-Control": "no-store"})
 
     @app.get("/employees/{employee_id}/runtime.json")
     async def employee_runtime_json(request: Request, employee_id: str) -> Response:

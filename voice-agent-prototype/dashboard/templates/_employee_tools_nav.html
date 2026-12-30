@@ -1,0 +1,6 @@
+{# The two views of the Tools & Actions tab (30 Dec 2026, Phase 2a). "What it does" is the Actions tab as it was; "Inventory" is the registry
+   (dashboard/tools.py). Plain links: nothing here changes a setting. #}
+<nav class="tl-nav" aria-label="Views of Tools &amp; Actions">
+  <a class="tl-pill{% if not tools_view %} is-on{% endif %}" href="/employees/{{ employee.id }}?tab=actions"{% if not tools_view %} aria-current="page"{% endif %}>What {{ employee.name }} does</a>
+  <a class="tl-pill{% if tools_view %} is-on{% endif %}" href="/employees/{{ employee.id }}?tab=actions&amp;view=inventory"{% if tools_view %} aria-current="page"{% endif %}>Inventory</a>
+</nav>

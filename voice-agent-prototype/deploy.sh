@@ -160,6 +160,7 @@
 #                        path (RUNTIME_REPORT; off unless on; needs AGENT_DATABASE_URL). Shown on the employee
 #                        page's Runtime tab. Restarts the agent when quiet.
 #   ./deploy.sh runtime-tab on|off  the employee page's Runtime tab (RUNTIME_TAB; dashboard only, restarted alone)
+#   ./deploy.sh tools-tab on|off  the Inventory view of the Tools & Actions tab (TOOLS_TAB; dashboard only, restarted alone)
 #                        These five restart the agent when quiet.
 #   ./deploy.sh silence <ms>|default  how long a caller must be quiet before their turn ends
 #                        (STT_SILENCE_MS, 300-1500; default 700); restarts the agent when quiet
@@ -221,7 +222,7 @@ LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashbo
              test_dashboard_calendar test_numbers test_number_buy test_finance test_wallets
              test_grounding test_hire_v2 test_hire_doc test_employee_page test_test_calls test_number_requests test_rent_notices test_legal_pages test_calls_out test_outbound test_reminders
              test_campaigns test_campaign_scripts test_campaign_calls test_campaign_results test_campaign_contact test_privacy_exports test_whatsapp test_supabase test_recording_store
-             test_payments test_auto_release test_pipeline test_pipeline_people test_pipeline_whatsapp test_pipeline_calls test_pipeline_sheet test_pipeline_pilot test_pipeline_ui test_pipeline_upload test_pipeline_live test_pipeline_outcomes test_pipeline_wa_auto test_pipeline_bookings test_pipeline_team_updates test_pipeline_reports test_pipeline_journey test_instructions test_knowledge test_actions test_business test_ai_employee_2 test_runtime_report test_runtime_tab test_runtime_security)
+             test_payments test_auto_release test_pipeline test_pipeline_people test_pipeline_whatsapp test_pipeline_calls test_pipeline_sheet test_pipeline_pilot test_pipeline_ui test_pipeline_upload test_pipeline_live test_pipeline_outcomes test_pipeline_wa_auto test_pipeline_bookings test_pipeline_team_updates test_pipeline_reports test_pipeline_journey test_instructions test_knowledge test_actions test_business test_ai_employee_2 test_runtime_report test_runtime_tab test_runtime_security test_capabilities test_tools_tab)
 DRAIN_MAX_S=900   # how long push and env wait for live calls to end
 
 # What push copies: the files git tracks in this directory, as they are on disk (the files
@@ -240,7 +241,7 @@ FORCE=0
 case "${1:-}" in
   owners|fingerprints) ;;  # take paths, for the tests
   # Take an argument of their own (on|off, a number, an employee id); each checks it itself.
-  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|runtime-report|runtime-tab|silence|max-call|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|calls-out|campaigns|campaign-calls|campaign-tests|pipeline|outbound|auto-release|vobiz-numbers|numbers-admin|email|whatsapp|razorpay-keys)
+  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|runtime-report|runtime-tab|tools-tab|silence|max-call|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|calls-out|campaigns|campaign-calls|campaign-tests|pipeline|outbound|auto-release|vobiz-numbers|numbers-admin|email|whatsapp|razorpay-keys)
      [ -z "${3:-}" ] || { echo "unexpected ${3}: ./deploy.sh $1 takes one argument" >&2; exit 1; } ;;
   # Take two of their own (wallets floor 50, finance losses 7).
   wallets|finance)
@@ -982,13 +983,14 @@ except Exception: pass' 2>/dev/null)"
       echo "  VOBIZ_APP_ID saved in $DASHBOARD_ENV; the dashboard restarted (the agent did not). Not used until purchases are built"
     fi
     ;;
-  vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|calls-out|campaigns|campaign-calls|runtime-tab)
+  vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|calls-out|campaigns|campaign-calls|runtime-tab|tools-tab)
     if [ "$1" = numbers ] || [ "$1" = hire-v2 ] || [ "$1" = test-calls ] || [ "$1" = number-requests ] \
-       || [ "$1" = calls-out ] || [ "$1" = campaigns ] || [ "$1" = campaign-calls ] || [ "$1" = runtime-tab ]; then
+       || [ "$1" = calls-out ] || [ "$1" = campaigns ] || [ "$1" = campaign-calls ] || [ "$1" = runtime-tab ] || [ "$1" = tools-tab ]; then
       case "${2:-}" in on|off) ;; *) echo "  usage: ./deploy.sh $1 on|off" >&2; exit 1 ;; esac
       case "$1" in numbers) key=NUMBERS ;; hire-v2) key=HIRE_V2 ;; test-calls) key=TEST_CALLS ;;
         calls-out) key=CALLS_OUT ;; campaigns) key=CAMPAIGNS ;; campaign-calls) key=CAMPAIGN_CALLS ;;
         runtime-tab) key=RUNTIME_TAB ;;
+        tools-tab) key=TOOLS_TAB ;;
         *) key=NUMBER_REQUESTS ;; esac
       value="$([ "$2" = on ] && echo 1 || echo 0)"
       if [ "$1" = campaign-calls ] && [ "$2" = on ]; then
