@@ -80,6 +80,12 @@ KEEP_DAYS = 90
 QUEUE_MAX = 100  # records waiting to be written; beyond this they are dropped, and logged
 WRITE_TIMEOUT_S = 15.0
 TRACK_TIMEOUT_S = 2.0  # for a call's action runs, connection included, after its record has committed
+# Tracking never holds up the call records (CallWriter.track): it steps aside while more than TRACK_SKIP_IF_WAITING
+# records are waiting, and after TRACK_BREAKER_FAILS failures in a row it stops for TRACK_BREAKER_PAUSE_S, then makes
+# one attempt: success closes the breaker, failure reopens it for another pause.
+TRACK_SKIP_IF_WAITING = 5
+TRACK_BREAKER_FAILS = 3
+TRACK_BREAKER_PAUSE_S = 60.0
 PRUNE_EVERY_S = 24 * 3600
 NO_FACT_GUARD = "said it doesn't have that fact"  # exotel_app.LoopbackCall.guards
 OUTCOMES = ("booked", "call_back", "just_asking", "not_interested", "wrong_number")
@@ -497,7 +503,12 @@ class CallWriter:
         self.written = 0
         self.dropped = 0
         self.track_written = 0   # calls whose action runs were written (ACTION_TRACKING=1)
-        self.track_dropped = 0   # calls whose action runs could not be: logged, never retried
+        self.track_dropped = 0   # tracking FAILURES: the write failed or timed out; logged, never retried
+        self.track_skipped_queue = 0    # not attempted: more than TRACK_SKIP_IF_WAITING records were waiting
+        self.track_skipped_breaker = 0  # not attempted: the circuit breaker is open
+        self._track_fails = 0           # failures in a row
+        self._breaker_until = 0.0       # monotonic time before which no attempt is made (0: closed)
+        self._breaker_open = False      # tripped, and not yet recovered: the next attempt after the pause is the one try
         self._task: asyncio.Task | None = None
 
     def start(self) -> None:
@@ -538,19 +549,49 @@ class CallWriter:
                 self.queue.task_done()
 
     async def track(self, record: CallRecord, written_ms: float) -> None:
-        """The call's action runs, in a second transaction, once its record is safely committed. Whatever goes wrong
-        here is logged and counted and nothing more: the record, its lead and its charge are already written, and
-        nothing is retried. Never raises (except to be cancelled)."""
+        """The call's action runs, in a second transaction, once its record is safely committed. Optional: it never
+        takes precedence over a call record. Whatever goes wrong here is logged and counted and nothing more: the
+        record, its lead and its charge are already written, and nothing is retried. Never raises (except to be
+        cancelled).
+
+        Steps aside, counting it, (1) while more than TRACK_SKIP_IF_WAITING records are waiting, so a backlog is
+        never made longer by this step, and (2) while the circuit breaker is open: TRACK_BREAKER_FAILS failures in a
+        row stop tracking for TRACK_BREAKER_PAUSE_S; after the pause ONE attempt is made (the worker is a single task,
+        so no other can run beside it), and its success closes the breaker, its failure reopens it for another pause.
+        So a table that is locked or slow costs the call records at most TRACK_BREAKER_FAILS x TRACK_TIMEOUT_S now and
+        one TRACK_TIMEOUT_S a minute after that, instead of TRACK_TIMEOUT_S for every record."""
+        if self.queue.qsize() > TRACK_SKIP_IF_WAITING:
+            self.track_skipped_queue += 1
+            return
+        if time.monotonic() < self._breaker_until:
+            self.track_skipped_breaker += 1
+            return
+        recovering = self._breaker_open  # the pause is over: this is the one try
         try:
             said = await asyncio.wait_for(write_action_runs(self.url, record, written_ms), TRACK_TIMEOUT_S)
             self.track_written += said.startswith("action runs:") and "not written" not in said
             log.info("call record %s: %s", record.provider_call_id, said)
+            if recovering:
+                log.warning("action tracking: recovered, writing action runs again")
+            self._track_fails, self._breaker_until, self._breaker_open = 0, 0.0, False
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - tracking is only a record of what happened
             self.track_dropped += 1
+            self._track_fails += 1
             log.warning("call record %s: its action runs were not written (%s); the call itself is safe",
                         record.provider_call_id, type(exc).__name__)
+            if recovering or self._track_fails >= TRACK_BREAKER_FAILS:
+                self._breaker_open = True
+                self._breaker_until = time.monotonic() + TRACK_BREAKER_PAUSE_S
+                log.warning("action tracking: paused for %g s (%s); call records are unaffected",
+                            TRACK_BREAKER_PAUSE_S, "the recovery attempt failed" if recovering
+                            else f"{self._track_fails} failures in a row")
+
+    def track_stats(self) -> dict:
+        """What tracking has done, for tests and the log: written, failed, skipped for queue pressure, skipped by the breaker."""
+        return {"written": self.track_written, "failed": self.track_dropped, "skipped_queue": self.track_skipped_queue,
+                "skipped_breaker": self.track_skipped_breaker, "breaker_open": self._breaker_open}
 
     async def stop(self, wait_s: float = 5.0) -> None:
         """Writes what is waiting, for at most `wait_s`, then stops."""

@@ -34,6 +34,20 @@ During the call a finished action is one list append (at most 25 a call). After 
 logged (the exception's class only) and counted; nothing is retried and the call, transcript, lead and charge are
 untouched. A repeat of the call's write finds the call already there and writes no runs, and the table's
 `UNIQUE (workspace_id, capability_id, dedupe_key)` makes a repeat of a run a no-op.
+
+Tracking is optional and never takes precedence over a call record. It runs in the writer's one worker, so
+`CallWriter.track` guards itself (reliability fix after the Phase 2b review):
+
+- **Queue pressure:** while more than 5 records are waiting, tracking is skipped for the record (counted as
+  `skipped_queue`), so a backlog is never made longer by it.
+- **Circuit breaker:** after 3 failures in a row (`failed`), tracking stops for 60 s (every record skipped, counted as
+  `skipped_breaker`). After the pause ONE attempt is made: success closes the breaker, failure reopens it for another 60 s.
+- Cost of a locked or slow `action_runs` table to the call records: at most 3 x 2 s once, then one 2 s attempt a minute,
+  instead of 2 s for every record. Measured: 4 records a second for 45 s with tracking hung lost 51 call records before the
+  guard and none after (`phase2_evidence`, not in the repository).
+- `CallWriter.track_stats()` returns written / failed / skipped_queue / skipped_breaker / breaker_open. Skipped runs are not
+  retried: they are observational history, and a call record is not.
+
 Not recorded: a step that fails by raising (it stops the call's teardown as it always did), and a call record the
 database itself refused (there is nothing to write the run to; the log has it).
 
