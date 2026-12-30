@@ -33,11 +33,14 @@ import tempfile
 import threading
 from collections import OrderedDict
 from collections.abc import Iterator
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import httpx
+
+from voice_agent import task_observe
 
 log = logging.getLogger(__name__)
 KEEP_DAYS = 90
@@ -258,26 +261,33 @@ class Uploader:
     async def run(self) -> None:
         while True:
             self._ended.clear()
-            try:
-                await asyncio.to_thread(copy_waiting, self.store, self.root)
-            except Exception as exc:  # noqa: BLE001 - the next round tries again
-                log.warning("recordings: copying failed: %s: %s", type(exc).__name__, str(exc)[:200])
+            async with task_observe.watch("worker.agent_retention", "upload") as w:  # TASK_OBSERVE: notes the round, changes nothing
+                try:
+                    await asyncio.to_thread(copy_waiting, self.store, self.root)
+                except Exception as exc:  # noqa: BLE001 - the next round tries again
+                    w.failed(exc)
+                    log.warning("recordings: copying failed: %s: %s", type(exc).__name__, str(exc)[:200])
             try:
                 await asyncio.wait_for(self._ended.wait(), self.retry_s)
             except TimeoutError:
                 pass
 
 
-async def prune_forever(store: RecordingStore, every_s: float = PRUNE_EVERY_S, retry_s: float = RETRY_S) -> None:
-    """Deletes what is past its 90 days now, then once every `every_s`; after a failure, sooner."""
+async def prune_forever(store: RecordingStore, every_s: float = PRUNE_EVERY_S, retry_s: float = RETRY_S,
+                        worker: tuple[str, str] | None = None) -> None:
+    """Deletes what is past its 90 days now, then once every `every_s`; after a failure, sooner. `worker`: the
+    (worker id, step) its passes are noted under when TASK_OBSERVE is on (voice_agent/task_observe.py); it changes nothing."""
     while True:
         wait = every_s
-        try:
-            gone = await asyncio.to_thread(store.prune)
-            log.info("retention: deleted %d recording file(s) older than %d days from Supabase", gone, KEEP_DAYS)
-        except Exception as exc:  # noqa: BLE001
-            wait = retry_s
-            log.warning("retention: Supabase recordings prune failed: %s: %s", type(exc).__name__, str(exc)[:200])
+        async with (task_observe.watch(*worker) if worker else nullcontext()) as w:
+            try:
+                gone = await asyncio.to_thread(store.prune)
+                log.info("retention: deleted %d recording file(s) older than %d days from Supabase", gone, KEEP_DAYS)
+            except Exception as exc:  # noqa: BLE001
+                wait = retry_s
+                if w is not None:
+                    w.failed(exc)
+                log.warning("retention: Supabase recordings prune failed: %s: %s", type(exc).__name__, str(exc)[:200])
         await asyncio.sleep(wait)
 
 

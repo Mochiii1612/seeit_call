@@ -2,7 +2,10 @@
 (dashboard/web.py); the agent's start in its lifespan (exotel_app.py). Each is checked against the real task names. A schedule or
 a rule a worker carries out is category 5."""
 
+from dataclasses import replace
+
 from voice_agent.capabilities import Capability, Control
+from voice_agent.task_observe import SPECS as _OBSERVED_SPECS
 
 D = "the dashboard process"
 AG = "the phone agent (exotel_app.py)"
@@ -69,7 +72,8 @@ ENTRIES = [
     _w("worker.low_credit_emails", "Warn owners their credit is low",
        "Emails an owner when the balance cannot cover what is coming.", ["task:low-credit emails", "py:dashboard.credits:send_alerts", "sql:claim_credit_alerts"],
        inputs="balances", outputs="emails", depends_on=("smtp", "postgres"), availability="setting:credits_on",
-       retry="claimed in the database before it is sent", failure="A failed send gives the claim back.", result_source="the mail server's acceptance",
+       retry="claimed in the database before it is sent; a failed send is NOT given back (unlike rent and summary notices), so that day's alert for that level is not sent again",
+       failure="A failed send is logged with the owner's workspace id and not retried.", result_source="the mail server's acceptance",
        tracking="credit_alerts (the claim)", records_in=("credit_alerts",)),
     _w("worker.notices", "Rent notices, 6 PM stops and the daily summary",
        "Emails rent reminders, stops a number still unpaid at 6 PM on its rent date, and sends the morning summary of what waits.",
@@ -128,3 +132,12 @@ ENTRIES = [
        depends_on=("postgres",), availability="agent_value:db.credits", result_source="the ledger rows", retry="idempotent per date",
        tracking="credit_ledger", records_in=("credit_ledger",)),
 ]
+
+
+# With TASK_OBSERVE=1 each worker voice_agent/task_observe.py watches also notes its passes in worker_state: that it is alive,
+# when it last finished a pass without an error, and how many passes in a row failed. (Not a record of what a pass did.)
+_OBSERVED = {spec.worker_id for spec in _OBSERVED_SPECS.values()}
+_NOTE = (" With TASK_OBSERVE=1 each pass is also noted in worker_state: whether it is alive, when it last finished without an error, "
+         "and how many in a row failed (not what the pass did).")
+ENTRIES = [replace(e, tracking=e.tracking + _NOTE, records_in=(*e.records_in, "worker_state")) if e.id in _OBSERVED else e
+           for e in ENTRIES]

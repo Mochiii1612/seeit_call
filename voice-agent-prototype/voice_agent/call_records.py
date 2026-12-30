@@ -68,7 +68,7 @@ from pathlib import Path
 
 import psycopg
 
-from voice_agent import action_tracking, agent_db
+from voice_agent import action_tracking, agent_db, task_observe
 from voice_agent.details import CHECKS, READ_BACK_KEYS
 from voice_agent.goodbye import GOODBYES
 from voice_agent import finance
@@ -651,19 +651,23 @@ def prune_recordings(root: Path, days: int = KEEP_DAYS, now: float | None = None
 async def prune_forever(url: str, recordings: Path, days: int = KEEP_DAYS, every_s: float = PRUNE_EVERY_S) -> None:
     """Prunes now, then once every `every_s`. Failures are logged and retried next time."""
     while True:
-        try:
-            counts = await asyncio.wait_for(prune_database(url, days), 60)
-            log.info("retention: deleted from Postgres %s, older than %d days", counts, days)
-        except Exception as exc:  # noqa: BLE001
-            log.warning("retention: Postgres prune failed: %s: %s", type(exc).__name__, str(exc)[:200])
-        try:  # browser test calls (migrations/0021): their own 7 days, whatever KEEP_DAYS is
-            gone = await asyncio.wait_for(prune_test_calls(url), 60)
-            log.info("retention: deleted %d test call(s) older than 7 days", gone)
-        except Exception as exc:  # noqa: BLE001
-            log.warning("retention: test calls prune failed: %s: %s", type(exc).__name__, str(exc)[:200])
-        try:
-            files = await asyncio.to_thread(prune_recordings, recordings, days)
-            log.info("retention: deleted %d recording file(s) older than %d days", files, days)
-        except Exception as exc:  # noqa: BLE001
-            log.warning("retention: recordings prune failed: %s", exc)
+        async with task_observe.watch("worker.agent_retention", "prune") as w:  # TASK_OBSERVE: notes the pass, changes nothing
+            try:
+                counts = await asyncio.wait_for(prune_database(url, days), 60)
+                log.info("retention: deleted from Postgres %s, older than %d days", counts, days)
+            except Exception as exc:  # noqa: BLE001
+                w.failed(exc)
+                log.warning("retention: Postgres prune failed: %s: %s", type(exc).__name__, str(exc)[:200])
+            try:  # browser test calls (migrations/0021): their own 7 days, whatever KEEP_DAYS is
+                gone = await asyncio.wait_for(prune_test_calls(url), 60)
+                log.info("retention: deleted %d test call(s) older than 7 days", gone)
+            except Exception as exc:  # noqa: BLE001
+                w.failed(exc)
+                log.warning("retention: test calls prune failed: %s: %s", type(exc).__name__, str(exc)[:200])
+            try:
+                files = await asyncio.to_thread(prune_recordings, recordings, days)
+                log.info("retention: deleted %d recording file(s) older than %d days", files, days)
+            except Exception as exc:  # noqa: BLE001
+                w.failed(exc)
+                log.warning("retention: recordings prune failed: %s", exc)
         await asyncio.sleep(every_s)

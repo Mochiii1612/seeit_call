@@ -62,7 +62,7 @@ from pathlib import Path
 
 import psycopg
 
-from voice_agent import agent_db, runtime_report
+from voice_agent import agent_db, runtime_report, task_observe
 from voice_agent.booking import Diary, read_call_hours, read_diary
 from voice_agent.caller_memory import LOOKUP_TIMEOUT_S, Past, read_past
 from voice_agent.call_records import Route, route_of
@@ -198,9 +198,11 @@ class Router:
         failing = False
         while True:
             try:
-                numbers = await asyncio.wait_for(self.numbers(), WARM_TIMEOUT_S)
-                for number in numbers:
-                    await self.pick(number, refresh=True, timeout_s=WARM_TIMEOUT_S, quiet=True)
+                async with task_observe.watch("worker.agent_routing", "warm") as w:  # TASK_OBSERVE: notes the pass, changes nothing
+                    numbers = await asyncio.wait_for(self.numbers(), WARM_TIMEOUT_S)
+                    for number in numbers:
+                        await self.pick(number, refresh=True, timeout_s=WARM_TIMEOUT_S, quiet=True)
+                    w.add(len(numbers))
                 if failing:
                     log.info("routing: keeping %d number(s) warm again", len(numbers))
                 failing = False

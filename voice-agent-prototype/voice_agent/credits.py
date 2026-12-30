@@ -18,7 +18,7 @@ import logging
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from voice_agent import agent_db
+from voice_agent import agent_db, task_observe
 from voice_agent.pricing import load_pricing
 
 log = logging.getLogger(__name__)
@@ -47,10 +47,12 @@ async def rent_forever(url: str, every_s: float = RENT_EVERY_S) -> None:
     """Charges rent now, then once every `every_s`. Failures are logged and retried next time."""
     while True:
         try:
-            done = await asyncio.wait_for(charge_rent(url), 60)
-            level = logging.WARNING if done["numbers_due"] else logging.INFO
-            log.log(level, "rent: %d month(s) charged from credits, %d number(s) with rent due",
-                    done["months_charged"], done["numbers_due"])
+            async with task_observe.watch("worker.agent_number_rent") as w:  # TASK_OBSERVE: notes the pass, changes nothing
+                done = await asyncio.wait_for(charge_rent(url), 60)
+                w.add(done["months_charged"])
+                level = logging.WARNING if done["numbers_due"] else logging.INFO
+                log.log(level, "rent: %d month(s) charged from credits, %d number(s) with rent due",
+                        done["months_charged"], done["numbers_due"])
         except Exception as exc:  # noqa: BLE001
             log.warning("rent: not charged this time: %s: %s", type(exc).__name__, str(exc)[:200])
         await asyncio.sleep(every_s)

@@ -63,7 +63,7 @@ from dashboard.mailer import make_mailer
 from dashboard.otp import OtpSender, make_sender
 from dashboard.usage import LimitReached, Meter
 from dashboard.vobiz_api import Vobiz, VobizError, clean_search, make_vobiz
-from voice_agent import call_cost, finance, pricing, recording_store
+from voice_agent import call_cost, finance, pricing, recording_store, task_observe
 from voice_agent import prices as price_rules
 from voice_agent.booking import DAY_NAMES, MAX_AHEAD_DAYS, NOTICE_MINUTES, PER_SLOT_MAX, SLOT_MINUTES, Hours
 from voice_agent.style import LANGUAGE_NAMES
@@ -357,10 +357,11 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         """The low-credit emails (dashboard/credits.py), every ALERT_EVERY_S while email is on."""
         while True:
             try:
-                if (current := prices()) is not None:
-                    sent = await credits.send_alerts(db, mailer, current, settings.dashboard_url)
-                    if sent:
-                        log.info("low-credit emails: %d sent", sent)
+                async with task_observe.watch("worker.low_credit_emails") as w:
+                    if (current := prices()) is not None:
+                        sent = w.count(await credits.send_alerts(db, mailer, current, settings.dashboard_url))
+                        if sent:
+                            log.info("low-credit emails: %d sent", sent)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - try again next time
@@ -373,7 +374,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         """Google Calendar (dashboard/gcal.py), every gcal.SYNC_EVERY_S while Google is set up."""
         while True:
             try:
-                await gcal.sync_all(db, settings, calendar_api)
+                async with task_observe.watch("worker.google_calendar") as w:
+                    w.count(await gcal.sync_all(db, settings, calendar_api))
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - try again next time
@@ -437,9 +439,10 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         Finished ones older than 90 days go with the daily notices prune."""
         while True:
             try:
-                for oid, what in await dialer.dial_once(db, calls, settings, prices(), alert=dialer_alert,
-                                                        guard=wallet_guard):
-                    log.info("outbound %s: %s", oid[:8], what)
+                async with task_observe.watch("worker.dialer") as w:
+                    for oid, what in w.count(await dialer.dial_once(db, calls, settings, prices(), alert=dialer_alert,
+                                                                    guard=wallet_guard)):
+                        log.info("outbound %s: %s", oid[:8], what)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - try again next time
@@ -458,12 +461,15 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         leads_at = 0.0
         while True:
             try:
-                for line in await whatsapp_brain.reply_once(db, wa_graph, wa_brain, settings.secret, alert=whatsapp_alert):
-                    log.info("whatsapp %s", line)
+                async with task_observe.watch("worker.whatsapp_replies") as w:
+                    for line in w.count(await whatsapp_brain.reply_once(db, wa_graph, wa_brain, settings.secret,
+                                                                        alert=whatsapp_alert)):
+                        log.info("whatsapp %s", line)
                 if time.monotonic() >= leads_at:
                     leads_at = time.monotonic() + whatsapp_brain.LEADS_EVERY_S
-                    for line in await whatsapp_brain.leads_once(db, wa_brain):
-                        log.info("whatsapp %s", line)
+                    async with task_observe.watch("worker.whatsapp_lead_notes") as w:
+                        for line in w.count(await whatsapp_brain.leads_once(db, wa_brain)):
+                            log.info("whatsapp %s", line)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - try again next time
@@ -480,33 +486,44 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         sheets, sheet_at = settings.google_enabled, 0.0  # the lists in Google Sheets (pipeline_sheet)
         while True:
             try:
-                for line in await pipeline.sort_once(db):
-                    log.info("pipeline %s", line)
+                async with task_observe.watch("worker.pipeline", "sort") as w:
+                    for line in w.count(await pipeline.sort_once(db)):
+                        log.info("pipeline %s", line)
                 if messaging:
-                    for line in await pipeline_whatsapp.replies_once(db, wa_graph, settings.secret, settings.dashboard_url):
-                        log.info("pipeline %s", line)
-                    for line in await pipeline_whatsapp.send_once(db, wa_graph, settings.secret, settings.dashboard_url):
-                        log.info("pipeline %s", line)
+                    async with task_observe.watch("worker.pipeline", "replies") as w:
+                        for line in w.count(await pipeline_whatsapp.replies_once(db, wa_graph, settings.secret,
+                                                                                 settings.dashboard_url)):
+                            log.info("pipeline %s", line)
+                    async with task_observe.watch("worker.pipeline", "send") as w:
+                        for line in w.count(await pipeline_whatsapp.send_once(db, wa_graph, settings.secret,
+                                                                              settings.dashboard_url)):
+                            log.info("pipeline %s", line)
                     if time.monotonic() >= team_at:  # the team's WhatsApp updates (Live calling, phase 5)
                         team_at = time.monotonic() + pipeline_team_updates.EVERY_S
                         held_why = wallet_guard.why if wallet_guard is not None else ""
-                        for line in await pipeline_team_updates.once(db, wa_graph, settings.secret, held_why=held_why):
-                            log.info("pipeline %s", line)
+                        async with task_observe.watch("worker.pipeline_team_updates") as w:
+                            for line in w.count(await pipeline_team_updates.once(db, wa_graph, settings.secret,
+                                                                                 held_why=held_why)):
+                                log.info("pipeline %s", line)
                     if time.monotonic() >= checked_at:
                         checked_at = time.monotonic() + pipeline_whatsapp.CHECK_EVERY_S
-                        for line in await pipeline_whatsapp.check_templates(db, wa_graph, settings.secret):
-                            log.info("pipeline %s", line)
+                        async with task_observe.watch("worker.pipeline", "templates") as w:
+                            for line in w.count(await pipeline_whatsapp.check_templates(db, wa_graph, settings.secret)):
+                                log.info("pipeline %s", line)
                 if calling:
-                    for line in await pipeline_calls.calls_once(db):
-                        log.info("pipeline %s", line)
+                    async with task_observe.watch("worker.pipeline", "calls") as w:
+                        for line in w.count(await pipeline_calls.calls_once(db)):
+                            log.info("pipeline %s", line)
                 if sheets and time.monotonic() >= sheet_at:
                     sheet_at = time.monotonic() + pipeline_sheet.SYNC_EVERY_S
-                    for line in await pipeline_sheet.sync_all(db, settings, sheet_api):
-                        log.info("pipeline %s", line)
+                    async with task_observe.watch("worker.pipeline", "sheet") as w:
+                        for line in w.count(await pipeline_sheet.sync_all(db, settings, sheet_api)):
+                            log.info("pipeline %s", line)
                 if time.monotonic() >= mail_at:
                     mail_at = time.monotonic() + 300
-                    if sent := await pipeline.daily_once(db, mailer):
-                        log.info("pipeline: %d daily summar%s emailed", sent, "y" if sent == 1 else "ies")
+                    async with task_observe.watch("worker.pipeline", "daily") as w:
+                        if sent := w.count(await pipeline.daily_once(db, mailer)):
+                            log.info("pipeline: %d daily summar%s emailed", sent, "y" if sent == 1 else "ies")
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - try again next time
@@ -518,13 +535,15 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         (claim_loss_alerts, migrations/0018), each alerted once, together in one alert."""
         while True:
             try:
-                async with db.identity() as q:
-                    rows = await q.all("SELECT * FROM claim_loss_alerts(%(n)s)", n=LOSS_ALERTS_AT_ONCE)
-                if rows:
-                    lines = [finance.loss_line(r) for r in rows]
-                    head = ("a charged call cost us more than it was charged" if len(rows) == 1
-                            else f"{len(rows)} charged calls cost us more than they were charged")
-                    await admin_alert("finance", head + ":\n" + "\n".join("  " + line for line in lines))
+                async with task_observe.watch("worker.loss_guard") as w:
+                    async with db.identity() as q:
+                        rows = await q.all("SELECT * FROM claim_loss_alerts(%(n)s)", n=LOSS_ALERTS_AT_ONCE)
+                    if rows:
+                        w.count(rows)
+                        lines = [finance.loss_line(r) for r in rows]
+                        head = ("a charged call cost us more than it was charged" if len(rows) == 1
+                                else f"{len(rows)} charged calls cost us more than they were charged")
+                        await admin_alert("finance", head + ":\n" + "\n".join("  " + line for line in lines))
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - try again next time
@@ -558,19 +577,21 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         cartesia_reader = cartesia_api.reader_of(settings)  # None without CARTESIA_ADMIN_API_KEY
         while True:
             try:
-                rates = call_cost.load_rates()
-                gst = 1 + finance.gst_percent(rates) / 100
-                found = await wallets.gather(rows, reader, rates, gst, wallets.rules_of(settings),
-                                             datetime.now(wallets.INDIA), cartesia_reader=cartesia_reader)
-                for w in found["wallets"].values():
-                    if w.level == "ok":
-                        continue
-                    text = wallets.alert_text(w)
-                    async with db.identity() as q:
-                        fresh = await q.one("SELECT claim_wallet_alert(%(p)s, %(l)s, %(t)s) AS fresh",
-                                            p=w.provider, l=w.level, t=text)
-                    if fresh and fresh["fresh"]:
-                        await admin_alert("wallet", text)
+                async with task_observe.watch("worker.wallet_check") as watched:
+                    rates = call_cost.load_rates()
+                    gst = 1 + finance.gst_percent(rates) / 100
+                    found = await wallets.gather(rows, reader, rates, gst, wallets.rules_of(settings),
+                                                 datetime.now(wallets.INDIA), cartesia_reader=cartesia_reader)
+                    for w in found["wallets"].values():
+                        if w.level == "ok":
+                            continue
+                        text = wallets.alert_text(w)
+                        async with db.identity() as q:
+                            fresh = await q.one("SELECT claim_wallet_alert(%(p)s, %(l)s, %(t)s) AS fresh",
+                                                p=w.provider, l=w.level, t=text)
+                        if fresh and fresh["fresh"]:
+                            watched.add(1)
+                            await admin_alert("wallet", text)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - try again next time
@@ -582,19 +603,22 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         confirms it). Our Vobiz wallet is watched by wallets_watch_forever."""
         overdue_day = None
         while True:
-            day = number_buy.today()
-            price = number_price()
-            if day != overdue_day and price is not None:
-                try:
-                    async with db.identity() as q:
-                        rows = await q.all("SELECT * FROM overdue_numbers(%(day)s, %(grace)s)", day=day, grace=price.grace_days)
-                    for r in rows:
-                        await number_alert(f"{r['e164']} ({r['workspace']}): rent unpaid since {r['rent_due_since']}, past "
-                                           f"{price.grace_days} days' grace; Vobiz bills it next on "
-                                           f"{r['vobiz_billing_date'] or 'unknown'}. Release: ./deploy.sh numbers-admin release")
-                    overdue_day = day
-                except (psycopg.Error, PoolTimeout) as exc:
-                    log.warning("numbers: overdue rent not checked: %s", type(exc).__name__)
+            async with task_observe.watch("worker.numbers_watch") as w:
+                day = number_buy.today()
+                price = number_price()
+                if day != overdue_day and price is not None:
+                    try:
+                        async with db.identity() as q:
+                            rows = await q.all("SELECT * FROM overdue_numbers(%(day)s, %(grace)s)", day=day, grace=price.grace_days)
+                        w.count(rows)
+                        for r in rows:
+                            await number_alert(f"{r['e164']} ({r['workspace']}): rent unpaid since {r['rent_due_since']}, past "
+                                               f"{price.grace_days} days' grace; Vobiz bills it next on "
+                                               f"{r['vobiz_billing_date'] or 'unknown'}. Release: ./deploy.sh numbers-admin release")
+                        overdue_day = day
+                    except (psycopg.Error, PoolTimeout) as exc:
+                        w.failed(exc)  # handled here, but the check was not made
+                        log.warning("numbers: overdue rent not checked: %s", type(exc).__name__)
             await asyncio.sleep(3600)
     async def notices_forever() -> None:
         """Every NOTICES_EVERY_S: with credits on, rent reminders to owners and numbers stopped when their
@@ -603,22 +627,25 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         pruned_day = None
         while True:
             try:
-                current = prices()
-                if settings.credits_on and current is not None:
-                    releasing = settings.auto_release != "off"
-                    sent = await rent_notices.remind(db, mailer, current, settings.dashboard_url, auto_release=releasing)
-                    if sent:
-                        log.info("rent: %d reminder(s) emailed", sent)
-                    stopped = await rent_notices.stop_unpaid(db, mailer, current, settings.dashboard_url,
-                                                             alert=number_alert, skip_cycled=releasing)
-                    if stopped:
-                        log.warning("rent: %d number(s) stopped answering, rent unpaid", len(stopped))
-                await daily_summary.send_if_due(db, mailer, settings.alert_email)
-                if pruned_day != number_buy.today():
-                    async with db.identity() as q:
-                        await q.one("SELECT prune_notices() AS n")
-                        await q.one("SELECT prune_outbound_calls() AS n")
-                    pruned_day = number_buy.today()
+                async with task_observe.watch("worker.notices") as w:
+                    current = prices()
+                    if settings.credits_on and current is not None:
+                        releasing = settings.auto_release != "off"
+                        sent = await rent_notices.remind(db, mailer, current, settings.dashboard_url, auto_release=releasing)
+                        if sent:
+                            w.add(sent)
+                            log.info("rent: %d reminder(s) emailed", sent)
+                        stopped = await rent_notices.stop_unpaid(db, mailer, current, settings.dashboard_url,
+                                                                 alert=number_alert, skip_cycled=releasing)
+                        if stopped:
+                            w.add(len(stopped))
+                            log.warning("rent: %d number(s) stopped answering, rent unpaid", len(stopped))
+                    await daily_summary.send_if_due(db, mailer, settings.alert_email)
+                    if pruned_day != number_buy.today():
+                        async with db.identity() as q:
+                            await q.one("SELECT prune_notices() AS n")
+                            await q.one("SELECT prune_outbound_calls() AS n")
+                        pruned_day = number_buy.today()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - try again next time
@@ -631,18 +658,20 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         refreshed = 0.0
         while True:
             try:
-                current = prices()
-                if current is not None:
-                    if vobiz.inventory_mode == "live" and time.monotonic() - refreshed >= auto_release.REFRESH_EVERY_S:
-                        changed = await auto_release.refresh(db, vobiz.reader)
-                        if changed:
-                            log.info("auto-release: %d renewal time(s) read from Vobiz", changed)
-                        refreshed = time.monotonic()
-                    done = await auto_release.run(db, vobiz, current, settings.auto_release, mailer,
-                                                  settings.dashboard_url, number_alert)
-                    for what, numbers_ in done.items():
-                        if what not in ("due", "waiting"):
-                            log.warning("auto-release: %s: %s", what, ", ".join(numbers_))
+                async with task_observe.watch("worker.auto_release") as w:
+                    current = prices()
+                    if current is not None:
+                        if vobiz.inventory_mode == "live" and time.monotonic() - refreshed >= auto_release.REFRESH_EVERY_S:
+                            changed = await auto_release.refresh(db, vobiz.reader)
+                            if changed:
+                                log.info("auto-release: %d renewal time(s) read from Vobiz", changed)
+                            refreshed = time.monotonic()
+                        done = await auto_release.run(db, vobiz, current, settings.auto_release, mailer,
+                                                      settings.dashboard_url, number_alert)
+                        for what, numbers_ in done.items():
+                            if what not in ("due", "waiting"):
+                                w.add(len(numbers_))
+                                log.warning("auto-release: %s: %s", what, ", ".join(numbers_))
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - try again next time
@@ -660,6 +689,13 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         await db.open()
+        # TASK_OBSERVE=1: the loops below note each pass they finish (voice_agent/task_observe.py); nothing about them changes
+        if settings.task_observe:
+            if task_observe.install(task_observe.Observer("dashboard", task_observe.dashboard_writer(db))):
+                log.info("task observe: on (TASK_OBSERVE=1): each loop's passes are noted, a batch at most every %g s",
+                         task_observe.FLUSH_EVERY_S)
+        else:
+            log.info("task observe: off")
         try:
             await auth.prune(db)
         except (psycopg.Error, PoolTimeout):
@@ -686,7 +722,9 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                  " or both mock off production)")
         watching = (asyncio.create_task(numbers_watch_forever(), name="numbers watch")
                     if watch_numbers and vobiz.inventory_mode == "live" else None)
-        resuming = (asyncio.create_task(number_buy.resume(db, vobiz, number_price, number_alert), name="numbers resume")
+        resuming = (asyncio.create_task(task_observe.once("worker.numbers_watch", "resume",
+                                                          number_buy.resume(db, vobiz, number_price, number_alert)),
+                                        name="numbers resume")
                     if watch_numbers and vobiz.can_buy else None)
         guarding = asyncio.create_task(losses_watch_forever(), name="loss guard") if watch_losses else None
         on = settings.production if watch_wallets is None else watch_wallets
@@ -728,7 +766,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                  f"{'off' if settings.whatsapp == 'off' else settings.whatsapp.upper() + ' (test numbers only)'}"
                  if watch_pipeline else "off here")
         store = settings.recording_store
-        expiring = asyncio.create_task(recording_store.prune_forever(store), name="recordings retention") if store else None
+        expiring = (asyncio.create_task(recording_store.prune_forever(store, worker=("worker.recordings_retention", "")),
+                                        name="recordings retention") if store else None)
         log.info("recordings: %s", f"this machine's, then Supabase's (bucket {store.bucket}); Supabase's deleted after "
                  f"{recording_store.KEEP_DAYS} days" if store else "this machine's only")
         yield
@@ -738,6 +777,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                 task.cancel()
         for task in list(reading):
             task.cancel()
+        await task_observe.shutdown()  # marks the loops stopped, within a couple of seconds, before the pool closes
         fetched.close()
         await db.close()
 

@@ -49,7 +49,7 @@ import numpy as np
 import uvicorn
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 
-from voice_agent import action_tracking, barge_in, call_cost, exotel, runtime_report, telephony, test_calls, vobiz
+from voice_agent import action_tracking, barge_in, call_cost, exotel, runtime_report, task_observe, telephony, test_calls, vobiz
 from voice_agent.barge_in import TalkOver
 from voice_agent.config import load_exotel_settings, load_settings, load_vobiz_settings
 from voice_agent.booking import booking_on
@@ -3280,6 +3280,16 @@ def build_app(mode: str = "loopback") -> FastAPI:
         state["runtime"] = None
         if action_tracking.action_tracking_on() and not (mode == "agent" and pg.calls_to_pg):
             log.warning("ACTION_TRACKING is on, but CALLS_TO_PG is not (or this is not agent mode): no action runs")
+        # TASK_OBSERVE=1: the agent's loops note each pass they finish (voice_agent/task_observe.py); nothing about them changes.
+        # Not the runtime reporter above, which keeps its own heartbeat (agent_instances).
+        if task_observe.task_observe_on():
+            if mode == "agent" and pg.url:
+                if task_observe.install(task_observe.Observer("agent", task_observe.agent_writer(pg.url))):
+                    log.info("task observe: on (TASK_OBSERVE=1): each loop's passes are noted, a batch at most every %g s",
+                             task_observe.FLUSH_EVERY_S)
+            else:
+                log.warning("TASK_OBSERVE is on, but %s: loops are not observed",
+                            "this is not agent mode" if mode != "agent" else "AGENT_DATABASE_URL is not set")
         reporting = mode == "agent" and runtime_report.runtime_report_on() and bool(pg.url)
         if runtime_report.runtime_report_on() and not reporting:
             log.warning("RUNTIME_REPORT is on, but %s: no runtime report",
@@ -3302,7 +3312,9 @@ def build_app(mode: str = "loopback") -> FastAPI:
             if store is not None:
                 state["uploader"] = recording_store.Uploader(store, RECORDINGS_ROOT)
                 background.append(asyncio.create_task(state["uploader"].run(), name="recordings to supabase"))
-                background.append(asyncio.create_task(recording_store.prune_forever(store), name="supabase retention"))
+                background.append(asyncio.create_task(
+                    recording_store.prune_forever(store, worker=("worker.agent_retention", "supabase_prune")),
+                    name="supabase retention"))
             log.info("recordings: %s", f"copied to Supabase (bucket {store.bucket}), kept {recording_store.KEEP_DAYS} days"
                      if store else "on this machine only")
         if mode == "agent" and pg.routing:
@@ -3339,6 +3351,7 @@ def build_app(mode: str = "loopback") -> FastAPI:
             await state["records"].stop()
         for task in background:
             task.cancel()
+        await task_observe.shutdown()  # marks the loops stopped (a couple of seconds at most)
 
     app = FastAPI(lifespan=lifespan)
     app.state.agent = state  # the tests reach the per-app state (the skip list) here

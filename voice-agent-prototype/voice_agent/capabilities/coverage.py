@@ -11,6 +11,7 @@ REASONS = {
     "append_only": "a guard that makes a table append-only",
     "operator_helper": "a helper for an operator's terminal command (./deploy.sh), not part of the running product",
     "read_only_view": "a read-only query a dashboard page uses",
+    "observability": "the plumbing that notes whether a background worker is alive (voice_agent/task_observe.py, worker_state): it watches the workers and does nothing for a business",
 }
 
 # "METHOD /path" -> a reason. Every mutating route and websocket in the code is either in a capability's handlers or here.
@@ -31,7 +32,7 @@ ROUTE_EXCLUSIONS = {
 GET_ENTRY_WORDS = ("callback", "webhook", "answer", "stream", "resolve", "/b/", "/ops")
 
 # Task names no capability names, with the reason. (None today.)
-TASK_EXCLUSIONS: dict[str, str] = {}
+TASK_EXCLUSIONS: dict[str, str] = {"task observe": "observability"}
 
 SQL_FUNCTION_EXCLUSIONS = {
     "app_workspace": "identity", "app_user": "identity",
@@ -39,6 +40,7 @@ SQL_FUNCTION_EXCLUSIONS = {
     "activity_log_frozen": "append_only", "usage_log_frozen": "append_only",
     "place_test_call": "operator_helper", "outbound_test_row": "operator_helper",
     "runtime_instances": "read_only_view", "runtime_platform": "read_only_view",
+    "worker_beat": "observability", "worker_status": "observability", "worker_health": "observability",
 }
 SQL_TRIGGER_EXCLUSIONS = {
     "employees_touch": "bookkeeping", "facts_touch": "bookkeeping", "leads_touch": "bookkeeping", "campaigns_touch": "bookkeeping",
