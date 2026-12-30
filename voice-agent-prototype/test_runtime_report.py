@@ -526,8 +526,8 @@ async def serving_tests(urls, ids_a, ids_b, settings, trana) -> None:
             return conn.execute(f"SELECT * FROM {fn}", args).fetchall()
 
     own = read(ids_a["workspace_id"], "runtime_instances(%s::uuid)", ids_a["employee_id"])
-    check("a business sees the instance serving its employee (and nothing about host or pid)",
-          len(own) == 1 and own[0][0] == runtime_report.INSTANCE_ID, own)
+    check("a business sees the instance serving its employee, with the version it serves: no host, no pid, no instance id (9 columns)",
+          len(own) == 1 and len(own[0]) == 9 and own[0][5] == db_served_version(urls, ids_a["employee_id"]), own)
     check("the same call for another business's employee returns nothing",
           read(ids_a["workspace_id"], "runtime_instances(%s::uuid)", ids_b["employee_id"]) == [])
     check("workspace B asking about workspace A's employee gets nothing either",
@@ -540,8 +540,8 @@ async def serving_tests(urls, ids_a, ids_b, settings, trana) -> None:
     other = uuid.uuid4()
     with psycopg.connect(urls.agent, autocommit=True) as conn:
         beat_sql(conn, other, cfg, host="unrelated", pid=5, build="x")
-    check("an instance serving nobody in this workspace is invisible to it",
-          all(row[0] != other for row in read(ids_a["workspace_id"], "runtime_instances(%s::uuid)", ids_a["employee_id"])))
+    check("an instance serving nobody in this workspace is invisible to it (its build is not in the result)",
+          all(row[0] != "x" for row in read(ids_a["workspace_id"], "runtime_instances(%s::uuid)", ids_a["employee_id"])))
     with psycopg.connect(urls.admin, autocommit=True) as admin:
         admin.execute("UPDATE agent_instances SET last_seen = now() - interval '1 hour'")
     stale = read(ids_a["workspace_id"], "runtime_platform(180)")
@@ -555,6 +555,11 @@ async def serving_tests(urls, ids_a, ids_b, settings, trana) -> None:
         admin.execute("DELETE FROM agent_instances WHERE instance_id = %s", (runtime_report.INSTANCE_ID,))
         n = admin.execute("SELECT count(*) FROM agent_serving WHERE instance_id = %s", (runtime_report.INSTANCE_ID,)).fetchone()[0]
     check("removing an instance removes its serving rows (cascade)", n == 0, n)
+
+
+def db_served_version(urls, employee_id):
+    with psycopg.connect(urls.admin) as admin:
+        return admin.execute("SELECT version_id FROM agent_serving WHERE employee_id = %s", (employee_id,)).fetchone()[0]
 
 
 def insert_other_employee(urls, ids_a) -> bool:

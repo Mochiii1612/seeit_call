@@ -478,7 +478,7 @@ async def view(db: Database, session, employee_id: str, settings: DashboardSetti
             # a mix-up between the session's and the query's would return nothing, not another business's rows.
             got = await q.one("SELECT config, newest_seen, any_fresh, db_now FROM runtime_platform(%(fresh)s::int)"
                               " WHERE app_workspace() = %(ws)s::uuid", fresh=fresh_s)
-            rows = await q.all("SELECT instance_id, build, started_at, last_seen, stopped_at, config, version_id,"
+            rows = await q.all("SELECT build, started_at, last_seen, stopped_at, config, version_id,"
                                " loaded_at, confirmed_at, db_now FROM runtime_instances(%(id)s::uuid)"
                                " WHERE app_workspace() = %(ws)s::uuid", id=eid)
             if got is not None:
