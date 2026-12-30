@@ -20,7 +20,9 @@ those passes; it never runs, schedules, retries or changes one:
   * flag off, or a worker not registered for this process: watch() hands back a shared do-nothing object.
 
 Liveness and health are separate (the table says so): last_pass_at is when a pass last finished, last_ok_at when one last
-finished without an error, consecutive_failures how many failed since. A worker that is alive but failing is 'failing'.
+finished without an error, consecutive_failures how many failed since (for the operator). A worker that is alive but failing is
+'failing': passes are finishing, and none has been good for three intervals. The status is read from times that only move forward,
+so it is the same whichever instance reported last, and in whatever order batches arrive (migrations/0084).
 
 Workers are the capabilities of category worker_action in voice_agent/capabilities: SPECS names each one this module watches
 (and its Pipeline steps), EXCLUDED the ones it does not, with the reason; test_task_observe.py checks both against the
@@ -48,7 +50,7 @@ BREAKER_FAILS = 3        # failed batches in a row that stop writing ...
 BREAKER_PAUSE_S = 60.0   # ... for this long; then one try decides
 MAX_ROWS = 50            # a batch (the database takes at most this many)
 FORCE_GAP_S = 5.0        # a change of health is sent at once, but not more often than this (a worker that flaps cannot flood)
-FAILING_AFTER = 3        # the same rule as migrations/0083 worker_health, for the tests and the operator's listing
+FAILING_AFTER = 3        # only for noticing a change of health to send at once; the database decides the status (migrations/0084 worker_health)
 
 
 def task_observe_on(environ: dict[str, str] | None = None) -> bool:
@@ -412,8 +414,11 @@ class Observer:
             if self._inflight is not None and not self._inflight.done():
                 self._inflight.cancel()
                 await asyncio.gather(self._inflight, return_exceptions=True)
-            rows = [row for _, row in self._rows(self.clock())]
-            rows += [{"worker": s.spec.worker_id, "step": s.spec.step, "stopped": True}
+            now = self.clock()
+            rows = [row for _, row in self._rows(now)]
+            # A stop row says when THIS instance's own last pass was: the database marks the worker stopped only up to that moment,
+            # so a pass from any other instance that is newer, whenever it arrives, keeps the worker running.
+            rows += [{"worker": s.spec.worker_id, "step": s.spec.step, "stopped": True, "pass_age_s": round(max(0.0, now - s.last_pass), 1)}
                      for s in self._stats.values() if s.last_pass is not None]
             if rows and not self._breaker_open:
                 await asyncio.wait_for(self.write(rows[:MAX_ROWS]), self.flush_timeout_s)

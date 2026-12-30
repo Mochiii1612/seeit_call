@@ -118,10 +118,12 @@ def health(urls) -> None:
             ("no pass for 121 s: stale", h(30, 121, 121, None, 0), "stale"),
             ("a daily worker, 1 hour ago: running", h(86400, 3600, 3600, None, 0), "running"),
             ("a daily worker, 3 days and a second ago: stale", h(86400, 3 * 86400 + 1, 3 * 86400 + 1, None, 0), "stale"),
-            ("alive, 3 failures in a row: failing, whatever else", h(30, 2, 100, 2, 3), "failing"),
-            ("alive, 2 failures in a row: not yet", h(30, 2, 5, 2, 2), "running"),
+            ("alive, failing, but a good pass 100 s ago (inside three intervals): still running", h(30, 2, 100, 2, 3), "running"),
+            ("the failures-in-a-row count no longer decides: nine in a row, a good pass 5 s ago: running", h(30, 2, 5, 2, 9), "running"),
+            ("alive, and no good pass for 130 s while passes keep failing: failing", h(30, 2, 130, 2, 3), "failing"),
             ("alive, one failure after a good pass 5 minutes ago and none since: failing (no good pass for 3 intervals)", h(30, 2, 300, 2, 1), "failing"),
             ("alive, a failure older than the last good pass: running", h(30, 2, 1, 40, 0), "running"),
+            ("it has never had a good pass but only just started: running (a grace of three intervals)", h(30, 2, None, 2, 1, seen_s=50), "running"),
             ("it has never had a good pass and has been failing a long time: failing", h(30, 2, None, 2, 1, seen_s=500), "failing"),
             ("alive but failing is NOT healthy even though it is alive", h(30, 1, 600, 1, 5), "failing"),
             ("stopped cleanly, no pass since", h(30, 500, 500, None, 0, stopped_s=100), "stopped"),
@@ -193,12 +195,14 @@ def beating(urls) -> None:
           and state(urls, "worker.dialer")[5] == "TimeoutError")
 
     print("\nshutdown")
-    check("a stop row marks the worker stopped", beat(urls.dashboard, [{"worker": "worker.dialer", "stopped": True}]) == 1
+    check("a stop row without the stopping instance's own last-pass age is skipped (it cannot be told from an older instance's)",
+          beat(urls.dashboard, [{"worker": "worker.dialer", "stopped": True}]) == 0 and state(urls, "worker.dialer")[7] != "stopped")
+    check("a stop row with it marks the worker stopped", beat(urls.dashboard, [{"worker": "worker.dialer", "stopped": True, "pass_age_s": 0.5}]) == 1
           and state(urls, "worker.dialer")[7] == "stopped")
-    check("a stop row for a worker that never reported takes nothing", beat(urls.dashboard, [{"worker": "worker.wallet_check", "stopped": True}]) == 0)
-    time.sleep(0.05)
+    check("a stop row for a worker that never reported takes nothing", beat(urls.dashboard, [{"worker": "worker.wallet_check", "stopped": True, "pass_age_s": 1}]) == 0)
+    time.sleep(1.3)  # (a pass within a second of the stopping instance's own last pass still counts as covered by the stop)
     beat(urls.dashboard, [row("worker.dialer", pass_age=0.0, ok_age=0.0)])
-    check("a pass after it clears it", state(urls, "worker.dialer")[7] == "running" and not state(urls, "worker.dialer")[6])
+    check("a pass after it: running again (the stop marker only ever covers passes up to the stop)", state(urls, "worker.dialer")[7] == "running")
     with psycopg.connect(urls.admin, autocommit=True) as c:
         c.execute("DELETE FROM worker_state")
 
@@ -262,7 +266,9 @@ def seen_by_business(urls, a, b, bare) -> None:
     check("a pass again: running", status(urls, a)[0]["worker.dialer"][0] == "running")
 
     print("\nthe Pipeline: the worst step speaks")
-    beat(urls.dashboard, [row("worker.pipeline", "sheet", every=60, pass_age=1, ok_age=500, fail_age=1, fails=4, df=4, err="SheetsError")])
+    beat(urls.dashboard, [row("worker.pipeline", "sheet", every=60, pass_age=1, ok_age=None, fail_age=1, fails=4, df=4, err="SheetsError")])
+    with psycopg.connect(urls.admin, autocommit=True) as c:  # (its last good pass was long ago)
+        c.execute("UPDATE worker_state SET last_ok_at = now() - interval '500 seconds' WHERE worker_id = 'worker.pipeline' AND step = 'sheet'")
     check("one failing step: the Pipeline is failing", status(urls, a)[0]["worker.pipeline"][0] == "failing")
     with psycopg.connect(urls.admin, autocommit=True) as c:
         c.execute("UPDATE worker_state SET last_pass_at = now() - interval '900 seconds', consecutive_failures = 0 WHERE worker_id = 'worker.pipeline' AND step = 'sheet'")

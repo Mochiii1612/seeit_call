@@ -346,6 +346,8 @@ async def writes() -> None:
     await obs.stop()
     stopped = [r for b in sink.batches for r in b if r.get("stopped")]
     check("stop() sends what is owed and marks every worker that reported as stopped", {r["worker"] for r in stopped} == {"worker.dialer", "worker.notices"}, stopped)
+    check("each stop row says when THIS instance's own last pass was (so an older instance cannot stop a newer one's worker)",
+          all(isinstance(r.get("pass_age_s"), float) and r["pass_age_s"] >= 0 for r in stopped), stopped)
     obs, clock, sink = make(flush_timeout_s=0.1)
     sink.mode = "hang"
     async with obs.watch("worker.dialer"):

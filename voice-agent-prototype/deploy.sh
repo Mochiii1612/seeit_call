@@ -168,7 +168,7 @@
 #                        each is alive and whether its passes succeed (TASK_OBSERVE in both env files; off unless on; it only
 #                        watches). Restarts the dashboard at once and the agent when quiet.
 #   ./deploy.sh workers  what they have noted: each loop's state (running, failing, stale, stopped), how long ago it last finished a
-#                        pass and last finished one without an error, and how many failed in a row. Read-only; run on the server's database.
+#                        pass and last finished one without an error, and how many failed in a row (the last reporter's). Read-only; run on the server's database.
 #   ./deploy.sh search-validation on|off  refuse a web search request that is not what its schema says (SEARCH_VALIDATION;
 #                        on unless off: a temporary way back to the old reading). Restarts the agent when quiet.
 #                        These five restart the agent when quiet.
@@ -232,7 +232,7 @@ LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashbo
              test_dashboard_calendar test_numbers test_number_buy test_finance test_wallets
              test_grounding test_hire_v2 test_hire_doc test_employee_page test_test_calls test_number_requests test_rent_notices test_legal_pages test_calls_out test_outbound test_reminders
              test_campaigns test_campaign_scripts test_campaign_calls test_campaign_results test_campaign_contact test_privacy_exports test_whatsapp test_supabase test_recording_store
-             test_payments test_auto_release test_pipeline test_pipeline_people test_pipeline_whatsapp test_pipeline_calls test_pipeline_sheet test_pipeline_pilot test_pipeline_ui test_pipeline_upload test_pipeline_live test_pipeline_outcomes test_pipeline_wa_auto test_pipeline_bookings test_pipeline_team_updates test_pipeline_reports test_pipeline_journey test_instructions test_knowledge test_actions test_business test_ai_employee_2 test_runtime_report test_runtime_tab test_runtime_security test_capabilities test_tools_tab test_action_runs_db test_action_tracking_agent test_search_validation test_writer_tracking_guard test_task_observe test_task_observe_agent test_worker_state_db)
+             test_payments test_auto_release test_pipeline test_pipeline_people test_pipeline_whatsapp test_pipeline_calls test_pipeline_sheet test_pipeline_pilot test_pipeline_ui test_pipeline_upload test_pipeline_live test_pipeline_outcomes test_pipeline_wa_auto test_pipeline_bookings test_pipeline_team_updates test_pipeline_reports test_pipeline_journey test_instructions test_knowledge test_actions test_business test_ai_employee_2 test_runtime_report test_runtime_tab test_runtime_security test_capabilities test_tools_tab test_action_runs_db test_action_tracking_agent test_search_validation test_writer_tracking_guard test_task_observe test_task_observe_agent test_worker_state_db test_worker_state_instances)
 DRAIN_MAX_S=900   # how long push and env wait for live calls to end
 
 # What push copies: the files git tracks in this directory, as they are on disk (the files
@@ -1438,7 +1438,7 @@ except Exception: pass' 2>/dev/null)"
     ssh "$HOST" "sudo -u postgres psql -d callvilo -X -q -c \"SELECT process, worker_id AS worker, step, \
       worker_health(every_s, last_pass_at, last_ok_at, last_fail_at, consecutive_failures, stopped_at, first_seen_at, now()) AS state, \
       round(extract(epoch FROM now() - last_pass_at))::int AS pass_s_ago, round(extract(epoch FROM now() - last_ok_at))::int AS ok_s_ago, \
-      consecutive_failures AS fails_in_row, passes, failures, items, last_error_class AS last_error \
+      consecutive_failures AS fails_last_reporter, passes, failures, items, last_error_class AS last_error \
       FROM worker_state ORDER BY process, worker_id, step\""
     ;;
   latency)
