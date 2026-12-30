@@ -113,6 +113,9 @@ def make_workspace(conn, name: str, phone: str) -> dict:
     conn.execute("INSERT INTO offerings (workspace_id, name) VALUES (%s, 'An offering')", (ws,))
     ids["person"] = q("INSERT INTO pipeline_people (workspace_id, phone, name) VALUES (%s, %s, %s) RETURNING id",
                       ws, "+9194" + phone[-8:], name)
+    conn.execute("INSERT INTO action_runs (workspace_id, employee_id, call_id, capability_id, correlation_id, status,"
+                 " started_at, finished_at, dedupe_key) VALUES (%s, %s, %s, 'postcall.call_record', %s, 'succeeded',"
+                 " now(), now(), %s)", (ws, ids["employee"], ids["call"], ids["call"], f"{ids['call']}:call_record"))
     conn.execute("INSERT INTO pipeline_events (workspace_id, person_id, kind, call_id) VALUES (%s, %s, 'call', %s)",
                  (ws, ids["person"], ids["call"]))
     conn.execute("INSERT INTO pipeline_tasks (workspace_id, person_id, kind, title, owner) VALUES (%s, %s, 'ask_resume',"

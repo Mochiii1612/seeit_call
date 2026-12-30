@@ -49,7 +49,7 @@ import numpy as np
 import uvicorn
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 
-from voice_agent import barge_in, call_cost, exotel, runtime_report, telephony, test_calls, vobiz
+from voice_agent import action_tracking, barge_in, call_cost, exotel, runtime_report, telephony, test_calls, vobiz
 from voice_agent.barge_in import TalkOver
 from voice_agent.config import load_exotel_settings, load_settings, load_vobiz_settings
 from voice_agent.booking import booking_on
@@ -73,7 +73,8 @@ from voice_agent.goodbye import (FALLBACK_LANGUAGE, GOODBYES, clips_voice, load_
 from voice_agent.location import CITY_ANSWER, CallerLocation
 from voice_agent.ops import bus, mount_ops
 from voice_agent.language import SCRIPTS, SUPPORTED, LanguageTracker, base_language, script_of, voice_language
-from voice_agent.search import TOOL_NAME, CallSearch, SearchOutcome, search_provider, tool_messages
+from voice_agent.search import (TOOL_NAME, CallSearch, SearchOutcome, check_request, search_provider, tool_messages,
+                                validation_on)
 from voice_agent.style import (BUSY, CALL_BACK, LANGUAGE_NAMES, MOVE_ON, NUDGE_TEXTS, SAY_AGAIN, SEARCH_FAILED, SEARCH_FILLER,
                                english_fallbacks, fix_telugu, language_note)
 from voice_agent.llm import DEFAULT_MODELS, DEFAULT_TEMPERATURES, MIN_REASONING_EFFORT, GroqLLM, ToolCall, describe_finish, make_llm
@@ -677,6 +678,10 @@ class LoopbackCall:
         # record goes when it ends (CALLS_TO_PG=1), and who picks the employee (ROUTING=db).
         self.records = records
         self.router = router
+        # ACTION_TRACKING=1 (voice_agent/action_tracking.py): what this call's actions did, noted in memory as each
+        # finishes and written after the call's record has committed. Off, or without CALLS_TO_PG: every note is a no-op.
+        self.tracker = action_tracking.Tracker(
+            enabled=records is not None and mode == "agent" and action_tracking.tracking_active())
         self.route = None  # the dialled number's workspace, when the router found it
         # CREDITS=1 (voice_agent/agent_db.py): the call is charged when it ends; with no credit
         # left (no_credit), the busy line plays instead of the greeting and the call ends.
@@ -1131,11 +1136,16 @@ class LoopbackCall:
         in the background (voice_agent/goals.py). A failure leaves the checklist as it was."""
         checklist = self.checklist
         checklist.running, checklist.last_at = True, self.now()
+        began = time.time()  # ACTION_TRACKING: one run for the call, summing up its refreshes (close_goals)
         try:
             found = await caller_details.extract(self.llm, self.employee.details, self.employee.business, call,
                                                  greeting=self.first_line, purpose="checklist")
+        except asyncio.CancelledError:
+            self.tracker.goal_cancelled(began)
+            raise
         finally:
             checklist.running = False
+        self.tracker.goal_refreshed(found is not None, began)
         if found is None:
             self.say("checklist: not worked out this time; it stays as it was (GOAL_CHECKLIST)")
             return
@@ -1763,6 +1773,13 @@ class LoopbackCall:
         self.failure = failure
         self.errors.append(f"CALLS FAILING: {failure.headline} ({failure.service})")
         clip, which = self.call_back_clip()
+        # ACTION_TRACKING: the exit did not serve the call, so it is a failed run, whatever the clip did. Only the
+        # kind of service is kept (a fixed list), not the provider's message.
+        self.tracker.note(action_tracking.PROVIDER_EXIT, "failed", time.time(), 0, category="provider_error",
+                          summary=("a paid service stopped serving the call"
+                                   + (f": {failure.service}" if failure.service in action_tracking.SERVICES else "")
+                                   + ("; the call-back line played" if clip else "; no call-back line to play")),
+                          detail="the provider refused the agent", key="provider_exit")
         log.error("[%6.2f s] CALLS FAILING: %s. %s refused this call: %s. %s; to fix it, %s.",
                   self.now(), failure.headline, failure.service[0].upper() + failure.service[1:], failure.detail.rstrip(". "),
                   f"Playing the cached {which} and ending the call" if clip else "No cached clip to play: ending the call",
@@ -1785,6 +1802,17 @@ class LoopbackCall:
         self.play_stream("call-back", call_back())
         self.spawn(self._end_by(FAILED_CALL_MAX_S), "failed-call deadline")
 
+    def track_line(self, capability_id: str, played: bool, what: str) -> None:
+        """ACTION_TRACKING: a recorded line was chosen for a call that ends at once (busy, closed). Succeeded when the
+        clip was started; failed when there was none and the call ended without a word."""
+        if played:
+            self.tracker.note(capability_id, "succeeded", time.time(), 0, summary=f"the {what} was played, then the call ended",
+                              key=what.split()[0])
+        else:
+            self.tracker.note(capability_id, "failed", time.time(), 0, category="no_clip",
+                              summary=f"no recorded {what}: the call ended without one", detail="no clip to play",
+                              key=what.split()[0])
+
     def answer_busy(self) -> None:
         """CREDITS=1 and the business has no credit left: the busy line, in the employee's own
         voice ("Sorry, we're busy right now. We'll call you back shortly."), then the call ends.
@@ -1798,6 +1826,7 @@ class LoopbackCall:
                     "(the caller goes to Leads as \"Missed - no credit\")", self.now(), self.employee.id,
                     f"playing the cached {which}" if clip else "no clip to play")
         bus.turn_update(self.call_id, 1, guards=["NO CREDIT: busy line, call ended"])
+        self.track_line(action_tracking.BUSY, clip is not None, "busy line")  # ACTION_TRACKING
         if clip is None:
             self.spawn(self.close_stream(), "close")
             return
@@ -1818,6 +1847,7 @@ class LoopbackCall:
                     f"playing the cached {which}" if clip else
                     "no closed clip recorded (generate_goodbyes.py --missing), so it ends at once")
         bus.turn_update(self.call_id, 1, guards=["CLOSED: employee paused or missing, closed line, call ended"])
+        self.track_line(action_tracking.CLOSED, clip is not None, "closed line")  # ACTION_TRACKING
         if clip is None:
             self.spawn(self.close_stream(), "close")
             return
@@ -2541,10 +2571,18 @@ class LoopbackCall:
         search that fails or times out is answered with SEARCH_FAILED. One search per turn.
         The query is never logged: it can name the caller's city."""
         marks["search_asked"] = self.now()
-        query = str(call.args().get("query") or "") if call.name == TOOL_NAME else ""
-        search = asyncio.create_task(self.search.run(query))
+        began = time.time()
+        turn = self._turn_count
+        if validation_on():  # SEARCH_VALIDATION: the request must be what SEARCH_TOOL's schema says (voice_agent/search.py)
+            checked = check_request(call.name, call.arguments)
+            query = checked.query or ""
+            refused = "" if checked.query is not None else checked.reason or "refused"
+        else:
+            query, refused = (str(call.args().get("query") or "") if call.name == TOOL_NAME else ""), ""
+        search = asyncio.create_task(self.search.refuse(refused) if refused else self.search.run(query))
+        number = self.search.used
         self.say(f"web search requested ({self.search.used} of {self.search.limit} in this call; "
-                 f"the query is not logged)")
+                 f"the query is not logged)" + (f"; the request was refused ({refused}), nothing was searched" if refused else ""))
         filler = b""
         if not "".join(spoken).strip():  # the model said nothing first: tell the caller to hold on
             line = SEARCH_FILLER.get(language, SEARCH_FILLER["en"])
@@ -2562,6 +2600,13 @@ class LoopbackCall:
                     raise item
                 yield item
         finally:
+            # What the search actually did, for ACTION_TRACKING: its own outcome if it finished, else the caller
+            # cut it off. Only noted in memory; nothing here can raise into the reply.
+            try:
+                finished = search.done() and not search.cancelled() and search.exception() is None
+                self.tracker.search(search.result() if finished else None, began, turn, number)
+            except Exception:  # noqa: BLE001
+                pass
             for task in (producer, search):
                 task.cancel()
 
@@ -2806,6 +2851,7 @@ class LoopbackCall:
         await self.note_usage()
         self.write_recordings()
         self.summarize()
+        self.tracker.close_goals()  # ACTION_TRACKING: the call's checklist refreshes, as one run
         self.submit_record()
 
     async def note_usage(self) -> None:
@@ -2865,7 +2911,8 @@ class LoopbackCall:
                 outbound_id=self.placed.id if self.placed else "",
                 outbound_purpose=self.placed.purpose if self.placed else "",
                 outbound_lead=self.placed.writes_lead if self.placed else True,
-                price_team=self.routed and self.employee.price_policy == "team"))
+                price_team=self.routed and self.employee.price_policy == "team",
+                actions=self.tracker.runs(), tracked=self.tracker.enabled))
         except Exception as exc:  # noqa: BLE001
             self.say(f"call record: could not be made ({type(exc).__name__}: {exc}); not written to Postgres")
 
@@ -2881,6 +2928,7 @@ class LoopbackCall:
         call = bus.calls.get(self.call_id)
         if not call or not caller_details.caller_spoke(call):
             return
+        began = time.time()  # ACTION_TRACKING
         if self.records is not None:  # CALLS_TO_PG=1: the same request, with a summary and an outcome
             notes = await caller_details.extract_notes(self.llm, wanted, self.employee.business,
                                                        call, greeting=self.first_line)
@@ -2902,8 +2950,13 @@ class LoopbackCall:
             notes = await caller_details.extract_checked(self.llm, wanted, self.employee.business,
                                                          call, greeting=self.first_line)
         if notes is None:
+            self.tracker.note(action_tracking.DETAILS, "failed", began, (time.time() - began) * 1000,
+                              category="not_completed", summary="no usable notes came back",
+                              detail="the request failed or its answer was unreadable", key="details")
             self.errors.append("details: could not be noted after the call (see the warning above)")
             return
+        self.tracker.note(action_tracking.DETAILS, "succeeded", began, (time.time() - began) * 1000,
+                          summary=f"{sum(v is not None for v in notes.details.values())} detail(s) noted", key="details")
         found = notes.details
         # "check": whether the caller said yes to it when read back (details.CHECKS); "" for a
         # detail that is not read back, or not given.
@@ -2919,6 +2972,7 @@ class LoopbackCall:
     def write_recordings(self) -> None:
         if not (self.inbound or self.outbound) or not getattr(self.telephony, "records_audio", True):
             return
+        saved_at = time.time()  # ACTION_TRACKING
         folder = RECORDINGS_ROOT / self.telephony.name
         folder.mkdir(parents=True, exist_ok=True)
         stem = f"{datetime.now():%Y%m%d-%H%M%S}_{self.info.call_id if self.info else 'unknown'}"
@@ -2942,6 +2996,8 @@ class LoopbackCall:
                 "rate": self.rate, "in_starts_at": round(starts, 3),
                 "out": [[offset, at] for offset, at in self._out_segments]}))
             part.replace(folder / f"{stem}_timeline.json")
+        self.tracker.note(action_tracking.RECORDINGS, "succeeded", saved_at, (time.time() - saved_at) * 1000,
+                          summary="the call's recordings were written to disk", key="recordings")
 
     def gap_report(self) -> str:
         """Delivery jitter: how late each media event was compared with the one before."""
@@ -3222,6 +3278,8 @@ def build_app(mode: str = "loopback") -> FastAPI:
         # RUNTIME_REPORT=1: tell the dashboard what this process runs, once a minute, off the call path
         # (voice_agent/runtime_report.py). A task of its own; Postgres down costs it a few seconds and nothing else.
         state["runtime"] = None
+        if action_tracking.action_tracking_on() and not (mode == "agent" and pg.calls_to_pg):
+            log.warning("ACTION_TRACKING is on, but CALLS_TO_PG is not (or this is not agent mode): no action runs")
         reporting = mode == "agent" and runtime_report.runtime_report_on() and bool(pg.url)
         if runtime_report.runtime_report_on() and not reporting:
             log.warning("RUNTIME_REPORT is on, but %s: no runtime report",
@@ -3234,6 +3292,11 @@ def build_app(mode: str = "loopback") -> FastAPI:
         if mode == "agent" and pg.calls_to_pg:
             state["records"] = CallWriter(pg.url)
             state["records"].start()
+            # ACTION_TRACKING=1: what each call's actions did is written after its record (voice_agent/action_tracking.py)
+            if action_tracking.action_tracking_on():
+                log.info("action tracking: %s", "on (ACTION_TRACKING=1): runs are written after each call's record, "
+                         "in a transaction of their own" if action_tracking.tracking_active()
+                         else "NOT on: the capability registry does not match (see the error above)")
             background.append(asyncio.create_task(prune_forever(pg.url, RECORDINGS_ROOT), name="retention"))
             store = recording_store.load_store()
             if store is not None:

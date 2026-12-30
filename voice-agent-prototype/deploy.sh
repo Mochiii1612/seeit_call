@@ -161,6 +161,11 @@
 #                        page's Runtime tab. Restarts the agent when quiet.
 #   ./deploy.sh runtime-tab on|off  the employee page's Runtime tab (RUNTIME_TAB; dashboard only, restarted alone)
 #   ./deploy.sh tools-tab on|off  the Inventory view of the Tools & Actions tab (TOOLS_TAB; dashboard only, restarted alone)
+#   ./deploy.sh action-tracking on|off  the agent records what each call's actions did, after the call's record has
+#                        committed (ACTION_TRACKING; off unless on; needs CALLS_TO_PG). Nothing else changes; off
+#                        collects and writes nothing. Restarts the agent when quiet.
+#   ./deploy.sh search-validation on|off  refuse a web search request that is not what its schema says (SEARCH_VALIDATION;
+#                        on unless off: a temporary way back to the old reading). Restarts the agent when quiet.
 #                        These five restart the agent when quiet.
 #   ./deploy.sh silence <ms>|default  how long a caller must be quiet before their turn ends
 #                        (STT_SILENCE_MS, 300-1500; default 700); restarts the agent when quiet
@@ -222,7 +227,7 @@ LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashbo
              test_dashboard_calendar test_numbers test_number_buy test_finance test_wallets
              test_grounding test_hire_v2 test_hire_doc test_employee_page test_test_calls test_number_requests test_rent_notices test_legal_pages test_calls_out test_outbound test_reminders
              test_campaigns test_campaign_scripts test_campaign_calls test_campaign_results test_campaign_contact test_privacy_exports test_whatsapp test_supabase test_recording_store
-             test_payments test_auto_release test_pipeline test_pipeline_people test_pipeline_whatsapp test_pipeline_calls test_pipeline_sheet test_pipeline_pilot test_pipeline_ui test_pipeline_upload test_pipeline_live test_pipeline_outcomes test_pipeline_wa_auto test_pipeline_bookings test_pipeline_team_updates test_pipeline_reports test_pipeline_journey test_instructions test_knowledge test_actions test_business test_ai_employee_2 test_runtime_report test_runtime_tab test_runtime_security test_capabilities test_tools_tab)
+             test_payments test_auto_release test_pipeline test_pipeline_people test_pipeline_whatsapp test_pipeline_calls test_pipeline_sheet test_pipeline_pilot test_pipeline_ui test_pipeline_upload test_pipeline_live test_pipeline_outcomes test_pipeline_wa_auto test_pipeline_bookings test_pipeline_team_updates test_pipeline_reports test_pipeline_journey test_instructions test_knowledge test_actions test_business test_ai_employee_2 test_runtime_report test_runtime_tab test_runtime_security test_capabilities test_tools_tab test_action_runs_db test_action_tracking_agent test_search_validation)
 DRAIN_MAX_S=900   # how long push and env wait for live calls to end
 
 # What push copies: the files git tracks in this directory, as they are on disk (the files
@@ -241,7 +246,7 @@ FORCE=0
 case "${1:-}" in
   owners|fingerprints) ;;  # take paths, for the tests
   # Take an argument of their own (on|off, a number, an employee id); each checks it itself.
-  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|runtime-report|runtime-tab|tools-tab|silence|max-call|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|calls-out|campaigns|campaign-calls|campaign-tests|pipeline|outbound|auto-release|vobiz-numbers|numbers-admin|email|whatsapp|razorpay-keys)
+  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|runtime-report|runtime-tab|tools-tab|action-tracking|search-validation|silence|max-call|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|calls-out|campaigns|campaign-calls|campaign-tests|pipeline|outbound|auto-release|vobiz-numbers|numbers-admin|email|whatsapp|razorpay-keys)
      [ -z "${3:-}" ] || { echo "unexpected ${3}: ./deploy.sh $1 takes one argument" >&2; exit 1; } ;;
   # Take two of their own (wallets floor 50, finance losses 7).
   wallets|finance)
@@ -1365,7 +1370,7 @@ except Exception: pass' 2>/dev/null)"
     fi
     ssh "$HOST" "systemctl restart trana-agent && sleep 3 && journalctl -u trana-agent --since '-10s' -o cat | grep -E 'credits:|postgres:' | tail -2"
     ;;
-  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|runtime-report|silence|max-call)
+  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|runtime-report|action-tracking|search-validation|silence|max-call)
     if [ "$1" = silence ]; then
       if [ "${2:-}" != default ] && ! { [[ "${2:-}" =~ ^[0-9]+$ ]] && [ "$2" -ge 300 ] && [ "$2" -le 1500 ]; }; then
         echo "  usage: ./deploy.sh silence <300-1500 ms>|default" >&2; exit 1
@@ -1390,6 +1395,8 @@ except Exception: pass' 2>/dev/null)"
     elif [ "$1" = caller-memory ]; then line="CALLER_MEMORY=$2"; key=CALLER_MEMORY
     elif [ "$1" = checklist ]; then line="GOAL_CHECKLIST=$2"; key=GOAL_CHECKLIST
     elif [ "$1" = runtime-report ]; then line="RUNTIME_REPORT=$([ "$2" = on ] && echo 1 || echo 0)"; key=RUNTIME_REPORT
+    elif [ "$1" = action-tracking ]; then line="ACTION_TRACKING=$([ "$2" = on ] && echo 1 || echo 0)"; key=ACTION_TRACKING
+    elif [ "$1" = search-validation ]; then line="SEARCH_VALIDATION=$([ "$2" = on ] && echo 1 || echo 0)"; key=SEARCH_VALIDATION
     else line="ROUTING=$([ "$2" = on ] && echo db || echo off)"; key=ROUTING; fi
     # Only CALLS_TO_PG and ROUTING come with setup-calls; the later lines may not be there yet: they are
     # added. "silence default" removes the line, and the agent uses 700 ms.
@@ -1439,7 +1446,7 @@ except Exception: pass' 2>/dev/null)"
       if [ -z \"\$pg\" ]; then echo '  -        Postgres not listening'; \
       elif echo \"\$pg\" | grep -vqE '^(127\.0\.0\.1|\[::1\]):5432\$'; then echo '  CHECK    Postgres listens beyond this machine'; \
       else echo '  ok       Postgres listens on this machine only'; fi; \
-      f=/opt/trana/data/agent-db.env; [ -f \$f ] && printf '  %-8s %s\n' flags \"\$(grep -E '^(CALLS_TO_PG|ROUTING|STT_KEYTERMS|STT_SILENCE_MS|RUNTIME_REPORT)=' \$f | tr '\n' ' ')\" || true"
+      f=/opt/trana/data/agent-db.env; [ -f \$f ] && printf '  %-8s %s\n' flags \"\$(grep -E '^(CALLS_TO_PG|ROUTING|STT_KEYTERMS|STT_SILENCE_MS|RUNTIME_REPORT|ACTION_TRACKING|SEARCH_VALIDATION)=' \$f | tr '\n' ' ')\" || true"
     for addr in "$DOMAIN" "$APP_DOMAIN" "$IP"; do
       if curl -s -m 10 "https://$addr/health" | grep -q '"ok":true'; then
         echo "  ok       https://$addr/health from here (certificate valid)"

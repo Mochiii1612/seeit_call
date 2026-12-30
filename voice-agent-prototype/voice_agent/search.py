@@ -20,8 +20,11 @@ call format is OpenAI's, so another LLM provider that speaks it needs no change 
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 import re
 import time
+import unicodedata
 from collections.abc import Awaitable
 from dataclasses import dataclass, field
 from typing import Protocol
@@ -34,6 +37,8 @@ TIMEOUT_S = 3.0
 MAX_SNIPPETS = 3
 SNIPPET_CHARS = 280
 SEARCHES_PER_CALL = 2
+MAX_QUERY_CHARS = 2000      # a request longer than this is refused, not cut: the model wrote something unusable
+MAX_ARGUMENT_CHARS = 8192   # of the raw arguments text, checked before it is parsed
 
 SEARCH_TOOL = {
     "type": "function",
@@ -110,6 +115,7 @@ class SearchOutcome:
     ms: float
     snippets: list[Snippet] = field(default_factory=list)
     reason: str = ""  # why it failed: "timeout after 3 s", "HTTPStatusError 401", "no results"
+    rejected: str = ""  # set when the request was refused before any search was made (check_request): why, in fixed words
 
     def summary(self) -> str:
         """For the log and the dashboard: counts and timings, never the query or the text."""
@@ -167,6 +173,16 @@ class CallSearch:
         self.used += 1
         return self._run(query)
 
+    def refuse(self, reason: str) -> Awaitable[SearchOutcome]:
+        """A request check_request refused: no search is made, but it counts against the cap, as an empty query always
+        did, so a model that keeps writing unusable requests cannot go on asking. The caller hears SEARCH_FAILED."""
+        self.used += 1
+        return self._refused(reason)
+
+    @staticmethod
+    async def _refused(reason: str) -> SearchOutcome:
+        return SearchOutcome(False, 0.0, reason=f"request refused ({reason})", rejected=reason)
+
     async def _run(self, query: str) -> SearchOutcome:
         began = time.monotonic()
 
@@ -193,6 +209,51 @@ class CallSearch:
     async def aclose(self) -> None:
         if self.provider is not None:
             await self.provider.aclose()
+
+
+def validation_on(environ: dict[str, str] | None = None) -> bool:
+    """SEARCH_VALIDATION: on unless 0/off/no/false. A temporary way back to the old reading of the model's request
+    (anything that was not a usable query became an empty one) if the checks ever refuse something they should not."""
+    e = os.environ if environ is None else environ
+    return (e.get("SEARCH_VALIDATION") or "").strip().lower() not in ("0", "off", "no", "false")
+
+
+@dataclass(frozen=True)
+class Checked:
+    query: str | None  # the query to search for; None when the request was refused
+    reason: str = ""   # why it was refused, in fixed words (never any of the request's own text)
+
+
+def check_request(name: str, arguments: str | None) -> Checked:
+    """Whether the model's tool request is one this agent will act on, by the schema it was offered (SEARCH_TOOL):
+    the tool is web_search; the arguments are at most MAX_ARGUMENT_CHARS of JSON text holding an object; that object
+    has `query`, a string, which is not empty or only white space, at most MAX_QUERY_CHARS long once trimmed, and has
+    no control characters (a tab, a new line and the invisible joiners that Telugu and Hindi use are fine). Other keys
+    are ignored, as they always were. A valid query comes back exactly as written but for the trimming at its ends."""
+    if name != TOOL_NAME:
+        return Checked(None, "unknown tool")
+    text = arguments if isinstance(arguments, str) else ""
+    if len(text) > MAX_ARGUMENT_CHARS:
+        return Checked(None, "arguments too long")
+    try:
+        parsed = json.loads(text or "{}")
+    except Exception:  # noqa: BLE001 - ValueError, and RecursionError for a deeply nested one
+        return Checked(None, "arguments are not JSON")
+    if not isinstance(parsed, dict):
+        return Checked(None, "arguments are not an object")
+    if "query" not in parsed:
+        return Checked(None, "no query")
+    query = parsed["query"]
+    if not isinstance(query, str):
+        return Checked(None, "query is not text")
+    query = query.strip()
+    if not query:
+        return Checked(None, "query is empty")
+    if len(query) > MAX_QUERY_CHARS:
+        return Checked(None, "query is too long")
+    if any(unicodedata.category(c) == "Cc" and c not in "\t\n\r" for c in query):
+        return Checked(None, "query has control characters")
+    return Checked(query)
 
 
 def tool_result(outcome: SearchOutcome) -> str:

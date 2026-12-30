@@ -43,6 +43,12 @@ GST, rounded up to a paisa (finance.finance_row): the customer sees that total o
 rate, or rates.json unusable, is covered by the most a minute costs (at_cost.most_per_minute_paise),
 so a call is never charged less than it cost. Callvilo's margin is the fee taken at top-up.
 
+Action runs (ACTION_TRACKING=1, voice_agent/action_tracking.py, migrations/0082): what the call's actions actually did
+(the web search, the checklist, the post-call notes, ...) travel on the record as `actions`. They are NOT written in the
+record's transaction: after it has committed, the writer writes them in a second one, on its own connection under its own
+short limit (write_action_runs). If that fails it is logged and counted and nothing else happens: the call, its lead and
+its charge are already safe, and a repeat of the call's write finds the call there and writes no runs.
+
 Retention (prune): every day, call data older than KEEP_DAYS goes from Postgres
 (prune_call_data()) and recordings older than that from disk, as the ops history does.
 """
@@ -55,11 +61,14 @@ import logging
 import math
 import re
 import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from voice_agent import agent_db
+import psycopg
+
+from voice_agent import action_tracking, agent_db
 from voice_agent.details import CHECKS, READ_BACK_KEYS
 from voice_agent.goodbye import GOODBYES
 from voice_agent import finance
@@ -70,6 +79,7 @@ log = logging.getLogger(__name__)
 KEEP_DAYS = 90
 QUEUE_MAX = 100  # records waiting to be written; beyond this they are dropped, and logged
 WRITE_TIMEOUT_S = 15.0
+TRACK_TIMEOUT_S = 2.0  # for a call's action runs, connection included, after its record has committed
 PRUNE_EVERY_S = 24 * 3600
 NO_FACT_GUARD = "said it doesn't have that fact"  # exotel_app.LoopbackCall.guards
 OUTCOMES = ("booked", "call_back", "just_asking", "not_interested", "wrong_number")
@@ -163,6 +173,8 @@ class CallRecord:
     outbound_id: str = ""  # a callback we placed: its queue row, closed with this record (0025)
     outbound_purpose: str = ""  # its purpose: "callback", or "reminder" (0027: no lead written)
     outbound_lead: bool = True  # whether a call we placed may write a lead (a Pipeline reminder may not: 0052)
+    actions: tuple = ()  # action_tracking.ActionRun: what its actions did (ACTION_TRACKING=1), written after the record
+    tracked: bool = False  # ACTION_TRACKING was on for this call: its own write is noted as an action too
 
 
 def record_from(call: dict, *, provider: str, greeting: str, language: str, end_reason: str,
@@ -171,7 +183,8 @@ def record_from(call: dict, *, provider: str, greeting: str, language: str, end_
                 failure: str = "", callback_at: float | None = None, voice_backend: str = "",
                 charge: bool = False, no_credit: bool = False, do_not_call: bool = False, wrong_number: bool = False,
                 outbound_id: str = "", outbound_purpose: str = "", closed: bool = False,
-                outbound_lead: bool = True, price_team: bool = False) -> CallRecord:
+                outbound_lead: bool = True, price_team: bool = False, actions: tuple = (),
+                tracked: bool = False) -> CallRecord:
     """The record of a finished call, from its ops dict (OpsBus.calls[call_id])."""
     started = float(call.get("started") or time.time())
     turns: list[Turn] = [Turn("agent", greeting, at_ms=0)] if greeting else []
@@ -218,7 +231,8 @@ def record_from(call: dict, *, provider: str, greeting: str, language: str, end_
         caller_spoke=any(t.speaker == "caller" for t in turns), questions=tuple(questions), route=route,
         version_used=version_used, usage=tuple(usage), failure=failure[:80], callback_at=callback_at,
         voice_backend=voice_backend, charge=charge, no_credit=no_credit, do_not_call=do_not_call, wrong_number=wrong_number,
-        outbound_id=outbound_id, outbound_purpose=outbound_purpose, closed=closed, outbound_lead=outbound_lead)
+        outbound_id=outbound_id, outbound_purpose=outbound_purpose, closed=closed, outbound_lead=outbound_lead,
+        actions=tuple(actions), tracked=tracked)
 
 
 @dataclass(frozen=True)
@@ -413,6 +427,66 @@ async def write(url: str, record: CallRecord) -> str:
         await conn.close()
 
 
+INSERT_RUN = (
+    "INSERT INTO action_runs (workspace_id, employee_id, call_id, capability_id, correlation_id, status, error_category,"
+    " turn_no, duration_ms, result_summary, error_detail, started_at, finished_at, dedupe_key)"
+    " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING")
+
+
+def _uuid_or(value: str, fallback):
+    try:
+        return uuid.UUID(str(value))
+    except (ValueError, AttributeError, TypeError):
+        return fallback
+
+
+async def write_action_runs(url: str, record: CallRecord, write_ms: float = 0.0) -> str:
+    """After the call's record has committed: the call's action runs, in a transaction of their own. Raises on a
+    database error (the caller logs it and goes on); never touches the call's own rows. The call is found by the
+    carrier's id, as write() made it; a call that is not there writes nothing. A run already written is left alone
+    (UNIQUE (workspace_id, capability_id, dedupe_key)), and one the table refuses does not stop the others."""
+    runs = list(record.actions)
+    if record.tracked:
+        runs.append(action_tracking.ActionRun(
+            action_tracking.CALL_RECORD, "succeeded", time.time() - write_ms / 1000, round(write_ms),
+            result_summary=f"{len(record.turns)} turn(s) written", dedupe_key="call_record"))
+    if not runs:
+        return "no action runs"
+    conn = await agent_db.connect(url)
+    try:
+        route = record.route or await route_of(conn, record.to_number)
+        if route is None:
+            return "action runs: not written, the call's workspace is not known"
+        kept = refused = 0
+        async with conn.transaction():
+            await agent_db.enter_workspace(conn, route.workspace_id)
+            await conn.execute("SET LOCAL statement_timeout = '1500ms'")
+            row = await (await conn.execute("SELECT id FROM calls WHERE provider = %s AND provider_call_id = %s",
+                                            (record.provider, record.provider_call_id))).fetchone()
+            if row is None:
+                return "action runs: not written, the call is not in Postgres"
+            call_id = row["id"]
+            correlation = _uuid_or(record.outbound_id, call_id) if record.outbound_id else call_id
+            for run in runs:
+                if not action_tracking.valid(run):
+                    refused += 1
+                    continue
+                try:
+                    async with conn.transaction():  # a savepoint: one refused run costs only itself
+                        cur = await conn.execute(INSERT_RUN, (
+                            route.workspace_id, route.employee_id, call_id, run.capability_id, correlation, run.status,
+                            run.error_category or None, run.turn_no, run.duration_ms, run.result_summary or None,
+                            run.error_detail or None, _ts(run.started_at), _ts(run.finished_at),
+                            f"{call_id}:{run.dedupe_key}"))
+                        kept += cur.rowcount
+                except psycopg.errors.IntegrityError as exc:
+                    refused += 1
+                    log.warning("action run %s refused by the table (%s)", run.capability_id, type(exc).__name__)
+        return f"action runs: {kept} written" + (f", {refused} refused" if refused else "")
+    finally:
+        await conn.close()
+
+
 class CallWriter:
     """Writes call records to Postgres in the background. submit() never waits."""
 
@@ -422,6 +496,8 @@ class CallWriter:
         self.queue: asyncio.Queue[CallRecord] = asyncio.Queue(maxsize=queue_max)
         self.written = 0
         self.dropped = 0
+        self.track_written = 0   # calls whose action runs were written (ACTION_TRACKING=1)
+        self.track_dropped = 0   # calls whose action runs could not be: logged, never retried
         self._task: asyncio.Task | None = None
 
     def start(self) -> None:
@@ -445,9 +521,13 @@ class CallWriter:
         while True:
             record = await self.queue.get()
             try:
+                began = time.monotonic()
                 outcome = await asyncio.wait_for(write(self.url, record), self.timeout_s)
+                written_ms = (time.monotonic() - began) * 1000
                 self.written += outcome.startswith("written")
                 log.info("call record %s: %s", record.provider_call_id, outcome)
+                if outcome.startswith("written") and (record.actions or record.tracked):
+                    await self.track(record, written_ms)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - Postgres down or refusing: log, drop, carry on
@@ -456,6 +536,21 @@ class CallWriter:
                             str(exc)[:200])
             finally:
                 self.queue.task_done()
+
+    async def track(self, record: CallRecord, written_ms: float) -> None:
+        """The call's action runs, in a second transaction, once its record is safely committed. Whatever goes wrong
+        here is logged and counted and nothing more: the record, its lead and its charge are already written, and
+        nothing is retried. Never raises (except to be cancelled)."""
+        try:
+            said = await asyncio.wait_for(write_action_runs(self.url, record, written_ms), TRACK_TIMEOUT_S)
+            self.track_written += said.startswith("action runs:") and "not written" not in said
+            log.info("call record %s: %s", record.provider_call_id, said)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - tracking is only a record of what happened
+            self.track_dropped += 1
+            log.warning("call record %s: its action runs were not written (%s); the call itself is safe",
+                        record.provider_call_id, type(exc).__name__)
 
     async def stop(self, wait_s: float = 5.0) -> None:
         """Writes what is waiting, for at most `wait_s`, then stops."""

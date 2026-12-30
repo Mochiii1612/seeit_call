@@ -63,20 +63,26 @@ ENTRIES = [
        ["py:exotel_app:LoopbackCall.provider_failed", "py:voice_agent.failures:classify"],
        initiated_by="a paid provider's error", inputs="the provider's error", outputs="call-back line, hang-up, calls.failure",
        depends_on=("call_stt", "call_llm", "call_tts", "disk"), failure="No clip: the call ends. Once per call.",
-       tracking="calls.failure on the call's record and the Home warning; no execution record", records_in=("calls",)),
+       tracking="calls.failure on the call's record and the Home warning. With ACTION_TRACKING=1 also an action_runs row, status failed "
+                "(a paid service refused the call), saying which kind of service and whether the call-back line played, not the provider's message",
+       records_in=("calls", "action_runs")),
     _a("agent.busy_no_credit", "Busy line when the workspace has no credit",
        "With credits on and a balance of zero (or number rent unpaid), the caller hears the busy line and the call ends; nothing "
        "paid is used and the caller goes to Leads as a missed call.",
        ["py:exotel_app:LoopbackCall.answer_busy", "py:exotel_app:LoopbackCall.busy_clip"],
        initiated_by="the router's answer for the dialled number", inputs="the workspace's balance and rent state",
        outputs="the busy clip, hang-up, a 'Missed - no credit' lead", depends_on=("postgres", "disk"),
-       availability="agent_value:db.credits", failure="No clip: the call-back line or the goodbye, else it ends at once."),
+       availability="agent_value:db.credits", failure="No clip: the call-back line or the goodbye, else it ends at once.",
+       tracking="The call's record ('Missed - no credit'). With ACTION_TRACKING=1 also an action_runs row: succeeded when the line was "
+                "started, failed (no_clip) when there was none", records_in=("calls", "leads", "action_runs")),
     _a("agent.closed_line", "Closed line when nobody answers the number",
        "If the number's employee is paused or missing, or its workspace is paused, the caller hears the closed line and the "
        "call ends. No other business's employee ever answers it.",
        ["py:exotel_app:LoopbackCall.answer_closed", "py:exotel_app:LoopbackCall.closed_clip"],
        initiated_by="the router's answer for the dialled number", inputs="the number's route", outputs="the closed clip, hang-up",
-       depends_on=("postgres", "disk"), availability="agent_value:db.routing", failure="No clip: ends at once."),
+       depends_on=("postgres", "disk"), availability="agent_value:db.routing", failure="No clip: ends at once.",
+       tracking="The call's record ('Missed - employee paused'). With ACTION_TRACKING=1 also an action_runs row: succeeded when the line "
+                "was started, failed (no_clip) when there was none", records_in=("calls", "action_runs")),
     _a("agent.skip_list_busy", "Busy for numbers the AI does not answer",
        "A caller on the workspace's 'numbers the AI doesn't answer' list hears the busy line and is not turned into a lead.",
        ["py:voice_agent.skip_list:SkipList", "sql:ai_skip_list"], initiated_by="the caller's number matching the list",
@@ -90,6 +96,8 @@ ENTRIES = [
        initiated_by="a timer (at most every 20 s) after a caller turn", inputs="the conversation so far",
        outputs="a 'Known / Still needed' note for the next turn", depends_on=("call_llm",),
        availability="agent_flag:goal_checklist", failure="No note for that turn; the reply is not delayed.",
+       tracking="With ACTION_TRACKING=1 one action_runs row per call summing up its refreshes ('2 of 3 refresh(es) worked'): succeeded only "
+                "if every refresh worked; no row when none was made", records_in=("action_runs",),
        control=Control(kind="server", label="GOAL_CHECKLIST on the agent (./deploy.sh checklist)")),
     _a("agent.repeat_guard", "Do not say the same thing twice",
        "A reply that starts with a sentence the caller has already heard is not spoken, and the model is asked once more.",

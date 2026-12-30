@@ -114,7 +114,12 @@ def classification_tests() -> None:
           all(c.schedule and c.handlers for c in caps.by_category()["scheduled_action"]))
     check("every entry says who starts it, which component runs it, what its result is taken from and how it is recorded today",
           all(c.initiated_by and c.executed_by and c.result_source and c.tracking for c in caps.ENTRIES))
-    check("nothing in this phase adds a record: no entry claims an action_runs table (that is 2b)", not any("action_runs" in c.tracking for c in caps.ENTRIES))
+    from voice_agent import action_tracking
+    claims = {c.id for c in caps.ENTRIES if "action_runs" in c.tracking or "action_runs" in c.records_in}
+    check("the entries that claim an action_runs record are exactly the ones the agent tracks (Phase 2b)",
+          claims == set(action_tracking.TRACKED), sorted(claims ^ set(action_tracking.TRACKED)))
+    check("every id the tracker may report is in the registry", not action_tracking.registry_check())
+    check("a claim of action_runs says it needs ACTION_TRACKING", all("ACTION_TRACKING" in c.tracking for c in caps.ENTRIES if c.id in claims))
     check("an administrative entry says it is recorded in the Activity log, or says plainly that it is not",
           all(("activity_log" in c.tracking) or c.tracking.startswith("none") for c in caps.by_category()["admin_action"]))
     unaudited = [c for c in caps.by_category()["admin_action"] if c.id.startswith("admin.unaudited.")]
