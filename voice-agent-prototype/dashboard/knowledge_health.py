@@ -1,7 +1,8 @@
 """Which facts reach calls, and how healthy an employee's knowledge is (29 Dec 2026, AI Employee 2.0 phase 2;
 migrations/0076).
 
-    state = fact_state(fact, policy, today)     # "" on calls, "off", "expired" or "price" (left out: never says prices)
+    state = fact_state(fact, policy, today)     # "" on calls, "off", "expired", "price" (left out: never says prices)
+                                                # or "unapproved" (from a document not approved, phase 5)
     facts = on_calls(facts, policy, today)      # what a publish freezes into the version (dashboard/employees.py)
     card = health(facts, sources, questions, policy, today)   # the Knowledge tab's Knowledge health card
 
@@ -32,10 +33,13 @@ def today() -> date:
     return datetime.now(INDIA).date()
 
 
-def fact_state(fact: dict, policy: str, on: date) -> str:
-    """Why a fact is left out of calls, or "" when it is on them."""
+def fact_state(fact: dict, policy: str, on: date, unapproved: frozenset | set = frozenset()) -> str:
+    """Why a fact is left out of calls, or "" when it is on them. `unapproved`: the ids of documents not approved
+    (phase 5): the facts read from one stay off calls."""
     if not fact.get("enabled", True):
         return "off"
+    if fact.get("source_id") is not None and fact["source_id"] in unapproved:
+        return "unapproved"
     if fact.get("expires_on") is not None and fact["expires_on"] < on:
         return "expired"
     if policy == "team" and prices.is_price_fact(fact.get("topic") or "", fact.get("text") or ""):
@@ -43,8 +47,16 @@ def fact_state(fact: dict, policy: str, on: date) -> str:
     return ""
 
 
-def on_calls(facts: list[dict], policy: str, on: date) -> list[dict]:
-    return [f for f in facts if not fact_state(f, policy, on)]
+def on_calls(facts: list[dict], policy: str, on: date, unapproved: frozenset | set = frozenset()) -> list[dict]:
+    return [f for f in facts if not fact_state(f, policy, on, unapproved)]
+
+
+def unapproved_ids(sources: list[dict], gone_live: bool) -> frozenset:
+    """The documents whose facts stay off calls: uploaded files, read, not approved, of an employee that has gone
+    live (before its first go-live the owner reviews every fact while hiring, and going live approves them)."""
+    if not gone_live:
+        return frozenset()
+    return frozenset(s["id"] for s in sources if s.get("kind") == "file" and s.get("approved_at") is None)
 
 
 def _checked(fact: dict, now: datetime) -> bool:
@@ -52,11 +64,11 @@ def _checked(fact: dict, now: datetime) -> bool:
 
 
 def health(facts: list[dict], sources: list[dict], questions: int, price_questions: int, policy: str,
-           on: date, now: datetime, eid) -> dict:
+           on: date, now: datetime, eid, unapproved: frozenset | set = frozenset()) -> dict:
     """The Knowledge health card: {"items": [{"key", "tone" ok|warn|bad, "text", "href"}], "todo": n, "used": n}."""
     tab = f"/employees/{eid}?tab=knowledge"
-    used = on_calls(facts, policy, on)
-    states = [fact_state(f, policy, on) for f in facts]
+    used = on_calls(facts, policy, on, unapproved)
+    states = [fact_state(f, policy, on, unapproved) for f in facts]
     expired = states.count("expired")
     hidden = states.count("price")
     expiring = sum(1 for f, s in zip(facts, states) if not s and f.get("expires_on") is not None
@@ -84,6 +96,12 @@ def health(facts: list[dict], sources: list[dict], questions: int, price_questio
     if hidden:
         items.append({"key": "price", "tone": "ok", "href": f"{tab}#prices",
                       "text": f"{hidden} fact{'' if hidden == 1 else 's'} with prices kept off calls (your price rule)"})
+    docs = sum(1 for src in sources if src.get("id") in unapproved and src.get("status") == "ready")
+    if docs:
+        held = states.count("unapproved")
+        items.append({"key": "documents", "tone": "warn", "href": f"{tab}#documents",
+                      "text": f"{docs} document{'' if docs == 1 else 's'} not approved: "
+                              f"{held} fact{'' if held == 1 else 's'} from {'it' if docs == 1 else 'them'} kept off calls"})
     if questions:
         items.append({"key": "questions", "tone": "warn", "href": f"{tab}#needs",
                       "text": f"{questions} question{'' if questions == 1 else 's'} from calls with no answer yet"})

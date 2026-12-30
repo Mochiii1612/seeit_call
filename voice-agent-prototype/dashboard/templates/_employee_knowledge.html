@@ -7,6 +7,7 @@
    /facts/add and /facts/order (the drag handles). Knowledge health on top (dashboard/knowledge_health.py). #}
 {% set website = sources | selectattr("kind", "equalto", "website") | first %}
 {% set file = sources | selectattr("kind", "equalto", "file") | first %}
+{% set unapproved = unapproved if unapproved is defined else [] %}
 {% set notice = request.query_params.get("questions", "") or request.query_params.get("prices", "") %}
 {% if notice == "answered" %}<div class="alert alert-notice" role="status">Saved the answer as a fact. Publish to put it in calls.</div>
 {% elif notice == "dismissed" %}<div class="alert alert-notice" role="status">Done: it's off the list.</div>
@@ -180,32 +181,52 @@
       <div><h2 id="file-heading" class="kn-title">Brochure or price list</h2>
         <p class="kn-sub">Upload a brochure, price list or service document (PDF, Word, etc.) so {{ employee.name }} can answer product and pricing questions.</p></div>
     </div>
-    {% if file %}
-    <div class="kn-file">
-      <span class="kn-file-icon{% if file.filename.lower().endswith('.pdf') %} is-pdf{% endif %}" aria-hidden="true">{{ file.filename.rsplit(".", 1)[-1] | upper if "." in file.filename else "FILE" }}</span>
-      <span class="kn-file-main"><strong>{{ file.filename }}</strong>
-        <small>{{ file.filename.rsplit(".", 1)[-1] | upper if "." in file.filename else "File" }} · Uploaded {{ file.created_at.astimezone(tz).strftime("%-d %b") }}</small></span>
-      {% if editable %}
-      <details class="kn-kebab">
-        <summary aria-label="Replace the file">{{ icon("dots-v", 18) }}</summary>
-        <form method="post" action="/employees/{{ employee.id }}/upload" enctype="multipart/form-data" class="kn-kebab-menu">
-          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="from" value="">
-          <label class="file-pick"><span class="sr-only">Choose a file</span><input type="file" name="file" accept=".pdf,.docx,.txt,.md" required></label>
-          <small>PDF, Word or text, up to 20 MB</small>
-          <button class="btn btn-primary btn-small" type="submit">{{ icon("upload", 14) }}Upload a new file</button>
+    {#- Every document, with how its reading went and whether it is approved (phase 5): the facts read from a
+        document not approved stay off calls. -#}
+    {% set files = sources | selectattr("kind", "equalto", "file") | list %}
+    {% if files %}
+    <ul class="kn-docs" id="documents">
+      {% for d in files %}
+      {% set ext = d.filename.rsplit(".", 1)[-1] | upper if "." in d.filename else "FILE" %}
+      <li class="kn-file kn-doc">
+        <span class="kn-file-icon{% if d.filename.lower().endswith('.pdf') %} is-pdf{% endif %}" aria-hidden="true">{{ ext }}</span>
+        <span class="kn-file-main"><strong>{{ d.filename }}</strong>
+          <small>Uploaded {{ d.created_at.astimezone(tz).strftime("%-d %b") }}
+            {%- set n = facts | selectattr("source_id", "equalto", d.id) | list | count %} · {{ n }} fact{{ "" if n == 1 else "s" }} read</small>
+          <span class="kn-doc-tags">
+            {% if d.status == "pending" %}<span class="act-state is-server">{{ icon("clock", 13) }}Reading</span>
+            {% elif d.status == "failed" %}<span class="act-state is-blocked">{{ icon("alert", 13) }}Couldn't be read</span>
+            {% else %}<span class="act-state is-on">{{ icon("check", 13) }}Read</span>{% endif %}
+            {% if d.status == "ready" %}
+              {% if d.id in unapproved %}<span class="act-state is-blocked">Not approved: its facts stay off calls</span>
+              {% elif d.approved_at %}<span class="act-scope">Approved {{ d.approved_at.astimezone(tz).strftime("%-d %b %Y") }}</span>
+              {% elif not live %}<span class="act-scope">Approved when {{ employee.name }} goes live</span>{% endif %}
+            {% endif %}
+          </span>
+          {% if d.status == "failed" and d.error %}<small class="kn-doc-error">{{ d.error }}</small>{% endif %}
+        </span>
+        {% if editable and d.status == "ready" and live %}
+        <form method="post" action="/employees/{{ employee.id }}/documents" class="kn-doc-form">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="source" value="{{ d.id }}">
+          {% if d.id in unapproved %}<button class="btn btn-primary btn-small" type="submit" name="action" value="approve">Approve</button>
+          {% else %}<button class="btn btn-quiet btn-small" type="submit" name="action" value="unapprove">Take off calls</button>{% endif %}
         </form>
-      </details>
-      {% endif %}
-    </div>
-    {% else %}
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+    {% if editable %}
     <form method="post" action="/employees/{{ employee.id }}/upload" enctype="multipart/form-data" class="kn-upload">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <input type="hidden" name="from" value="">
       <label class="file-pick"><span class="sr-only">Choose a file</span>
-        <input type="file" name="file" accept=".pdf,.docx,.txt,.md" required {% if not editable %}disabled{% endif %}>
+        <input type="file" name="file" accept=".pdf,.docx,.txt,.md" required>
       </label>
-      <button class="btn btn-quiet" type="submit" {% if not editable %}disabled{% endif %}>{{ icon("upload", 15) }}Upload a file</button>
+      <button class="btn btn-quiet" type="submit">{{ icon("upload", 15) }}{{ "Upload another file" if files else "Upload a file" }}</button>
     </form>
+    {% if live %}<p class="kn-sub kn-doc-note">A new document's facts reach calls once you approve it and publish.</p>{% endif %}
+    {% elif not files %}<p class="kn-sub">No documents yet.</p>
     {% endif %}
   </section>
 
@@ -271,7 +292,8 @@
                     {% if not editable %}readonly{% endif %}>{{ f.text }}</textarea>
           {% if f.flagged %}<span class="kn-fact-flag"><span class="flag">Check this</span> <span class="fact-why">{{ f.flag_reason }}</span></span>{% endif %}
           {% if f.state == "expired" %}<span class="kn-fact-state is-bad">Past its valid-until day: left out of calls</span>
-          {% elif f.state == "price" %}<span class="kn-fact-state is-muted">Has a price: kept off calls (your price rule)</span>{% endif %}
+          {% elif f.state == "price" %}<span class="kn-fact-state is-muted">Has a price: kept off calls (your price rule)</span>
+          {% elif f.state == "unapproved" %}<span class="kn-fact-state is-muted">From a document not approved yet: kept off calls</span>{% endif %}
           <span class="kn-fact-meta">
             <label class="sr-only" for="topic-{{ f.id }}">Topic of fact {{ loop.index }}</label>
             <select class="kn-fact-topic" name="topic_{{ f.id }}" id="topic-{{ f.id }}" {% if not editable %}disabled{% endif %}>

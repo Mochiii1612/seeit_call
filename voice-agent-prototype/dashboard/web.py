@@ -4466,10 +4466,14 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         if isinstance(session, Response):
             return session
         tab = fields.get("tab", "")
+        # The Versions tab's "Go back to this version" (phase 5): an earlier version becomes the draft, to publish.
+        version = int(fields["version"]) if fields.get("version", "").isdigit() else None
         try:
-            await employees.discard(db, session, employee_id, client_ip(request))
+            n = await employees.discard(db, session, employee_id, client_ip(request), version)
         except employees.Refused as exc:
             return with_error(back_to(employee_id, "", tab), str(exc))
+        if version is not None:
+            return RedirectResponse(back_to(employee_id, "", tab, restored=str(n)), status_code=303)
         return RedirectResponse(back_to(employee_id, "", tab, discarded="1"), status_code=303)
 
     @app.post("/employees/{employee_id}/facts/order")
@@ -4570,6 +4574,22 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             else:
                 await business.save_offering(db, s, f, client_ip(request), offering_id)
         return await business_form(request, run, "offerings", "offering")
+
+    @app.post("/employees/{employee_id}/documents")
+    async def employee_documents(request: Request, employee_id: str) -> Response:
+        """Knowledge's documents: one approved (its facts may reach calls at the next publish) or taken off calls."""
+        fields = await form(request)
+        if fields is None:
+            return forbidden()
+        session = await editor(request)
+        if isinstance(session, Response):
+            return session
+        try:
+            await employees.approve_document(db, session, employee_id, fields.get("source", ""),
+                                             fields.get("action") == "approve", client_ip(request))
+        except employees.Refused as exc:
+            return with_error(back_to(employee_id, "", "facts"), str(exc))
+        return RedirectResponse(back_to(employee_id, "", "facts", documents=fields.get("action", "")), status_code=303)
 
     @app.post("/employees/{employee_id}/questions")
     async def employee_questions(request: Request, employee_id: str) -> Response:

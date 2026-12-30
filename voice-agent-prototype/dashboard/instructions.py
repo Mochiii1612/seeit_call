@@ -210,15 +210,15 @@ async def view(db: Database, session: Session, employee_id: str, *, which: str =
             "SELECT f.* FROM unnest(%(ids)s::uuid[]) WITH ORDINALITY AS v(id, n) JOIN facts f ON f.id = v.id"
             " AND f.workspace_id = %(ws)s WHERE f.enabled ORDER BY v.n", ids=live["fact_ids"]) if live else []
         try:
-            _, draft, _ = await employees._composed(q, eid)
+            _, draft, used = await employees._composed(q, eid)
             draft_error = ""
         except employees.Refused as exc:
-            draft, draft_error = None, str(exc)
+            draft, draft_error, used = None, str(exc), None
         draft_facts = await q.all("SELECT * FROM facts WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
                                   " AND enabled ORDER BY position, created_at", id=eid)
-        if draft is not None:  # what the next publish would freeze: as employees._composed picks them
-            draft_facts = knowledge_health.on_calls(draft_facts, draft["settings"].get("price_policy", "say"),
-                                                    knowledge_health.today())
+        if used is not None:  # what the next publish would freeze: exactly the facts employees._composed picked
+            kept = {f["id"] for f in used}
+            draft_facts = [f for f in draft_facts if f["id"] in kept]
         history = await q.all(
             "SELECT i.id, i.saved_at, i.summary, length(i.text) AS chars, u.name AS by_name FROM employee_instructions i"
             " LEFT JOIN users u ON u.id = i.saved_by WHERE i.workspace_id = %(ws)s AND i.employee_id = %(id)s"

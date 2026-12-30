@@ -232,14 +232,21 @@
 {% macro versions_panel() %}
 <section class="panel">
   <h2 class="panel-title">Versions</h2>
-  <p class="card-sub">Each time it goes live or you publish changes, a version is saved. Calls use the live one.</p>
+  <p class="card-sub">Each time it goes live or you publish changes, a version is saved. Calls use the live one. Going back to an earlier version puts its settings, details and facts back as the draft; publish it to make it live again. What all your AI employees share (business instructions, profile, offerings, the price rule for all) stays as it is now.</p>
   <div class="table-wrap">
-    <table class="table">
+    <table class="table ver-table">
       <thead><tr><th scope="col">Version</th><th scope="col">Published</th><th scope="col">By</th><th scope="col"></th></tr></thead>
       <tbody>
         {% for v in versions %}
         <tr><td>Version {{ v.n }}</td><td class="cell-when">{{ when(v.published_at, tz) }}</td>
-          <td>{{ v.by_name or v.by_email or "" }}</td><td>{% if live and v.id == live.id %}<span class="chip {{ 'chip-live' if state == 'live' else 'chip-paused' }}">{{ "Live" if state == "live" else "Current" }}</span>{% endif %}</td></tr>
+          <td>{{ v.by_name or v.by_email or "" }}</td><td>{% if live and v.id == live.id %}<span class="chip {{ 'chip-live' if state == 'live' else 'chip-paused' }}">{{ "Live" if state == "live" else "Current" }}</span>
+          {%- elif editable and live and v.has_snapshot %}
+            {#- Phase 5: an earlier version's settings, details and facts back as the draft, to publish as the next one. #}
+            <form method="post" action="/employees/{{ employee.id }}/discard" class="ver-back">
+              <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="tab" value="versions">
+              <button class="btn btn-quiet btn-small" type="submit" name="version" value="{{ v.n }}" data-confirm="Put version {{ v.n }} back as the draft? Anything you changed and haven't published is replaced. Calls keep using version {{ live.n }} until you publish.">{{ icon("history", 14) }}Go back to this version</button>
+            </form>
+          {%- endif %}</td></tr>
         {% endfor %}
       </tbody>
     </table>
@@ -558,6 +565,9 @@
 </div>
 {% endif %}
 {% if saved %}<div class="alert alert-notice" role="status">Saved.{% set opening = request.query_params.get("opening", "") %}{% if opening and opening in employee.languages %} It opens in {{ opening | language_name }} now, so its opening line is in {{ opening | language_name }} too: “{{ employee.opening_line }}”. Change it under {{ 'Call settings' if hire_v2 else 'Call script' }}.{% endif %}{% if unpublished %} Publish to put the change live.{% endif %}</div>{% endif %}
+{% if request.query_params.get("restored") %}<div class="alert alert-notice" role="status">Version {{ request.query_params.get("restored") }} is back as {{ employee.name }}'s draft. Publish to make it live again: calls keep using version {{ live.n if live else "" }} until you do.</div>{% endif %}
+{% if request.query_params.get("documents") == "approve" %}<div class="alert alert-notice" role="status">Document approved. Publish to put its facts in calls.</div>
+{% elif request.query_params.get("documents") == "unapprove" %}<div class="alert alert-notice" role="status">Document taken off calls. Publish to leave its facts out of calls.</div>{% endif %}
 {% if request.query_params.get("discarded") == "1" %}<div class="alert alert-notice" role="status">Changes discarded: {{ employee.name }}'s draft is back to version {{ live.n }}.</div>{% endif %}
 {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
 {% if unpublished and editable and tab != "instructions" %}{# the Instructions tab has its own, with what changes #}

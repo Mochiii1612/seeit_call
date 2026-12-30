@@ -7348,3 +7348,54 @@ html[data-theme="dark"] .act-name, html[data-theme="dark"] .act-need-main strong
 html[data-theme="dark"] .biz-offer-form { background: rgba(255, 255, 255, .04); }
 html[data-theme="dark"] .biz-price { background: rgba(245, 158, 11, .16); color: #FBBF24; }
 html[data-theme="dark"] .biz-remove { color: #F97066; }
+
+/* Documents on the Knowledge tab, each read and approved or not (AI Employee 2.0 phase 5, 30 Dec 2026) */
+.kn-docs { list-style: none; margin: 14px 0 12px; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.kn-doc { align-items: flex-start; }
+.kn-doc .kn-file-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
+.kn-doc .kn-file-main strong { overflow-wrap: anywhere; }
+.kn-doc-tags { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.kn-doc-error { color: #B42318; }
+.kn-doc-form { flex: none; }
+.kn-doc-note { margin-top: 8px; font-size: 12.5px; }
+.ver-back { display: inline; margin: 0; }
+@media (max-width: 560px) {
+  .kn-doc { flex-wrap: wrap; }
+  .kn-doc-form { width: 100%; }
+}
+html[data-theme="dark"] .kn-doc-error { color: #F97066; }
+
+/* The employee page's head on a phone (30 Dec 2026, AI Employee 2.0 phase 5): one column. A later rule (.ep-top, two
+   columns at every width) had overridden the 640 px one, so the face, the details and the greeting sat squeezed side
+   by side and wider than the screen. */
+@media (max-width: 640px) {
+  .ep-top { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .ep-meta { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 12px; }
+  .ep-meta > div { padding: 0 12px; }
+  .ep-meta > div:nth-child(odd) { padding-left: 0; border-left: 0; }
+  .ep-meta dd { white-space: normal; overflow-wrap: anywhere; font-size: 15px; }
+  .ep-actions { justify-content: flex-start; }
+  .ep-greeting { flex-direction: column; align-items: flex-start; }
+  .ep-play { align-self: flex-start; }
+  .ep-draft { flex-direction: column; align-items: flex-start; }
+  .ep-draft .btn { width: auto; }
+}
+/* The overview's side column (372 px, set above without a width limit) goes under the main one below 1180 px. */
+@media (max-width: 1180px) { .ep-grid { grid-template-columns: minmax(0, 1fr); } }
+/* The recent-calls table scrolls inside its box: its screen-reader labels (position: absolute) stay in it too. */
+.ep-recent .table-wrap { position: relative; }
+/* On a phone the outcomes legend goes under the donut (the row is nowrap above). */
+@media (max-width: 640px) { .ep-donut-row { flex-wrap: wrap; } .ep-legend { min-width: 100%; } }
+/* The two overview charts stack below 1000 px (the column split above has no width limit). */
+@media (max-width: 1000px) { .ep-col-main .ep-charts { grid-template-columns: minmax(0, 1fr); } }
+/* Versions on a phone: each version a small block (number and day, who, then Go back) instead of a wide row. */
+.ver-back .btn { white-space: nowrap; }
+@media (max-width: 640px) {
+  .ver-table thead { display: none; }
+  .ver-table tr { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+  .ver-table tr:last-child { border-bottom: 0; }
+  .ver-table td { padding: 0; border: 0; }
+  .ver-table td:nth-child(3) { grid-column: 1 / -1; color: var(--v3-muted); font-size: 13px; }
+  .ver-table td:nth-child(4) { grid-column: 1 / -1; }
+  .ver-table td:nth-child(4):empty { display: none; }
+}

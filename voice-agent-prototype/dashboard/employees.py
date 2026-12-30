@@ -328,7 +328,8 @@ async def load(db: Database, session: Session, employee_id: str, *, require_test
     enabled = sum(1 for f in facts if f["enabled"])
     policy = prices.policy_of(employee["price_policy"], workspace["price_policy"])
     on = knowledge_health.today()
-    facts = [{**f, "state": knowledge_health.fact_state(f, policy, on)} for f in facts]
+    unapproved = knowledge_health.unapproved_ids(sources, employee["live_version_id"] is not None)
+    facts = [{**f, "state": knowledge_health.fact_state(f, policy, on, unapproved)} for f in facts]
     call_questions = performance.group_questions([a for a in asked if a["kind"] != "price"])
     price_questions = [a for a in asked if a["kind"] == "price"]
     return {
@@ -359,7 +360,8 @@ async def load(db: Database, session: Session, employee_id: str, *, require_test
         "topic_choices": industries.topics_for(workspace["industry"] or (catalogue.job(employee["job_type"]).industry
                                                                           if catalogue.job(employee["job_type"]) else "")),
         "health": knowledge_health.health(facts, sources, len(call_questions), len(price_questions), policy, on,
-                                          datetime.now(knowledge_health.INDIA), eid),
+                                          datetime.now(knowledge_health.INDIA), eid, unapproved),
+        "unapproved": unapproved,
     }
 
 
@@ -1290,12 +1292,15 @@ async def _composed(q, eid, *, ready_checks: bool = False, require_test_call: bo
     batches = (await q.all("SELECT course, starts_on, timing, mode, seats_total, seats_left, note FROM pipeline_batches"
                            " WHERE workspace_id = %(ws)s ORDER BY starts_on, course")
                if workspace["pipeline"] and employee["job_type"] == compose.PLACEMENT_JOB else [])
-    facts = await q.all("SELECT id, topic, text, enabled, expires_on FROM facts WHERE workspace_id = %(ws)s"
+    facts = await q.all("SELECT id, topic, text, enabled, expires_on, source_id FROM facts WHERE workspace_id = %(ws)s"
                         " AND employee_id = %(id)s AND enabled ORDER BY position, created_at", id=eid)
+    files = await q.all("SELECT id, kind, approved_at FROM knowledge_sources WHERE workspace_id = %(ws)s"
+                        " AND employee_id = %(id)s AND kind = 'file'", id=eid)
     # Only what reaches calls is frozen into the version: not a fact past its valid-until day, nor one with a price
     # for an employee that never says prices (29 Dec 2026, dashboard/knowledge_health.py).
     facts = knowledge_health.on_calls(facts, prices.policy_of(employee["price_policy"], workspace["price_policy"]),
-                                      knowledge_health.today())
+                                      knowledge_health.today(),
+                                      knowledge_health.unapproved_ids(files, employee["live_version_id"] is not None))
     topics, tested = (await _readiness(q, eid, employee, facts, require_test_call) if ready_checks
                       else (None, None))
     # What the business offers (30 Dec 2026): approved, for every employee or for this one.
@@ -1324,7 +1329,7 @@ SNAPSHOT_SQL = (
     "  WHERE x.workspace_id = %(ws)s AND x.employee_id = %(id)s) AS facts")
 
 
-async def discard(db: Database, session: Session, employee_id: str, ip: str | None) -> int:
+async def discard(db: Database, session: Session, employee_id: str, ip: str | None, version: int | None = None) -> int:
     """Puts the draft back to the live version: the employee's settings, its details to collect and its
     facts as they were when it was published (not its booking hours: they apply at once and are not part of a
     version); what was added since is removed, what was removed comes back. Returns the version's number. Refused for a version published before versions kept a copy."""
@@ -1333,8 +1338,16 @@ async def discard(db: Database, session: Session, employee_id: str, ip: str | No
         employee = await _employee(q, eid, lock=True)
         if employee is None:
             raise Refused("No such employee in this workspace.")
-        live = await q.one("SELECT n, published_at, snapshot FROM employee_versions WHERE workspace_id = %(ws)s"
-                           " AND id = %(v)s", v=employee["live_version_id"]) if employee["live_version_id"] else None
+        # `version`: an earlier version to go back to (30 Dec 2026, phase 5): its copy becomes the draft, to publish
+        # as the next version; none, the live one (Discard changes).
+        if version is not None and employee["live_version_id"]:
+            live = await q.one("SELECT n, published_at, snapshot FROM employee_versions WHERE workspace_id = %(ws)s"
+                               " AND employee_id = %(id)s AND n = %(n)s", id=eid, n=version)
+            if live is None:
+                raise Refused("No such version.")
+        else:
+            live = await q.one("SELECT n, published_at, snapshot FROM employee_versions WHERE workspace_id = %(ws)s"
+                               " AND id = %(v)s", v=employee["live_version_id"]) if employee["live_version_id"] else None
         if live is None:
             raise Refused("Only an employee that has gone live has a version to go back to.")
         if not live["snapshot"]:
@@ -1374,7 +1387,11 @@ async def discard(db: Database, session: Session, employee_id: str, ip: str | No
         # A question answered by a fact that is gone is waiting for an answer again.
         await q.execute("UPDATE fact_gaps SET status = 'open' WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
                         " AND status = 'answered' AND fact_id IS NULL", id=eid)
-        await activity.add(q, session, "employee.discarded", target=employee["name"], after=f"back to version {live['n']}", ip=ip)
+        if version is not None:  # an earlier version: a change to publish, unlike Discard
+            await q.execute("UPDATE employees SET updated_at = clock_timestamp() + interval '1 millisecond',"
+                            " draft_clean_at = NULL WHERE workspace_id = %(ws)s AND id = %(id)s", id=eid)
+        await activity.add(q, session, "employee.restored" if version is not None else "employee.discarded",
+                           target=employee["name"], after=f"back to version {live['n']}", ip=ip)
     return live["n"]
 
 
@@ -1418,9 +1435,33 @@ async def publish(db: Database, session: Session, employee_id: str, ip: str | No
                         " status = CASE WHEN status = 'paused' THEN 'paused' ELSE 'live' END"
                         " WHERE workspace_id = %(ws)s AND id = %(id)s", version=row["id"], at=row["published_at"],
                         id=eid)
+        if employee["live_version_id"] is None:  # its first go-live: the documents read while hiring are approved
+            await q.execute("UPDATE knowledge_sources SET approved_at = now(), approved_by = %(user)s"
+                            " WHERE workspace_id = %(ws)s AND employee_id = %(id)s AND kind = 'file'"
+                            " AND approved_at IS NULL", id=eid, user=session.user_id)
         await activity.add(q, session, "employee.live" if n == 1 else "employee.published", target=employee["name"],
                            after=f"version {n}", ip=ip)
     return n
+
+
+async def approve_document(db: Database, session: Session, employee_id: str, source_id: str, approve: bool,
+                           ip: str | None = None) -> None:
+    """An uploaded document approved (its facts may reach calls at the next publish) or taken back."""
+    eid = _editable(session, employee_id)
+    sid = _uuid(source_id)
+    async with db.workspace(session.workspace_id, session.user_id) as q:
+        doc = await q.one("SELECT filename, approved_at FROM knowledge_sources WHERE workspace_id = %(ws)s"
+                          " AND employee_id = %(id)s AND id = %(s)s AND kind = 'file'", id=eid, s=sid) if sid else None
+        if doc is None:
+            raise Refused("No such document for this employee.")
+        if (doc["approved_at"] is not None) == approve:
+            return
+        await q.execute("UPDATE knowledge_sources SET approved_at = CASE WHEN %(a)s THEN now() END,"
+                        " approved_by = CASE WHEN %(a)s THEN %(user)s::uuid END"
+                        " WHERE workspace_id = %(ws)s AND id = %(s)s", s=sid, a=approve, user=session.user_id)
+        await _touch(q, eid)
+        await activity.add(q, session, "document.approved" if approve else "document.unapproved",
+                           target=doc["filename"], ip=ip)
 
 
 async def set_status(db: Database, session: Session, employee_id: str, status: str, ip: str | None) -> None:

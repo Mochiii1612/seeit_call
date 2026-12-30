@@ -3029,3 +3029,13 @@ html[data-theme="dark"] .biz-offer-form { background: var(--v3-soft, #14161E); }
 html[data-theme="dark"] .biz-remove { color: #EE847D; }
 html[data-theme="dark"] .biz-updated { color: var(--v3-muted); }
 html[data-theme="dark"] .biz-empty { color: var(--v3-muted); }
+html[data-theme="dark"] .kn-doc-error { color: #EE847D; }
+@media (max-width: 640px) {
+  html[data-theme="dark"] .ep-meta > div:nth-child(odd) { border-left: 0; }
+}
+@media (max-width: 640px) {
+  html[data-theme="dark"] .ver-table tr { border-bottom: 1px solid var(--line); }
+  html[data-theme="dark"] .ver-table tr:last-child { border-bottom: 0; }
+  html[data-theme="dark"] .ver-table td { border: 0; }
+  html[data-theme="dark"] .ver-table td:nth-child(3) { color: var(--v3-muted); }
+}
