@@ -49,7 +49,7 @@ import numpy as np
 import uvicorn
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 
-from voice_agent import barge_in, call_cost, exotel, telephony, test_calls, vobiz
+from voice_agent import barge_in, call_cost, exotel, runtime_report, telephony, test_calls, vobiz
 from voice_agent.barge_in import TalkOver
 from voice_agent.config import load_exotel_settings, load_settings, load_vobiz_settings
 from voice_agent.booking import booking_on
@@ -541,6 +541,59 @@ def goodbye_at(language: str, sample_rate: int, voice: str) -> bytes | None:
     """
     pcm = load_goodbye(language, 24000, voice)
     return resample_pcm(pcm, 24000, sample_rate) if pcm else None
+
+
+def runtime_config(settings, pg) -> dict:
+    """What this process tells the dashboard it is running (voice_agent/runtime_report.py, RUNTIME_REPORT=1): the
+    model for each purpose, the settings and the flags, built from the very values and functions the agent's code
+    asks, so the report cannot say one thing while the agent does another. Names, numbers and on/off only: no key,
+    no address, no environment text. Called once a minute from the reporter's task, never on a call."""
+    import inspect
+
+    from voice_agent import goals as call_goals
+    from voice_agent import search as phone_search
+    from voice_agent.booking import book_on_call_on
+    from voice_agent.employee_db import live_lines_on
+    from voice_agent.facts import whole_facts_on
+    from voice_agent.language import follow_caller_on, hold_language_on
+    from voice_agent.stt import SarvamSTT
+    from voice_agent.style import spoken_examples_on
+
+    provider = settings.llm_provider
+    model = settings.llm_model or DEFAULT_MODELS[provider]
+    temperature = DEFAULT_TEMPERATURES[provider] if settings.llm_temperature is None else settings.llm_temperature
+    limit = max_call_s()
+    flags = {
+        "yes_answers": yes_answers_on(), "spoken_times": spoken_times_on(), "no_repeats": no_repeats_on(),
+        "wait_for_rest": wait_for_rest_on(), "read_back": read_back_on(), "stt_keyterms": stt_keyterms_on(),
+        "stt_finals": stt_finals_on(), "keyterm_swaps": keyterm_swaps_on(), "noisy_line": barge_in.noisy_line_on(),
+        "booking": booking_on(), "book_on_call": book_on_call_on(), "caller_memory": caller_memory.caller_memory_on(),
+        "do_not_call": caller_details.do_not_call_on(), "callback_times": caller_details.callback_times_on(),
+        "agreed_only": caller_details.agreed_only_on(), "whole_facts": whole_facts_on(),
+        "goal_checklist": checklist_on(), "hold_language": hold_language_on(), "follow_caller": follow_caller_on(),
+        "repeat_answers": repeat_answers_on(), "spoken_examples": spoken_examples_on(), "live_lines": live_lines_on(),
+    }
+    return runtime_report.allowed_config(
+        llm={"provider": provider, "model": model, "temperature": temperature, "max_tokens": PHONE_MAX_TOKENS,
+             "reasoning": MIN_REASONING_EFFORT.get(model, "default")},
+        # The post-call request and the goals checklist use the call's own client (same provider and model).
+        post_call={"provider": provider, "model": model, "temperature": 0.0, "max_tokens": caller_details.MAX_TOKENS,
+                   "max_tokens_notes": caller_details.NOTES_MAX_TOKENS},
+        goals={"enabled": checklist_on(), "provider": provider, "model": model, "temperature": 0.0,
+               "refresh_s": call_goals.REFRESH_EVERY_S},
+        stt={"provider": "sarvam", "model": inspect.signature(SarvamSTT.__init__).parameters["model"].default,
+             "silence_ms": silence_ms()},
+        tts={"default_backend": settings.tts_backend, "pauses_cartesia": settings.cartesia_tts_pauses,
+             "pauses_sarvam": settings.sarvam_tts_pauses},
+        telephony={"vobiz_audio": vobiz_audio().name, "sample_rate_hz": vobiz_audio().sample_rate},
+        search={"configured": bool(settings.tavily_api_key), "per_call": phone_search.SEARCHES_PER_CALL,
+                "timeout_s": phone_search.TIMEOUT_S, "max_snippets": phone_search.MAX_SNIPPETS},
+        calls={"max_minutes": 0 if limit is None else round(limit / 60, 2), "nudge_after_s": NUDGE_AFTER_S,
+               "nudges_before_goodbye": NUDGES_BEFORE_GOODBYE, "empty_reply_tries": EMPTY_REPLY_TRIES,
+               "max_sentences": PHONE_MAX_SENTENCES},
+        flags=flags,
+        db={"calls_to_pg": pg.calls_to_pg, "routing": pg.routing, "credits": pg.credits},
+    )
 
 
 def line_rates() -> tuple[int, ...]:
@@ -3166,6 +3219,18 @@ def build_app(mode: str = "loopback") -> FastAPI:
         pg = load_agent_db_settings()
         state["records"] = state["router"] = state["uploader"] = None
         background: list[asyncio.Task] = []
+        # RUNTIME_REPORT=1: tell the dashboard what this process runs, once a minute, off the call path
+        # (voice_agent/runtime_report.py). A task of its own; Postgres down costs it a few seconds and nothing else.
+        state["runtime"] = None
+        reporting = mode == "agent" and runtime_report.runtime_report_on() and bool(pg.url)
+        if runtime_report.runtime_report_on() and not reporting:
+            log.warning("RUNTIME_REPORT is on, but %s: no runtime report",
+                        "this is not agent mode" if mode != "agent" else "AGENT_DATABASE_URL is not set")
+        if reporting:
+            state["runtime"] = runtime_report.Reporter(pg.url, lambda: runtime_config(settings, pg))
+            state["runtime"].start()
+            log.info("runtime report: on (RUNTIME_REPORT=1), instance %s, every %.0f s", runtime_report.INSTANCE_ID,
+                     state["runtime"].every_s)
         if mode == "agent" and pg.calls_to_pg:
             state["records"] = CallWriter(pg.url)
             state["records"].start()
@@ -3180,7 +3245,7 @@ def build_app(mode: str = "loopback") -> FastAPI:
         if mode == "agent" and pg.routing:
             state["router"] = Router(pg.url, fallback=employee, fallback_prompt=state["prompt"], settings=settings,
                                      clip=recorded_clip, rates=line_rates(), warm=load_goodbyes, credits=pg.credits,
-                                     booking=booking_on())
+                                     booking=booking_on(), serving=reporting)
             # Every number looked up in the background, so no call waits on a cold look-up.
             background.append(asyncio.create_task(state["router"].keep_warm(), name="routing warm"))
             # And told at once when who answers a number changes (moved, paused, published: migrations/0040).
@@ -3205,6 +3270,8 @@ def build_app(mode: str = "loopback") -> FastAPI:
         log.info("vobiz: %s", f"answer URL {VOBIZ_ANSWER_PATH}/<secret> enabled" if state["vobiz_secret"]
                  else "off (no VOBIZ_STREAM_SECRET); its endpoints refuse everything")
         yield
+        if state["runtime"] is not None:
+            await state["runtime"].stop()  # marks this instance stopped, at most a couple of seconds
         if state["records"] is not None:
             await state["records"].stop()
         for task in background:

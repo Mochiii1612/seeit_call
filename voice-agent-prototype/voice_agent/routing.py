@@ -62,7 +62,7 @@ from pathlib import Path
 
 import psycopg
 
-from voice_agent import agent_db
+from voice_agent import agent_db, runtime_report
 from voice_agent.booking import Diary, read_call_hours, read_diary
 from voice_agent.caller_memory import LOOKUP_TIMEOUT_S, Past, read_past
 from voice_agent.call_records import Route, route_of
@@ -76,6 +76,8 @@ CACHE_S = 60.0
 FAILED_CACHE_S = 15.0
 WARM_EVERY_S = 45.0  # under CACHE_S: a warmed answer is refreshed before it runs out
 WARM_TIMEOUT_S = 20.0  # a background look-up may take its time; no caller is waiting on it
+SERVING_TRIES = 4  # a serving note refused because this process has not reported yet (RUNTIME_REPORT): tries
+SERVING_RETRY_S = 2.0  # ...and how long between them
 LAST_GOOD_S = 24 * 3600.0  # how old a last answer from Postgres may be, to stand in when it is slow
 CLIP_RATE = 24000  # recorded clips (exotel_app.PROMPT_RATE)
 CHANNEL = "callvilo_routing"  # migrations/0040: a number whose answer changed
@@ -109,7 +111,7 @@ class Router:
                  clip: Callable[[Path], bytes | None], timeout_s: float = TIMEOUT_S, cache_s: float = CACHE_S,
                  failed_cache_s: float = FAILED_CACHE_S, rates: tuple[int, ...] = (),
                  warm: Callable[[EmployeeConfig], None] | None = None, credits: bool = False,
-                 booking: bool = False) -> None:
+                 booking: bool = False, serving: bool = False) -> None:
         self.url = url
         self.fallback = fallback  # EMPLOYEE: only its voice, for the closed line when the business's can't be had
         self.fallback_prompt = fallback_prompt  # kept for callers; no call is greeted by EMPLOYEE any more
@@ -125,6 +127,12 @@ class Router:
         self._cache: dict[str, tuple[float, Picked]] = {}
         self._last_good: dict[str, tuple[float, Picked]] = {}  # number -> (when, its last answer from Postgres)
         self.lookups = 0  # trips to Postgres, for the tests
+        # RUNTIME_REPORT=1: note which version of which employee this process serves (agent_serving, migrations/0080),
+        # for the dashboard's Runtime tab. Fire and forget: no look-up and no call waits on it.
+        self.serving = serving
+        self._serving_noted: dict[tuple, float] = {}  # (employee, version) -> when it was last written
+        self._serving_tasks: set[asyncio.Task] = set()
+        self._serving_failing = False
 
     def _closed(self, why: str, route: Route | None = None, employee: EmployeeConfig | None = None) -> Picked:
         """The call is closed: the closed line in `employee`'s voice (EMPLOYEE's without one), then it ends."""
@@ -305,7 +313,63 @@ class Router:
             picked = replace(picked, call_hours=call_hours)
             if version["loaded_at"] is None:
                 await self._stamp(route.workspace_id, version["id"])
+            self._note_serving(route.workspace_id, route.employee_id, version["id"])
         return picked
+
+    def _note_serving(self, workspace_id, employee_id, version_id) -> None:
+        """This process now serves `version_id` of `employee_id` (it has just been looked up, and the employee is
+        live): written to agent_serving in a task of its own, at most every SERVING_CONFIRM_S for the same version
+        (a new version is written at once). Never awaited by the look-up; a failure is logged and tried again at
+        the next look-up."""
+        if not self.serving:
+            return
+        key = (employee_id, version_id)
+        now = time.monotonic()
+        if now - self._serving_noted.get(key, float("-inf")) < runtime_report.SERVING_CONFIRM_S:
+            return
+        self._serving_noted[key] = now  # claimed now, so look-ups at the same moment write once
+        task = asyncio.create_task(self._write_serving(workspace_id, employee_id, version_id, key),
+                                   name="runtime serving")
+        self._serving_tasks.add(task)
+        task.add_done_callback(self._serving_tasks.discard)
+
+    async def _write_serving(self, workspace_id, employee_id, version_id, key) -> None:
+        try:
+            for attempt in range(SERVING_TRIES):
+                try:
+                    conn = await agent_db.connect(self.url, self.timeout_s)
+                    try:
+                        async with conn.transaction():
+                            await agent_db.enter_workspace(conn, workspace_id)
+                            await conn.execute(
+                                "INSERT INTO agent_serving (workspace_id, employee_id, instance_id, version_id)"
+                                " VALUES (%s, %s, %s, %s)"
+                                " ON CONFLICT (instance_id, employee_id) DO UPDATE SET version_id = EXCLUDED.version_id,"
+                                " loaded_at = CASE WHEN agent_serving.version_id <> EXCLUDED.version_id THEN now()"
+                                " ELSE agent_serving.loaded_at END, confirmed_at = now()",
+                                (workspace_id, employee_id, runtime_report.INSTANCE_ID, version_id))
+                    finally:
+                        await conn.close()
+                    break
+                except psycopg.errors.ForeignKeyViolation:
+                    # This process has not reported itself yet (agent_instances): its first report is moments away
+                    # (the router's first look-up runs at start-up, before it). Try again shortly, a few times.
+                    if attempt == SERVING_TRIES - 1:
+                        raise
+                    await asyncio.sleep(SERVING_RETRY_S)
+        except asyncio.CancelledError:
+            raise
+        except psycopg.errors.ForeignKeyViolation:
+            self._serving_noted.pop(key, None)  # still not reported: the next look-up tries again
+            log.debug("routing: serving note waits for the first runtime report")
+        except Exception as exc:  # noqa: BLE001 - Postgres slow or down: a note lost, never a call
+            self._serving_noted.pop(key, None)
+            if not self._serving_failing:
+                log.warning("routing: could not note the version served (%s); the next look-up tries again",
+                            type(exc).__name__)
+            self._serving_failing = True
+        else:
+            self._serving_failing = False
 
     async def _stamp(self, workspace_id, version_id) -> None:
         """When this version was first loaded for calls (employee_versions.loaded_at, migrations/0075): the

@@ -7280,6 +7280,50 @@ html[data-theme="dark"] .act-state.is-blocked { background: #3A2A10; color: #FBB
 html[data-theme="dark"] .act-why { color: #FBBF5C; }
 html[data-theme="dark"] .act-name, html[data-theme="dark"] .act-need-main strong, html[data-theme="dark"] .act-fails-list a { color: #D9DCEA; }
 
+/* The employee's Runtime tab (30 Dec 2026, runtime and tools work, phase 1; templates/_employee_runtime.html).
+   It reuses the Actions tab's cards, pills and dots (.act-*); only what is new is here. */
+.rt-banner.is-bad { border-left: 4px solid #D92D20; }
+.rt-banner.is-ok { border-left: 4px solid #12B76A; }
+.rt-main { gap: 16px; }
+.rt-wide { margin-bottom: 16px; }
+.rt-scroll { overflow-x: auto; margin: 6px 0 0; }
+.rt-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.rt-table th, .rt-table td { text-align: left; vertical-align: top; padding: 10px 10px 10px 0; border-top: 1px solid var(--v3-line); }
+.rt-table thead th { border-top: 0; font-size: 12px; font-weight: 700; color: var(--v3-muted); text-transform: uppercase; letter-spacing: .03em; }
+.rt-table tbody th { font-weight: 700; color: var(--v3-ink); min-width: 140px; }
+.rt-table { min-width: 720px; }
+.rt-table code, .rt-dl code { font-size: 12.5px; background: var(--v3-soft, #F6F7FB); padding: 1px 6px; border-radius: 6px; }
+.rt-table td code { white-space: nowrap; }
+.rt-dl code { overflow-wrap: anywhere; }
+.rt-source { color: var(--v3-muted); font-size: 12.5px; max-width: 280px; }
+.rt-source span { display: inline-block; margin-top: 2px; }
+.rt-note { color: var(--v3-muted); font-size: 12.5px; }
+.rt-h3 { margin: 16px 0 2px; font-size: 13px; font-weight: 700; color: var(--v3-ink); }
+.rt-flags .act-item { padding: 10px 0; }
+.rt-dl { display: grid; grid-template-columns: minmax(110px, auto) minmax(0, 1fr); gap: 8px 14px; margin: 8px 0 0; font-size: 13.5px; }
+.rt-dl dt { color: var(--v3-muted); font-weight: 600; }
+.rt-dl dd { margin: 0; color: var(--v3-ink); overflow-wrap: anywhere; }
+.rt-serve { display: block; }
+.rt-version-state { margin: 0 0 4px; font-size: 14px; font-weight: 700; color: var(--v3-ink); }
+.rt-version-state.is-mismatch { color: #B45309; }
+.rt-warning { display: flex; gap: 6px; align-items: flex-start; margin: 10px 0 0; }
+@media (max-width: 760px) {
+  .rt-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .rt-table { min-width: 0; }
+  .rt-table td code { white-space: normal; overflow-wrap: anywhere; }
+  .rt-table, .rt-table tbody, .rt-table tr, .rt-table th, .rt-table td { display: block; width: 100%; }
+  .rt-table tr { padding: 10px 0; border-top: 1px solid var(--v3-line); }
+  .rt-table tr:first-child { border-top: 0; }
+  .rt-table th, .rt-table td { border: 0; padding: 2px 0; }
+  .rt-table td::before { content: attr(data-label) ": "; font-weight: 600; color: var(--v3-muted); }
+  .rt-table td.rt-source::before { content: ""; }
+  .rt-source { max-width: none; }
+  .rt-dl { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .rt-dl dd { margin-bottom: 8px; }
+}
+html[data-theme="dark"] .rt-table tbody th, html[data-theme="dark"] .rt-dl dd, html[data-theme="dark"] .rt-version-state { color: #D9DCEA; }
+html[data-theme="dark"] .rt-version-state.is-mismatch { color: #FBBF5C; }
+
 /* The Business profile page (AI Employee 2.0 phase 4, 30 Dec 2026; templates/business.html). */
 .biz-head { margin-bottom: 18px; }
 .biz-head .page-sub { margin: 4px 0 0; color: var(--v3-muted); font-size: 14px; max-width: 70ch; }

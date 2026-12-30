@@ -69,6 +69,7 @@ WORKSPACE_DAILY_CAP = 500
 RETRY_FOR = timedelta(minutes=3)  # a reply that failed is tried again every RETRY_EVERY until then
 RETRY_EVERY = timedelta(seconds=30)
 REPLY_MAX_TOKENS = 700
+CHAT_TEMPERATURE = 0.3  # the chat model's temperature (SarvamBrain); the Runtime tab reports it
 TEAM_MARK = re.compile(r"\s*\[\s*TEAM\s*\]\s*", re.I)
 IST = ZoneInfo("Asia/Kolkata")
 SARVAM_STT_URL = "https://api.sarvam.ai/speech-to-text"
@@ -145,7 +146,7 @@ class SarvamBrain:
     def __init__(self, api_key: str, model: str = "", transport: httpx.AsyncBaseTransport | None = None) -> None:
         from voice_agent.llm import DEFAULT_MODELS, SarvamLLM  # only when it is on
         self.api_key = api_key
-        self.llm = SarvamLLM(api_key, model=model or DEFAULT_MODELS["sarvam"], temperature=0.3,
+        self.llm = SarvamLLM(api_key, model=model or DEFAULT_MODELS["sarvam"], temperature=CHAT_TEMPERATURE,
                              max_tokens=REPLY_MAX_TOKENS)
         self._transport = transport
 
@@ -174,6 +175,17 @@ class SarvamBrain:
             return str(response.json().get("transcript") or "").strip()[:4000]
         except ValueError:
             raise BrainError("Sarvam's answer was not JSON") from None
+
+
+def describe(settings) -> dict:
+    """What make_brain(settings) will use, for the Runtime tab: from the same constants it is built with (a test
+    builds the real brain and compares). No key, no address."""
+    if settings.whatsapp_ai == "sarvam":
+        from voice_agent.llm import DEFAULT_MODELS
+        return {"mode": "sarvam", "provider": "sarvam", "model": settings.assistant_model or DEFAULT_MODELS["sarvam"],
+                "model_set": bool(settings.assistant_model), "temperature": CHAT_TEMPERATURE,
+                "max_tokens": REPLY_MAX_TOKENS}
+    return {"mode": "fake"}
 
 
 def make_brain(settings):

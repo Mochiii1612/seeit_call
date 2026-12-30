@@ -414,6 +414,19 @@ class LlmAssistant:
         return found
 
 
+ASSISTANT_TEMPERATURE = 0.0
+ASSISTANT_MAX_TOKENS = 2500
+
+
+def describe(mode: str, model: str = "") -> dict:
+    """What make_assistant(mode, model=model) will use, for the Runtime tab, from the same constants. No key."""
+    if mode in ("off", "fake") or mode not in MODES:
+        return {"mode": mode if mode in ("off", "fake") else "unknown"}
+    from voice_agent.llm import DEFAULT_MODELS
+    return {"mode": mode, "provider": "sarvam", "model": model or DEFAULT_MODELS["sarvam"], "model_set": bool(model),
+            "temperature": ASSISTANT_TEMPERATURE, "max_tokens": ASSISTANT_MAX_TOKENS}
+
+
 def make_assistant(mode: str, *, api_key: str = "", model: str = ""):
     """The assistant ASSISTANT names; ValueError for an unknown mode or a missing key."""
     if mode == "off":
@@ -425,5 +438,5 @@ def make_assistant(mode: str, *, api_key: str = "", model: str = ""):
     if not api_key:
         raise ValueError(f"ASSISTANT={mode} needs SARVAM_API_KEY")
     from voice_agent.llm import DEFAULT_MODELS, SarvamLLM  # only when the LLM is on
-    return LlmAssistant(SarvamLLM(api_key, model=model or DEFAULT_MODELS["sarvam"], temperature=0.0, max_tokens=2500),
-                        mode)
+    return LlmAssistant(SarvamLLM(api_key, model=model or DEFAULT_MODELS["sarvam"], temperature=ASSISTANT_TEMPERATURE,
+                                  max_tokens=ASSISTANT_MAX_TOKENS), mode)

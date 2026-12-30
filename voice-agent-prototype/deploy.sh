@@ -156,6 +156,10 @@
 #                        on unless off; needs routing on)
 #   ./deploy.sh checklist on|off  tell the model each turn which details are known and still needed,
 #                        worked out in the background (GOAL_CHECKLIST; on unless off; about Rs 0.50 a call)
+#   ./deploy.sh runtime-report on|off  the agent tells the dashboard what it runs, once a minute, off the call
+#                        path (RUNTIME_REPORT; off unless on; needs AGENT_DATABASE_URL). Shown on the employee
+#                        page's Runtime tab. Restarts the agent when quiet.
+#   ./deploy.sh runtime-tab on|off  the employee page's Runtime tab (RUNTIME_TAB; dashboard only, restarted alone)
 #                        These five restart the agent when quiet.
 #   ./deploy.sh silence <ms>|default  how long a caller must be quiet before their turn ends
 #                        (STT_SILENCE_MS, 300-1500; default 700); restarts the agent when quiet
@@ -217,7 +221,7 @@ LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashbo
              test_dashboard_calendar test_numbers test_number_buy test_finance test_wallets
              test_grounding test_hire_v2 test_hire_doc test_employee_page test_test_calls test_number_requests test_rent_notices test_legal_pages test_calls_out test_outbound test_reminders
              test_campaigns test_campaign_scripts test_campaign_calls test_campaign_results test_campaign_contact test_privacy_exports test_whatsapp test_supabase test_recording_store
-             test_payments test_auto_release test_pipeline test_pipeline_people test_pipeline_whatsapp test_pipeline_calls test_pipeline_sheet test_pipeline_pilot test_pipeline_ui test_pipeline_upload test_pipeline_live test_pipeline_outcomes test_pipeline_wa_auto test_pipeline_bookings test_pipeline_team_updates test_pipeline_reports test_pipeline_journey test_instructions test_knowledge test_actions test_business test_ai_employee_2)
+             test_payments test_auto_release test_pipeline test_pipeline_people test_pipeline_whatsapp test_pipeline_calls test_pipeline_sheet test_pipeline_pilot test_pipeline_ui test_pipeline_upload test_pipeline_live test_pipeline_outcomes test_pipeline_wa_auto test_pipeline_bookings test_pipeline_team_updates test_pipeline_reports test_pipeline_journey test_instructions test_knowledge test_actions test_business test_ai_employee_2 test_runtime_report test_runtime_tab)
 DRAIN_MAX_S=900   # how long push and env wait for live calls to end
 
 # What push copies: the files git tracks in this directory, as they are on disk (the files
@@ -236,7 +240,7 @@ FORCE=0
 case "${1:-}" in
   owners|fingerprints) ;;  # take paths, for the tests
   # Take an argument of their own (on|off, a number, an employee id); each checks it itself.
-  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|max-call|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|calls-out|campaigns|campaign-calls|campaign-tests|pipeline|outbound|auto-release|vobiz-numbers|numbers-admin|email|whatsapp|razorpay-keys)
+  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|runtime-report|runtime-tab|silence|max-call|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|calls-out|campaigns|campaign-calls|campaign-tests|pipeline|outbound|auto-release|vobiz-numbers|numbers-admin|email|whatsapp|razorpay-keys)
      [ -z "${3:-}" ] || { echo "unexpected ${3}: ./deploy.sh $1 takes one argument" >&2; exit 1; } ;;
   # Take two of their own (wallets floor 50, finance losses 7).
   wallets|finance)
@@ -299,6 +303,17 @@ stage_code() {
   printf '%s\n' "$stage"
 }
 
+write_build() {
+  # The revision a push is made from, as a BUILD file in the staged copy $1, for the agent's runtime report
+  # (voice_agent/runtime_report.py build_id): the short git hash, "-dirty" if tracked files differ from it.
+  # Only a push writes it (stage_code and `files` list exactly the tracked files). It is not in either service's
+  # fingerprint (owners), so a new revision alone restarts nothing; the agent reads it when it starts.
+  local stage="$1"
+  { git -C "$PROJECT" rev-parse --short=10 HEAD 2>/dev/null || echo unknown; } | tr -d '\n' > "$stage/BUILD"
+  git -C "$PROJECT" diff --quiet HEAD -- . 2>/dev/null || printf -- '-dirty' >> "$stage/BUILD"
+  chmod 644 "$stage/BUILD"
+}
+
 server_rsync() {
   # Copies $1 (a staged copy) to $2 (the server's code directory), deleting what is no longer
   # in it, except the NEVER_COPY paths: they are excluded, so the server's own .env, venv,
@@ -327,7 +342,7 @@ owners() {
     deploy/Caddyfile) echo caddy ;;
     test_*.py|call_fakes.py|*.md|docs/*|dev/*|deploy.sh|deploy/server_setup.sh|deploy/dashboard_setup.sh \
       |deploy/calls_setup.sh \
-      |deploy/db_roles.sql|.gitignore|.env.example|requirements.txt) echo none ;;
+      |deploy/db_roles.sql|.gitignore|.env.example|requirements.txt|BUILD) echo none ;;  # BUILD: written by push, read at start-up
     site/*|deploy/install_site.sh) echo none ;;  # the landing page: static, installed by every push
     site-src/*) echo none ;;  # the landing page's source: built into site/ on the laptop
     *) echo agent ;;
@@ -371,6 +386,7 @@ push_code() {
   refuse_untracked || return 1
   stage="$(stage_code)" || return 1
   echo "  copying $(find "$stage" -type f | wc -l) files (./deploy.sh files lists them)"
+  write_build "$stage"
   ssh "$HOST" "mkdir -p $APP" && server_rsync "$stage" "$HOST:$APP" || status=$?
   rm -rf "$stage"
   return $status
@@ -499,6 +515,7 @@ case "${1:-status}" in
     stage="$(stage_code)" || { echo "  Nothing was copied or restarted." >&2; exit 1; }
     plan="$(restart_plan "$stage")"
     echo "  copying $(find "$stage" -type f | wc -l) files (./deploy.sh files lists them)"
+    write_build "$stage"
     if ! { ssh "$HOST" "mkdir -p $APP" && server_rsync "$stage" "$HOST:$APP"; }; then
       rm -rf "$stage"; echo "  The copy failed; nothing was restarted." >&2; exit 1
     fi
@@ -965,12 +982,13 @@ except Exception: pass' 2>/dev/null)"
       echo "  VOBIZ_APP_ID saved in $DASHBOARD_ENV; the dashboard restarted (the agent did not). Not used until purchases are built"
     fi
     ;;
-  vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|calls-out|campaigns|campaign-calls)
+  vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|calls-out|campaigns|campaign-calls|runtime-tab)
     if [ "$1" = numbers ] || [ "$1" = hire-v2 ] || [ "$1" = test-calls ] || [ "$1" = number-requests ] \
-       || [ "$1" = calls-out ] || [ "$1" = campaigns ] || [ "$1" = campaign-calls ]; then
+       || [ "$1" = calls-out ] || [ "$1" = campaigns ] || [ "$1" = campaign-calls ] || [ "$1" = runtime-tab ]; then
       case "${2:-}" in on|off) ;; *) echo "  usage: ./deploy.sh $1 on|off" >&2; exit 1 ;; esac
       case "$1" in numbers) key=NUMBERS ;; hire-v2) key=HIRE_V2 ;; test-calls) key=TEST_CALLS ;;
         calls-out) key=CALLS_OUT ;; campaigns) key=CAMPAIGNS ;; campaign-calls) key=CAMPAIGN_CALLS ;;
+        runtime-tab) key=RUNTIME_TAB ;;
         *) key=NUMBER_REQUESTS ;; esac
       value="$([ "$2" = on ] && echo 1 || echo 0)"
       if [ "$1" = campaign-calls ] && [ "$2" = on ]; then
@@ -1345,7 +1363,7 @@ except Exception: pass' 2>/dev/null)"
     fi
     ssh "$HOST" "systemctl restart trana-agent && sleep 3 && journalctl -u trana-agent --since '-10s' -o cat | grep -E 'credits:|postgres:' | tail -2"
     ;;
-  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|silence|max-call)
+  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|runtime-report|silence|max-call)
     if [ "$1" = silence ]; then
       if [ "${2:-}" != default ] && ! { [[ "${2:-}" =~ ^[0-9]+$ ]] && [ "$2" -ge 300 ] && [ "$2" -le 1500 ]; }; then
         echo "  usage: ./deploy.sh silence <300-1500 ms>|default" >&2; exit 1
@@ -1369,6 +1387,7 @@ except Exception: pass' 2>/dev/null)"
     elif [ "$1" = stt-finals ]; then line="STT_FINALS=$2"; key=STT_FINALS
     elif [ "$1" = caller-memory ]; then line="CALLER_MEMORY=$2"; key=CALLER_MEMORY
     elif [ "$1" = checklist ]; then line="GOAL_CHECKLIST=$2"; key=GOAL_CHECKLIST
+    elif [ "$1" = runtime-report ]; then line="RUNTIME_REPORT=$([ "$2" = on ] && echo 1 || echo 0)"; key=RUNTIME_REPORT
     else line="ROUTING=$([ "$2" = on ] && echo db || echo off)"; key=ROUTING; fi
     # Only CALLS_TO_PG and ROUTING come with setup-calls; the later lines may not be there yet: they are
     # added. "silence default" removes the line, and the agent uses 700 ms.
@@ -1418,7 +1437,7 @@ except Exception: pass' 2>/dev/null)"
       if [ -z \"\$pg\" ]; then echo '  -        Postgres not listening'; \
       elif echo \"\$pg\" | grep -vqE '^(127\.0\.0\.1|\[::1\]):5432\$'; then echo '  CHECK    Postgres listens beyond this machine'; \
       else echo '  ok       Postgres listens on this machine only'; fi; \
-      f=/opt/trana/data/agent-db.env; [ -f \$f ] && printf '  %-8s %s\n' flags \"\$(grep -E '^(CALLS_TO_PG|ROUTING|STT_KEYTERMS|STT_SILENCE_MS)=' \$f | tr '\n' ' ')\" || true"
+      f=/opt/trana/data/agent-db.env; [ -f \$f ] && printf '  %-8s %s\n' flags \"\$(grep -E '^(CALLS_TO_PG|ROUTING|STT_KEYTERMS|STT_SILENCE_MS|RUNTIME_REPORT)=' \$f | tr '\n' ' ')\" || true"
     for addr in "$DOMAIN" "$APP_DOMAIN" "$IP"; do
       if curl -s -m 10 "https://$addr/health" | grep -q '"ok":true'; then
         echo "  ok       https://$addr/health from here (certificate valid)"

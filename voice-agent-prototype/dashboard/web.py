@@ -54,7 +54,7 @@ from email.policy import HTTP
 from markupsafe import Markup, escape
 
 from dashboard import whatsapp, whatsapp_api, whatsapp_brain, whatsapp_web
-from dashboard import actions, activity, ai_skip, business, knowledge_health, pipeline, pipeline_bell, pipeline_bookings, pipeline_calls, pipeline_live, pipeline_outcomes, pipeline_pilot as pilot_checklist, pipeline_reports, pipeline_sheet, pipeline_team_updates, pipeline_train, pipeline_upload, pipeline_wa_auto, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, instructions, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
+from dashboard import actions, activity, ai_skip, business, knowledge_health, pipeline, pipeline_bell, pipeline_bookings, pipeline_calls, pipeline_live, pipeline_outcomes, pipeline_pilot as pilot_checklist, pipeline_reports, pipeline_sheet, pipeline_team_updates, pipeline_train, pipeline_upload, pipeline_wa_auto, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, instructions, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, runtime, schedule, test_calls, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, backend_of, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -4317,9 +4317,13 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     # 18 Dec 2026 designs: Overview, Knowledge, Call settings (how it talks, what it collects, its
     # voice, languages and number), Versions, Activity. "voice" and "phone" open Call settings.
     # 29 Dec 2026 (AI Employee 2.0): Instructions, what it is told, layer by layer (dashboard/instructions.py).
+    # 30 Dec 2026 (runtime and tools work): Runtime (what it really runs on; RUNTIME_TAB) after Instructions, and the
+    # Actions tab is now Tools & Actions. Its key stays "actions", so every old link and form keeps working; "tools"
+    # is a second name for it.
     EMPLOYEE_TABS_V2 = {"overview": "Overview", "knowledge": "Knowledge", "instructions": "Instructions",
-                        "actions": "Actions", "behaviour": "Call settings", "versions": "Versions", "calls": "Activity"}
-    TAB_ALIASES_V2 = {"voice": "behaviour", "phone": "behaviour"}
+                        "runtime": "Runtime", "actions": "Tools & Actions", "behaviour": "Call settings",
+                        "versions": "Versions", "calls": "Activity"}
+    TAB_ALIASES_V2 = {"voice": "behaviour", "phone": "behaviour", "tools": "actions"}
     # Where each part of the page is, as (tab, anchor), with the old tabs and with the new: so a
     # form's "tab", an old link or a new one each land where that part now is.
     TAB_PLACES = {
@@ -4334,6 +4338,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         "knowledge": (("knowledge", ""), ("knowledge", "")),
         "instructions": (("instructions", ""), ("instructions", "")),
         "actions": (("settings", ""), ("actions", "")),
+        "tools": (("settings", ""), ("actions", "")),
+        "runtime": (("settings", ""), ("overview", "")),  # only reached with RUNTIME_TAB off: not a tab then
         "voice": (("voice", ""), ("behaviour", "voice")),
         "versions": (("settings", ""), ("versions", "")),
         "calls": (("script", ""), ("calls", "")),
@@ -4343,7 +4349,9 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     }
 
     def employee_tabs() -> dict[str, str]:
-        return EMPLOYEE_TABS_V2 if settings.hire_v2 else EMPLOYEE_TABS
+        if not settings.hire_v2:
+            return EMPLOYEE_TABS
+        return EMPLOYEE_TABS_V2 if settings.runtime_tab else {k: v for k, v in EMPLOYEE_TABS_V2.items() if k != "runtime"}
 
     def tab_place(tab: str) -> tuple[str, str]:
         old, new = TAB_PLACES.get(tab, TAB_PLACES["overview" if settings.hire_v2 else "script"])
@@ -4721,6 +4729,9 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                 credits_on=settings.credits_on, whatsapp_on=settings.whatsapp != "off",
                 outbound_on=settings.outbound != "off", google_on=settings.google_enabled,
                 calls_out_on=settings.calls_out_on, campaigns_on=settings.campaigns_on), datetime.now(timezone.utc))
+        if tab == "runtime":  # 30 Dec 2026: what it runs on, and which version each running agent serves (read-only)
+            extra["rt"] = await runtime.view(db, session, employee_id, settings,
+                                             unpublished=bool(context.get("unpublished")))
         if tab == "instructions":
             extra["ins"] = await instructions.view(db, session, employee_id, which=request.query_params.get("view", ""),
                                                    language=request.query_params.get("lang", ""))
@@ -4731,12 +4742,32 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             extra["calls"] = await leads.calls_list(db, session, mine, tz=context["tz"], limit=EMPLOYEE_PAGE_ROWS)
             extra["leads"] = (await leads.lead_list(db, session, mine, tz=context["tz"],
                                                     limit=EMPLOYEE_PAGE_ROWS))["leads"]
-        return render(request, "employee.html", {**context, **extra, "tab": tab, "tabs": tabs,
+        page = render(request, "employee.html", {**context, **extra, "tab": tab, "tabs": tabs,
                                                  "hire_v2": settings.hire_v2, "numbers_on": settings.numbers_on,
                                                  "can_buy": credits.can_see_money(session),
                                                  "state_names": employees.STATE_NAMES,
                                                  "went_live": request.query_params.get("live") == "1", "when": leads.when,
                                                  "published": request.query_params.get("published", "")})
+        if tab == "runtime":
+            page.headers["Cache-Control"] = "no-store"
+        return page
+
+    @app.get("/employees/{employee_id}/runtime.json")
+    async def employee_runtime_json(request: Request, employee_id: str) -> Response:
+        """The Runtime tab as JSON, for inspection and tests: the same sign-in, workspace and role rule as the tab
+        (any member, read-only; another workspace's employee is a 404), the same facts, no more."""
+        session = await app_session(request)
+        if session is None:
+            return JSONResponse({"error": "Sign in again."}, status_code=401, headers={"Cache-Control": "no-store"})
+        if not (settings.hire_v2 and settings.runtime_tab):
+            return JSONResponse({"error": "Not found."}, status_code=404, headers={"Cache-Control": "no-store"})
+        found = await employees.load(db, session, employee_id, require_test_call=test_call_gate())
+        data = await runtime.view(db, session, employee_id, settings, unpublished=bool((found or {}).get("unpublished"))) \
+            if found is not None else None
+        if data is None:
+            return JSONResponse({"error": "No such employee in this workspace."}, status_code=404,
+                                headers={"Cache-Control": "no-store"})
+        return JSONResponse(runtime.to_json(data), headers={"Cache-Control": "no-store"})
 
     def greeting_file(context: dict) -> Path | None:
         """The published version's recorded greeting on this machine, if there is one."""

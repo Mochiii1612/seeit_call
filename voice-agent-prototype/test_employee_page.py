@@ -134,12 +134,14 @@ def flow(urls, clips_dir: Path) -> None:
         check("Home: ready, not live", "chip-ready" in client.get("/").text)
 
         print("\nthe tabs")
+        # 30 Dec 2026: Runtime (RUNTIME_TAB, on on a laptop) after Instructions, and Actions is now "Tools & Actions".
         tabs = {"overview": "Status", "knowledge": "what Asha can say", "instructions": "What Asha is told",
-                "actions": "What Asha does", "behaviour": "How the call goes",
+                "runtime": "What Asha runs on", "actions": "What Asha does", "behaviour": "How the call goes",
                 "versions": "Each version is frozen", "calls": "No calls yet"}
         text = client.get(f"{page}?tab=overview").text
-        check("seven tabs, in order", re.findall(r'\?tab=(\w+)"(?: aria-current="page")?>', text)[:7] == list(tabs),
+        check("eight tabs, in order", re.findall(r'\?tab=(\w+)"(?: aria-current="page")?>', text)[:8] == list(tabs),
               re.findall(r'\?tab=(\w+)"(?: aria-current="page")?>', text))
+        check("  the Actions tab is named Tools & Actions", ">Tools &amp; Actions<" in text)
         check("  Call settings has the voice, languages and phone number; their old links open it",
               all(w in client.get(f"{page}?tab={t}").text for t in ("behaviour", "voice", "phone")
                   for w in ("Opens in", 'id="phone-number"', "Get a number (coming soon)")))

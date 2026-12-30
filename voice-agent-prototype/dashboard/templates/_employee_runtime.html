@@ -1,0 +1,152 @@
+{# The employee page's Runtime tab (30 Dec 2026, runtime and tools work, phase 1; dashboard/runtime.py): what this AI
+   employee actually runs on, as the agent and the dashboard report it. Read-only: nothing here changes a setting,
+   so there is no form and no button that pretends to. A value from the agent is only as fresh as its last report,
+   and says so. #}
+{% set state_classes = {"on": "is-on", "off": "is-off", "not_configured": "is-blocked", "not_available": "is-server", "unknown": "is-server"} %}
+{% set state_icons = {"on": "check", "off": "pause", "not_configured": "alert", "not_available": "clock", "unknown": "clock"} %}
+{% set dot = {"ok": "", "bad": "is-bad", "none": "is-none", "unverified": "is-none"} %}
+{% macro pill(state, text) %}<span class="act-state {{ state_classes[state] }}">{{ icon(state_icons[state], 13) }}{{ text }}</span>{% endmacro %}
+
+{% if rt is none %}
+<section class="v3-card act-summary"><p class="kn-sub">This employee's runtime could not be read.</p></section>
+{% else %}
+<section class="v3-card act-summary rt-banner is-{{ rt.banner.tone }}" id="rt-banner" aria-labelledby="rt-title">
+  <div class="act-summary-head">
+    <span class="kn-icon{% if rt.banner.tone == 'bad' or rt.version.warnings %} is-warn{% endif %}" aria-hidden="true">{{ icon("bolt", 20) }}</span>
+    <div>
+      <h2 id="rt-title" class="kn-title">What {{ employee.name }} runs on</h2>
+      <p class="kn-sub"><strong class="rt-banner-text">{{ rt.banner.text }}</strong>
+        {% if rt.banner.at %}Last report {{ when(rt.banner.at, tz) }}.{% endif %}
+        {% if rt.banner.why %} {{ rt.banner.why }}{% endif %}</p>
+      <p class="kn-sub">Everything here is read-only: it shows what is running, it does not change it. Settings marked
+        “{{ rt.managed }}” are changed on the server, not in this dashboard.</p>
+    </div>
+  </div>
+</section>
+
+  <section class="v3-card act-card rt-wide" id="rt-models" aria-labelledby="rt-models-title">
+    <h2 id="rt-models-title" class="act-h">Which model does what</h2>
+    <p class="kn-sub">Each part of Callvilo can use its own model. These are the ones in use, with where each setting comes from.</p>
+    <div class="rt-scroll">
+    <table class="rt-table">
+      <thead><tr><th scope="col">Purpose</th><th scope="col">Provider</th><th scope="col">Model</th><th scope="col">Temperature</th><th scope="col">Max tokens</th><th scope="col">Source</th></tr></thead>
+      <tbody>
+      {% for m in rt.models %}
+        <tr id="model-{{ m.key }}" class="is-{{ m.state }}">
+          <th scope="row" data-label="Purpose">{{ m.title }}{% if m.state != "on" %}<br>{{ pill(m.state, m.state_text) }}{% endif %}</th>
+          <td data-label="Provider">{{ (m.provider | capitalize) if m.provider else "—" }}</td>
+          <td data-label="Model"><code>{{ m.model or "—" }}</code></td>
+          <td data-label="Temperature">{{ m.temperature if m.temperature is not none else "—" }}</td>
+          <td data-label="Max tokens">{{ m.max_tokens if m.max_tokens is not none else "—" }}</td>
+          <td data-label="Source" class="rt-source">{{ m.source }}{% if m.extra %}<br><span>{{ m.extra }}</span>{% endif %}{% if m.note %}<br><span class="rt-note">{{ m.note }}</span>{% endif %}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+  </section>
+
+<div class="act-grid">
+  <div class="act-side rt-main">
+    <section class="v3-card act-card" id="rt-flags" aria-labelledby="rt-flags-title">
+      <h2 id="rt-flags-title" class="act-h">Settings in force</h2>
+      <p class="kn-sub">{{ rt.managed }} The phone agent's come from its own last report; the dashboard's from this server.</p>
+      <h3 class="rt-h3">Phone agent</h3>
+      <ul class="act-list rt-flags">
+        {% for f in rt.flags.agent %}
+        <li class="act-item is-{{ f.state }}" id="flag-{{ f.key }}">
+          <div class="act-item-main">
+            <div class="act-item-top"><strong class="act-name">{{ f.label }}</strong>{{ pill(f.state, f.state_text) }}</div>
+            <p class="act-what">{{ f.what }}{% if f.note %} <span class="rt-note">{{ f.note }}</span>{% endif %}</p>
+          </div>
+        </li>
+        {% endfor %}
+      </ul>
+      <h3 class="rt-h3">Dashboard and workers</h3>
+      <ul class="act-list rt-flags">
+        {% for f in rt.flags.dashboard %}
+        <li class="act-item is-{{ f.state }}" id="flag-{{ f.key }}">
+          <div class="act-item-main">
+            <div class="act-item-top"><strong class="act-name">{{ f.label }}</strong>{{ pill(f.state, f.state_text) }}</div>
+            <p class="act-what">{{ f.what }}{% if f.note %} <span class="rt-note">{{ f.note }}</span>{% endif %}</p>
+          </div>
+        </li>
+        {% endfor %}
+      </ul>
+    </section>
+  </div>
+
+  <div class="act-side">
+    <section class="v3-card act-card" id="rt-version" aria-labelledby="rt-version-title">
+      <h2 id="rt-version-title" class="act-h">Version</h2>
+      <p class="rt-version-state is-{{ rt.version.state }}" id="version-state">{{ rt.version.state_text }}</p>
+      <dl class="rt-dl">
+        <dt>Published</dt>
+        <dd id="version-published">{% if rt.version.published %}Version {{ rt.version.published.n }}, {{ when(rt.version.published.at, tz) }}{% else %}Nothing yet{% endif %}</dd>
+        <dt>Draft</dt>
+        <dd id="version-draft">{% if rt.version.draft_pending %}Has changes that are not in calls: they go live when published.{% else %}No unpublished changes.{% endif %}</dd>
+        <dt>Served now</dt>
+        <dd id="version-served">
+          {% if rt.version.serving %}
+            {% for s in rt.version.serving %}<span class="rt-serve">{{ s.label }}: version {{ s.n }}{% if s.since %} since {{ when(s.since, tz) }}{% endif %}</span>{% endfor %}
+          {% else %}No running agent has noted serving this employee.{% endif %}
+        </dd>
+        <dt>Last successful call</dt>
+        <dd id="version-call">{% if rt.last_call %}{{ when(rt.last_call.at, tz) }}, version {{ rt.last_call.n }}{% else %}None yet{% endif %}</dd>
+      </dl>
+      {% for w in rt.version.warnings %}
+      <p class="act-why rt-warning" id="warning-{{ w.key }}">{{ icon("alert", 14) }}{{ w.text }}{% if w.at %} ({{ when(w.at, tz) }}){% endif %}</p>
+      {% endfor %}
+    </section>
+
+    <section class="v3-card act-card" id="rt-voice" aria-labelledby="rt-voice-title">
+      <h2 id="rt-voice-title" class="act-h">Voice</h2>
+      <dl class="rt-dl">
+        <dt>In calls (published)</dt>
+        <dd id="voice-published">{% if rt.voice.published %}{{ rt.voice.published.name }} ({{ rt.voice.published.backend | capitalize }}); languages {{ rt.voice.published.languages | join(", ") or "—" }}{% else %}Not published yet{% endif %}</dd>
+        {% if rt.voice.draft_differs %}
+        <dt>Draft</dt>
+        <dd id="voice-draft">{{ rt.voice.draft.name }} ({{ rt.voice.draft.backend | capitalize }}); languages {{ rt.voice.draft.languages | join(", ") or "—" }}. <span class="rt-note">Not in calls until published.</span></dd>
+        {% endif %}
+        {% if rt.voice.tts %}<dt>Server default voice</dt><dd>{{ rt.voice.tts.default_backend | capitalize }}, pauses {{ rt.voice.tts.get("pauses_" ~ rt.voice.tts.default_backend, "—") }}</dd>{% endif %}
+        {% if rt.voice.stt %}<dt>Speech recognition</dt><dd>{{ rt.voice.stt.provider | capitalize }} <code>{{ rt.voice.stt.model }}</code>, waits {{ rt.voice.stt.silence_ms }} ms of silence</dd>{% endif %}
+        {% if rt.voice.audio %}<dt>Line audio</dt><dd>{{ rt.voice.audio.vobiz_audio }} ({{ rt.voice.audio.sample_rate_hz }} Hz)</dd>{% endif %}
+        {% if rt.voice.line_provider %}<dt>Last call came through</dt><dd>{{ rt.voice.line_provider | capitalize }}</dd>{% endif %}
+        {% if rt.voice.calls %}<dt>Call limits</dt><dd>{% if rt.voice.calls.max_minutes %}{{ rt.voice.calls.max_minutes }} minutes at most{% else %}No time limit{% endif %}; {{ rt.voice.calls.nudges_before_goodbye }} nudges of {{ rt.voice.calls.nudge_after_s | round | int }} s before goodbye; an empty reply is asked {{ rt.voice.calls.empty_reply_tries }} times</dd>{% endif %}
+      </dl>
+    </section>
+
+    <section class="v3-card act-card" id="rt-instances" aria-labelledby="rt-instances-title">
+      <h2 id="rt-instances-title" class="act-h">Agents serving this employee</h2>
+      {% if rt.instances %}
+      <ul class="act-needs">
+        {% for i in rt.instances %}
+        <li class="act-need rt-instance is-{{ i.state }}" id="instance-{{ loop.index }}">
+          <span class="kn-health-dot {{ {'running': '', 'quiet': 'is-warn', 'lost': 'is-bad', 'stopped': 'is-none'}[i.state] }}" aria-hidden="true"></span>
+          <span class="act-need-main"><strong>{{ i.label }} · {{ i.state_text }}</strong>
+            <span>Started {{ when(i.started_at, tz) }}; last report {{ when(i.last_seen, tz) }}{% if i.stopped_at %}; stopped {{ when(i.stopped_at, tz) }}{% endif %}</span>
+            <span>{% if i.serving_version %}{% if i.serving_current %}Serves version {{ i.serving_version.n }}{% if i.serving_is_published %} (the published one){% else %} (not the published one){% endif %}{% if i.serving_since %} since {{ when(i.serving_since, tz) }}{% endif %}{% elif i.active %}Not serving this employee now: version {{ i.serving_version.n }} was last confirmed {{ when(i.confirmed_at, tz) }}, and is no longer confirmed. Not counted.{% else %}Last noted serving version {{ i.serving_version.n }}. Not counted: this agent is not running.{% endif %}{% endif %}</span>
+            {% if i.build %}<span>Build <code>{{ i.build }}</code></span>{% endif %}</span>
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="kn-sub" id="instances-none">No agent has reported serving this employee yet{% if rt.banner.key == "never" %} (no agent has reported at all){% endif %}.</p>
+      {% endif %}
+    </section>
+
+    <section class="v3-card act-card" id="rt-health" aria-labelledby="rt-health-title">
+      <h2 id="rt-health-title" class="act-h">Health</h2>
+      <p class="kn-sub">Only what can be checked is shown as healthy or broken. The rest says it is not verified, and why.</p>
+      <ul class="act-needs">
+        {% for h in rt.health %}
+        <li class="act-need {{ dot[h.state] }}">
+          <span class="kn-health-dot {{ dot[h.state] }}" aria-hidden="true"></span>
+          <span class="act-need-main"><strong>{{ h.name }}</strong><span>{{ h.text }}{% if h.why %} {{ h.why }}{% endif %}</span></span>
+        </li>
+        {% endfor %}
+      </ul>
+    </section>
+  </div>
+</div>
+{% endif %}

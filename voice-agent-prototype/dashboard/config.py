@@ -70,6 +70,14 @@ dev/run_dashboard.sh sets them.
                      checked against the words it came from (dashboard/drafting.py); the template
                      grid stays a link away. 0: the template grid first, as before. Off (0) by
                      default in production, on on a laptop. ./deploy.sh hire-v2 on|off
+    RUNTIME_TAB      1: the employee page has a Runtime tab: the model each part uses, the agent's settings
+                     and flags, and which version of the employee each running agent serves
+                     (dashboard/runtime.py; what the agent reports is voice_agent/runtime_report.py,
+                     RUNTIME_REPORT on the agent). It only reports; nothing on it changes a setting.
+                     Off (0) by default in production, on on a laptop.
+    RUNTIME_FRESH_S  how many seconds without a report before the tab says the agent is "not
+                     reporting" (90-900, default 180). Must be at least twice the agent's reporting
+                     interval (RUNTIME_REPORT_EVERY_S, default 60).
     TEST_CALLS       1: "Try it" talks to an employee from the browser, its draft as it stands, through
                      the phone agent (dashboard/test_calls.py, the agent's /test-call/ws behind
                      Caddy): paid by us, 3 minutes a call and 10 a day per workspace at most
@@ -245,6 +253,8 @@ class DashboardSettings:
     numbers_on: bool = False
     hire_v2: bool = False
     test_calls_on: bool = False
+    runtime_tab: bool = False  # RUNTIME_TAB: the employee page's Runtime tab (dashboard/runtime.py)
+    runtime_fresh_s: int = 180  # RUNTIME_FRESH_S: no report for this long = "Agent not reporting"
     test_call_socket: str = ""
     number_requests_on: bool = False
     calls_out_on: bool = False
@@ -408,6 +418,12 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
     hire_v2 = (e.get("HIRE_V2") or ("0" if production else "1")).strip()
     if hire_v2 not in ("0", "1"):
         raise ConfigError("HIRE_V2 must be 1 or 0")
+    runtime_tab = (e.get("RUNTIME_TAB") or ("0" if production else "1")).strip()
+    if runtime_tab not in ("0", "1"):
+        raise ConfigError("RUNTIME_TAB must be 1 or 0")
+    raw_fresh = (e.get("RUNTIME_FRESH_S") or "").strip()
+    if raw_fresh and not (raw_fresh.isdigit() and 90 <= int(raw_fresh) <= 900):
+        raise ConfigError("RUNTIME_FRESH_S must be a whole number of seconds from 90 to 900")
     test_calls = (e.get("TEST_CALLS") or ("0" if production else "1")).strip()
     if test_calls not in ("0", "1"):
         raise ConfigError("TEST_CALLS must be 1 or 0")
@@ -545,6 +561,7 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
                              credits_on=(e.get("CREDITS") or "").strip() == "1",
                              numbers_on=numbers == "1", hire_v2=hire_v2 == "1",
                              test_calls_on=test_calls == "1", test_call_socket=socket,
+                             runtime_tab=runtime_tab == "1", runtime_fresh_s=int(raw_fresh) if raw_fresh else 180,
                              number_requests_on=number_requests == "1",
                              calls_out_on=calls_out == "1", campaigns_on=campaigns_flag == "1",
                              campaign_calls_on=campaigns_flag == "1" and campaign_calls == "1", outbound=outbound, auto_release=auto_release, outbound_answer_url=answer_url,

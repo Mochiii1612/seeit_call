@@ -31,7 +31,7 @@ from dashboard.testdb import throwaway_database
 failures = 0
 # Tables that hold no workspace's data and so have no row-level security. Anything else
 # without it is a mistake (checked against the catalogue below).
-CLOSED_TO_DASHBOARD = {"credit_alerts", "call_finance"}  # the dashboard role has no grant on these
+CLOSED_TO_DASHBOARD = {"credit_alerts", "call_finance", "agent_serving"}  # the dashboard role has no grant on these
 IDENTITY_TABLES = {"users", "otp_challenges", "sessions", "schema_migrations"}
 
 
@@ -202,6 +202,9 @@ def main() -> None:
         check("credit_alerts: the dashboard cannot read it at all", refused(conn, "SELECT * FROM credit_alerts"))
         # call_finance (0017) is our costs and margins: admin only, customers never see it.
         check("call_finance: the dashboard cannot read it at all", refused(conn, "SELECT * FROM call_finance"))
+        # agent_serving (0080) is read only through runtime_instances(employee): the instances that serve that employee.
+        check("agent_serving: the dashboard cannot read it at all (only through runtime_instances)",
+              refused(conn, "SELECT * FROM agent_serving"))
         for table in [t for t in with_ws if t not in CLOSED_TO_DASHBOARD]:
             rows = conn.execute(f"SELECT workspace_id FROM {table}").fetchall()
             seen = {r["workspace_id"] for r in rows}
