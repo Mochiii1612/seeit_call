@@ -150,8 +150,10 @@ def turn_instructions(store, hits, language: str, languages: tuple[str, ...], co
 SECTION_LAYERS = {
     "Identity": ("employee", "Who it is"),
     "Company": ("business", "Business instructions (all employees)"),
+    "Profile": ("business", "Business profile"),
     "Business": ("employee", "This employee's instructions"),
     "Batches": ("knowledge", "Courses and batches"),
+    "Offerings": ("knowledge", "What the business offers"),
     "Prices": ("business", "How it talks about prices"),
     "Style": ("platform", "How it sounds"),
     "Task": ("employee", "Its steps and the details it collects"),

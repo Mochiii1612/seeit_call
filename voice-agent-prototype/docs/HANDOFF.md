@@ -3,6 +3,15 @@
 Short notes for whoever works on the other part. Newest first.
 
 
+## 30 Dec 2026: AI Employee 2.0, phase 4 (business profile and industry templates) → anything touching compose.py's sections, offerings or industries
+
+- **Business page** (`/business`, menu: Workspace → Business profile; `dashboard/business.py`, `templates/business.html`): the business's industry and profile (about, locations, hours, phone, email, website, languages, how it likes callers spoken to), what it offers, and the details each offering records. Owners and managers edit; everyone sees it.
+- **One data model for every industry** (migration 0077): `workspaces.industry`, `workspaces.profile` (jsonb), `workspaces.offer_label` and `workspaces.offer_fields` (the business's own list of details, `[{"key","label","price"}]`; empty = its industry's suggestion), and `offerings` (name, category, description, `details` jsonb keyed by those details, status draft/approved, `employee_id` NULL = every employee). A course, a solar system, a property, a department and a job role are all offerings.
+- **Industry templates** (`dashboard/industries.py`): per industry, what offerings are called, the suggested details (a price detail marked), example categories and its own fact topics (`topics_for`, used by the Knowledge tab's topic menu; `ALL_TOPICS` is what save_facts accepts). Two industries added to `catalogue.INDUSTRIES`: recruitment, services (their card photos reuse other.jpg for now).
+- **Prompt:** `# Profile` (after # Company) and `# Offerings` (after # Batches) in `compose.compose`, only when there is something to say; approved offerings only, at most 60; for an employee that never says a price, a detail marked as a price or stating one is left out. Frozen per version as before: a change gives every employee it reaches a change to publish (`employees.updated_at`).
+- Tests: `test_business.py` (in deploy.sh LOCAL_TESTS).
+
+
 ## 30 Dec 2026: AI Employee 2.0, phase 3 (the Actions tab) → anything adding an action, a switch or an integration
 
 - **What it is.** A new employee tab, Actions (`?tab=actions`, between Instructions and Call settings), built by `dashboard/actions.py view()` and shown by `templates/_employee_actions.html`. It lists what the employee may do (answer calls, take a message, book on the call, call-backs, reminders, campaign calls, Pipeline calls, WhatsApp replies, passing price questions to the team), what it needs (phone line, credit, WhatsApp, Google Calendar, Google Sheet, team updates) and what went wrong in the last 7 days.

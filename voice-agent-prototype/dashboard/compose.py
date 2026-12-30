@@ -10,8 +10,12 @@ owner's choices go around them:
     # Identity    the job's identity, with the employee's name, the business and its city
     # Company     the business's own instructions, shared by all its AI employees (workspaces.instructions,
                   29 Dec 2026), if it has any
+    # Profile     the business profile: about, locations, hours, contact, how it likes callers spoken to
+                  (workspaces.profile, 30 Dec 2026), if it has one
     # Business    this employee's own instructions (employees.instructions), if it has any
     # Batches     the Pipeline's courses and batches, if any (an employee on the placement job only)
+    # Offerings   what the business offers, approved (offerings, migrations/0077, 30 Dec 2026): for every
+                  industry, its own details; a price detail left out for an employee that never says one
     # Prices      how it talks about prices: the employee's or the business's price rule (voice_agent/prices.py,
                   29 Dec 2026)
 
@@ -236,6 +240,57 @@ BATCHES_LEAD = ("The courses and batches you may speak of. Today's date is in yo
 MODES = {"offline": "in class", "online": "online", "both": "in class or online"}
 
 
+PROFILE_LEAD = "The business's details, as the owner gave them. Take them as part of what you know:"
+PROFILE_LINES = (("about", "About the business"), ("locations", "Where it is"), ("hours", "Opening hours"),
+                 ("phone", "Phone"), ("email", "Email"), ("website", "Website"),
+                 ("speaking", "How the business likes callers spoken to"))
+PROFILE_LIMITS = {"about": 600, "locations": 300, "hours": 200, "phone": 40, "email": 120, "website": 200,
+                  "speaking": 300}
+OFFERINGS_LEAD = ("What the business offers ({label}), as the owner approved it. Speak of these only as written "
+                  "here; for anything not here, say the team will confirm it:")
+OFFERINGS_MAX = 60  # the most offerings one prompt carries
+
+
+def profile_block(profile: dict | None) -> str:
+    """The business profile as the prompt's Profile section; "" when it says nothing."""
+    profile = profile or {}
+    lines = []
+    for key, label in PROFILE_LINES:
+        value = clean_line(str(profile.get(key) or ""), PROFILE_LIMITS[key])
+        if value:
+            lines.append(f"- {label}: {value}")
+    return "\n".join([PROFILE_LEAD, *lines]) if lines else ""
+
+
+def offerings_block(offerings: list[dict], fields: list[dict], label: str, price_policy: str) -> str:
+    """The approved offerings as the prompt's Offerings section, in the owner's order; "" when there are none. A
+    detail marked as a price, or one stating a price, is left out for an employee that never says one ('team')."""
+    lines = []
+    for o in offerings[:OFFERINGS_MAX]:
+        name = clean_line(o.get("name", ""), 120)
+        if not name or o.get("status", "approved") != "approved":
+            continue
+        head = name + (f" ({clean_line(o['category'], 60)})" if clean_line(o.get("category", ""), 60) else "")
+        parts = []
+        description = clean_line(o.get("description", ""), 600).rstrip(".")
+        if description and not (price_policy == "team" and prices.is_price_fact("", description)):
+            parts.append(description + ".")
+        details = o.get("details") or {}
+        bits = []
+        for f in fields:
+            value = clean_line(str(details.get(f.get("key", "")) or ""), 200).rstrip(".")
+            if not value:
+                continue
+            if price_policy == "team" and (f.get("price") or prices.is_price_fact("", value)):
+                continue
+            bits.append(f"{clean_line(f.get('label', ''), 40)}: {value}")
+        if bits:
+            parts.append("; ".join(bits) + ".")
+        lines.append(f"- {head}" + (": " + " ".join(parts) if parts else ""))
+    lead = OFFERINGS_LEAD.format(label=clean_line(label, 40).lower() or "products and services")
+    return "\n".join([lead, *lines]) if lines else ""
+
+
 def instructions_block(text: str, limit: int = INSTRUCTIONS_MAX) -> str:
     """The owner's instructions as the prompt's Business section: line breaks kept (at most one empty line in a
     row), each line tidied, no control characters, no heading marks at a line's start, at most `limit` characters."""
@@ -274,13 +329,18 @@ def batches_block(batches: list[dict]) -> str:
 
 
 def compose(employee: dict, fields: list[dict], workspace: dict, facts: int = 1, *, topics: set[str] | None = None,
-            tested: bool | None = None, batches: list[dict] | None = None) -> tuple[dict, str]:
+            tested: bool | None = None, batches: list[dict] | None = None,
+            offerings: list[dict] | None = None) -> tuple[dict, str]:
     """(settings, system_prompt) for `employee` (an employees row as a dict), its `fields`
     (employee_fields rows, in order) in `workspace` ({"name", "city"}). NotReady if it lacks
     something; ValueError if its template is broken. The owner's own instructions
     (employees.instructions) and the workspace's `batches` (pipeline_batches rows), if any, are its
-    "# Business" and "# Batches" sections (the Pipeline's Train the AI page, 25 Dec 2026)."""
-    missing = check(employee, fields, workspace, facts + len(batches or []), topics=topics, tested=tested)
+    "# Business" and "# Batches" sections (the Pipeline's Train the AI page, 25 Dec 2026). The workspace's
+    profile and its approved `offerings` (with its offer_label and offer_fields) are "# Profile" and "# Offerings"
+    (30 Dec 2026)."""
+    approved = [o for o in offerings or [] if o.get("status", "approved") == "approved"]
+    missing = check(employee, fields, workspace, facts + len(batches or []) + len(approved), topics=topics,
+                    tested=tested)
     if missing:
         raise NotReady("Before it can go live, it needs " + ", ".join(missing) + ".")
     job = catalogue.job(employee["job_type"])
@@ -301,11 +361,16 @@ def compose(employee: dict, fields: list[dict], workspace: dict, facts: int = 1,
     business_text = instructions_block(employee.get("instructions") or "")
     batches_text = batches_block(batches or [])
     price_policy = prices.policy_of(employee.get("price_policy"), workspace.get("price_policy"))
+    profile_text = profile_block(workspace.get("profile"))
+    offerings_text = offerings_block(approved, workspace.get("offer_fields") or [], workspace.get("offer_label") or "",
+                                     price_policy)
     prompt = "\n\n".join([
         f"# Identity\n{identity}",
         *([f"# Company\n{COMPANY_LEAD}\n{company_text}"] if company_text else []),
+        *([f"# Profile\n{profile_text}"] if profile_text else []),
         *([f"# Business\n{BUSINESS_LEAD}\n{business_text}"] if business_text else []),
         *([f"# Batches\n{batches_text}"] if batches_text else []),
+        *([f"# Offerings\n{offerings_text}"] if offerings_text else []),
         f"# Prices\n{prices.RULES[price_policy]}",
         f"# Style\n{style(parts['Style'], employee.get('script_style') or 'professional')}",
         f"# Task\n{task(employee.get('steps') or [], fields, employee.get('script_strictness', 'balanced'), employee.get('unknown_action') or 'confirm')}",

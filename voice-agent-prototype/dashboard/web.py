@@ -54,7 +54,7 @@ from email.policy import HTTP
 from markupsafe import Markup, escape
 
 from dashboard import whatsapp, whatsapp_api, whatsapp_brain, whatsapp_web
-from dashboard import actions, activity, ai_skip, knowledge_health, pipeline, pipeline_bell, pipeline_bookings, pipeline_calls, pipeline_live, pipeline_outcomes, pipeline_pilot as pilot_checklist, pipeline_reports, pipeline_sheet, pipeline_team_updates, pipeline_train, pipeline_upload, pipeline_wa_auto, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, instructions, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
+from dashboard import actions, activity, ai_skip, business, knowledge_health, pipeline, pipeline_bell, pipeline_bookings, pipeline_calls, pipeline_live, pipeline_outcomes, pipeline_pilot as pilot_checklist, pipeline_reports, pipeline_sheet, pipeline_team_updates, pipeline_train, pipeline_upload, pipeline_wa_auto, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, instructions, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, schedule, test_calls, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, backend_of, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -86,7 +86,7 @@ NAV = (
     ("Pipeline", (("/pipeline", "Pipeline", "funnel"),)),
     ("Outreach", (("/calls-out", "Outbound calls", "callout"),)),
     ("Insights", (("/performance", "Performance", "performance"),)),
-    ("Workspace", (("/settings", "Settings", "settings"), ("/billing", "Numbers & credits", "billing"),
+    ("Workspace", (("/business", "Business profile", "building"), ("/settings", "Settings", "settings"), ("/billing", "Numbers & credits", "billing"),
                    ("/activity", "Activity", "activity"))),
 )
 PAGE_SIZE = 15  # rows a page on Leads and Conversations
@@ -4517,6 +4517,59 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         except employees.Refused as exc:
             return with_error(back_to(employee_id, "", "prices"), str(exc))
         return RedirectResponse(back_to(employee_id, "", "prices", prices="saved"), status_code=303)
+
+    # ------------------------------------------------------------------ the business profile (phase 4)
+
+    @app.get("/business")
+    async def business_page(request: Request) -> Response:
+        """The business profile, its industry's suggestions, and what it offers (dashboard/business.py)."""
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        return await page(request, "/business", "business.html", {
+            "b": await business.load(db, session), "error": request.query_params.get("error", "")[:300],
+            "done": request.query_params.get("saved", ""), "open_id": request.query_params.get("open", "")})
+
+    async def business_form(request: Request, run, anchor: str, done: str) -> Response:
+        fields = await form(request, BIG_FORM_BYTES)
+        if fields is None:
+            return forbidden()
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        try:
+            await run(session, fields)
+        except business.Refused as exc:
+            return with_error(f"/business#{anchor}", str(exc))
+        return RedirectResponse(f"/business?saved={done}#{anchor}", status_code=303)
+
+    @app.post("/business/profile")
+    async def business_profile(request: Request) -> Response:
+        return await business_form(request, lambda s, f: business.save_profile(db, s, f, client_ip(request)),
+                                   "profile", "profile")
+
+    @app.post("/business/fields")
+    async def business_fields(request: Request) -> Response:
+        async def run(s, f):
+            if f.get("action") == "suggested":
+                await business.use_suggested(db, s, client_ip(request))
+            else:
+                await business.save_fields(db, s, f, client_ip(request))
+        return await business_form(request, run, "fields", "fields")
+
+    @app.post("/business/offerings")
+    async def business_offering_add(request: Request) -> Response:
+        return await business_form(request, lambda s, f: business.save_offering(db, s, f, client_ip(request)),
+                                   "offerings", "added")
+
+    @app.post("/business/offerings/{offering_id}")
+    async def business_offering(request: Request, offering_id: str) -> Response:
+        async def run(s, f):
+            if f.get("action") == "remove":
+                await business.remove_offering(db, s, offering_id, client_ip(request))
+            else:
+                await business.save_offering(db, s, f, client_ip(request), offering_id)
+        return await business_form(request, run, "offerings", "offering")
 
     @app.post("/employees/{employee_id}/questions")
     async def employee_questions(request: Request, employee_id: str) -> Response:

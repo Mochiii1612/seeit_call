@@ -108,6 +108,17 @@ INDUSTRIES = (
     Industry("solar", "Solar & rooftop power", "sun", True, "a rooftop solar company",
              "rooftop solar, subsidy and site surveys", (), "Rooftop solar enquiries, subsidy and site surveys",
              ("solar", "rooftop", "panel", "inverter", "subsidy")),
+    # AI Employee 2.0 phase 4 (30 Dec 2026): the brief's two kinds not yet here.
+    Industry("recruitment", "Recruitment & staffing", "briefcase", True, "a recruitment and staffing agency",
+             "job openings, eligibility and interviews", ("Promising a job, a salary or an interview result",),
+             "Job openings, candidate enquiries and interviews",
+             ("recruitment", "recruiter", "staffing", "manpower", "hiring agency", "job opening", "vacancy",
+              "vacancies", "job seeker", "candidate", "hr agency")),
+    Industry("services", "Professional services", "clipboard", True, "a professional services firm",
+             "services, documents and appointments", ("Giving legal, tax or financial advice on a call",),
+             "Appointments, services and documents needed",
+             ("chartered accountant", "ca firm", "accountant", "lawyer", "advocate", "legal", "tax", "gst", "audit",
+              "consultant", "consulting", "notary", "agency")),
     Industry("other", "Any other business", "spark", True, "a business", "your business", (),
              "Describe it below, or start here and change it later"),
 )

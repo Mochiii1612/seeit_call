@@ -114,6 +114,20 @@
   </section>
   {% endif %}
 
+  {% if offered is defined %}
+  <section class="kn-card v3-card kn-business" aria-labelledby="business-heading">
+    <div class="kn-head">
+      <span class="kn-icon" aria-hidden="true">{{ icon("building", 20) }}</span>
+      <div><h2 id="business-heading" class="kn-title">Business profile and what you offer</h2>
+        <p class="kn-sub">Shared by all your AI employees.
+          {%- if profile_filled %} The business profile is filled in{% else %} No business profile yet{% endif %};
+          {{ offered.approved }} offering{{ "" if offered.approved == 1 else "s" }} approved for calls
+          {%- if offered.drafts %}, {{ offered.drafts }} still draft{% endif %}.</p></div>
+      <a class="btn btn-quiet btn-small kn-business-link" href="/business">Open{{ icon("chev-right", 14) }}</a>
+    </div>
+  </section>
+  {% endif %}
+
   <section class="kn-card v3-card" id="prices" aria-labelledby="prices-heading">
     <div class="kn-head">
       <span class="kn-icon" aria-hidden="true">{{ icon("rupee", 20) }}</span>
@@ -261,7 +275,9 @@
           <span class="kn-fact-meta">
             <label class="sr-only" for="topic-{{ f.id }}">Topic of fact {{ loop.index }}</label>
             <select class="kn-fact-topic" name="topic_{{ f.id }}" id="topic-{{ f.id }}" {% if not editable %}disabled{% endif %}>
-              {% for key, name in fact_topics.items() %}<option value="{{ key }}" {% if (f.topic or "") == key %}selected{% endif %}>{{ name }}</option>{% endfor %}
+              {%- set choices = topic_choices if topic_choices is defined else fact_topics %}
+              {% for key, name in choices.items() %}<option value="{{ key }}" {% if (f.topic or "") == key %}selected{% endif %}>{{ name }}</option>{% endfor %}
+              {% if f.topic and f.topic not in choices %}<option value="{{ f.topic }}" selected>{{ fact_topics.get(f.topic) or f.topic }}</option>{% endif %}
             </select>
             <label class="kn-fact-until"><span>Valid until</span>
               <input type="date" name="until_{{ f.id }}" value="{{ f.expires_on.isoformat() if f.expires_on else '' }}" {% if not editable %}readonly{% endif %}></label>

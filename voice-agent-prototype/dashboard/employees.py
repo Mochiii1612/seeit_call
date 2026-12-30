@@ -31,7 +31,8 @@ import re
 import uuid
 from datetime import date, datetime
 
-from dashboard import activity, catalogue, compose, drafting, knowledge_health, onboarding, performance
+from dashboard import (activity, business, catalogue, compose, drafting, industries, knowledge_health, onboarding,
+                       performance)
 from dashboard.assistant import FactDraft, risk
 from dashboard.clips import ClipError, Recorder
 from dashboard.auth import Session
@@ -307,8 +308,12 @@ async def load(db: Database, session: Session, employee_id: str, *, require_test
                                " WHERE v.workspace_id = %(ws)s AND v.employee_id = %(id)s ORDER BY v.n DESC", id=eid)
         number = await q.one("SELECT e164 FROM phone_numbers WHERE workspace_id = %(ws)s AND employee_id = %(id)s"
                              " AND status = 'active' ORDER BY created_at LIMIT 1", id=eid)
-        workspace = await q.one("SELECT name, city, instructions, instructions_at, price_policy FROM workspaces"
-                                " WHERE id = %(ws)s")
+        workspace = await q.one("SELECT name, city, instructions, instructions_at, price_policy, industry, profile"
+                                " FROM workspaces WHERE id = %(ws)s")
+        # What the business offers that reaches this employee's calls (30 Dec 2026, phase 4).
+        offered = await q.one("SELECT count(*) FILTER (WHERE status = 'approved') AS approved,"
+                              " count(*) FILTER (WHERE status = 'draft') AS drafts FROM offerings"
+                              " WHERE workspace_id = %(ws)s AND (employee_id IS NULL OR employee_id = %(id)s)", id=eid)
         # Questions callers asked on its calls that it couldn't answer, or (kind 'price') the price of an employee
         # that never says one, not yet answered or dismissed (29 Dec 2026, phase 2).
         asked = await q.all(
@@ -349,6 +354,10 @@ async def load(db: Database, session: Session, employee_id: str, *, require_test
         "price_policy": policy, "own_price_policy": employee["price_policy"],
         "business_price_policy": workspace["price_policy"],
         "call_questions": call_questions, "price_questions": price_questions,
+        # The business profile and offerings (phase 4) and the fact topics its industry suggests.
+        "offered": offered, "profile_filled": bool(compose.profile_block(workspace["profile"])),
+        "topic_choices": industries.topics_for(workspace["industry"] or (catalogue.job(employee["job_type"]).industry
+                                                                          if catalogue.job(employee["job_type"]) else "")),
         "health": knowledge_health.health(facts, sources, len(call_questions), len(price_questions), policy, on,
                                           datetime.now(knowledge_health.INDIA), eid),
     }
@@ -850,7 +859,7 @@ async def save_facts(db: Database, session: Session, employee_id: str, form: dic
             text = clean_line(form[f"text_{key}"], catalogue.LIMITS["fact"]) or fact["text"]
             on = form.get(f"on_{key}") == "1"
             topic = form.get(f"topic_{key}", fact["topic"] or "")
-            topic = topic if topic in knowledge_health.TOPICS else (fact["topic"] or "")
+            topic = topic if topic in industries.ALL_TOPICS else (fact["topic"] or "")
             until = _day(form[f"until_{key}"]) if f"until_{key}" in form else fact["expires_on"]
             if (text, on, topic, until) == (fact["text"], fact["enabled"], fact["topic"] or "", fact["expires_on"]):
                 continue
@@ -976,7 +985,7 @@ async def add_fact(db: Database, session: Session, employee_id: str, text: str, 
                            " %(note)s, %(kind)s, %(position)s, %(user)s, %(topic)s, %(keywords)s, now(), %(user)s) RETURNING id",
                            id=eid, text=text, flagged=bool(why), why=why, kind="answer" if answers else "manual",
                            note=MANUAL_SOURCE, position=count["last"] + 1, user=session.user_id,
-                           topic=topic if topic in knowledge_health.TOPICS else "", keywords=list(keywords)[:12])
+                           topic=topic if topic in industries.ALL_TOPICS else "", keywords=list(keywords)[:12])
         if answers:
             await q.execute("UPDATE unanswered_questions SET resolved_fact_id = %(fact)s WHERE workspace_id = %(ws)s"
                             " AND employee_id = %(id)s AND id = ANY(%(ids)s) AND resolved_fact_id IS NULL",
@@ -1271,7 +1280,9 @@ async def _composed(q, eid, *, ready_checks: bool = False, require_test_call: bo
     employee = await _employee(q, eid, lock=True)
     if employee is None:
         raise Refused("No such employee in this workspace.")
-    workspace = await q.one("SELECT name, city, pipeline, instructions, price_policy FROM workspaces WHERE id = %(ws)s")
+    workspace = await q.one("SELECT name, city, pipeline, instructions, price_policy, profile, offer_label, offer_fields,"
+                            " industry FROM workspaces WHERE id = %(ws)s")
+    workspace = {**workspace, **business.offer_setup(workspace)}
     fields = await q.all("SELECT key, label, ask, required, noted FROM employee_fields WHERE workspace_id = %(ws)s"
                          " AND employee_id = %(id)s ORDER BY position, key", id=eid)
     # The Pipeline's batches (25 Dec 2026) are the workspace's, spoken of only by its employees on the placement job
@@ -1287,9 +1298,13 @@ async def _composed(q, eid, *, ready_checks: bool = False, require_test_call: bo
                                       knowledge_health.today())
     topics, tested = (await _readiness(q, eid, employee, facts, require_test_call) if ready_checks
                       else (None, None))
+    # What the business offers (30 Dec 2026): approved, for every employee or for this one.
+    offerings = await q.all("SELECT name, category, description, details, status FROM offerings WHERE workspace_id = %(ws)s"
+                            " AND status = 'approved' AND (employee_id IS NULL OR employee_id = %(id)s)"
+                            " ORDER BY position, created_at", id=eid)
     try:
         settings, prompt = compose.compose(employee, fields, workspace, len(facts), topics=topics, tested=tested,
-                                           batches=batches)
+                                           batches=batches, offerings=offerings)
     except compose.NotReady as exc:
         raise Refused(str(exc)) from None
     return employee, {"settings": settings, "prompt": prompt}, facts

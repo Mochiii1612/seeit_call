@@ -1,0 +1,213 @@
+{% extends "app.html" %}
+{% block title %}Callvilo · Business profile{% endblock %}
+{% block inner_class %} biz-page{% endblock %}
+{#- The business profile (AI Employee 2.0 phase 4, 30 Dec 2026; dashboard/business.py, dashboard/industries.py):
+    what every AI employee says about the business, its industry's suggestions, and what it offers. Each change
+    reaches calls at each employee's next publish. -#}
+{% block main %}
+<div class="page-head biz-head">
+  <div>
+    <h1>Business profile</h1>
+    <p class="page-sub">What all your AI employees know about {{ b.ws.name }}. A change reaches calls when you publish each employee.</p>
+  </div>
+</div>
+{% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+{% set notices = {"profile": "Profile saved. Publish your AI employees to put it in their calls.",
+                  "fields": "Saved. Publish your AI employees to put the change in their calls.",
+                  "added": "Added. If it is approved, publish your AI employees to put it in their calls.",
+                  "offering": "Saved. Publish the AI employees it is for to put the change in their calls."} %}
+{% if done in notices %}<div class="alert alert-notice" role="status">{{ notices[done] }}</div>{% endif %}
+{% if not b.editable %}<p class="biz-readonly">{{ icon("lock", 14) }}Only the workspace's owner or a manager can change the business profile.</p>{% endif %}
+
+<div class="biz-grid">
+  <section class="v3-card biz-card" id="profile" aria-labelledby="profile-title">
+    <div class="kn-head">
+      <span class="kn-icon" aria-hidden="true">{{ icon("building", 20) }}</span>
+      <div><h2 id="profile-title" class="kn-title">Profile</h2>
+        <p class="kn-sub">{{ b.filled }} of {{ b.profile_lines | count }} filled in. Leave out anything callers shouldn't hear.</p></div>
+    </div>
+    <form method="post" action="/business/profile" class="biz-form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <fieldset {% if not b.editable %}disabled{% endif %}>
+      <label class="field-label">Industry
+        <select name="industry" class="field">
+          <option value="" {% if not b.industry_saved %}selected{% endif %}>{% if b.industry and not b.industry_saved %}Not picked (suggested: {{ b.industry_name }}){% else %}Not picked{% endif %}</option>
+          {% for i in b.industries %}<option value="{{ i.key }}" {% if b.industry_saved and b.ws.industry == i.key %}selected{% endif %}>{{ i.name }}</option>{% endfor %}
+        </select>
+        <span class="field-hint">Suggests what to record about what you offer, and how to sort your facts.</span>
+      </label>
+      <label class="field-label">About the business
+        <textarea name="about" class="field" rows="3" maxlength="{{ b.limits.about }}" placeholder="{{ b.template.about }}">{{ b.profile.about or "" }}</textarea>
+      </label>
+      <label class="field-label">Where you are
+        <input name="locations" class="field" maxlength="{{ b.limits.locations }}" value="{{ b.profile.locations or '' }}" placeholder="Branches, areas you serve, landmarks">
+      </label>
+      <label class="field-label">Opening hours
+        <input name="hours" class="field" maxlength="{{ b.limits.hours }}" value="{{ b.profile.hours or '' }}" placeholder="Mon-Sat 10 am to 7 pm, Sunday closed">
+      </label>
+      <div class="biz-two">
+        <label class="field-label">Phone callers can be given
+          <input name="phone" class="field" maxlength="{{ b.limits.phone }}" value="{{ b.profile.phone or '' }}" inputmode="tel" autocomplete="off">
+        </label>
+        <label class="field-label">Email
+          <input name="email" class="field" type="email" maxlength="{{ b.limits.email }}" value="{{ b.profile.email or '' }}" autocomplete="off">
+        </label>
+      </div>
+      <label class="field-label">Website
+        <input name="website" class="field" maxlength="{{ b.limits.website }}" value="{{ b.profile.website or '' }}" inputmode="url" placeholder="yourbusiness.in" autocomplete="off">
+      </label>
+      <fieldset class="biz-langs">
+        <legend class="field-label">Languages your team speaks</legend>
+        {% for code in b.languages %}
+        <label class="biz-lang"><input type="checkbox" name="lang_{{ code }}" value="1" {% if code in (b.profile.languages or []) %}checked{% endif %}>{{ b.language_name(code) }}</label>
+        {% endfor %}
+      </fieldset>
+      <label class="field-label">How you like callers spoken to
+        <input name="speaking" class="field" maxlength="{{ b.limits.speaking }}" value="{{ b.profile.speaking or '' }}" placeholder="Warm and respectful; call elders 'garu'; never rush a caller">
+      </label>
+      </fieldset>
+      {% if b.editable %}<button class="btn btn-primary" type="submit">Save profile</button>{% endif %}
+    </form>
+  </section>
+
+  <section class="v3-card biz-card" id="industry" aria-labelledby="industry-title">
+    <div class="kn-head">
+      <span class="kn-icon" aria-hidden="true">{{ icon("sparkles", 20) }}</span>
+      <div><h2 id="industry-title" class="kn-title">Suggested for {{ b.industry_name or "any business" }}</h2>
+        <p class="kn-sub">Suggestions only: change any of it to suit how you work.</p></div>
+    </div>
+    <h3 class="biz-h3">What you offer: {{ b.template.offer_label | lower }}</h3>
+    <ul class="biz-chips">{% for f in b.suggested_fields %}<li>{{ f.label }}{% if f.price and "price" not in f.label | lower %} <span class="biz-price">price</span>{% endif %}</li>{% endfor %}</ul>
+    <h3 class="biz-h3">Topics for your facts</h3>
+    <ul class="biz-chips">{% for key, name in b.topics.items() if key %}<li>{{ name }}</li>{% endfor %}</ul>
+    <h3 class="biz-h3">AI employees for this kind of business</h3>
+    <ul class="biz-jobs">
+      {% for j in b.jobs %}<li><strong>{{ j.title }}</strong>{% if not j.available %} <span class="biz-soon">{{ j.why_not }}</span>{% endif %}<span>{{ j.description }}</span></li>{% endfor %}
+    </ul>
+    <a class="btn btn-quiet btn-small" href="/hire">{{ icon("hire", 15) }}Hire an AI employee</a>
+  </section>
+</div>
+
+<section class="v3-card biz-card" id="offerings" aria-labelledby="offerings-title">
+  <div class="kn-head">
+    <span class="kn-icon" aria-hidden="true">{{ icon("tag", 20) }}</span>
+    <div><h2 id="offerings-title" class="kn-title">{{ b.offer_label }}</h2>
+      <p class="kn-sub">{{ b.approved }} approved for calls{% if b.drafts %}, {{ b.drafts }} draft{{ "" if b.drafts == 1 else "s" }} (not in calls yet){% endif %}. Your AI employees say only what is written here.{% if b.price_note %} Prices are kept off calls by your price rule.{% endif %}</p></div>
+  </div>
+
+  {% macro offering_fields(o) %}
+    <div class="biz-two">
+      <label class="field-label">Name
+        <input name="name" class="field" maxlength="{{ b.limits.name }}" required value="{{ o.name if o else '' }}"></label>
+      <label class="field-label"><span>Category <span class="field-optional">(optional)</span></span>
+        <input name="category" class="field" maxlength="{{ b.limits.category }}" value="{{ o.category if o else '' }}"
+               placeholder="{{ b.template.categories | join(', ') if b.template.categories else '' }}" list="biz-categories"></label>
+    </div>
+    <label class="field-label"><span>Description <span class="field-optional">(optional)</span></span>
+      <textarea name="description" class="field" rows="2" maxlength="{{ b.limits.description }}">{{ o.description if o else '' }}</textarea></label>
+    <div class="biz-details">
+      {% for f in b.offer_fields %}
+      <label class="field-label"><span>{{ f.label }}{% if f.price and "price" not in f.label | lower %} <span class="biz-price">price</span>{% endif %}</span>
+        <input name="d_{{ f.key }}" class="field" maxlength="{{ b.limits.value }}" value="{{ (o.details or {}).get(f.key, '') if o else '' }}"></label>
+      {% endfor %}
+    </div>
+    <div class="biz-two">
+      <label class="field-label">For
+        <select name="employee" class="field">
+          <option value="">Every AI employee</option>
+          {% for e in b.employees %}<option value="{{ e.id }}" {% if o and o.employee_id == e.id %}selected{% endif %}>{{ e.name }} only</option>{% endfor %}
+        </select></label>
+      <label class="field-label">Status
+        <select name="status" class="field">
+          <option value="draft" {% if o and o.status == "draft" %}selected{% endif %}>Draft: not in calls</option>
+          <option value="approved" {% if not o or o.status == "approved" %}selected{% endif %}>Approved: in calls</option>
+        </select></label>
+    </div>
+  {% endmacro %}
+
+  {% if b.template.categories %}<datalist id="biz-categories">{% for c in b.template.categories %}<option value="{{ c }}">{% endfor %}</datalist>{% endif %}
+
+  {% if b.offerings %}
+  <ul class="biz-offers">
+    {% for o in b.offerings %}
+    <li class="biz-offer is-{{ o.status }}">
+      <details {% if open_id == (o.id | string) %}open{% endif %}>
+        <summary>
+          <span class="biz-offer-main">
+            <strong>{{ o.name }}</strong>{% if o.category %}<span class="biz-offer-cat">{{ o.category }}</span>{% endif %}
+            <span class="biz-offer-sum">{% for f in b.offer_fields if (o.details or {}).get(f.key) %}{{ f.label }}: {{ o.details[f.key] }}{% if not loop.last %} · {% endif %}{% endfor %}</span>
+          </span>
+          <span class="biz-offer-tags">
+            <span class="act-state is-{{ 'on' if o.status == 'approved' else 'off' }}">{{ icon("check" if o.status == "approved" else "pencil", 13) }}{{ "In calls" if o.status == "approved" else "Draft" }}</span>
+            <span class="act-scope">{{ (o.employee_name ~ " only") if o.employee_id else "Every AI employee" }}</span>
+          </span>
+        </summary>
+        <form method="post" action="/business/offerings/{{ o.id }}" class="biz-form biz-offer-form">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <fieldset {% if not b.editable %}disabled{% endif %}>{{ offering_fields(o) }}</fieldset>
+          {% if b.editable %}
+          <div class="biz-actions">
+            <button class="btn btn-primary btn-small" type="submit">Save</button>
+            <button class="btn btn-quiet btn-small biz-remove" type="submit" name="action" value="remove" formnovalidate>{{ icon("trash", 14) }}Remove</button>
+          </div>
+          {% endif %}
+          <p class="biz-updated">Last changed {{ when(o.updated_at, tz) }}</p>
+        </form>
+      </details>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="biz-empty">Nothing here yet. Add each {{ b.template.offer_one }} callers ask about, with its details: your AI employees then answer from it.</p>
+  {% endif %}
+
+  {% if b.editable %}
+  <details class="biz-add" {% if not b.offerings %}open{% endif %}>
+    <summary class="btn btn-quiet btn-small">{{ icon("plus", 15) }}Add {{ b.template.offer_one if not b.offer_own else "one" }}</summary>
+    <form method="post" action="/business/offerings" class="biz-form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      {{ offering_fields(none) }}
+      <button class="btn btn-primary btn-small" type="submit">Add</button>
+    </form>
+  </details>
+  {% endif %}
+</section>
+
+<section class="v3-card biz-card" id="fields" aria-labelledby="fields-title">
+  <div class="kn-head">
+    <span class="kn-icon" aria-hidden="true">{{ icon("sliders", 20) }}</span>
+    <div><h2 id="fields-title" class="kn-title">What each one records</h2>
+      <p class="kn-sub">{% if b.offer_own %}Your own list.{% else %}Suggested for {{ b.industry_name or "any business" }}.{% endif %} Rename, add or remove details; mark a price so it stays off calls when your price rule says so.</p></div>
+  </div>
+  <form method="post" action="/business/fields" class="biz-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <fieldset {% if not b.editable %}disabled{% endif %}>
+    <label class="field-label">What you call them
+      <input name="offer_label" class="field" maxlength="{{ b.limits.label }}" value="{{ b.ws.offer_label }}" placeholder="{{ b.template.offer_label }}"></label>
+    <ul class="biz-field-list">
+      {% for f in b.offer_fields %}
+      <li>
+        <label class="sr-only" for="fl-{{ f.key }}">Detail {{ loop.index }}</label>
+        <input id="fl-{{ f.key }}" name="label_{{ f.key }}" class="field field-small" maxlength="{{ b.limits.field }}" value="{{ f.label }}">
+        <label class="biz-check"><input type="checkbox" name="price_{{ f.key }}" value="1" {% if f.price %}checked{% endif %}>A price</label>
+        <label class="biz-check"><input type="checkbox" name="remove_{{ f.key }}" value="1">Remove</label>
+      </li>
+      {% endfor %}
+      {% if b.offer_fields | count < b.limits.fields %}
+      <li class="biz-field-new">
+        <label class="sr-only" for="fl-new">A new detail</label>
+        <input id="fl-new" name="new_label" class="field field-small" maxlength="{{ b.limits.field }}" placeholder="Add a detail">
+        <label class="biz-check"><input type="checkbox" name="new_price" value="1">A price</label>
+      </li>
+      {% endif %}
+    </ul>
+    </fieldset>
+    {% if b.editable %}
+    <div class="biz-actions">
+      <button class="btn btn-primary btn-small" type="submit">Save</button>
+      {% if b.offer_own %}<button class="btn btn-quiet btn-small" type="submit" name="action" value="suggested">Use the suggestion for {{ b.industry_name or "any business" }}</button>{% endif %}
+    </div>
+    {% endif %}
+  </form>
+</section>
+{% endblock %}

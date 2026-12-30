@@ -3007,3 +3007,25 @@ html[data-theme="dark"] .act-fails-list li:first-child { border-top: 0; }
 html[data-theme="dark"] .act-fails-list a { color: var(--v3-ink); }
 html[data-theme="dark"] .act-fails-list a:hover { color: var(--v3-blue); }
 html[data-theme="dark"] .act-fails-list span { color: var(--v3-muted); }
+html[data-theme="dark"] .biz-head .page-sub { color: var(--v3-muted); }
+html[data-theme="dark"] .biz-readonly { color: var(--v3-muted); }
+html[data-theme="dark"] .biz-form fieldset { border: 0; }
+html[data-theme="dark"] .biz-form .field-label { color: var(--v3-ink); }
+html[data-theme="dark"] .biz-form .field-hint, html[data-theme="dark"] .biz-form .field-optional { color: var(--v3-muted); }
+html[data-theme="dark"] .biz-lang, html[data-theme="dark"] .biz-check { color: var(--v3-ink); }
+html[data-theme="dark"] .biz-h3 { color: var(--v3-ink); }
+html[data-theme="dark"] .biz-chips li { background: var(--v3-blue-tint); color: var(--v3-blue); }
+html[data-theme="dark"] .biz-price { color: #F9A879; background: #3E3313; }
+html[data-theme="dark"] .biz-jobs li { color: var(--v3-muted); }
+html[data-theme="dark"] .biz-jobs strong { color: var(--v3-ink); }
+html[data-theme="dark"] .biz-soon { color: var(--v3-muted); }
+html[data-theme="dark"] .biz-offer { border-top: 1px solid var(--v3-line); }
+html[data-theme="dark"] .biz-offer:first-child { border-top: 0; }
+html[data-theme="dark"] .biz-offer-main strong { color: var(--v3-ink); }
+html[data-theme="dark"] .biz-offer-cat { color: var(--v3-muted); }
+html[data-theme="dark"] .biz-offer-sum { color: var(--v3-muted); }
+html[data-theme="dark"] .biz-offer.is-draft .biz-offer-main strong { color: var(--v3-muted); }
+html[data-theme="dark"] .biz-offer-form { background: var(--v3-soft, #14161E); }
+html[data-theme="dark"] .biz-remove { color: #EE847D; }
+html[data-theme="dark"] .biz-updated { color: var(--v3-muted); }
+html[data-theme="dark"] .biz-empty { color: var(--v3-muted); }

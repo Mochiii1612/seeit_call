@@ -110,6 +110,7 @@ def make_workspace(conn, name: str, phone: str) -> dict:
     conn.execute("INSERT INTO employee_instructions (workspace_id, employee_id, text) VALUES (%s, %s, 'words')",
                  (ws, ids["employee"]))
     conn.execute("INSERT INTO business_instructions (workspace_id, text) VALUES (%s, 'words')", (ws,))
+    conn.execute("INSERT INTO offerings (workspace_id, name) VALUES (%s, 'An offering')", (ws,))
     ids["person"] = q("INSERT INTO pipeline_people (workspace_id, phone, name) VALUES (%s, %s, %s) RETURNING id",
                       ws, "+9194" + phone[-8:], name)
     conn.execute("INSERT INTO pipeline_events (workspace_id, person_id, kind, call_id) VALUES (%s, %s, 'call', %s)",

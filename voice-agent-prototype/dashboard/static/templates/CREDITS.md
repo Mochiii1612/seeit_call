@@ -21,3 +21,5 @@ nothing from another site (its Content-Security-Policy is 'self' only).
 | finance.jpg | Tierra Mallorca | https://unsplash.com/photos/white-and-red-wooden-house-miniature-on-brown-table-rgJ1J8SDEAY |
 | solar.jpg | Nuno Marques | https://unsplash.com/photos/black-and-white-solar-panels-0GbrjL3vZF4 |
 | other.jpg | Sara Kozak | https://unsplash.com/photos/green-storefront-with-open-signs-and-plants-oQF86wU7UDc |
+| recruitment.jpg | Sara Kozak | https://unsplash.com/photos/green-storefront-with-open-signs-and-plants-oQF86wU7UDc (other.jpg's photo, until one of its own) |
+| services.jpg | Sara Kozak | https://unsplash.com/photos/green-storefront-with-open-signs-and-plants-oQF86wU7UDc (other.jpg's photo, until one of its own) |
