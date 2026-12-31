@@ -54,6 +54,7 @@ from email.policy import HTTP
 from markupsafe import Markup, escape
 
 from dashboard import whatsapp, whatsapp_api, whatsapp_brain, whatsapp_web
+from dashboard import task_runs
 from dashboard import actions, activity, ai_skip, business, knowledge_health, pipeline, pipeline_bell, pipeline_bookings, pipeline_calls, pipeline_live, pipeline_outcomes, pipeline_pilot as pilot_checklist, pipeline_reports, pipeline_sheet, pipeline_team_updates, pipeline_train, pipeline_upload, pipeline_wa_auto, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, instructions, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, runtime, schedule, test_calls, tools, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, backend_of, make_cartesia_speaker, make_speaker
@@ -624,7 +625,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         """Every NOTICES_EVERY_S: with credits on, rent reminders to owners and numbers stopped when their
         rent is unpaid at 6 PM (dashboard/rent_notices.py); with email and ALERT_EMAIL, our daily summary
         (dashboard/daily_summary.py). Old notices are pruned once a day."""
-        pruned_day = None
+        pruned_day = task_runs_pruned = None
         while True:
             try:
                 async with task_observe.watch("worker.notices") as w:
@@ -646,6 +647,19 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                             await q.one("SELECT prune_notices() AS n")
                             await q.one("SELECT prune_outbound_calls() AS n")
                         pruned_day = number_buy.today()
+                    # TASK_RUNS: the attempts older than 90 days, once a day, in a section of its own: if the table or the function
+                    # is missing (rolled back) or the statement fails, the pruning above and the rest of the pass are not affected
+                    if settings.task_runs and task_runs_pruned != number_buy.today():
+                        task_runs_pruned = number_buy.today()
+                        try:
+                            async with db.identity() as q:
+                                gone = await q.one("SELECT prune_task_runs() AS n")
+                            if gone and gone["n"]:
+                                log.info("task runs: %d attempt(s) older than %d days deleted", gone["n"], task_runs.KEEP_DAYS)
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as exc:  # noqa: BLE001 - one try a day, never in the way of the notices
+                            log.warning("task runs: not pruned today: %s", type(exc).__name__)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - try again next time
@@ -696,6 +710,12 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                          task_observe.FLUSH_EVERY_S)
         else:
             log.info("task observe: off")
+        # TASK_RUNS=1: the workers' finished attempts are recorded for the business they were for, after each pass (dashboard/task_runs.py)
+        if settings.task_runs:
+            if task_runs.install(task_runs.Recorder(db)):
+                log.info("task runs: on (TASK_RUNS=1): finished attempts are recorded after each pass, kept %d days", task_runs.KEEP_DAYS)
+        else:
+            log.info("task runs: off")
         try:
             await auth.prune(db)
         except (psycopg.Error, PoolTimeout):
@@ -777,6 +797,7 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                 task.cancel()
         for task in list(reading):
             task.cancel()
+        await task_runs.shutdown()  # writes what is waiting, within a couple of seconds, before the pool closes
         await task_observe.shutdown()  # marks the loops stopped, within a couple of seconds, before the pool closes
         fetched.close()
         await db.close()

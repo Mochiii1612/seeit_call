@@ -1,0 +1,65 @@
+# Task runs (Phase 2c-2, Stage A, 30 Dec 2026)
+
+`task_runs` is a business's record of the **attempts** the background workers made for it: the dialer placing a call, the low-credit
+email going out, the Calendar adding an event. Stage A is the table and the recorder that fills it. **No worker writes to it yet**
+(Stage B: the dialer; Stage C: the low-credit email and the Calendar). It only records: nothing about any worker changes.
+
+| Part | Where | Switch |
+|---|---|---|
+| The table, `prune_task_runs()` | `dashboard/migrations/0085_task_runs.sql` | rollback: `docs/TASK_RUNS_ROLLBACK.sql` |
+| The recorder | `dashboard/task_runs.py` | `TASK_RUNS=1` (dashboard.env), `./deploy.sh task-runs on\|off\|status` |
+| Retention | the daily block of the notices loop in `dashboard/web.py` | the same |
+
+## What a row is, and is not
+
+One row per attempt that has **finished**: Vobiz said yes or no, the mailer took the message or refused it, Google accepted the event
+or did not. A claim, a schedule or a pass under way is not an attempt, and nothing is written while one is.
+
+It records *attempts*, not what became of the business operation. Whether the call was answered, the email read, or the event stayed
+in the calendar is the domain's own record (`outbound_calls`, `calls`, `pipeline_call_outcomes`, `leads`, `calendar_connections`),
+which remains the source of truth and is never copied. A row says: which capability, about which row (an id, no foreign key, so history
+outlives it), which try, when it was **due** (`scheduled_for`, so a late attempt shows) and when it **ran**, how it ended (status
+`succeeded`, `failed`, `timed_out`, `skipped`, `cancelled` and, if not a success, a category from a closed list) and a short sentence built
+from fixed words.
+
+Never stored: phone numbers, email addresses, provider messages, event ids, an exception's text (only its class name, if a plain
+identifier). The recorder cleans every sentence, and the table's CHECKs refuse a seven-digit run, `@`, `://` and secret-looking words.
+
+## Who can see and write what
+
+- Row-level security is **forced**; the policies admit only the current workspace. A business reads only its own rows.
+- The dashboard role has **INSERT and SELECT** and nothing else; the agent role has **no grant**; nobody has UPDATE, DELETE or TRUNCATE.
+- **Platform-only history cannot be stored**: `workspace_id` is not null and `capability_id` must be one of six (`worker.dialer`,
+  `schedule.callback_at_agreed_time`, `schedule.visit_reminder`, `schedule.pipeline_follow_ups`, `worker.low_credit_emails`,
+  `worker.google_calendar`). The wallets, the loss guard, retention, routing and the rest have no way in.
+- A row is unique per (workspace, capability, dedupe key); the same attempt written twice is a no-op.
+
+## How it is written, and what a failure costs
+
+A worker (from Stage B on) appends each finished attempt to a list in memory, and hands the list to the recorder after its pass.
+The recorder takes it without waiting, and writes it **after** the pass, by one short-lived task at a time: one transaction per
+workspace, each insert in its own savepoint (a row the table refuses costs only itself), the whole batch under 1.5 s. A batch that fails
+(a slow, locked or missing table, no database) is **dropped and counted, not retried**. After three failed batches in a row, attempts are
+dropped and counted for 60 s, then one batch is tried again; a success closes the breaker. The buffer holds at most 500. Failures are
+logged by class name only. An idle pass writes nothing. Flag off: no recorder, no list, no task, the table untouched.
+
+## Retention
+
+`prune_task_runs()` deletes rows **finished more than 90 days ago**, in every workspace, and nothing else. It takes no argument, so nothing
+can ask it to delete more; it pins its search path and names every object with its schema. The dashboard calls it once a day, inside the
+daily block of the notices loop, **in a section of its own**: if the table or the function is missing or the statement fails, the daily
+pruning of old notices and call-back rows and the rest of the pass are untouched, and nothing is retried before the next day. (The notices
+loop runs when credits are on, or email and an alert address are set up, as it does in production.)
+
+## Known gaps (accepted)
+
+- The 20-minute SQL sweep that gives up a call-back whose try never finished is a database-side event with no Python hook: it leaves its
+  result on `outbound_calls`, not a row here.
+- An attempt in flight when the dashboard is stopped is not recorded (a cancelled pass writes nothing).
+- A failed batch of rows is lost, not retried (a database that is down is down for the worker's own work too).
+
+## Rollout (each step the owner's to approve)
+
+Migrate and deploy; `./deploy.sh task-runs on` (restarts the dashboard alone); nothing is recorded until Stages B and C. `status` is
+read-only. Off again at any moment with `./deploy.sh task-runs off`. To remove the table: `docs/TASK_RUNS_ROLLBACK.sql` (touches nothing
+else: not `worker_state`, not the Phase 1 or Phase 2b tables).

@@ -32,7 +32,7 @@ ROUTE_EXCLUSIONS = {
 GET_ENTRY_WORDS = ("callback", "webhook", "answer", "stream", "resolve", "/b/", "/ops")
 
 # Task names no capability names, with the reason. (None today.)
-TASK_EXCLUSIONS: dict[str, str] = {"task observe": "observability"}
+TASK_EXCLUSIONS: dict[str, str] = {"task observe": "observability", "task runs": "observability"}
 
 SQL_FUNCTION_EXCLUSIONS = {
     "app_workspace": "identity", "app_user": "identity",

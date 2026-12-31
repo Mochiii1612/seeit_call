@@ -167,6 +167,9 @@
 #   ./deploy.sh task-observe on|off  the dashboard's and the agent's background loops note each pass they finish, so it is known whether
 #                        each is alive and whether its passes succeed (TASK_OBSERVE in both env files; off unless on; it only
 #                        watches). Restarts the dashboard at once and the agent when quiet.
+#   ./deploy.sh task-runs on|off|status  record the attempts the dashboard's background workers finish (a call placed, an email sent, an
+#                        event added) for the business they were for, kept 90 days (TASK_RUNS in dashboard.env; off unless on; it only
+#                        records). on|off restart the dashboard alone; status is read-only: the flag and the last day's attempts.
 #   ./deploy.sh workers  what they have noted: each loop's state (running, failing, stale, stopped), how long ago it last finished a
 #                        pass and last finished one without an error, and how many failed in a row (the last reporter's). Read-only; run on the server's database.
 #   ./deploy.sh search-validation on|off  refuse a web search request that is not what its schema says (SEARCH_VALIDATION;
@@ -232,7 +235,7 @@ LOCAL_TESTS=(test_deploy_files test_dashboard_db test_dashboard_auth test_dashbo
              test_dashboard_calendar test_numbers test_number_buy test_finance test_wallets
              test_grounding test_hire_v2 test_hire_doc test_employee_page test_test_calls test_number_requests test_rent_notices test_legal_pages test_calls_out test_outbound test_reminders
              test_campaigns test_campaign_scripts test_campaign_calls test_campaign_results test_campaign_contact test_privacy_exports test_whatsapp test_supabase test_recording_store
-             test_payments test_auto_release test_pipeline test_pipeline_people test_pipeline_whatsapp test_pipeline_calls test_pipeline_sheet test_pipeline_pilot test_pipeline_ui test_pipeline_upload test_pipeline_live test_pipeline_outcomes test_pipeline_wa_auto test_pipeline_bookings test_pipeline_team_updates test_pipeline_reports test_pipeline_journey test_instructions test_knowledge test_actions test_business test_ai_employee_2 test_runtime_report test_runtime_tab test_runtime_security test_capabilities test_tools_tab test_action_runs_db test_action_tracking_agent test_search_validation test_writer_tracking_guard test_task_observe test_task_observe_agent test_worker_state_db test_worker_state_instances)
+             test_payments test_auto_release test_pipeline test_pipeline_people test_pipeline_whatsapp test_pipeline_calls test_pipeline_sheet test_pipeline_pilot test_pipeline_ui test_pipeline_upload test_pipeline_live test_pipeline_outcomes test_pipeline_wa_auto test_pipeline_bookings test_pipeline_team_updates test_pipeline_reports test_pipeline_journey test_instructions test_knowledge test_actions test_business test_ai_employee_2 test_runtime_report test_runtime_tab test_runtime_security test_capabilities test_tools_tab test_action_runs_db test_action_tracking_agent test_search_validation test_writer_tracking_guard test_task_observe test_task_observe_agent test_worker_state_db test_worker_state_instances test_task_runs_db test_task_runs_recorder)
 DRAIN_MAX_S=900   # how long push and env wait for live calls to end
 
 # What push copies: the files git tracks in this directory, as they are on disk (the files
@@ -251,7 +254,7 @@ FORCE=0
 case "${1:-}" in
   owners|fingerprints) ;;  # take paths, for the tests
   # Take an argument of their own (on|off, a number, an employee id); each checks it itself.
-  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|runtime-report|runtime-tab|tools-tab|action-tracking|search-validation|task-observe|silence|max-call|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|calls-out|campaigns|campaign-calls|campaign-tests|pipeline|outbound|auto-release|vobiz-numbers|numbers-admin|email|whatsapp|razorpay-keys)
+  calls-to-pg|routing|keyterms|noisy-line|booking|facts-whole|repeat-guard|stt-finals|caller-memory|checklist|runtime-report|runtime-tab|tools-tab|action-tracking|search-validation|task-observe|task-runs|silence|max-call|latency|import-employee|assistant|greeting-clips|daily-limit|daily-limit-unpaid|call-costs|credits|vobiz-inventory|vobiz-api|numbers|hire-v2|test-calls|number-requests|calls-out|campaigns|campaign-calls|campaign-tests|pipeline|outbound|auto-release|vobiz-numbers|numbers-admin|email|whatsapp|razorpay-keys)
      [ -z "${3:-}" ] || { echo "unexpected ${3}: ./deploy.sh $1 takes one argument" >&2; exit 1; } ;;
   # Take two of their own (wallets floor 50, finance losses 7).
   wallets|finance)
@@ -1434,6 +1437,24 @@ except Exception: pass' 2>/dev/null)"
     ssh "$HOST" "systemctl restart trana-agent && sleep 3 && journalctl -u trana-agent --since '-10s' -o cat | grep -E 'task observe|TASK_OBSERVE' | tail -2"
     "$0" status
     ;;
+  task-runs)
+    case "${2:-}" in
+      on|off)
+        value="$([ "$2" = on ] && echo 1 || echo 0)"
+        ssh "$HOST" "[ -f $DASHBOARD_ENV ]" || { echo "  set the dashboard up first (./deploy.sh setup-dashboard); nothing changed" >&2; exit 1; }
+        result="$(printf '%s\n' "$value" | set_dashboard_env TASK_RUNS)" \
+          || { echo "  could not change $DASHBOARD_ENV; nothing changed" >&2; exit 1; }
+        restart_dashboard
+        echo "  TASK_RUNS=$value $([ "$result" = SAME ] && echo "(it already was)" || echo "saved"); the dashboard restarted (the agent did not)"
+        ;;
+      status)
+        ssh "$HOST" "printf '  flag     %s\n' \"\$(grep -E '^TASK_RUNS=' $DASHBOARD_ENV || echo 'TASK_RUNS unset (off)')\"; \
+          sudo -u postgres psql -d callvilo -X -q -c \"SELECT capability_id, status, count(*) AS attempts, max(finished_at) AS latest \
+          FROM task_runs WHERE finished_at > now() - interval '1 day' GROUP BY 1, 2 ORDER BY 1, 2\""
+        ;;
+      *) echo "  usage: ./deploy.sh task-runs on|off|status" >&2; exit 1 ;;
+    esac
+    ;;
   workers)
     ssh "$HOST" "sudo -u postgres psql -d callvilo -X -q -c \"SELECT process, worker_id AS worker, step, \
       worker_health(every_s, last_pass_at, last_ok_at, last_fail_at, consecutive_failures, stopped_at, first_seen_at, now()) AS state, \
@@ -1476,7 +1497,8 @@ except Exception: pass' 2>/dev/null)"
       if [ -z \"\$pg\" ]; then echo '  -        Postgres not listening'; \
       elif echo \"\$pg\" | grep -vqE '^(127\.0\.0\.1|\[::1\]):5432\$'; then echo '  CHECK    Postgres listens beyond this machine'; \
       else echo '  ok       Postgres listens on this machine only'; fi; \
-      f=/opt/trana/data/agent-db.env; [ -f \$f ] && printf '  %-8s %s\n' flags \"\$(grep -E '^(CALLS_TO_PG|ROUTING|STT_KEYTERMS|STT_SILENCE_MS|RUNTIME_REPORT|ACTION_TRACKING|SEARCH_VALIDATION|TASK_OBSERVE)=' \$f | tr '\n' ' ')\" || true"
+      f=/opt/trana/data/agent-db.env; [ -f \$f ] && printf '  %-8s %s\n' flags \"\$(grep -E '^(CALLS_TO_PG|ROUTING|STT_KEYTERMS|STT_SILENCE_MS|RUNTIME_REPORT|ACTION_TRACKING|SEARCH_VALIDATION|TASK_OBSERVE)=' \$f | tr '\n' ' ')\" || true; \
+      d=$DASHBOARD_ENV; [ -f \$d ] && printf '  %-8s %s\n' dash-flags \"\$(grep -E '^(TASK_OBSERVE|TASK_RUNS)=' \$d | tr '\n' ' ')\" || true"
     for addr in "$DOMAIN" "$APP_DOMAIN" "$IP"; do
       if curl -s -m 10 "https://$addr/health" | grep -q '"ok":true'; then
         echo "  ok       https://$addr/health from here (certificate valid)"
