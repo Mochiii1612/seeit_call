@@ -264,7 +264,9 @@ def privacy_and_registry(urls) -> None:
     check("no phone number we dialled or dialled from, address, provider message or planted secret is anywhere in task_runs",
           len(dialled) > 5 and not leaked and not any(p in dump for p in ("PLANTED", "sk-", "a@b.example", "9876543210", "mock-", "request_uuid")), leaked)
     claims = {e.id for e in capabilities.ENTRIES if "task_runs" in e.records_in}
-    check("the registry says the four dialer capabilities are noted in task_runs, and only those so far", claims == set(task_runs.HOOKED) and claims <= set(task_runs.CAPABILITIES), claims)
+    dialer_four = {"worker.dialer", "schedule.callback_at_agreed_time", "schedule.visit_reminder", "schedule.pipeline_follow_ups"}
+    check("the registry says the four dialer capabilities are noted in task_runs, and its claims are exactly the ones hooked so far",
+          dialer_four <= claims and claims == set(task_runs.HOOKED) and claims <= set(task_runs.CAPABILITIES), claims)
     check("each says what is and is not recorded", all("a claim is not an attempt" in capabilities.REGISTRY[c].tracking for c in claims))
 
 

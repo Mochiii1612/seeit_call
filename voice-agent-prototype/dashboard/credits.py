@@ -27,9 +27,11 @@ import csv
 import io
 import logging
 import re
+import time as clock
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+from dashboard.attempt_outcomes import email_attempt
 from dashboard.auth import Session
 from dashboard.db import Database
 from dashboard.leads import mask
@@ -214,9 +216,24 @@ def alert_email(alert: dict, dashboard_url: str) -> tuple[str, str]:
     return subject, body
 
 
-async def send_alerts(db: Database, mailer, prices: Pricing, dashboard_url: str, now: datetime | None = None) -> int:
+def note_email(attempts: list | None, mailer, alert, day: date, began_at: float, began: float, error: BaseException | None,
+               no_address: bool = False) -> None:
+    """TASK_RUNS: one finished low-credit email attempt, noted in memory right after the send returned or raised (or was skipped for want of
+    an address), for the pass's caller to hand to the recorder. Only for a mailer that really sends (SMTP): the print mailer writes to a
+    log and the disabled one never gets here. The claim is not an attempt and is not what is noted. Never raises, never changes the send."""
+    if attempts is None or getattr(mailer, "name", "") != "smtp":
+        return
+    try:
+        attempts.append(email_attempt(alert["workspace_id"], int(alert["threshold_paise"]), day, began_at, began, error, no_address=no_address))
+    except Exception:  # noqa: BLE001 - recording is only a record
+        pass
+
+
+async def send_alerts(db: Database, mailer, prices: Pricing, dashboard_url: str, now: datetime | None = None,
+                      attempts: list | None = None) -> int:
     """Claims today's low-credit alerts and emails each owner once; returns how many were sent.
-    Nothing is claimed while the sender is off."""
+    Nothing is claimed while the sender is off. `attempts` (TASK_RUNS, dashboard/task_runs.py): a list the finished send attempts are
+    appended to; None leaves everything as it was. A claim whose send fails is not given back (as before): that is not changed here."""
     if not mailer.enabled or not prices.low_credit:
         return 0
     today = (now or datetime.now(INDIA)).astimezone(INDIA).date()
@@ -228,12 +245,16 @@ async def send_alerts(db: Database, mailer, prices: Pricing, dashboard_url: str,
         if not alert["owner_email"]:
             log.warning("low credit in workspace %s (%s): its owner has no email address, not warned",
                         alert["workspace_id"], rupees(int(alert["balance_paise"])))
+            note_email(attempts, mailer, alert, today, clock.time(), clock.monotonic(), None, no_address=True)
             continue
         subject, body = alert_email(alert, dashboard_url)
+        began_at, began = clock.time(), clock.monotonic()
         try:
             await mailer.send(alert["owner_email"], subject, body)
             sent += 1
+            note_email(attempts, mailer, alert, today, began_at, began, None)
         except Exception as exc:  # noqa: BLE001 - one owner's email must not stop the others
             log.warning("low-credit email for workspace %s not sent: %s: %s", alert["workspace_id"],
                         type(exc).__name__, str(exc)[:200])
+            note_email(attempts, mailer, alert, today, began_at, began, exc)
     return sent

@@ -1,8 +1,8 @@
-# Task runs (Phase 2c-2, Stages A and B, 30-31 Dec 2026)
+# Task runs (Phase 2c-2, Stages A, B and C1, 30-31 Dec 2026)
 
 `task_runs` is a business's record of the **attempts** the background workers made for it: the dialer placing a call, the low-credit
-email going out, the Calendar adding an event. Stage A is the table and the recorder that fills it; **Stage B hooks the dialer**; Stage C
-will hook the low-credit email and the Calendar. It only records: nothing about any worker changes.
+email going out, the Calendar adding an event. Stage A is the table and the recorder that fills it; **Stage B hooks the dialer**; **Stage C1
+hooks the low-credit email**; C2 and C3 will hook the Calendar. It only records: nothing about any worker changes.
 
 | Part | Where | Switch |
 |---|---|---|
@@ -76,6 +76,31 @@ An attempt is recorded under the rule that scheduled it: a call-back as `schedul
 `schedule.visit_reminder`, a Pipeline call as `schedule.pipeline_follow_ups`, a campaign call as `worker.dialer`, with `scheduled_for` the
 time it was due. These are read from the queue row **by the recorder after the pass** (`resolve`), so the dialer reads nothing extra while
 it places calls; a queue row already pruned leaves the attempt under `worker.dialer` with no due time.
+
+## The low-credit email (Stage C1)
+
+`credits.send_alerts` takes an optional `attempts` list (the dashboard's loop passes `task_runs.collector()`, `None` with the flag off, and
+`send_alerts` then does exactly what it always did). **The attempt is noted right after the mailer has answered**, not when the alert is
+claimed: the claim is `credit_alerts`, written first and never given back (a failed send is **not** retried and the owner is not warned
+again that day; that existing behaviour is untouched, and a failed attempt here is its only visible trace).
+
+Only a mailer that really sends is recorded (**SMTP**). The print sender (a log line) and the disabled one (which never claims) are not.
+
+| What the relay did | The attempt |
+|---|---|
+| accepted the message | `succeeded`, "the mail relay accepted it". Accepted, **not** delivered or read. |
+| said no (refused recipient or sender, bad login, a 4xx/5xx reply to a command) | `failed` / `refused`: definitely not accepted |
+| never reached (connection refused, unknown host, a certificate that does not verify, no STARTTLS so nothing sent in the clear) | `failed` / `send_failed`: definitely not sent |
+| **every timeout**, a connection that ended or was reset, any other network error | `failed` / `unclear`: **the relay may have accepted it** |
+| the address is not an address (refused before any connection) | `failed` / `no_recipient` |
+| the owner has no email address (claimed, nothing to send to) | `skipped` / `no_recipient` |
+| any other error of ours | `failed` / `internal_error`, the class name only |
+
+All timeouts are uncertain on purpose: a timeout while connecting cannot be told from one after the message was sent, and reporting a
+message as definitely failed when the relay accepted it would mislead. No stage tracking was added to the mailer. The classifier is
+`dashboard/attempt_outcomes.py` (`classify_mail`); it never uses an exception's text, only its class and our own sentences, so no address,
+relay reply or password can be stored. One attempt per claim, so the key is the claim's own: `credit:{threshold in paise}:{India day}`.
+Under the capability `worker.low_credit_emails`, subject kind `credit_alert`, try 1, no due time (a claim is not a schedule).
 
 ## Known gaps (accepted)
 

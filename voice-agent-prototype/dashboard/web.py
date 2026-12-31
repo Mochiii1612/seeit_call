@@ -357,16 +357,18 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     async def alert_forever() -> None:
         """The low-credit emails (dashboard/credits.py), every ALERT_EVERY_S while email is on."""
         while True:
+            attempts = task_runs.collector()  # TASK_RUNS: None when off, and send_alerts then does exactly what it always did
             try:
                 async with task_observe.watch("worker.low_credit_emails") as w:
                     if (current := prices()) is not None:
-                        sent = w.count(await credits.send_alerts(db, mailer, current, settings.dashboard_url))
+                        sent = w.count(await credits.send_alerts(db, mailer, current, settings.dashboard_url, attempts=attempts))
                         if sent:
                             log.info("low-credit emails: %d sent", sent)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - try again next time
                 log.warning("low-credit emails: not checked this time: %s: %s", type(exc).__name__, str(exc)[:200])
+            task_runs.submit(attempts)  # after the pass, also one that failed part-way; a cancelled pass writes nothing; never waits
             await asyncio.sleep(ALERT_EVERY_S)
     calendar_api = calendar_api or gcal.GoogleCalendarApi(settings)
     sheet_api = sheet_api or pipeline_sheet.SheetsApi(settings)

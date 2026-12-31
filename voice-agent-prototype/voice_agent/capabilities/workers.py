@@ -143,9 +143,14 @@ ENTRIES = [replace(e, tracking=e.tracking + _NOTE, records_in=(*e.records_in, "w
            for e in ENTRIES]
 
 
-# With TASK_RUNS=1 each call attempt the dialer finishes (Vobiz accepted it, refused it, or gave no clear answer; never a claim, never a
-# call in mock mode) is also noted in task_runs, under the rule that scheduled it. The call's own outcome stays in outbound_calls and calls.
-_TASK_RUNS = {"worker.dialer"}
-_RUNS_NOTE = (" With TASK_RUNS=1 each call attempt is also noted in task_runs (accepted, refused or unclear; a claim is not an attempt); "
-              "what became of the call stays in outbound_calls and calls.")
-ENTRIES = [replace(e, tracking=e.tracking + _RUNS_NOTE, records_in=(*e.records_in, "task_runs")) if e.id in _TASK_RUNS else e for e in ENTRIES]
+# With TASK_RUNS=1 the attempts a worker finishes are also noted in task_runs, after its pass. What each worker notes, in words that say
+# what is NOT an attempt, and where what became of it stays:
+_TASK_RUNS_NOTES = {
+    "worker.dialer": (" With TASK_RUNS=1 each call attempt is also noted in task_runs (accepted, refused or unclear; a claim is not an attempt); "
+                      "what became of the call stays in outbound_calls and calls."),
+    "worker.low_credit_emails": (" With TASK_RUNS=1 each email attempt through the SMTP relay is also noted in task_runs: accepted, refused, not sent, or "
+                                 "uncertain (every timeout: the relay may have accepted it); a claim is not an attempt, and the print and disabled "
+                                 "senders are not recorded. Accepted is not delivered. The claim stays in credit_alerts as before."),
+}
+ENTRIES = [replace(e, tracking=e.tracking + _TASK_RUNS_NOTES[e.id], records_in=(*e.records_in, "task_runs")) if e.id in _TASK_RUNS_NOTES else e
+           for e in ENTRIES]
