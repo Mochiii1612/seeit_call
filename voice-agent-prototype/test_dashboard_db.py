@@ -141,6 +141,14 @@ def make_workspace(conn, name: str, phone: str) -> dict:
                  (ws, ids["user"]))
     conn.execute("INSERT INTO pipeline_team_updates (workspace_id, trigger, key, phone) VALUES (%s, 'test', 'k',"
                  " '+919800000001')", (ws,))
+    # The Automation Centre's four tables (0089): one automation, its run, a participant and an event, so each table has a row to hide.
+    conn.execute("INSERT INTO pipeline_automations (workspace_id, key) VALUES (%s, 'first_call')", (ws,))
+    run = q("INSERT INTO pipeline_automation_runs (workspace_id, automation_key, run_no) VALUES (%s, 'first_call', 1) RETURNING id", ws)
+    conn.execute("UPDATE pipeline_automations SET state = 'running', run_id = %s WHERE workspace_id = %s AND key = 'first_call'", (run, ws))
+    member = q("INSERT INTO pipeline_automation_members (workspace_id, run_id, automation_key, person_id, enrolled_how)"
+               " VALUES (%s, %s, 'first_call', %s, 'rule') RETURNING id", ws, run, ids["person"])
+    conn.execute("INSERT INTO pipeline_automation_events (workspace_id, automation_key, run_id, member_id, kind, actor_name)"
+                 " VALUES (%s, 'first_call', %s, %s, 'member_added', 'System')", (ws, run, member))
     return ids
 
 
