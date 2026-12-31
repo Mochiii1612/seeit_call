@@ -141,3 +141,11 @@ _NOTE = (" With TASK_OBSERVE=1 each pass is also noted in worker_state: whether 
          "and how many in a row failed (not what the pass did).")
 ENTRIES = [replace(e, tracking=e.tracking + _NOTE, records_in=(*e.records_in, "worker_state")) if e.id in _OBSERVED else e
            for e in ENTRIES]
+
+
+# With TASK_RUNS=1 each call attempt the dialer finishes (Vobiz accepted it, refused it, or gave no clear answer; never a claim, never a
+# call in mock mode) is also noted in task_runs, under the rule that scheduled it. The call's own outcome stays in outbound_calls and calls.
+_TASK_RUNS = {"worker.dialer"}
+_RUNS_NOTE = (" With TASK_RUNS=1 each call attempt is also noted in task_runs (accepted, refused or unclear; a claim is not an attempt); "
+              "what became of the call stays in outbound_calls and calls.")
+ENTRIES = [replace(e, tracking=e.tracking + _RUNS_NOTE, records_in=(*e.records_in, "task_runs")) if e.id in _TASK_RUNS else e for e in ENTRIES]

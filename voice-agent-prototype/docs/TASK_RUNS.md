@@ -1,8 +1,8 @@
-# Task runs (Phase 2c-2, Stage A, 30 Dec 2026)
+# Task runs (Phase 2c-2, Stages A and B, 30-31 Dec 2026)
 
 `task_runs` is a business's record of the **attempts** the background workers made for it: the dialer placing a call, the low-credit
-email going out, the Calendar adding an event. Stage A is the table and the recorder that fills it. **No worker writes to it yet**
-(Stage B: the dialer; Stage C: the low-credit email and the Calendar). It only records: nothing about any worker changes.
+email going out, the Calendar adding an event. Stage A is the table and the recorder that fills it; **Stage B hooks the dialer**; Stage C
+will hook the low-credit email and the Calendar. It only records: nothing about any worker changes.
 
 | Part | Where | Switch |
 |---|---|---|
@@ -50,6 +50,32 @@ can ask it to delete more; it pins its search path and names every object with i
 daily block of the notices loop, **in a section of its own**: if the table or the function is missing or the statement fails, the daily
 pruning of old notices and call-back rows and the rest of the pass are untouched, and nothing is retried before the next day. (The notices
 loop runs when credits are on, or email and an alert address are set up, as it does in production.)
+
+## The dialer (Stage B)
+
+`dial_once` (`dashboard/dialer.py`) takes an optional `attempts` list (the dashboard's loop passes `task_runs.collector()`, which is `None`
+when `TASK_RUNS` is off, and `dial_once` then does exactly what it always did). **The attempt is noted the moment Vobiz has answered, or
+not**: `note_attempt` runs right after `calls.make_call` returns or raises, **before** any bookkeeping of the queue row, so the record exists
+even if that bookkeeping then fails. A claim is not an attempt (at the moment of the request the row is only `calling`, try 1) and is never noted. The loop hands the
+list over after the pass (`task_runs.submit`), also when the pass failed part-way; a pass cancelled by a shutdown writes nothing.
+
+| What happened at Vobiz | The attempt | The queue row (unchanged, the source of truth) |
+|---|---|---|
+| accepted the call | `succeeded`, "Vobiz accepted the call (try N)" | `calling`, with Vobiz's request id, until the hang-up callback or the agent ends it |
+| refused, ours to fix (balance, rate, keys, number) | `failed` / `refused`, "back in the queue, the try does not count", the reason in our words | `queued`, the try given back |
+| refused for good | `failed` / `refused`, "given up", the HTTP code | `gave_up` |
+| no answer, or a 5xx | `failed` / `unclear`, "may have gone out, so it is not sent again" | left `calling`, never resent |
+| an unexpected error | `failed` / `internal_error`, the class name only (and the error goes on exactly as before) | as before |
+| mock mode, a wallet-held pass, a cancelled pass | **nothing** | as before |
+
+What became of the call (answered, busy, no answer, the outcome) is **not** copied: it stays in `outbound_calls`, `calls` and
+`pipeline_call_outcomes`. A call refused and given back and tried again is **two** attempts (the queue's try count goes back to 0, so the
+key is the pass's time, not the try number): `try:{queue id}:{the pass's time in microseconds}`.
+
+An attempt is recorded under the rule that scheduled it: a call-back as `schedule.callback_at_agreed_time`, a visit reminder as
+`schedule.visit_reminder`, a Pipeline call as `schedule.pipeline_follow_ups`, a campaign call as `worker.dialer`, with `scheduled_for` the
+time it was due. These are read from the queue row **by the recorder after the pass** (`resolve`), so the dialer reads nothing extra while
+it places calls; a queue row already pruned leaves the attempt under `worker.dialer` with no due time.
 
 ## Known gaps (accepted)
 

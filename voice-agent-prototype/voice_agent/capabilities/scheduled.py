@@ -1,6 +1,8 @@
 """Category 5: scheduled actions: time rules. A rule has no loop of its own: a worker (category 4) carries it out, and `handlers`
 names where the rule is written."""
 
+from dataclasses import replace
+
 from voice_agent.capabilities import Capability, Control
 
 D = "the dashboard process"
@@ -60,3 +62,11 @@ ENTRIES = [
        "every Pipeline pass", ["py:dashboard.pipeline_whatsapp:check_templates", "sql:pipeline_pending_templates"], depends_on=("meta_whatsapp",),
        availability="workspace:pipeline", tracking="the template's status", records_in=("pipeline_templates",)),
 ]
+
+
+# With TASK_RUNS=1 each call attempt the dialer finishes (Vobiz accepted it, refused it, or gave no clear answer; never a claim, never a
+# call in mock mode) is also noted in task_runs, under the rule that scheduled it. The call's own outcome stays in outbound_calls and calls.
+_TASK_RUNS = {"schedule.callback_at_agreed_time", "schedule.visit_reminder", "schedule.pipeline_follow_ups"}
+_RUNS_NOTE = (" With TASK_RUNS=1 each call attempt is also noted in task_runs (accepted, refused or unclear; a claim is not an attempt); "
+              "what became of the call stays in outbound_calls and calls.")
+ENTRIES = [replace(e, tracking=e.tracking + _RUNS_NOTE, records_in=(*e.records_in, "task_runs")) if e.id in _TASK_RUNS else e for e in ENTRIES]

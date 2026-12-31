@@ -439,15 +439,17 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         """OUTBOUND (mock or live): every DIAL_EVERY_S, places the callbacks due (dashboard/dialer.py).
         Finished ones older than 90 days go with the daily notices prune."""
         while True:
+            attempts = task_runs.collector()  # TASK_RUNS: None when off, and dial_once then does exactly what it always did
             try:
                 async with task_observe.watch("worker.dialer") as w:
                     for oid, what in w.count(await dialer.dial_once(db, calls, settings, prices(), alert=dialer_alert,
-                                                                    guard=wallet_guard)):
+                                                                    guard=wallet_guard, attempts=attempts)):
                         log.info("outbound %s: %s", oid[:8], what)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - try again next time
                 log.warning("outbound: not dialled this time: %s: %s", type(exc).__name__, str(exc)[:200])
+            task_runs.submit(attempts)  # after the pass, even a pass that failed part-way: the attempts it finished are real; never waits
             await asyncio.sleep(dialer.DIAL_EVERY_S)
 
     # WhatsApp (W2, dashboard/whatsapp*.py): Meta faked (mock) or real (live); replies by the fake or Sarvam model.

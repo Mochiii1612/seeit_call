@@ -50,6 +50,13 @@ log = logging.getLogger(__name__)
 CAPABILITIES = ("worker.dialer", "schedule.callback_at_agreed_time", "schedule.visit_reminder", "schedule.pipeline_follow_ups",
                 "worker.low_credit_emails", "worker.google_calendar")
 SUBJECT_KINDS = ("outbound_call", "lead", "workspace", "credit_alert")
+# The capabilities whose workers record attempts in this build. Stage B: the dialer's four (a placed call is recorded under the rule that
+# scheduled it); Stage C adds the low-credit email and the Calendar. test_capabilities.py keeps the registry's claims equal to this.
+HOOKED = frozenset({"worker.dialer", "schedule.callback_at_agreed_time", "schedule.visit_reminder", "schedule.pipeline_follow_ups"})
+# An outbound call is recorded under the rule that scheduled it, read from its queue row when it is written (outbound_calls.purpose).
+PURPOSE_CAPABILITY = {"callback": "schedule.callback_at_agreed_time", "reminder": "schedule.visit_reminder",
+                      "pipeline": "schedule.pipeline_follow_ups", "campaign": "worker.dialer"}
+RESOLVES = ("", "outbound_call")
 CATEGORIES = ("refused", "unclear", "timeout", "provider_error", "token_revoked", "no_recipient", "send_failed", "internal_error")
 SUMMARY_MAX = 200
 DETAIL_MAX = 500
@@ -107,11 +114,12 @@ class TaskRun:
     result_summary: str = ""
     error_detail: str = ""
     dedupe_key: str = ""            # unique per attempt within the workspace and capability
+    resolve: str = ""               # "outbound_call": the capability and the time it was due are read from the queue row when written
 
     @classmethod
     def build(cls, workspace_id, capability_id: str, status: str, started_at: float, duration_ms: float, subject_kind: str, *,
               subject_id=None, attempt_no: int | None = None, scheduled_for: float | None = None, category: str = "",
-              summary: str = "", detail: str = "", key: str = "") -> "TaskRun":
+              summary: str = "", detail: str = "", key: str = "", resolve: str = "") -> "TaskRun":
         """A run with its sentences cleaned the way the table requires (a sentence with a long number, an address or a secret-looking
         word becomes empty). Never raises: a run that is not valid is refused when it is submitted."""
         try:
@@ -119,7 +127,7 @@ class TaskRun:
         except (ValueError, TypeError, OverflowError):
             ms = 0
         return cls(workspace_id, capability_id, status, started_at, ms, subject_kind, subject_id, attempt_no, scheduled_for,
-                   category, clean(summary, SUMMARY_MAX), clean(detail, DETAIL_MAX), key)
+                   category, clean(summary, SUMMARY_MAX), clean(detail, DETAIL_MAX), key, resolve)
 
     @property
     def finished_at(self) -> float:
@@ -137,6 +145,8 @@ def valid(run) -> bool:
                                                 and 1 <= run.attempt_no <= 100))
                 and _finite(run.started_at) and (run.scheduled_for is None or _finite(run.scheduled_for))
                 and isinstance(run.duration_ms, int) and 0 <= run.duration_ms <= 3_600_000
+                and run.resolve in RESOLVES
+                and (not run.resolve or (run.subject_kind == "outbound_call" and _uuid(run.subject_id) is not None))
                 and (run.status == "succeeded") == (not run.error_category)
                 and (not run.error_category or run.error_category in CATEGORIES)
                 and (run.status != "succeeded" or not run.error_detail)
@@ -227,6 +237,7 @@ class Recorder:
                 for run in runs:
                     try:
                         async with q.conn.transaction():   # a savepoint: a row the table refuses costs only itself
+                            run = await self._resolved(q, run)
                             inserted = await q.execute(INSERT, cap=run.capability_id, kind=run.subject_kind,
                                                        subject=_uuid(run.subject_id), attempt=run.attempt_no,
                                                        due=_when(run.scheduled_for), started=_when(run.started_at),
@@ -238,6 +249,19 @@ class Recorder:
                     except (psycopg.errors.IntegrityError, psycopg.errors.DataError):
                         self.refused_by_table += 1
                     self._done += 1
+
+    @staticmethod
+    async def _resolved(q, run: TaskRun) -> TaskRun:
+        """An outbound call's attempt is recorded under the rule that scheduled it, and with when it was due: both are read from its queue
+        row here, after the pass, so the dialer reads nothing extra while it places calls. A row already pruned: the dialer itself."""
+        if run.resolve != "outbound_call":
+            return run
+        from dataclasses import replace
+        row = await q.one("SELECT purpose, due_at FROM outbound_calls WHERE workspace_id = %(ws)s AND id = %(id)s", id=_uuid(run.subject_id))
+        if row is None:
+            return replace(run, resolve="")
+        return replace(run, capability_id=PURPOSE_CAPABILITY.get(row["purpose"], "worker.dialer"), resolve="",
+                       scheduled_for=run.scheduled_for if run.scheduled_for is not None else (row["due_at"].timestamp() if row["due_at"] else None))
 
     async def _flush(self) -> None:
         """Writes what is waiting. Never raises."""

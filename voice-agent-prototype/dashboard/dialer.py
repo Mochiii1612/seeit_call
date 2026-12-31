@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import hmac
 import logging
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -57,8 +58,10 @@ from typing import Callable
 
 from dashboard import wallets
 from dashboard.db import Database
+from dashboard.task_runs import TaskRun
 from dashboard.vobiz_api import E164_RE, Unclear, VobizError, _Http
 from voice_agent import pricing
+from voice_agent.action_tracking import class_name
 
 log = logging.getLogger(__name__)
 DIAL_EVERY_S = 30
@@ -200,10 +203,51 @@ def min_balance(prices: pricing.Pricing | None) -> int:
     return MIN_MINUTES * max(prices.per_minute.values()) if prices else 0
 
 
+# What Vobiz's own refusals say, in words that are ours (the messages below are fixed strings of LiveCalls.make_call): a task run keeps
+# these, never the provider's text.
+REFUSAL_DETAIL = {"Our Vobiz balance is too low to call": "our provider balance was too low",
+                  "Vobiz says too many calls; trying again later": "the provider said too many calls at once",
+                  "Vobiz refused our keys": "the provider refused our login",
+                  "Vobiz says the number we call from is not ours yet": "the number we call from is not ours at the provider yet",
+                  "not a phone number": "the number was not a valid phone number"}
+
+
+def note_attempt(attempts: list | None, calls, row, now: datetime, began_at: float, began: float, error: BaseException | None) -> None:
+    """TASK_RUNS: one finished attempt, noted in memory the moment Vobiz has answered (or not), BEFORE any bookkeeping of the queue row, so
+    it exists even if that bookkeeping then fails. A claim is not an attempt and is never noted; nor is a call in mock mode (nobody is
+    dialled). Never raises, and never changes what dial_once does: the list is written after the pass (dashboard/task_runs.py)."""
+    if attempts is None or getattr(calls, "mode", "") == "mock":
+        return
+    try:
+        number = int(row["attempts"])
+        if error is None:
+            status, category, summary, detail = "succeeded", "", f"Vobiz accepted the call (try {number})", ""
+        elif isinstance(error, NotPlaced):
+            status, category = "failed", "refused"
+            summary = ("Vobiz refused the call: back in the queue, the try does not count" if error.retry
+                       else "Vobiz refused the call: given up")
+            http = re.search(r"HTTP (\d{3})", str(error))
+            detail = REFUSAL_DETAIL.get(str(error)) or (f"the provider answered HTTP {http.group(1)}" if http else "")
+        elif isinstance(error, VobizError):
+            status, category = "failed", "unclear"
+            summary = "Vobiz's answer was unclear: the call may have gone out, so it is not sent again"
+            http = re.search(r"HTTP (\d{3})", str(error))
+            detail = f"the provider answered HTTP {http.group(1)}" if http else "no usable answer from the provider"
+        else:
+            status, category, summary, detail = "failed", "internal_error", "the dialler failed while placing the call", class_name(error)
+        attempts.append(TaskRun.build(row["workspace_id"], "worker.dialer", status, began_at, (time.monotonic() - began) * 1000,
+                                      "outbound_call", subject_id=row["id"], attempt_no=number, category=category, summary=summary,
+                                      detail=detail, key=f"try:{row['id']}:{int(now.timestamp() * 1_000_000)}", resolve="outbound_call"))
+    except Exception:  # noqa: BLE001 - recording is only a record; the call has been placed (or not) either way
+        pass
+
+
 async def dial_once(db: Database, calls, settings, prices: pricing.Pricing | None,
-                    now: datetime | None = None, alert=None, guard: WalletGuard | None = None) -> list[tuple[str, str]]:
+                    now: datetime | None = None, alert=None, guard: WalletGuard | None = None,
+                    attempts: list | None = None) -> list[tuple[str, str]]:
     """One look: claims the calls due and places each. Returns (queue id, what happened) per call;
-    ("wallet", why) when our Vobiz wallet held every call back (`guard`, given with OUTBOUND=live)."""
+    ("wallet", why) when our Vobiz wallet held every call back (`guard`, given with OUTBOUND=live).
+    `attempts` (TASK_RUNS, dashboard/task_runs.py): a list the finished attempts are appended to; None leaves everything as it was."""
     now = now or datetime.now(timezone.utc)
     if settings.credits_on and prices is None:  # no rate, so no credit check: better nobody is called
         raise RuntimeError("pricing.json is unusable, so credit can't be checked; nobody dialled")
@@ -224,9 +268,11 @@ async def dial_once(db: Database, calls, settings, prices: pricing.Pricing | Non
         body = request_body(from_e164=row["from_number"], to_e164=row["to_number"],
                             answer_url=f"{settings.outbound_answer_url or 'https://mock.invalid/vobiz/answer/x'}?oc={oid}",
                             hangup_url=f"{settings.dashboard_url.rstrip('/')}{HANGUP_PATH}/{oid}/{token(settings.secret, oid)}")
+        began_at, began = time.time(), time.monotonic()
         try:
             request_uuid = await calls.make_call(body)
         except NotPlaced as exc:
+            note_attempt(attempts, calls, row, now, began_at, began, exc)
             async with db.identity() as q:
                 await q.one("SELECT outbound_not_placed(%(id)s, %(why)s, %(retry)s) AS s", id=row["id"],
                             why=str(exc), retry=exc.retry)
@@ -240,8 +286,13 @@ async def dial_once(db: Database, calls, settings, prices: pricing.Pricing | Non
                 await alert(f"a callback could not be placed: {exc}")
             continue
         except (Unclear, VobizError) as exc:  # it may have gone out: never sent twice
+            note_attempt(attempts, calls, row, now, began_at, began, exc)
             out.append((oid, f"unclear: {exc}; left for the hang-up callback or the 20-minute sweep"))
             continue
+        except Exception as exc:  # noqa: BLE001 - not Vobiz's doing: noted, and raised exactly as before
+            note_attempt(attempts, calls, row, now, began_at, began, exc)
+            raise
+        note_attempt(attempts, calls, row, now, began_at, began, None)
         async with db.identity() as q:
             await q.one("SELECT outbound_placed(%(id)s, %(uuid)s) AS ok", id=row["id"], uuid=request_uuid)
         if calls.mode == "mock":  # nobody was dialled: the try comes back unanswered
