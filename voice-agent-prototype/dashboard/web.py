@@ -376,13 +376,15 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     async def calendars_forever() -> None:
         """Google Calendar (dashboard/gcal.py), every gcal.SYNC_EVERY_S while Google is set up."""
         while True:
+            attempts = task_runs.collector()  # TASK_RUNS: None when off, and sync_all then does exactly what it always did
             try:
                 async with task_observe.watch("worker.google_calendar") as w:
-                    w.count(await gcal.sync_all(db, settings, calendar_api))
+                    w.count(await gcal.sync_all(db, settings, calendar_api, attempts=attempts))
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - try again next time
                 log.warning("calendar: not synced this time: %s: %s", type(exc).__name__, str(exc)[:200])
+            task_runs.submit(attempts)  # after the pass, also one that failed part-way; a cancelled pass writes nothing; never waits
             await asyncio.sleep(gcal.SYNC_EVERY_S)
     reading: set[asyncio.Task] = set()  # websites being read, kept so they are not collected
     buying: set[asyncio.Task] = set()  # number orders being processed (dashboard/number_buy.py)

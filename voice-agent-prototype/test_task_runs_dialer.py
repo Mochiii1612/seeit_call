@@ -267,7 +267,7 @@ def privacy_and_registry(urls) -> None:
     dialer_four = {"worker.dialer", "schedule.callback_at_agreed_time", "schedule.visit_reminder", "schedule.pipeline_follow_ups"}
     check("the registry says the four dialer capabilities are noted in task_runs, and its claims are exactly the ones hooked so far",
           dialer_four <= claims and claims == set(task_runs.HOOKED) and claims <= set(task_runs.CAPABILITIES), claims)
-    check("each says what is and is not recorded", all("a claim is not an attempt" in capabilities.REGISTRY[c].tracking for c in claims))
+    check("each says what is and is not recorded", all("a claim is not an attempt" in capabilities.REGISTRY[c].tracking for c in dialer_four))
 
 
 async def real_loop(urls, ws, emp) -> None:

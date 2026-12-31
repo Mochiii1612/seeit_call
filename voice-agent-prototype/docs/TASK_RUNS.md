@@ -1,8 +1,8 @@
-# Task runs (Phase 2c-2, Stages A, B and C1, 30-31 Dec 2026)
+# Task runs (Phase 2c-2, Stages A, B, C1 and C2, 30-31 Dec 2026)
 
 `task_runs` is a business's record of the **attempts** the background workers made for it: the dialer placing a call, the low-credit
 email going out, the Calendar adding an event. Stage A is the table and the recorder that fills it; **Stage B hooks the dialer**; **Stage C1
-hooks the low-credit email**; C2 and C3 will hook the Calendar. It only records: nothing about any worker changes.
+hooks the low-credit email**; **C2 hooks the Calendar worker** (the 120-second loop); C3 will add the Calendar connect route. It only records: nothing about any worker changes.
 
 | Part | Where | Switch |
 |---|---|---|
@@ -102,6 +102,33 @@ message as definitely failed when the relay accepted it would mislead. No stage 
 relay reply or password can be stored. One attempt per claim, so the key is the claim's own: `credit:{threshold in paise}:{India day}`.
 Under the capability `worker.low_credit_emails`, subject kind `credit_alert`, try 1, no due time (a claim is not a schedule).
 
+## The Google Calendar worker (Stage C2)
+
+`gcal.sync_one` and `gcal.sync_all` take an optional `attempts` list (the loop passes `task_runs.collector()`, `None` with the flag off; the
+function then does exactly what it always did) and hand it over after the pass. Two kinds of attempt, kept apart:
+
+**Event adds** (subject kind `lead`, try = the lead's own try number out of 3). Noted the moment Google has answered or not, before the lead
+row is updated, so a failed local update still leaves the record of what Google did. The event id is fixed ("cv" + lead id) and HTTP 409
+is "already there", both unchanged: an add whose answer was lost is found again by the next try.
+
+| What happened | The attempt |
+|---|---|
+| Google gave the event id (new, or 409 because it was already there) | `succeeded`, "Google has the event"; says so when the calendar had been deleted and was made again first |
+| Google refused access (401 UNAUTHENTICATED, 403 PERMISSION_DENIED); the connection is marked broken as before and the pass stops | `failed` / `token_revoked` |
+| no answer (any network error or timeout): the event may or may not exist | `failed` / `unclear` |
+| an answer that is an error (400, 500, quota, a second 404...) | `failed` / `provider_error`; the third says the lead is given up |
+| any other error of ours | `failed` / `internal_error`, the class name only; re-raised exactly as before |
+
+**Read failures** (refreshing access, reading the busy times), at most **one row per workspace, step and kind of failure per hour**: key
+`read:{step}:{kind}:{hour}`. Different failures in the same hour are different rows, so one never hides another; the same one again is
+neither handed over nor written. Revoked access is `failed` / `token_revoked`; no answer is `timed_out` / `timeout`; an error answer is
+`failed` / `provider_error`; subject kind `workspace`, no try number. A good read is never recorded (`synced_at` is its record).
+
+`Unreachable` is a new subclass of `CalendarError`, raised for a network error with the **same message** as before, so every existing
+handler catches it as it did; it only lets the recorder tell "no answer" from "an error answer". Not recorded because nothing ran: a saved
+connection that cannot be read (marked broken, Google not asked), a connection that is not connected, leads a revoked pass never reached.
+Event keys: `event:{lead}:{the pass's time in microseconds}`. Capability `worker.google_calendar`. The connect route's own sync is C3.
+
 ## Known gaps (accepted)
 
 - The 20-minute SQL sweep that gives up a call-back whose try never finished is a database-side event with no Python hook: it leaves its
@@ -111,6 +138,6 @@ Under the capability `worker.low_credit_emails`, subject kind `credit_alert`, tr
 
 ## Rollout (each step the owner's to approve)
 
-Migrate and deploy; `./deploy.sh task-runs on` (restarts the dashboard alone); nothing is recorded until Stages B and C. `status` is
+Migrate and deploy; `./deploy.sh task-runs on` (restarts the dashboard alone); nothing is recorded until the hooks of Stages B and C are deployed. `status` is
 read-only. Off again at any moment with `./deploy.sh task-runs off`. To remove the table: `docs/TASK_RUNS_ROLLBACK.sql` (touches nothing
 else: not `worker_state`, not the Phase 1 or Phase 2b tables).

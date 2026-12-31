@@ -51,9 +51,10 @@ CAPABILITIES = ("worker.dialer", "schedule.callback_at_agreed_time", "schedule.v
                 "worker.low_credit_emails", "worker.google_calendar")
 SUBJECT_KINDS = ("outbound_call", "lead", "workspace", "credit_alert")
 # The capabilities whose workers record attempts in this build. Stage B: the dialer's four (a placed call is recorded under the rule that
-# scheduled it). Stage C1: the low-credit email; C2 and C3 add the Calendar. The tests keep the registry's claims equal to this.
+# scheduled it). Stage C1: the low-credit email. Stage C2: the Calendar worker's event adds and failed reads (C3 adds the connect route's
+# sync, which is the same function). The tests keep the registry's claims equal to this.
 HOOKED = frozenset({"worker.dialer", "schedule.callback_at_agreed_time", "schedule.visit_reminder", "schedule.pipeline_follow_ups",
-                    "worker.low_credit_emails"})
+                    "worker.low_credit_emails", "worker.google_calendar"})
 # An outbound call is recorded under the rule that scheduled it, read from its queue row when it is written (outbound_calls.purpose).
 PURPOSE_CAPABILITY = {"callback": "schedule.callback_at_agreed_time", "reminder": "schedule.visit_reminder",
                       "pipeline": "schedule.pipeline_follow_ups", "campaign": "worker.dialer"}

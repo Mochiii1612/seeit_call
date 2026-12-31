@@ -49,7 +49,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from dashboard import activity, google
+from dashboard import activity, attempt_outcomes, google
 from dashboard.auth import Session
 from dashboard.config import DashboardSettings
 from dashboard.db import Database
@@ -84,6 +84,11 @@ UNREADABLE = "The saved connection can't be read any more. Connect Google Calend
 
 class CalendarError(Exception):
     """Google said no, or could not be reached; the message can be shown to the owner."""
+
+
+class Unreachable(CalendarError):
+    """Google gave no answer (the network failed or timed out): whether the request reached it is not known. A CalendarError as ever, with
+    the same message, so every `except CalendarError` behaves as before; the subclass only lets the attempt record tell this from an answer."""
 
 
 class Revoked(CalendarError):
@@ -197,7 +202,7 @@ class GoogleCalendarApi:
                 return await client.request(method, url, headers=headers, **kwargs)
         except httpx.HTTPError as exc:
             log.warning("calendar: %s: Google unreachable: %s", what, type(exc).__name__)
-            raise CalendarError("Google Calendar couldn't be reached. It will be tried again.") from None
+            raise Unreachable("Google Calendar couldn't be reached. It will be tried again.") from None
 
     @staticmethod
     def _reason(response: httpx.Response) -> str:
@@ -420,10 +425,54 @@ async def _mark(db: Database, workspace_id, **values) -> None:
         await q.execute(f"UPDATE calendar_connections SET {sets} WHERE workspace_id = %(ws)s", **values)
 
 
+_READ_NOTED: set[tuple] = set()  # (workspace, stage, kind, hour) of the failed reads already noted: the same one again is not noted again
+
+
+def _kind(error) -> str | None:
+    """What kind of failure `error` was, for the attempt record (None: no failure)."""
+    if error is None:
+        return None
+    return ("revoked" if isinstance(error, Revoked) else "unreachable" if isinstance(error, Unreachable)
+            else "gone" if isinstance(error, CalendarGone) else "provider" if isinstance(error, CalendarError) else "internal")
+
+
+def note_event(attempts: list | None, workspace_id, lead: dict, now: datetime, began_at: float, began: float, error, recreated: bool = False) -> None:
+    """TASK_RUNS: one finished event-add attempt, noted in memory right after Google answered (or did not), before the lead is marked, for the
+    caller to hand to the recorder after its pass. Never raises and never changes what sync_one does."""
+    if attempts is None:
+        return
+    try:
+        attempts.append(attempt_outcomes.calendar_event_attempt(workspace_id, lead["id"], lead["calendar_tries"] + 1, EVENT_TRIES, now, began_at, began,
+                                                                _kind(error), error, recreated))
+    except Exception:  # noqa: BLE001 - recording is only a record
+        pass
+
+
+def note_read(attempts: list | None, workspace_id, stage: str, error, now: datetime, began_at: float, began: float) -> None:
+    """TASK_RUNS: a FAILED read (refreshing the access, reading the busy times), at most once an hour for each stage and kind of failure (a
+    different stage or kind is a different key and is noted too; one that keeps failing for hours is noted once an hour). A good read is not
+    noted: calendar_connections.synced_at is that record. Never raises."""
+    if attempts is None:
+        return
+    try:
+        kind, hour = _kind(error), int(now.timestamp()) // 3600
+        key = (str(workspace_id), stage, kind, hour)
+        if key in _READ_NOTED:
+            return
+        if len(_READ_NOTED) > 2000:
+            _READ_NOTED.difference_update({k for k in _READ_NOTED if k[3] != hour})
+        _READ_NOTED.add(key)
+        attempts.append(attempt_outcomes.calendar_read_attempt(workspace_id, stage, kind, error, hour, began_at, began))
+    except Exception:  # noqa: BLE001
+        pass
+
+
 async def sync_one(db: Database, settings: DashboardSettings, api: GoogleCalendarApi, workspace_id,
-                   now: datetime | None = None) -> dict:
+                   now: datetime | None = None, attempts: list | None = None) -> dict:
     """Reads the owner's busy times and adds the new callbacks, for one workspace. No transaction
-    is held while Google is asked. Returns what it did, for the log and the tests."""
+    is held while Google is asked. Returns what it did, for the log and the tests.
+    `attempts` (TASK_RUNS, dashboard/task_runs.py): a list the finished attempts are appended to (each event add, and a read that failed);
+    None leaves everything as it was."""
     now = now or datetime.now(timezone.utc)
     did = {"busy": 0, "added": 0, "failed": 0}
     async with db.workspace(workspace_id, None) as q:
@@ -443,37 +492,49 @@ async def sync_one(db: Database, settings: DashboardSettings, api: GoogleCalenda
         await _mark(db, workspace_id, status="broken", problem=UNREADABLE)
         return did
     calendar_id = row["calendar_id"]
+    stage, began_at, began = "refresh", time.time(), time.monotonic()
     try:
         access = await api.refresh(token)
+        stage, began_at, began = "busy", time.time(), time.monotonic()
         # The main calendar only: the Callvilo calendar holds the bookings, which the agent counts
         # from leads, so a slot that takes several callers is not filled by the first (booking.py).
         busy = await api.busy(access, ["primary"], now, now + timedelta(days=SYNC_DAYS))
     except Revoked as exc:
+        note_read(attempts, workspace_id, stage, exc, now, began_at, began)
         log.warning("calendar: workspace %s: Google refused the token; marked for reconnecting", str(workspace_id)[:8])
         await _mark(db, workspace_id, status="broken", problem=str(exc))
         return did
     except CalendarError as exc:
+        note_read(attempts, workspace_id, stage, exc, now, began_at, began)
         await _mark(db, workspace_id, problem=str(exc))
         return did
     results: list[tuple[uuid.UUID, str, str, int]] = []  # lead, state, event id, tries
     for lead in leads:
         event = event_for(lead, settings.dashboard_url)
+        began_at, began, recreated = time.time(), time.monotonic(), False
         try:
             try:
                 event_id = await api.add_event(access, calendar_id, event)
             except CalendarGone:  # the owner deleted it: a new one, as on connecting
+                recreated = True
                 calendar_id = await api.create_calendar(access)
                 await _mark(db, workspace_id, calendar_id=calendar_id)
                 event_id = await api.add_event(access, calendar_id, event)
+            note_event(attempts, workspace_id, lead, now, began_at, began, None, recreated)  # Google has it: noted before the lead is marked
             results.append((lead["id"], "added", event_id, lead["calendar_tries"] + 1))
             did["added"] += 1
         except Revoked as exc:
+            note_event(attempts, workspace_id, lead, now, began_at, began, exc, recreated)
             await _mark(db, workspace_id, status="broken", problem=str(exc))
             break
-        except CalendarError:
+        except CalendarError as exc:
+            note_event(attempts, workspace_id, lead, now, began_at, began, exc, recreated)
             tries = lead["calendar_tries"] + 1
             results.append((lead["id"], "failed" if tries >= EVENT_TRIES else "", "", tries))
             did["failed"] += 1
+        except Exception as exc:  # noqa: BLE001 - not Google's doing: noted, and raised exactly as before
+            note_event(attempts, workspace_id, lead, now, began_at, began, exc, recreated)
+            raise
     async with db.workspace(workspace_id, None) as q:
         await q.execute("DELETE FROM calendar_busy WHERE workspace_id = %(ws)s")
         if busy:
@@ -491,13 +552,13 @@ async def sync_one(db: Database, settings: DashboardSettings, api: GoogleCalenda
 
 
 async def sync_all(db: Database, settings: DashboardSettings, api: GoogleCalendarApi,
-                   now: datetime | None = None) -> int:
-    """Every connected workspace, one after another; one failing does not stop the rest."""
+                   now: datetime | None = None, attempts: list | None = None) -> int:
+    """Every connected workspace, one after another; one failing does not stop the rest. `attempts`: see sync_one."""
     async with db.identity() as q:
         ids = [r["ws"] for r in await q.all("SELECT ws FROM calendar_workspaces() AS ws")]
     for workspace_id in ids:
         try:
-            did = await sync_one(db, settings, api, workspace_id, now)
+            did = await sync_one(db, settings, api, workspace_id, now, attempts)
             if did["added"] or did["failed"]:
                 log.info("calendar: workspace %s: %d event(s) added, %d not yet", str(workspace_id)[:8],
                          did["added"], did["failed"])

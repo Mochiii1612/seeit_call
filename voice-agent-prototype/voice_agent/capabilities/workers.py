@@ -151,6 +151,10 @@ _TASK_RUNS_NOTES = {
     "worker.low_credit_emails": (" With TASK_RUNS=1 each email attempt through the SMTP relay is also noted in task_runs: accepted, refused, not sent, or "
                                  "uncertain (every timeout: the relay may have accepted it); a claim is not an attempt, and the print and disabled "
                                  "senders are not recorded. Accepted is not delivered. The claim stays in credit_alerts as before."),
+    "worker.google_calendar": (" With TASK_RUNS=1 each event add is also noted in task_runs: Google has the event (added now, or already there: HTTP 409 on its "
+                               "fixed id), Google refused access, Google answered with an error, or Google gave no answer (uncertain: the event may exist, "
+                               "and the next try finds it); and a READ that failed (refreshing access, reading busy times) once an hour for each stage and "
+                               "kind of failure. A good read is not recorded (synced_at is), nor is a claim, a lead not tried, or a connection already broken."),
 }
 ENTRIES = [replace(e, tracking=e.tracking + _TASK_RUNS_NOTES[e.id], records_in=(*e.records_in, "task_runs")) if e.id in _TASK_RUNS_NOTES else e
            for e in ENTRIES]

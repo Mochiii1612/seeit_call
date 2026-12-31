@@ -16,6 +16,16 @@ Email (classify_mail), decided with the owner on 31 Dec 2026:
                                                  is reported as definitely failed when it was in fact accepted would mislead
   * the address was not an address (raised before any network use) -> failed / no_recipient
   * anything else                             -> failed / internal_error, the class name only
+
+Google Calendar (calendar_event_attempt, calendar_read_attempt; Stage C2). gcal.py says what KIND of failure it was (its own exception classes,
+so this module never imports it): revoked (Google refused access: the connection must be remade), unreachable (Google gave no answer: the
+network failed or timed out), provider (Google answered with an error), internal (anything else):
+  * an event add Google accepted (or already had: HTTP 409 on its deterministic id) -> succeeded. "Google has the event"
+  * revoked                          -> failed / token_revoked
+  * unreachable                      -> failed / unclear: the event may or may not have been added. The next try finds it if it was (409)
+  * provider                         -> failed / provider_error: Google answered no, so it was definitely not added
+  * a READ (refresh the access, read the busy times) has no side effect, so an unreachable Google is simply a read that got no answer:
+    timed_out / timeout. Only failures are recorded: a good read is calendar_connections.synced_at.
 """
 
 from __future__ import annotations
@@ -74,3 +84,55 @@ def email_attempt(workspace_id, threshold_paise: int, day: date, began_at: float
     return TaskRun.build(workspace_id, CAPABILITY_EMAIL, status, began_at, 0 if no_address else (time.monotonic() - began) * 1000, "credit_alert",
                          attempt_no=1, category=category, summary=f"low-credit email for the {level} level: {outcome}", detail=why,
                          key=f"credit:{int(threshold_paise)}:{day.isoformat()}")
+
+
+CAPABILITY_CALENDAR = "worker.google_calendar"
+READ_STEP = {"refresh": "refreshing access", "busy": "reading the busy times"}
+
+
+def calendar_event_attempt(workspace_id, lead_id, tries: int, tries_allowed: int, now, began_at: float, began: float, kind: str | None, error,
+                           recreated: bool = False) -> TaskRun:
+    """One event-add attempt, noted right after Google answered (or did not), before the lead is marked. `kind` None: it worked.
+    Key: the lead and the pass's time, so a try that is repeated (the lead update failed after Google took the event, or a second sync
+    overlapped) is a second attempt, not a collision."""
+    last = f"; given up, the lead is marked as not added" if tries >= tries_allowed else ""
+    try_of = f"try {tries} of {tries_allowed}"
+    if kind is None:
+        status, category = "succeeded", ""
+        summary = "Google has the event" + (" (the calendar had been deleted, and was made again first)" if recreated else "")
+        detail = ""
+    elif kind == "revoked":
+        status, category = "failed", "token_revoked"
+        summary, detail = f"Google refused access ({try_of}): the connection must be remade", "Google no longer lets Callvilo use the calendar"
+    elif kind == "unreachable":
+        status, category = "failed", "unclear"
+        summary = f"outcome unknown ({try_of}{last}): Google gave no answer, so the event may or may not have been added"
+        detail = "no answer from Google; the next try finds the event if it was added"
+    elif kind in ("provider", "gone"):
+        status, category = "failed", "provider_error"
+        summary, detail = f"Google would not take the event ({try_of}{last})", "Google answered with an error"
+    else:
+        status, category = "failed", "internal_error"
+        summary, detail = f"the Calendar sync failed while adding the event ({try_of})", class_name(error)
+    return TaskRun.build(workspace_id, CAPABILITY_CALENDAR, status, began_at, (time.monotonic() - began) * 1000, "lead", subject_id=lead_id,
+                         attempt_no=tries, category=category, summary=summary, detail=detail, key=f"event:{lead_id}:{int(now.timestamp() * 1_000_000)}")
+
+
+def calendar_read_attempt(workspace_id, stage: str, kind: str, error, hour: int, began_at: float, began: float) -> TaskRun:
+    """One FAILED read (refreshing the access, or reading the busy times) of a workspace's calendar. Different stages and different kinds of
+    failure are different keys, so one never hides another within the hour; the same failure again within the hour is the same key."""
+    step = READ_STEP.get(stage, "reading the calendar")
+    if kind == "revoked":
+        status, category = "failed", "token_revoked"
+        summary, detail = f"Google refused access while {step}: the connection must be remade", "Google no longer lets Callvilo use the calendar"
+    elif kind == "unreachable":
+        status, category = "timed_out", "timeout"
+        summary, detail = f"Google Calendar could not be reached while {step}: no answer", "no answer from Google; tried again at the next sync"
+    elif kind in ("provider", "gone"):
+        status, category = "failed", "provider_error"
+        summary, detail = f"Google Calendar answered with an error while {step}", "tried again at the next sync"
+    else:
+        status, category = "failed", "internal_error"
+        summary, detail = f"the Calendar sync failed while {step}", class_name(error)
+    return TaskRun.build(workspace_id, CAPABILITY_CALENDAR, status, began_at, (time.monotonic() - began) * 1000, "workspace", subject_id=workspace_id,
+                         category=category, summary=summary, detail=detail, key=f"read:{stage}:{kind}:{hour}")
