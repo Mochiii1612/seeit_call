@@ -1,0 +1,106 @@
+{% extends "app.html" %}
+{% block title %}Callvilo · Task history{% endblock %}
+{% block main %}
+{#- Task history (Phase 2d): what the background helpers did for this business. Everything shown is built by dashboard/task_view.py from fixed
+    sentences; nothing here prints a provider's reply, an address, a number or an id. -#}
+{% macro when_text(at) -%}
+  {%- set w = when(at, tz) -%}{{ w }}{% if w == "Yesterday" or "today" not in w %}, {{ at.astimezone(tz).strftime("%I:%M %p").lstrip("0").lower() }}{% endif %}
+{%- endmacro %}
+{% macro ago(seconds) -%}
+  {%- if seconds is none %}{% elif seconds < 90 %}just now{% elif seconds < 5400 %}{{ (seconds / 60) | round | int }} min ago{% elif seconds < 172800 %}{{ (seconds / 3600) | round | int }} h ago{% else %}{{ (seconds / 86400) | round | int }} days ago{% endif -%}
+{%- endmacro %}
+<div class="page-head">
+  <h1>Task history</h1>
+  <p class="page-sub">What your AI employees' background helpers did for you: calls placed, emails sent and your calendar kept up to date.</p>
+</div>
+
+{% if not overview.monitored and overview.recorded %}
+<p class="alert alert-notice" role="status">Live checks on these helpers are not switched on yet, so a helper that has not had a problem is shown as Unknown rather than Healthy.</p>
+{% elif overview.monitored and not overview.health_ok %}
+<p class="alert alert-notice" role="status">We could not read how the helpers are doing just now. Their status is shown as Unknown. Please look again in a moment.</p>
+{% endif %}
+
+<section class="tk-section" aria-labelledby="tk-overview">
+  <h2 id="tk-overview" class="tk-h">How things are running</h2>
+  {% if overview.rows %}
+  <div class="table-wrap">
+  <table class="table tk-table">
+    <thead><tr><th scope="col">Helper</th><th scope="col">Status</th><th scope="col">Last activity</th><th scope="col">Last time it went through</th><th scope="col">Problems in the last 7 days</th></tr></thead>
+    <tbody>
+    {% for r in overview.rows %}
+    <tr>
+      <th scope="row" class="tk-name"><span class="tk-svc">{{ r.service.name }}</span><span class="tk-blurb">{{ r.service.blurb }}</span></th>
+      <td><span class="chip tk-chip tk-{{ r.health.state }}">{{ labels[r.health.state] }}</span><span class="tk-why">{{ r.health.reason }}</span></td>
+      <td>{% if r.last_at %}{{ when_text(r.last_at) }}<span class="tk-sub">{% if r.last_is_attempt %}Latest attempt{% else %}Last checked{% endif %}</span>
+          {% elif r.last_is_attempt is false and r.checked_s is none %}<span class="tk-none">Not recorded</span>{% else %}<span class="tk-none">Nothing yet</span>{% endif %}</td>
+      <td>{% if r.last_ok_at %}{{ when_text(r.last_ok_at) }}{% else %}<span class="tk-none">{% if r.last_is_attempt %}None in the last 90 days{% else %}Not recorded{% endif %}</span>{% endif %}</td>
+      <td>{% if r.problems is none %}<span class="tk-none">Not recorded</span>
+          {% elif r.problems == 0 %}None
+          {% else %}<strong>{{ r.problems }}{% if r.problems_capped %}+{% endif %}</strong>
+            {% if r.latest_problem %}<span class="tk-sub">{{ r.latest_problem.headline }}</span>{% endif %}
+            {% if r.latest_problem and r.latest_problem.action_href %}<a class="tk-link" href="{{ r.latest_problem.action_href }}">{{ r.latest_problem.action_label }}</a>{% endif %}{% endif %}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <p class="tk-note">Status comes from what each helper last did: <strong>Healthy</strong> is running normally; <strong>Degraded</strong> means its latest attempt did not go through or could not be confirmed; <strong>Failed</strong> means its latest runs keep failing; <strong>Stale</strong> means it has not run when it should have; <strong>Unknown</strong> means we cannot tell.</p>
+  {% else %}
+  <section class="empty"><h2>Nothing to show yet</h2><p>{% if overview.health_ok %}As soon as your helpers have something to do, they will be listed here.{% else %}We could not read how the helpers are doing just now.{% endif %}</p></section>
+  {% endif %}
+</section>
+
+<section class="tk-section" aria-labelledby="tk-history" data-loading-scope>
+  <h2 id="tk-history" class="tk-h">What happened</h2>
+  {% if history is none %}
+  <section class="empty"><h2>The history is not being kept yet</h2><p>Once it is switched on, each call, email and calendar update will be listed here with how it went.</p></section>
+  {% else %}
+  {% for message in filters.errors %}<p class="alert alert-error" role="alert">{{ message }} It was ignored.</p>{% endfor %}
+  <form class="tk-filters" method="get" action="/tasks" role="search" data-autosubmit data-loading-form>
+    <label class="tk-field"><span>Helper</span>
+      <select name="service"><option value="">All helpers</option>{% for s in services %}<option value="{{ s.key }}"{% if filters.service == s.key %} selected{% endif %}>{{ s.name }}</option>{% endfor %}</select></label>
+    <label class="tk-field"><span>Outcome</span>
+      <select name="outcome">{% for k, label in outcomes.items() %}<option value="{{ k }}"{% if filters.outcome == k %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+    <label class="tk-field"><span>From</span><input type="date" name="from" value="{{ filters.start }}" max="{{ now.date().isoformat() }}"></label>
+    <label class="tk-field"><span>To</span><input type="date" name="to" value="{{ filters.end }}" max="{{ now.date().isoformat() }}"></label>
+    <button class="btn btn-small" type="submit">Show</button>
+    {% if filters.service or filters.outcome or filters.start or filters.end %}<a class="tk-clear" href="/tasks#tk-history">Clear filters</a>{% endif %}
+  </form>
+  <p class="tk-loading" role="status" hidden>Loading…</p>
+
+  {% if not history.ok and history.reason == "unavailable" %}
+  <section class="empty tk-unavailable"><h2>The history can't be read right now</h2><p>This is on our side and your calls and calendar are not affected. Please try again in a moment.</p><p><a class="btn btn-small" href="/tasks{{ filters.query() }}#tk-history">Try again</a></p></section>
+  {% elif not history.ok %}
+  <section class="empty"><h2>That page is no longer available</h2><p>The link may be old. <a href="/tasks#tk-history">Go back to the newest</a>.</p></section>
+  {% elif lines %}
+  <div class="table-wrap">
+  <table class="table tk-table">
+    <thead><tr><th scope="col">When</th><th scope="col">Helper</th><th scope="col">Outcome</th><th scope="col">What happened</th><th scope="col">Took</th></tr></thead>
+    <tbody>
+    {% for l in lines %}
+    <tr>
+      <td class="cell-when">{{ when_text(l.at) }}{% if l.attempt_no and l.attempt_no > 1 %}<span class="tk-sub">Try {{ l.attempt_no }}</span>{% endif %}</td>
+      <td>{{ l.service }}</td>
+      <td><span class="chip tk-chip tk-o-{{ l.explained.tone }}">{{ l.explained.label }}</span></td>
+      <td class="tk-what"><strong>{{ l.explained.headline }}</strong>{% if l.explained.detail %}<span class="tk-sub">{{ l.explained.detail }}</span>{% endif %}
+        {% if l.late %}<span class="tk-sub">{{ l.late }}</span>{% endif %}
+        {% if l.explained.action_href %}<a class="tk-link" href="{{ l.explained.action_href }}">{{ l.explained.action_label }}</a>{% endif %}</td>
+      <td>{{ l.took }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <nav class="tk-pager" aria-label="More of the history">
+    {% if filters.cursor %}<a class="pager-step" href="/tasks{{ filters.query(cursor="") }}#tk-history" data-loads>Back to the newest</a>{% endif %}
+    {% if history.next_cursor %}<a class="pager-step" href="/tasks{{ filters.query(cursor=history.next_cursor) }}#tk-history" rel="next" data-loads>Older{{ icon("arrow", 15) }}</a>{% endif %}
+  </nav>
+  {% elif filters.service or filters.outcome or filters.start or filters.end or filters.cursor %}
+  <section class="empty"><h2>Nothing matches</h2><p>No attempts match these filters. <a href="/tasks#tk-history">Clear the filters</a>.</p></section>
+  {% else %}
+  <section class="empty"><h2>Nothing has run yet</h2><p>When a call-back is placed, a low-credit email goes out or your calendar is updated, it will be listed here.</p></section>
+  {% endif %}
+  <p class="tk-note">Times are in {{ workspace.timezone }}. "Accepted" means the other service took it, not that it was delivered or answered. Attempts are kept for 90 days. This lists what Callvilo tried; your leads, calls and calendar remain the record of the result.</p>
+  {% endif %}
+</section>
+{% endblock %}

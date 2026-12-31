@@ -55,7 +55,7 @@ from markupsafe import Markup, escape
 
 from dashboard import whatsapp, whatsapp_api, whatsapp_brain, whatsapp_web
 from dashboard import task_runs
-from dashboard import actions, activity, ai_skip, business, knowledge_health, pipeline, pipeline_bell, pipeline_bookings, pipeline_calls, pipeline_live, pipeline_outcomes, pipeline_pilot as pilot_checklist, pipeline_reports, pipeline_sheet, pipeline_team_updates, pipeline_train, pipeline_upload, pipeline_wa_auto, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, instructions, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, runtime, schedule, test_calls, tools, wallets
+from dashboard import task_view, actions, activity, ai_skip, business, knowledge_health, pipeline, pipeline_bell, pipeline_bookings, pipeline_calls, pipeline_live, pipeline_outcomes, pipeline_pilot as pilot_checklist, pipeline_reports, pipeline_sheet, pipeline_team_updates, pipeline_train, pipeline_upload, pipeline_wa_auto, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, instructions, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, runtime, schedule, test_calls, tools, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, backend_of, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -88,7 +88,7 @@ NAV = (
     ("Outreach", (("/calls-out", "Outbound calls", "callout"),)),
     ("Insights", (("/performance", "Performance", "performance"),)),
     ("Workspace", (("/business", "Business profile", "building"), ("/settings", "Settings", "settings"), ("/billing", "Numbers & credits", "billing"),
-                   ("/activity", "Activity", "activity"))),
+                   ("/activity", "Activity", "activity"), ("/tasks", "Task history", "clock"))),
 )
 PAGE_SIZE = 15  # rows a page on Leads and Conversations
 # The menu's numbers: what is new since this browser last opened the page (cv_seen holds when,
@@ -1008,6 +1008,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
     async def signed_in(request: Request) -> auth.Session | None:
         return await auth.load_session(db, request.cookies.get(SESSION))
 
+    tasks_on = settings.task_runs or settings.task_observe  # the Task history page exists only while either is recorded (Phase 2d)
+
     async def shell(request: Request, session: auth.Session, path: str) -> dict:
         """What every page inside the app needs: the workspace, its balance, the sidebar."""
         async with db.workspace(session.workspace_id, session.user_id) as q:
@@ -1048,7 +1050,8 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                           if (link[0] not in OWNER_ONLY or session.can("owner"))
                           and (link[0] != "/calls-out" or settings.calls_out_on or settings.campaigns_on)
                           and (link[0] != "/whatsapp" or settings.whatsapp != "off")
-                          and (link[0] != "/pipeline" or workspace["pipeline"])))
+                          and (link[0] != "/pipeline" or workspace["pipeline"])
+                          and (link[0] != "/tasks" or (tasks_on and session.can(*task_view.CAN_VIEW)))))
             for group, links in NAV) if shown)
         money = credits.can_see_money(session)
         rent_warning = release_timer = None
@@ -3918,6 +3921,30 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
         rows = await activity.recent(db, session)
         return render(request, "activity.html", {**await shell(request, session, "/activity"), "rows": rows,
                                                  "when": leads.when})
+
+    @app.get("/tasks")
+    async def tasks_page(request: Request) -> Response:
+        """Task history (Phase 2d): what the background helpers did for this business, and whether each is healthy. The workspace is the
+        signed-in session's; nothing in the address can name another."""
+        if not tasks_on:
+            return Response("Not found\n", status_code=404, media_type="text/plain")
+        session = await app_session(request)
+        if session is None:
+            return RedirectResponse("/login", status_code=303)
+        if not session.can(*task_view.CAN_VIEW):
+            return await page(request, "/tasks", "later.html", {"title": "Task history", "phase": None, "note_title": "For owners and managers",
+                                                                "note": "Only an owner or a manager of this workspace can see its task history."}, 403)
+        context = await shell(request, session, "/tasks")
+        filters = task_view.parse(request.query_params)
+        overview = await task_view.overview(db, session.workspace_id, settings)
+        shown = None
+        if settings.task_runs:  # the overview already found the history unreadable: say so at once rather than wait for it again
+            shown = (await task_view.history(db, session.workspace_id, filters, context["tz"]) if overview.attempts_ok
+                     else task_view.task_history.Page(ok=False, reason="unavailable"))
+        return render(request, "tasks.html", {**context, "overview": overview, "filters": filters, "history": shown,
+                                              "lines": task_view.lines(shown) if shown is not None and shown.ok else [], "when": leads.when,
+                                              "outcomes": task_view.OUTCOMES, "services": task_view.ATTEMPT_SERVICES, "labels": task_view.STATE_LABELS,
+                                              "now": datetime.now(context["tz"])}, 200)
 
     # ------------------------------------------------------------------ performance
 

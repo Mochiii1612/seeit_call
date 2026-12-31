@@ -1649,3 +1649,11 @@ for (const menu of document.querySelectorAll("details[data-insert-variable]")) {
 
 // The report's day strip scrolls sideways on a phone: start at its end, the latest days.
 for (const strip of document.querySelectorAll(".plx-report-days")) strip.scrollLeft = strip.scrollWidth;
+
+// Task history: while a filter or "Older" is loading, the list dims and says so (no script: the page just loads).
+for (const scope of document.querySelectorAll("[data-loading-scope]")) {
+  const loading = scope.querySelector(".tk-loading");
+  const start = () => { scope.classList.add("is-loading"); scope.setAttribute("aria-busy", "true"); if (loading) loading.hidden = false; };
+  for (const form of scope.querySelectorAll("form[data-loading-form]")) form.addEventListener("submit", start);
+  for (const link of scope.querySelectorAll("a[data-loads]")) link.addEventListener("click", start);
+}

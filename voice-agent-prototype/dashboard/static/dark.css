@@ -3084,3 +3084,17 @@ html[data-theme="dark"] .kn-doc-error { color: #EE847D; }
   html[data-theme="dark"] .ver-table td { border: 0; }
   html[data-theme="dark"] .ver-table td:nth-child(3) { color: var(--v3-muted); }
 }
+html[data-theme="dark"] .tk-table th[scope="row"] { color: var(--ink); }
+html[data-theme="dark"] .tk-blurb, html[data-theme="dark"] .tk-sub, html[data-theme="dark"] .tk-why, html[data-theme="dark"] .tk-none { color: var(--muted); }
+html[data-theme="dark"] .tk-link { color: var(--teal-dark); }
+html[data-theme="dark"] .tk-healthy, html[data-theme="dark"] .tk-o-good { background: var(--teal-tint); color: var(--teal-dark); }
+html[data-theme="dark"] .tk-degraded, html[data-theme="dark"] .tk-o-warn, html[data-theme="dark"] .tk-stale { background: var(--saffron-tint); color: var(--saffron-ink); }
+html[data-theme="dark"] .tk-failed, html[data-theme="dark"] .tk-o-bad { background: var(--danger-tint); color: var(--danger); }
+html[data-theme="dark"] .tk-unknown, html[data-theme="dark"] .tk-o-neutral { background: #191B22; color: #A7AEC8; }
+html[data-theme="dark"] .tk-filters { border: 1px solid var(--line); background: var(--#141414); }
+html[data-theme="dark"] .tk-field { color: var(--muted); }
+html[data-theme="dark"] .tk-field select, html[data-theme="dark"] .tk-field input { border: 1px solid var(--field); background: var(--#141414); color: var(--ink); }
+html[data-theme="dark"] .tk-clear { color: var(--teal-dark); }
+html[data-theme="dark"] .tk-note { color: var(--muted); }
+html[data-theme="dark"] .tk-loading { color: var(--muted); }
+html[data-theme="dark"] .tk-section.is-loading .tk-loading::before { border: 2px solid var(--teal-line); border-top-color: var(--teal); }

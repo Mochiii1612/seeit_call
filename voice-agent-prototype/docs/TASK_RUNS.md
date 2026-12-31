@@ -1,4 +1,4 @@
-# Task runs (Phase 2c-2, Stages A, B, C1, C2 and C3, and the Phase 2c-3 read model, 30-31 Dec 2026)
+# Task runs (Phase 2c-2, Stages A, B, C1, C2 and C3, the Phase 2c-3 read model and the Phase 2d page, 30-31 Dec 2026)
 
 `task_runs` is a business's record of the **attempts** the background workers made for it: the dialer placing a call, the low-credit
 email going out, the Calendar adding an event. Stage A is the table and the recorder that fills it; **Stage B hooks the dialer**; **Stage C1
@@ -193,6 +193,38 @@ one lead or call); the capability's registry name; subject kind and id; try; `sc
   without touching the database; no rows is an ordinary empty page.
 - **Safe to show.** The table refuses numbers, addresses, URLs and secret-looking words; the reader cleans the two sentences again, so one
   the rules would refuse is shown empty. Only capabilities in `task_runs.HOOKED` are read.
+
+## The Task history page (Phase 2d)
+
+`/tasks` ("Task history", under Workspace in the menu) shows a business what its background helpers did and whether each is healthy. It is
+`dashboard/task_view.py` (the presentation: status rules, explanations in a business's words, filters) and `templates/tasks.html`. It reads
+two things that already exist and adds no table, function or migration: the attempts through `task_history` (the one read model, nothing
+parallel), and `worker_status()` (migration 0083, which already decides which workers matter to a workspace and leaves the platform's own out).
+
+- **Who and when.** The page exists only while `TASK_RUNS` or `TASK_OBSERVE` is on (both off: 404 and no menu link, the dashboard as it
+  was). Only an owner or a manager may open it (a viewer gets a 403 that says so, and no link). The workspace is the signed-in session's:
+  nothing in the address (a `workspace=` parameter, a cursor, a subject id) can name another.
+- **Which helpers.** Only those in `task_view.SERVICES`, each a worker `worker_status()` can return for a workspace: calls we place (the
+  dialler's four rules together), low-credit emails, Google Calendar, WhatsApp replies and lead notes, the Pipeline and its team updates,
+  number rent reminders and number release. A worker not on that list is never shown, whatever the database returns; the platform's own
+  workers (wallets, loss guard, retention, routing, agent rent, number watch) are not. The history lists the three that record attempts.
+- **Status rules** (a state is claimed only when the records show it). **Failed**: the helper's own runs are failing, or its last 3 attempts
+  in the last 24 hours did not go through. **Stale**: it has not finished a run for three of its own intervals (at least two minutes), or was
+  shut down. **Degraded**: its latest attempt in the last 24 hours did not go through or could not be confirmed. **Healthy**: it is running
+  and none of that applies. **Unknown**: everything else, including no live checks yet (`TASK_OBSERVE` off) with nothing wrong in the attempts, and a status that
+  could not be read. Checked in that order (Failed, Stale, Degraded, Healthy). Attempts older than a day stop counting against a helper (a helper
+  with nothing to do records nothing, so an old failure would last for ever); the history still lists them. "Needs reconnecting" stops counting once the
+  calendar has been reconnected since. Skipped and stopped attempts count neither way. Stale uses the worker's own recorded interval: there is no other
+  scheduling information, so no helper is called overdue by a schedule we do not have.
+- **Overview** columns: status and why, last activity (the latest attempt, or when the helper last checked, for those with no attempts to show),
+  the last time it went through, and the problems in the last 7 days with the latest one in words. What is not recorded says "Not recorded".
+- **History**: newest first, 25 a page, filtered by helper, outcome (went through, did not go through, not confirmed, skipped) and the
+  business's own dates; the Older link carries an opaque cursor. Empty, "nothing matches", loading (the list dims while a filter or Older is
+  loading) and "can't be read right now" (a locked or missing table: the page still opens) are all shown.
+- **Words.** Every sentence comes from the helper, the status and the category, never from a stored sentence, a provider's reply or an
+  exception: an email the server accepted says "accepted... delivery is not confirmed"; an uncertain outcome says "could not confirm" and never
+  that it succeeded; a refused calendar says to reconnect it, with a link; a try that was the last says Callvilo has stopped trying. No address, number,
+  id, key, link or credential is printed.
 
 ## Known gaps (accepted)
 
