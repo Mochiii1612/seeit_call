@@ -606,7 +606,7 @@ async def the_loops_and_flags(w: World, db) -> None:
     print("\n11. the two workers as loops, and their switches")
     call = await w.call(caller="919800000081")
     await cd.delete_call(db, w.owner, call["id"], None, fetched=w.fetched)
-    dashboard = asyncio.create_task(cd.storage_forever(db, w.store, w.fetched, every_s=0.1))
+    dashboard = asyncio.create_task(cd.external_forever(db, w.store, w.fetched, every_s=0.1))
     agent = asyncio.create_task(call_cleanup.cleanup_forever(call_cleanup.Cleaner(w.urls.agent, w.root, store=w.store, ops_store=w.ops, bus=w.bus), every_s=0.1))
     end = time.time() + 6
     while time.time() < end and (await cd.status(db, w.owner, call["id"])).state != "fully_deleted":

@@ -273,6 +273,15 @@ class SheetsApi:
         self._check(await self._send("POST", f"{API}/{sid}/values:batchUpdate", what="write", access=access,
                                      json={"valueInputOption": "RAW", "data": data}), "write")
 
+    async def read(self, access: str, sheet_id: str, tabs: list[str]) -> dict[str, list[list[str]]]:
+        """What is in each tab now (call deletion reads the sheet back to check it). {tab: rows}."""
+        sid = quote(sheet_id, safe="")
+        ranges = [f"'{t}'!A1:Z{MAX_ROWS + 1}" for t in tabs]
+        response = await self._send("GET", f"{API}/{sid}/values:batchGet", what="read", access=access,
+                                    params=[("ranges", r) for r in ranges] + [("majorDimension", "ROWS")])
+        got = self._check(response, "read").get("valueRanges") or []
+        return {t: [[str(c) for c in row] for row in ((got[i] if i < len(got) else {}).get("values") or [])] for i, t in enumerate(tabs)}
+
     async def revoke(self, token: str) -> None:
         try:
             await self._send("POST", REVOKE_URL, what="revoke", data={"token": token})
@@ -430,6 +439,21 @@ async def tables(q, full_numbers: bool, base_url: str, tz: ZoneInfo) -> dict[str
                                         "Outgoing" if (c["summary"] or "").startswith("Outgoing") else "Incoming",
                                         text(c["summary"]), link("p", c["person_id"])] for c in calls]
     return {t: out[t] for t in TABS}
+
+
+def trimmed(rows: list[list[str]]) -> list[list[str]]:
+    """Rows as Google gives them back: a row loses its empty trailing cells and the tab its empty trailing rows."""
+    out = [list(r) for r in rows]
+    for r in out:
+        while r and r[-1] == "":
+            r.pop()
+    while out and not out[-1]:
+        out.pop()
+    return out
+
+
+def same(expected: dict[str, list[list[str]]], got: dict[str, list[list[str]]]) -> bool:
+    return all(trimmed(rows) == trimmed(got.get(tab) or []) for tab, rows in expected.items())
 
 
 def fingerprint(data: dict[str, list[list[str]]]) -> str:

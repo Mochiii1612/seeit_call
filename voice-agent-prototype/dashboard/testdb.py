@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import secrets
 import sys
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,6 +27,15 @@ from dashboard.migrate import migrate
 
 ROOT = Path(__file__).resolve().parent.parent
 SERVER = os.getenv("TEST_POSTGRES", "postgresql://postgres@127.0.0.1:55432")
+# Roles belong to the whole Postgres server, not to a database: two test processes starting at the same moment both ran deploy/db_roles.sql
+# (ALTER ROLE ...) and one died with "tuple concurrently updated"; CREATE DATABASE from the same template can collide the same way. A server-wide
+# advisory lock, held on the maintenance database while a test's database is made and its roles set, takes them in turn. The tests themselves
+# still run side by side: only this setup is serialised.
+SETUP_LOCK = 4_2_86_0001
+# The lock only helps processes that take it. Another checkout of this project (another working folder, another session) that uses the same
+# Postgres has its own copy of this file, or an older one without the lock, and can still run the role script at the same moment; so the script is
+# also retried when Postgres says another session was changing the same role. It is safe to run again (see deploy/db_roles.sql).
+ROLE_RETRIES = 40
 
 
 @dataclass(frozen=True)
@@ -44,11 +55,22 @@ def throwaway_database():
         print("No Postgres on 127.0.0.1:55432. Start the laptop's one first:\n"
               "    docker compose -f dev/compose.yaml up -d --wait", file=sys.stderr)
         sys.exit(1)
-    with admin:
-        admin.execute(f'CREATE DATABASE "{name}"')
     try:
-        with psycopg.connect(f"{SERVER}/{name}", autocommit=True) as conn:
-            conn.execute((ROOT / "deploy" / "db_roles.sql").read_text(encoding="utf-8"))
+        with admin:
+            admin.execute("SELECT pg_advisory_lock(%s)", (SETUP_LOCK,))
+            try:
+                admin.execute(f'CREATE DATABASE "{name}"')
+                with psycopg.connect(f"{SERVER}/{name}", autocommit=True) as conn:
+                    for attempt in range(ROLE_RETRIES):
+                        try:
+                            conn.execute((ROOT / "deploy" / "db_roles.sql").read_text(encoding="utf-8"))
+                            break
+                        except (psycopg.errors.InternalError_, psycopg.errors.DuplicateObject, psycopg.errors.UniqueViolation) as exc:
+                            if attempt == ROLE_RETRIES - 1 or not ("concurrently" in str(exc) or "already exists" in str(exc) or "duplicate" in str(exc).lower()):
+                                raise
+                            time.sleep(random.uniform(0.02, 0.25))
+            finally:
+                admin.execute("SELECT pg_advisory_unlock(%s)", (SETUP_LOCK,))
         migrate(f"{SERVER}/{name}", log=lambda *_: None)
         base = SERVER.split("://", 1)[1].split("@", 1)[-1]
         yield Urls(admin=f"{SERVER}/{name}", dashboard=f"postgresql://callvilo_dashboard@{base}/{name}",

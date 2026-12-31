@@ -796,8 +796,9 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                                         name="recordings retention") if store else None)
         log.info("recordings: %s", f"this machine's, then Supabase's (bucket {store.bucket}); Supabase's deleted after "
                  f"{recording_store.KEEP_DAYS} days" if store else "this machine's only")
-        # CALL_DELETION=1: the cleanup of deleted calls' recordings in Supabase and this process's cache (dashboard/call_deletion.py)
-        removing = (asyncio.create_task(call_deletion.storage_forever(db, store, fetched), name="call deletion storage")
+        # CALL_DELETION=1: the cleanup, outside our database, of deleted calls: the recording in Supabase and this process's cache, the Google
+        # Calendar event and the Pipeline's Google Sheet (dashboard/call_deletion.py)
+        removing = (asyncio.create_task(call_deletion.external_forever(db, store, fetched, settings, calendar_api, sheet_api), name="call deletion storage")
                     if settings.call_deletion else None)
         log.info("call deletion: %s", "cleanup on (CALL_DELETION=1)" if settings.call_deletion else "off")
         yield

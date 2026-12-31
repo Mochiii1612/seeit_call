@@ -350,7 +350,7 @@ def static_checks() -> None:
     check("the reader only reads: no INSERT, UPDATE, DELETE, TRUNCATE, DROP, ALTER or CREATE in it", not any(w in code.upper().replace("SET LOCAL", "") for w in ("INSERT ", "UPDATE ", "DELETE ", "TRUNCATE", "DROP ", "ALTER ", "CREATE ")))
     check("it takes no workspace from a filter: the only workspace in its SQL is the scoped one", "workspace_id = %(ws)s" in code and '"ws"' not in code and "workspace_id =" not in code.replace("workspace_id = %(ws)s", ""))
     migrations = sorted(p.name for p in (ROOT / "dashboard" / "migrations").glob("*.sql"))
-    check("no migration was added by this phase: none between 0085 (task runs) and 0086 (call deletion, a later project)", [m for m in migrations if m[:4] > "0085" and not m.startswith("0086_")] == [], migrations[-3:])
+    check("no migration was added by this phase: none after 0085 (task runs) except the call-deletion project's, which came later", [m for m in migrations if m[:4] > "0085" and "call_deletion" not in m] == [], migrations[-3:])
     claims = {e.id for e in capabilities.ENTRIES if "task_runs" in e.records_in}
     check("registry parity: the entries that record in task_runs are exactly the hooked capabilities, and exactly what the reader describes", claims == set(task_runs.HOOKED) == {d.id for d in th.capabilities()} and len(claims) == 6)
     mentions = {e.id for e in capabilities.ENTRIES if "TASK_RUNS" in e.tracking}

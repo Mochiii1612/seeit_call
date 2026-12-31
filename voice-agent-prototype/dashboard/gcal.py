@@ -295,6 +295,51 @@ class GoogleCalendarApi:
             raise CalendarError("Google Calendar didn't take the event.")
         return str((response.json() or {}).get("id") or event["id"])
 
+    # ---- call deletion (dashboard/call_deletion.py): look at, change and remove an event made from a call. Nothing else uses these.
+
+    def _event_url(self, calendar_id: str, event_id: str) -> str:
+        return f"{API}/calendars/{quote(calendar_id, safe='')}/events/{quote(event_id, safe='')}"
+
+    def _refused(self, response: httpx.Response) -> None:
+        if response.status_code in (401, 403) and self._reason(response) in ("UNAUTHENTICATED", "PERMISSION_DENIED"):
+            raise Revoked(BROKEN)
+
+    async def get_event(self, access: str, calendar_id: str, event_id: str) -> dict | None:
+        """The event, or None if it is not there (deleted, or cancelled, which Google keeps for a while)."""
+        response = await self._send("GET", self._event_url(calendar_id, event_id), what="read event", access=access)
+        if response.status_code in (404, 410):
+            return None
+        self._refused(response)
+        if response.status_code != 200:
+            log.warning("calendar: read event: Google said %s %s", response.status_code, self._reason(response))
+            raise CalendarError("Google Calendar didn't answer properly. It will be tried again.")
+        body = response.json() if response.content else {}
+        if not isinstance(body, dict) or body.get("status") == "cancelled":
+            return None
+        return body
+
+    async def patch_event(self, access: str, calendar_id: str, event_id: str, changes: dict) -> bool:
+        """Changes only the fields given (the time is not touched). False if the event is not there."""
+        response = await self._send("PATCH", self._event_url(calendar_id, event_id), what="change event", access=access, json=changes)
+        if response.status_code in (404, 410):
+            return False
+        self._refused(response)
+        if response.status_code != 200:
+            log.warning("calendar: change event: Google said %s %s", response.status_code, self._reason(response))
+            raise CalendarError("Google Calendar didn't take the change.")
+        return True
+
+    async def delete_event(self, access: str, calendar_id: str, event_id: str) -> bool:
+        """Removes the event. False if it was already gone (not an error: it is what was asked for)."""
+        response = await self._send("DELETE", self._event_url(calendar_id, event_id), what="delete event", access=access)
+        if response.status_code in (404, 410):
+            return False
+        self._refused(response)
+        if response.status_code not in (200, 204):
+            log.warning("calendar: delete event: Google said %s %s", response.status_code, self._reason(response))
+            raise CalendarError("Google Calendar didn't delete the event.")
+        return True
+
     async def revoke(self, token: str) -> None:
         try:
             await self._send("POST", REVOKE_URL, what="revoke", data={"token": token})
@@ -384,6 +429,21 @@ async def disconnect(db: Database, settings: DashboardSettings, api: GoogleCalen
 
 
 # ------------------------------------------------------------------ keeping it in step
+
+
+KEPT_DESCRIPTION = "An appointment kept in your Callvilo calendar."
+
+
+def redacted_event(lead: dict | None) -> dict:
+    """What an event made from a call keeps once that call is deleted (call deletion): the appointment, with its title from what the lead now
+    holds and a description of one fixed sentence. No phone number, no details, no summary, no link to the conversation, no mention of the call.
+    Only the title and the description: the event's time is not in it, so it is not changed."""
+    fields = (lead or {}).get("fields") or {}
+    name = str(fields.get("name") or "").strip()
+    area = str(fields.get("locality") or "").strip()
+    visit = bool(lead) and lead.get("outcome") == "booked"
+    title = f"{'Visit' if visit else 'Call back'}: {name}" + (f", {area}" if area else "") if name else "Appointment"
+    return {"summary": title[:200], "description": KEPT_DESCRIPTION}
 
 
 def event_for(lead: dict, dashboard_url: str) -> dict:
