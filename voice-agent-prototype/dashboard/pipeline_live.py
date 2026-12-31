@@ -86,6 +86,7 @@ def _can(session: Session) -> None:
 async def pause(db: Database, session: Session, run_id: str, ip: str | None) -> None:
     _can(session)
     async with db.workspace(session.workspace_id, session.user_id) as q:
+        await pipeline.control_lock(q)
         run = await _the_run(q, run_id)
         if run["state"] != "running":
             raise Refused(f"These calls are {STATES[run['state']].lower()}, so they can't be paused.")
@@ -102,6 +103,7 @@ async def pause(db: Database, session: Session, run_id: str, ip: str | None) -> 
 async def resume(db: Database, session: Session, run_id: str, ip: str | None) -> None:
     _can(session)
     async with db.workspace(session.workspace_id, session.user_id) as q:
+        await pipeline.control_lock(q)
         run = await _the_run(q, run_id)
         if run["state"] != "paused":
             raise Refused(f"These calls are {STATES[run['state']].lower()}, not paused.")
@@ -123,6 +125,7 @@ async def stop(db: Database, session: Session, run_id: str, ip: str | None) -> i
     again. How many were cancelled."""
     _can(session)
     async with db.workspace(session.workspace_id, session.user_id) as q:
+        await pipeline.control_lock(q)
         run = await _the_run(q, run_id)
         if run["state"] not in ("running", "paused"):
             raise Refused(f"These calls are already {STATES[run['state']].lower()}.")
@@ -144,6 +147,13 @@ async def stop(db: Database, session: Session, run_id: str, ip: str | None) -> i
             for p in people:
                 await pipeline._team_event(q, session, p, f"Calls stopped by {who}: not called, waits for Start"
                                                           " calling again.")
+        # The WhatsApps the run's calls led to, not sent yet (those sent stay as they are)
+        messages = await q.all(
+            "UPDATE pipeline_tasks SET status = 'cancelled', done_at = now(), result = %(r)s"
+            " WHERE workspace_id = %(ws)s AND from_run_id = %(id)s AND status = 'open' AND owner = 'ai'"
+            " RETURNING person_id", id=run["id"], r=f"Stopped by {who} on Live calling: not sent")
+        for p in {m["person_id"] for m in messages}:
+            await pipeline.refresh_summary(q, p)
         await q.execute("UPDATE pipeline_runs SET state = 'stopped', paused_at = NULL, ended_at = now(),"
                         " ended_by_name = %(who)s WHERE workspace_id = %(ws)s AND id = %(id)s", who=who, id=run["id"])
         await activity.add(q, session, "pipeline.run_stopped", target=f"Live calling: the {SHEET_TITLES[run['sheet']]}"
@@ -170,6 +180,10 @@ async def _settle(q, run: dict) -> dict:
                        " AND status = 'open'", id=run["id"])
     if left["n"] or not run["people"]:
         return run
+    if run["state"] == "paused" and await q.one(
+            "SELECT 1 AS yes FROM pipeline_tasks WHERE workspace_id = %(ws)s AND from_run_id = %(id)s"
+            " AND status = 'open' AND owner = 'ai' LIMIT 1", id=run["id"]):
+        return run  # WhatsApps still held: completing it would send them
     return await q.one("UPDATE pipeline_runs SET state = 'completed', paused_at = NULL, ended_at = now()"
                        " WHERE workspace_id = %(ws)s AND id = %(id)s RETURNING *", id=run["id"])
 

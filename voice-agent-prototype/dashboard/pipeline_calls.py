@@ -325,6 +325,10 @@ async def settle_for(q, now: datetime) -> list[str]:
                             " WHERE workspace_id = %(ws)s AND id = %(id)s AND status = 'open'", id=r["task_id"])
             continue
         if r["status"] == "cancelled":
+            await q.execute("UPDATE pipeline_people p SET ready_to_call = true, updated_at = now()"
+                            " FROM pipeline_tasks t JOIN pipeline_runs n ON n.id = t.run_id AND n.state = 'stopped'"
+                            " WHERE p.workspace_id = %(ws)s AND p.id = %(p)s AND NOT p.no_contact"
+                            " AND t.workspace_id = %(ws)s AND t.id = %(t)s", p=r["person_id"], t=r["task_id"])
             await q.execute("UPDATE pipeline_tasks SET status = 'cancelled', result = %(r)s, done_at = now()"
                             " WHERE workspace_id = %(ws)s AND id = %(id)s AND status = 'open'",
                             r=f"The call was cancelled: {r['result']}"[:400], id=r["task_id"])
@@ -408,6 +412,8 @@ async def calls_view(db: Database, session: Session, now: datetime | None = None
         w["step"] = STEPS[w["kind"]].label
         if w["call_status"] == "calling":
             w["state"] = "Calling now"
+        elif w["call_status"] == "queued" and not rule_on(rules, w["kind"]):
+            w["state"] = "Waiting: this rule is switched off"
         elif w["call_status"] == "queued" and w["call_due"] > now + timedelta(days=3650):
             w["state"] = "Paused on Live calling"
         elif w["call_status"] == "queued":
@@ -444,6 +450,7 @@ async def save_rules(db: Database, session: Session, on: set[str], ip: str | Non
         raise pipeline.Refused("Only the workspace's owner or a manager can change the rules.")
     off = {r.key: False for r in RULES if r.key not in on}
     async with db.workspace(session.workspace_id, session.user_id) as q:
+        await pipeline.control_lock(q)
         await pipeline._on(q)
         # only the call rules' keys: the WhatsApp rules (wa_*, dashboard/pipeline_wa_auto.py) stay as they are
         await q.execute("UPDATE workspaces SET pipeline_rules = (pipeline_rules - %(keys)s::text[]) || %(r)s::jsonb"
@@ -470,6 +477,10 @@ async def call_now(db: Database, session: Session, person_id: str, step: str, ip
             raise pipeline.Refused("Mark them enrolled in a batch first.")
         if step == "meeting_reminder" and not person["meeting_at"]:
             raise pipeline.Refused("Set the meeting's time first.")
+        if await q.one("SELECT 1 AS yes FROM pipeline_tasks t JOIN pipeline_runs r ON r.id = t.run_id"
+                       " AND r.workspace_id = t.workspace_id WHERE t.workspace_id = %(ws)s AND t.person_id = %(p)s"
+                       " AND t.kind = %(k)s AND t.status = 'open' AND r.state = 'paused'", p=person["id"], k=step):
+            raise pipeline.Refused("These calls are paused on Live calling. Resume them there first.")
         now = datetime.now(timezone.utc)
         moved = await q.one("UPDATE pipeline_tasks SET due_at = %(now)s WHERE workspace_id = %(ws)s"
                             " AND person_id = %(p)s AND kind = %(k)s AND status = 'open' RETURNING id",
