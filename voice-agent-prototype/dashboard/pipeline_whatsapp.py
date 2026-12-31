@@ -824,7 +824,10 @@ async def send_task(db: Database, graph, secret: bytes, base_url: str, ws_id, ta
         business = await business_name(q) or "our team"
         person = await q.one("SELECT * FROM pipeline_people WHERE workspace_id = %(ws)s AND id = %(id)s",
                              id=task["person_id"])
-        why = await _blocked(q, person, ws)
+        held = (await q.one("SELECT pipeline_message_hold(%(ws)s, %(id)s) AS why", id=task_id))["why"]
+        if held in ("paused", "rule_off"):  # switched since it was found due: it waits
+            return ""
+        why = "its calling run was stopped" if held == "stopped" else await _blocked(q, person, ws)
         if why:
             await q.execute("UPDATE pipeline_tasks SET status = 'cancelled', result = %(r)s, done_at = now()"
                             " WHERE workspace_id = %(ws)s AND id = %(id)s", r=f"Not sent: {why}", id=task_id)

@@ -592,6 +592,12 @@ async def _open_task(q, person_id, plan: TaskPlan) -> None:
                     pr=plan.priority or priority, why=(plan.reason or reason)[:300])
 
 
+async def control_lock(q) -> None:
+    """Held to the end of the transaction, against the dialer's claim (migrations/0088): a Pause, Stop or rule switch
+    that has committed is seen by every later claim. Taken before any row is locked."""
+    await q.execute("SELECT pipeline_control_lock() WHERE %(ws)s::uuid IS NOT NULL")
+
+
 async def _cancel(q, person_id, why: str, *, ai_only: bool = False, kinds: tuple[str, ...] = ()) -> None:
     sql = ("UPDATE pipeline_tasks SET status = 'cancelled', result = %(why)s, done_at = now()"
            " WHERE workspace_id = %(ws)s AND person_id = %(p)s AND status = 'open'")
@@ -691,6 +697,12 @@ async def sort_call(q, call_id, now: datetime) -> str:
                 x=plan.detail[:120]):
             continue  # that WhatsApp (about that course) went already: not sent twice
         await _open_task(q, person["id"], plan)
+        if plan.kind in SENT_ONCE and placed is not None:  # a run's call led to it: that run's Pause and Stop hold it
+            await q.execute("UPDATE pipeline_tasks w SET from_run_id = c.run_id FROM pipeline_tasks c"
+                            " WHERE c.workspace_id = %(ws)s AND c.id = %(t)s AND c.run_id IS NOT NULL"
+                            " AND w.workspace_id = %(ws)s AND w.person_id = %(p)s AND w.kind = %(k)s"
+                            " AND w.detail = %(x)s AND w.status = 'open' AND w.from_run_id IS NULL",
+                            t=placed["pipeline_task_id"], p=person["id"], k=plan.kind, x=plan.detail[:120])
     way = "Incoming" if facts.direction == "inbound" else "Outgoing"
     if placed is not None:
         way += f" call ({STEP_LABELS.get(placed['pipeline_step'], placed['pipeline_step'])})"

@@ -33,6 +33,21 @@ from voice_agent import capabilities  # noqa: E402
 
 failures = 0
 ROOT = Path(__file__).resolve().parent
+
+
+_TOUCHES = re.compile(r"(ALTER\s+TABLE|DROP\s+TABLE|TRUNCATE|CREATE\s+POLICY\s+\w+\s+ON|DROP\s+POLICY\s+(IF\s+EXISTS\s+)?\w+\s+ON|CREATE\s+TRIGGER\s+\w+\s+\w+(\s+\w+)*\s+ON|DROP\s+TRIGGER\s+(IF\s+EXISTS\s+)?\w+\s+ON|GRANT\s[^;]*\sON|REVOKE\s[^;]*\sON)\s+(public\.)?task_runs\b", re.I)
+
+
+def later_migrations_changing_task_runs(folder) -> list[str]:
+    """Migrations after 0086 that change task_runs' structure, policies, triggers or privileges (comments ignored). A later migration that only
+    reads or updates its rows inside a function (0087's call deletion anonymises a deleted call's rows, under the owner right 0086 gave it) does not."""
+    out = []
+    for path in sorted(folder.glob("*.sql")):
+        if path.name[:4] > "0086":
+            text = "\n".join(line.split("--", 1)[0] for line in path.read_text(encoding="utf-8").splitlines())
+            if _TOUCHES.search(text):
+                out.append(path.name)
+    return out
 NOW = datetime(2026, 12, 20, 12, 0, 0, tzinfo=timezone.utc)
 IST = ZoneInfo("Asia/Kolkata")
 OWNER, MANAGER, VIEWER = "9800011111", "9800022222", "9800033333"
@@ -400,7 +415,7 @@ def main() -> None:
     source = (ROOT / "dashboard" / "task_view.py").read_text(encoding="utf-8")
     check("the view only reads: no INSERT, UPDATE, DELETE, TRUNCATE, DROP, ALTER or CREATE", not any(w in source.upper().replace("SET LOCAL", "") for w in ("INSERT ", "UPDATE ", "DELETE ", "TRUNCATE", "DROP ", "ALTER ", "CREATE TABLE")))
     check("the attempts come from the one read model: no SQL on task_runs in the view", "FROM task_runs" not in source and "task_history.history" in source)
-    check("no migration was added by this phase: none after 0085 (task runs) except the call-deletion project's, which came later", [p.name for p in (ROOT / "dashboard" / "migrations").glob("*.sql") if p.name[:4] > "0085" and "call_deletion" not in p.name] == [])
+    check("no later migration changes task_runs (its table, policies, triggers or privileges): the call-deletion migrations only anonymise rows inside a function", later_migrations_changing_task_runs(ROOT / "dashboard" / "migrations") == [], later_migrations_changing_task_runs(ROOT / "dashboard" / "migrations"))
     web = (ROOT / "dashboard" / "web.py").read_text(encoding="utf-8")
     check("the route takes the workspace from the session alone", "task_view.overview(db, session.workspace_id, settings)" in web and "request.query_params" in web.split("async def tasks_page")[1].split("@app.get")[0]
           and "workspace_id" not in web.split("async def tasks_page")[1].split("@app.get")[0].replace("session.workspace_id", ""))

@@ -31,7 +31,8 @@ ENTRIES = [
     _s("schedule.pipeline_follow_ups", "Pipeline follow-ups",
        "Call again the next morning after a short call; interest follow-up 24 hours after a brochure; resume reminder 2 days after the ask; "
        "batch reminder the day before; feedback 7 days after a batch starts; meeting reminder the day before.",
-       "each rule on its own clock, every Pipeline pass", ["py:dashboard.pipeline_calls:calls_once", "sql:pipeline_due_calls", "sql:pipeline_queue_call"],
+       "each rule on its own clock, every Pipeline pass", ["py:dashboard.pipeline_calls:calls_once", "sql:pipeline_due_calls", "sql:pipeline_queue_call",
+        "sql:pipeline_call_hold", "sql:pipeline_message_hold", "sql:pipeline_control_lock", "sql:outbound_release_held"],
        depends_on=("postgres", "vobiz"), availability="workspace:pipeline", control=Control(kind="link", label="Pipeline: calling rules", href="/pipeline"),
        retry="each rule makes its to-do once per reference; a rule switched off makes none", tracking="pipeline_tasks", records_in=("pipeline_tasks",),
        correlation_root="pipeline_people.id"),

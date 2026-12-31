@@ -212,6 +212,11 @@ REFUSAL_DETAIL = {"Our Vobiz balance is too low to call": "our provider balance 
                   "not a phone number": "the number was not a valid phone number"}
 
 
+# Why a claimed Pipeline call was not dialled after all (migrations/0088 pipeline_call_hold).
+HELD = {"gone": "its to-do was closed", "no_contact": "they asked not to be contacted", "stopped": "its run was stopped",
+        "paused": "its run is paused", "rule_off": "its rule is switched off"}
+
+
 def note_attempt(attempts: list | None, calls, row, now: datetime, began_at: float, began: float, error: BaseException | None) -> None:
     """TASK_RUNS: one finished attempt, noted in memory the moment Vobiz has answered (or not), BEFORE any bookkeeping of the queue row, so
     it exists even if that bookkeeping then fails. A claim is not an attempt and is never noted; nor is a call in mock mode (nobody is
@@ -265,6 +270,13 @@ async def dial_once(db: Database, calls, settings, prices: pricing.Pricing | Non
     out = []
     for row in due:
         oid = str(row["id"])
+        # Paused, stopped, switched off or ticked off since the claim (a moment ago, or while the calls before this one
+        # were placed): not dialled, the try does not count (migrations/0088)
+        async with db.identity() as q:
+            held = (await q.one("SELECT outbound_release_held(%(id)s) AS why", id=row["id"]))["why"]
+        if held:
+            out.append((oid, f"not dialled: {HELD.get(held, held)}"))
+            continue
         body = request_body(from_e164=row["from_number"], to_e164=row["to_number"],
                             answer_url=f"{settings.outbound_answer_url or 'https://mock.invalid/vobiz/answer/x'}?oc={oid}",
                             hangup_url=f"{settings.dashboard_url.rstrip('/')}{HANGUP_PATH}/{oid}/{token(settings.secret, oid)}")
