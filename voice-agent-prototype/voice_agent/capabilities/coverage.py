@@ -56,6 +56,8 @@ SQL_FUNCTION_EXCLUSIONS = {
     "pipeline_member_verify": "foundation_not_wired", "pipeline_member_complete": "foundation_not_wired",
     "pipeline_automation_blockers": "foundation_not_wired", "pipeline_automations_health": "foundation_not_wired",
     "workspaces_guard_automations": "foundation_not_wired",
+    # Automation Centre S2 step 1 (migration 0090): the admission question and the kind-to-automation mapping (nothing calls them yet).
+    "pipeline_automation_for_kind": "foundation_not_wired", "pipeline_automation_admits": "foundation_not_wired",
 }
 SQL_TRIGGER_EXCLUSIONS = {
     "employees_touch": "bookkeeping", "facts_touch": "bookkeeping", "leads_touch": "bookkeeping", "campaigns_touch": "bookkeeping",

@@ -27,7 +27,7 @@ from pathlib import Path
 import psycopg
 
 from dashboard import migrate as migrator
-from dashboard.testdb import ROLE_RETRIES, SERVER, SETUP_LOCK, throwaway_database
+from dashboard.testdb import ROLE_RETRIES, SERVER, SETUP_LOCK, Urls, throwaway_database
 
 ROOT = Path(__file__).resolve().parent
 failures = 0
@@ -141,6 +141,15 @@ def events(env, ws: str, key: str | None = None, kind: str | None = None) -> int
 
 @contextmanager
 def database_through_0088():
+    """The database as 0088 left it (the admin URL)."""
+    with database_through("0089") as urls:
+        yield urls.admin
+
+
+@contextmanager
+def database_through(stop_before: str):
+    """A throwaway database with the migrations applied up to, not including, the one whose number starts `stop_before` (S1 judges
+    itself against the database as 0089 left it, so later stages' migrations never change what S1's tests prove)."""
     name = f"callvilo_test_{secrets.token_hex(4)}"
     with psycopg.connect(f"{SERVER}/postgres", autocommit=True) as adm:
         adm.execute("SELECT pg_advisory_lock(%s)", (SETUP_LOCK,))
@@ -162,12 +171,14 @@ def database_through_0088():
             conn.execute("SET ROLE callvilo_owner")
             conn.execute("CREATE TABLE schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())")
             for path in migrator.files():
-                if path.name >= "0089":
+                if path.name >= stop_before:
                     break
                 with conn.transaction():
                     conn.execute(path.read_text(encoding="utf-8"))
                     conn.execute("INSERT INTO schema_migrations (name, sha256) VALUES (%s, %s)", (path.name, migrator.checksum(path)))
-        yield f"{SERVER}/{name}"
+        base = SERVER.split("://", 1)[1].split("@", 1)[-1]
+        yield Urls(admin=f"{SERVER}/{name}", dashboard=f"postgresql://callvilo_dashboard@{base}/{name}",
+                   agent=f"postgresql://callvilo_agent@{base}/{name}", name=name)
     finally:
         with psycopg.connect(f"{SERVER}/postgres", autocommit=True) as conn:
             conn.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
@@ -1096,7 +1107,7 @@ def nothing_is_wired(env) -> None:
           admin(urls, "SELECT count(*) FROM pg_proc WHERE proname IN ('pipeline_call_hold', 'pipeline_message_hold', 'claim_due_callbacks', 'queue_retry_or_give_up',"
                       " 'outbound_release_held', 'pipeline_due_messages') AND (prosrc ILIKE '%%automation%%' OR prosrc ILIKE '%%member_id%%')") == [(0,)])
     check("no code outside the migration, its tests, the registry and the docs mentions the new tables or functions",
-          admin_cmd(f"cd {ROOT} && git grep -lE 'pipeline_automation|pipeline_member_|automations_on' -- '*.py' '*.html' '*.sh' ':!test_automation_centre_s1.py' ':!test_dashboard_db.py' ':!voice_agent/capabilities/coverage.py'"
+          admin_cmd(f"cd {ROOT} && git grep -lE 'pipeline_automation|pipeline_member_|automations_on' -- '*.py' '*.html' '*.sh' ':!test_automation_centre_s1.py' ':!test_automation_admits.py' ':!test_dashboard_db.py' ':!voice_agent/capabilities/coverage.py'"
                     " | grep -v '^$' | grep -q .") != 0)
 
 
@@ -1104,14 +1115,14 @@ def migration_and_rollback(env) -> None:
     print("\nthe migration against a copy as 0088 left it, and its rollback")
     mig = ROOT / "dashboard" / "migrations"
     names = sorted(p.name for p in mig.glob("*.sql"))
-    check("0089 is the next number and the last", names[-1] == "0089_automation_centre.sql" and names[-2] == "0088_dialer_safety.sql", names[-2:])
+    check("0089 follows 0088 directly (later stages' migrations come after it)", names.index("0089_automation_centre.sql") == names.index("0088_dialer_safety.sql") + 1, names[-3:])
     check("the three earlier migrations are byte for byte what was committed",
           all(admin_cmd(f"git -C {ROOT} diff --quiet HEAD -- dashboard/migrations/{n}") == 0 for n in ("0086_call_deletion.sql", "0087_call_deletion_hardening.sql", "0088_dialer_safety.sql")))
     text = (mig / "0089_automation_centre.sql").read_text(encoding="utf-8")
     check("0089 replaces and drops nothing that exists (no OR REPLACE, no DROP of an old object, no ALTER FUNCTION)",
           "CREATE OR REPLACE" not in text and not re.search(r"^\s*DROP ", text, re.M) and "ALTER FUNCTION" not in text)
 
-    with database_through_0088() as base_url, throwaway_database() as full:
+    with database_through_0088() as base_url, database_through("0090") as full:      # full = the database as 0089 left it
         base = snapshot(base_url)
         fullsnap = snapshot(full.admin)
         added = extra_of(fullsnap, base)
@@ -1161,7 +1172,7 @@ def migration_and_rollback(env) -> None:
               all(admin(full.admin, "SELECT count(*) FROM pg_proc WHERE proname = %s", n)[0][0] >= 1
                   for n in ("pipeline_call_hold", "pipeline_message_hold", "pipeline_control_lock", "outbound_release_held", "claim_due_callbacks", "delete_call",
                             "call_cleanup_claim", "call_cleanup_report")))
-        again = migrator.migrate(full.admin, log=lambda *_: None)
+        again = apply_one(full.admin, "0089_automation_centre.sql")
         check("the migration applies again to the rolled-back database", again == ["0089_automation_centre.sql"], again)
         check("... and the result is the same as a fresh one", snapshot(full.admin) == fullsnap)
         check("the rollback is safe to run twice", code(lambda: admin(full.admin, rollback)) is None and code(lambda: admin(full.admin, rollback)) is None)
@@ -1179,6 +1190,17 @@ def migration_and_rollback(env) -> None:
             left = admin(u.admin, "SELECT count(*) FROM pg_class WHERE relname ~ '^pipeline_automation'")[0][0]
             check("  and the automation tables are gone, the others' tables too", left == 0
                   and admin(u.admin, "SELECT count(*) FROM pg_class WHERE relname IN ('call_cleanups', 'call_tombstones')")[0][0] == 0)
+
+
+def apply_one(url: str, name: str) -> list[str]:
+    """Applies one named migration the way dashboard/migrate.py does (as the owner role, in one transaction, with its row)."""
+    path = ROOT / "dashboard" / "migrations" / name
+    with psycopg.connect(url, autocommit=True) as conn:
+        conn.execute("SET ROLE callvilo_owner")
+        with conn.transaction():
+            conn.execute(path.read_text(encoding="utf-8"))
+            conn.execute("INSERT INTO schema_migrations (name, sha256) VALUES (%s, %s)", (path.name, migrator.checksum(path)))
+    return [name]
 
 
 def admin_cmd(cmd: str) -> int:
