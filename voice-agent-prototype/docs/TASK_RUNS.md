@@ -1,4 +1,4 @@
-# Task runs (Phase 2c-2, Stages A, B, C1, C2 and C3, 30-31 Dec 2026)
+# Task runs (Phase 2c-2, Stages A, B, C1, C2 and C3, and the Phase 2c-3 read model, 30-31 Dec 2026)
 
 `task_runs` is a business's record of the **attempts** the background workers made for it: the dialer placing a call, the low-credit
 email going out, the Calendar adding an event. Stage A is the table and the recorder that fills it; **Stage B hooks the dialer**; **Stage C1
@@ -164,6 +164,35 @@ Outcomes: `succeeded`; `failed` / `refused` (the relay said no), `send_failed` (
   appended to); the write happens after the pass in a short-lived task with its own timeout (1.5 s), a failed batch is dropped and counted, three
   failures in a row stop recording for 60 s, the buffer holds 500. A locked, missing or slow table, or a hand-over made while the circuit is open,
   leaves the sync, the email, the call and the redirect exactly as they were.
+
+## Reading the history (Phase 2c-3)
+
+`dashboard/task_history.py` is the one way to read what the workers attempted for a business. It is a read model over `task_runs`: no
+table, index or migration was added (the existing `(workspace, finished_at)`, `(workspace, capability, finished_at)` and subject
+indexes serve it), it writes nothing, and **no screen uses it yet** (Phase 2d). The domain records (`outbound_calls`, `calls`,
+`credit_alerts`, `leads`, `calendar_connections`) stay the source of truth for what became of each operation; this is an observability layer.
+
+| Call | Gives |
+|---|---|
+| `history(db, workspace_id, capabilities=, statuses=, categories=, subject_kind=, subject_id=, uncertain=, since=, until=, newest_first=, limit=, cursor=)` | a `Page`: `items` (`TaskEvent`), `next_cursor`, `ok`, `reason` |
+| `get(db, workspace_id, run_id)` | a `Page` of one attempt, or none |
+| `counts(db, workspace_id, since=, until=)` | attempts by capability and status, and how many were uncertain (one query) |
+| `capabilities()` | the six hooked capabilities with the registry's own words on what each records |
+
+A `TaskEvent` carries the attempt's id; a task identity `{capability}/{subject kind}/{subject id or workspace}` (the same for every try at
+one lead or call); the capability's registry name; subject kind and id; try; `scheduled_for`, `started_at`, `finished_at` (timezone-aware UTC),
+`duration_ms` and `late_s` (how long after it was due it finished); the table's own `status` and `error_category`, passed on untouched;
+`uncertain` (the table's `unclear`, as a flag to filter on); and the two short sentences. No workspace id, no dedupe key.
+
+- **Tenant.** The workspace is the caller's session argument, never a filter, a cursor or a row; every read runs in `db.workspace(...)`,
+  so row security and the query's own `workspace_id` both apply. Another business's subject id, run id or cursor finds nothing.
+- **Order and pages.** Newest first by `(finished_at, id)` (oldest first on request); an opaque keyset cursor over the same pair, so a page
+  never repeats or skips a row when attempts arrive between pages. Default 50, at most 200. One query a page (limit + 1 rows), one for counts.
+- **Never raises.** A locked, slow or missing table gives `ok=False, reason="unavailable"` within 2 s (class name logged, never the text);
+  an unknown capability, status or category, a bad cursor, a naive datetime or a limit that is not a number gives `reason="bad_request"`
+  without touching the database; no rows is an ordinary empty page.
+- **Safe to show.** The table refuses numbers, addresses, URLs and secret-looking words; the reader cleans the two sentences again, so one
+  the rules would refuse is shown empty. Only capabilities in `task_runs.HOOKED` are read.
 
 ## Known gaps (accepted)
 

@@ -146,17 +146,21 @@ ENTRIES = [replace(e, tracking=e.tracking + _NOTE, records_in=(*e.records_in, "w
 # With TASK_RUNS=1 the attempts a worker finishes are also noted in task_runs, after its pass. What each worker notes, in words that say
 # what is NOT an attempt, and where what became of it stays:
 _TASK_RUNS_NOTES = {
-    "worker.dialer": (" With TASK_RUNS=1 each call attempt is also noted in task_runs (accepted, refused or unclear; a claim is not an attempt); "
-                      "what became of the call stays in outbound_calls and calls."),
+    "worker.dialer": (" With TASK_RUNS=1 each call attempt is also noted in task_runs (accepted, refused or unclear; a claim is not an attempt). "
+                      "Not recorded: a call in mock mode, a pass the wallet guard holds, a pass cancelled mid-call. Campaign calls are noted here; "
+                      "the other three rules' calls under their own capability. What became of the call stays in outbound_calls and calls."
+                      " Readable for the business, newest first, through dashboard/task_history.py (no screen uses it yet)."),
     "worker.low_credit_emails": (" With TASK_RUNS=1 each email attempt through the SMTP relay is also noted in task_runs: accepted, refused, not sent, or "
                                  "uncertain (every timeout: the relay may have accepted it); a claim is not an attempt, and the print and disabled "
-                                 "senders are not recorded. Accepted is not delivered. The claim stays in credit_alerts as before."),
+                                 "senders are not recorded; an owner with no address is noted as skipped. Accepted is not delivered. The claim stays in credit_alerts as before."
+                                 " Readable for the business, newest first, through dashboard/task_history.py (no screen uses it yet)."),
     "worker.google_calendar": (" With TASK_RUNS=1 each event add is also noted in task_runs: Google has the event (added now, or already there: HTTP 409 on its "
                                "fixed id), Google refused access, Google answered with an error, or Google gave no answer (uncertain: the event may exist, "
                                "and the next try finds it); and a READ that failed (refreshing access, reading busy times) once an hour for each stage and "
                                "kind of failure. The same notes are made by the first sync the connect route runs right after a connection is made (the same function, "
                                "the same keys); connecting itself is not an attempt (activity_log has it). A good read is not recorded (synced_at is), "
-                               "nor is a claim, a lead not tried, or a connection already broken."),
+                               "nor is a claim, a lead not tried, a connection already broken or one that cannot be read."
+                               " Readable for the business, newest first, through dashboard/task_history.py (no screen uses it yet)."),
 }
 ENTRIES = [replace(e, tracking=e.tracking + _TASK_RUNS_NOTES[e.id], records_in=(*e.records_in, "task_runs")) if e.id in _TASK_RUNS_NOTES else e
            for e in ENTRIES]

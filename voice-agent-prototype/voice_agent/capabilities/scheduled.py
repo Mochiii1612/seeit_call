@@ -52,7 +52,10 @@ ENTRIES = [
        retry="each level alerted once a day", tracking="wallet_alerts", records_in=("wallet_alerts",)),
     _s("schedule.calendar_and_sheet_sync", "Calendar and Sheet sync", "The owner's busy times are read, and the Pipeline's Google Sheet rewritten when the lists change.",
        "every SYNC_EVERY_S", ["py:dashboard.gcal:sync_all", "py:dashboard.pipeline_sheet:sync_all"], depends_on=("google_calendar", "google_sheets"),
-       availability="setting:google_enabled", tracking="calendar_connections and pipeline_sheets", records_in=("calendar_connections", "pipeline_sheets")),
+       availability="setting:google_enabled",
+       tracking=("calendar_connections and pipeline_sheets. With TASK_RUNS=1 the Calendar half's event attempts and failed reads are also noted in "
+                 "task_runs, under worker.google_calendar and not under this entry; the Sheet half is not recorded there."),
+       records_in=("calendar_connections", "pipeline_sheets")),
     _s("schedule.retention", "Retention: delete old data",
        "Call data and recordings after 90 days; test calls, outbound rows and notices on their own limits; with TASK_RUNS=1, the workers' recorded attempts (task_runs) after 90 days.", "daily",
        ["sql:prune_call_data", "sql:prune_test_calls", "sql:prune_outbound_calls", "sql:prune_notices", "sql:prune_task_runs", "py:voice_agent.call_records:prune_forever"],
@@ -67,6 +70,8 @@ ENTRIES = [
 # With TASK_RUNS=1 each call attempt the dialer finishes (Vobiz accepted it, refused it, or gave no clear answer; never a claim, never a
 # call in mock mode) is also noted in task_runs, under the rule that scheduled it. The call's own outcome stays in outbound_calls and calls.
 _TASK_RUNS = {"schedule.callback_at_agreed_time", "schedule.visit_reminder", "schedule.pipeline_follow_ups"}
-_RUNS_NOTE = (" With TASK_RUNS=1 each call attempt is also noted in task_runs (accepted, refused or unclear; a claim is not an attempt); "
-              "what became of the call stays in outbound_calls and calls.")
+_RUNS_NOTE = (" With TASK_RUNS=1 each call attempt this rule scheduled is also noted in task_runs (accepted, refused or unclear; a claim is not an attempt). "
+              "Not recorded: a call in mock mode, a pass the wallet guard holds, a pass cancelled mid-call. What became of the call stays in "
+              "outbound_calls and calls."
+              " Readable for the business, newest first, through dashboard/task_history.py (no screen uses it yet).")
 ENTRIES = [replace(e, tracking=e.tracking + _RUNS_NOTE, records_in=(*e.records_in, "task_runs")) if e.id in _TASK_RUNS else e for e in ENTRIES]
