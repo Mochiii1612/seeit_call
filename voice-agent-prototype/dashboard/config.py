@@ -87,6 +87,10 @@ dev/run_dashboard.sh sets them.
                      for the business they were for, in task_runs (dashboard/task_runs.py, migrations/0085_task_runs.sql), and prunes
                      what is older than 90 days once a day. It only records: no worker changes. Off (0) unless set, whatever the
                      environment. ./deploy.sh task-runs on|off|status. (Stage A: nothing records into it yet.)
+    CALL_DELETION    1: the dashboard's part of deleting a call: its worker deletes the recording's copy in Supabase Storage and the
+                     dashboard's cached copy for each call deleted (dashboard/call_deletion.py, migrations/0086_call_deletion.sql).
+                     Deleting a call is not offered anywhere yet (a later phase); this only runs the cleanup. Off (0) unless set,
+                     whatever the environment. (The phone agent has the same switch for its part.)
     RUNTIME_FRESH_S  how many seconds without a report before the tab says the agent is "not
                      reporting" (90-900, default 180). Must be at least twice the agent's reporting
                      interval (RUNTIME_REPORT_EVERY_S, default 60).
@@ -268,6 +272,7 @@ class DashboardSettings:
     runtime_tab: bool = False  # RUNTIME_TAB: the employee page's Runtime tab (dashboard/runtime.py)
     tools_tab: bool = False  # TOOLS_TAB: the Inventory view of the Tools & Actions tab (dashboard/tools.py)
     task_observe: bool = False  # TASK_OBSERVE: the loops note their passes (voice_agent/task_observe.py)
+    call_deletion: bool = False  # CALL_DELETION: the dashboard's cleanup of deleted calls' recordings runs (dashboard/call_deletion.py)
     task_runs: bool = False  # TASK_RUNS: the workers' finished attempts are recorded for the business (dashboard/task_runs.py)
     runtime_fresh_s: int = 180  # RUNTIME_FRESH_S: no report for this long = "Agent not reporting"
     test_call_socket: str = ""
@@ -445,6 +450,9 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
     task_runs = (e.get("TASK_RUNS") or "0").strip()
     if task_runs not in ("0", "1"):
         raise ConfigError("TASK_RUNS must be 1 or 0")
+    call_deletion = (e.get("CALL_DELETION") or "0").strip()
+    if call_deletion not in ("0", "1"):
+        raise ConfigError("CALL_DELETION must be 1 or 0")
     raw_fresh = (e.get("RUNTIME_FRESH_S") or "").strip()
     if raw_fresh and not (raw_fresh.isdigit() and 90 <= int(raw_fresh) <= 900):
         raise ConfigError("RUNTIME_FRESH_S must be a whole number of seconds from 90 to 900")
@@ -585,7 +593,7 @@ def load_dashboard_settings(environ: dict[str, str] | None = None) -> DashboardS
                              credits_on=(e.get("CREDITS") or "").strip() == "1",
                              numbers_on=numbers == "1", hire_v2=hire_v2 == "1",
                              test_calls_on=test_calls == "1", test_call_socket=socket,
-                             runtime_tab=runtime_tab == "1", tools_tab=tools_tab == "1", task_observe=task_observe == "1", task_runs=task_runs == "1", runtime_fresh_s=int(raw_fresh) if raw_fresh else 180,
+                             runtime_tab=runtime_tab == "1", tools_tab=tools_tab == "1", task_observe=task_observe == "1", task_runs=task_runs == "1", call_deletion=call_deletion == "1", runtime_fresh_s=int(raw_fresh) if raw_fresh else 180,
                              number_requests_on=number_requests == "1",
                              calls_out_on=calls_out == "1", campaigns_on=campaigns_flag == "1",
                              campaign_calls_on=campaigns_flag == "1" and campaign_calls == "1", outbound=outbound, auto_release=auto_release, outbound_answer_url=answer_url,

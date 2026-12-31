@@ -95,9 +95,11 @@ def schema(urls) -> None:
                    "duration_ms", "status", "error_category", "result_summary", "error_detail", "dedupe_key", "created_at"], cols)
     check("no column can hold a phone number, an address, an event id or a provider's message", not any(w in " ".join(cols) for w in ("phone", "number", "email", "event", "message", "body", "token")))
     check("row-level security is enabled AND forced", rls == (True, True), rls)
-    check("policies: a workspace reads and adds its own; the owner role (the prune function's) reads and deletes, nothing else", pols == [
-        ("task_runs_add", "INSERT", "{public}"), ("task_runs_owner_prune", "DELETE", "{callvilo_owner}"), ("task_runs_owner_read", "SELECT", "{callvilo_owner}"),
-        ("task_runs_read", "SELECT", "{public}")], pols)
+    # 0086 (call deletion) adds the owner role's one more right: to anonymise a deleted call's rows (the identifier goes), guarded by a trigger
+    # that refuses any other change (test_call_deletion.py checks it). Nothing else about who may do what has changed.
+    check("policies: a workspace reads and adds its own; the owner role (the prune and call-deletion functions') reads, deletes and anonymises, nothing else", pols == [
+        ("task_runs_add", "INSERT", "{public}"), ("task_runs_owner_anonymise", "UPDATE", "{callvilo_owner}"), ("task_runs_owner_prune", "DELETE", "{callvilo_owner}"),
+        ("task_runs_owner_read", "SELECT", "{callvilo_owner}"), ("task_runs_read", "SELECT", "{public}")], pols)
     check("grants: exactly INSERT and SELECT for the dashboard role, nothing for anyone else", grants == [("callvilo_dashboard", "INSERT"), ("callvilo_dashboard", "SELECT")], grants)
     check("the agent role has no privilege on it at all, and nor does PUBLIC", not any(privs["callvilo_agent"].values()) and not any(privs["public"].values()), privs)
     check("the dashboard role cannot update, delete, empty, reference or trigger it", not any(privs["callvilo_dashboard"][p] for p in ("UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")))

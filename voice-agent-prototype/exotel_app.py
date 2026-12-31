@@ -58,7 +58,7 @@ from voice_agent.conversation import CUT_OFF_MARKER, Conversation
 from voice_agent import details as caller_details
 from voice_agent.agent_db import load_agent_db_settings
 from voice_agent.call_records import CallWriter, prune_forever, record_from
-from voice_agent import recording_store
+from voice_agent import call_cleanup, recording_store
 from voice_agent.credits import rent_forever
 from voice_agent.routing import Router
 from voice_agent import skip_list
@@ -3317,6 +3317,13 @@ def build_app(mode: str = "loopback") -> FastAPI:
                     name="supabase retention"))
             log.info("recordings: %s", f"copied to Supabase (bucket {store.bucket}), kept {recording_store.KEEP_DAYS} days"
                      if store else "on this machine only")
+            # CALL_DELETION=1: the agent's part of deleting a call: its recording's files, its own copy of the call and the Supabase copy
+            # (voice_agent/call_cleanup.py). Off, the outbox rows wait and the deletion is not reported as complete.
+            if call_cleanup.call_deletion_on():
+                from voice_agent.ops_store import OpsStore
+                background.append(asyncio.create_task(call_cleanup.cleanup_forever(call_cleanup.Cleaner(
+                    pg.url, RECORDINGS_ROOT, store=store, ops_store=OpsStore(), bus=bus)), name="call cleanup"))
+                log.info("call cleanup: on (CALL_DELETION=1): deleted calls' recordings and history are removed here")
         if mode == "agent" and pg.routing:
             state["router"] = Router(pg.url, fallback=employee, fallback_prompt=state["prompt"], settings=settings,
                                      clip=recorded_clip, rates=line_rates(), warm=load_goodbyes, credits=pg.credits,

@@ -102,6 +102,13 @@ class OpsStore:
         with self.db:
             self.db.execute("UPDATE calls SET usage = ? WHERE id = ?", (json.dumps(rows) if rows else "", call_id))
 
+    def delete_call(self, call_id: str) -> int:
+        """Removes one call and its turns (call deletion). Returns how many calls went (0 if it was not here: safe to repeat)."""
+        with self.db:
+            self.db.execute("DELETE FROM turns WHERE call_id = ?", (call_id,))
+            gone = self.db.execute("DELETE FROM calls WHERE id = ?", (call_id,)).rowcount
+        return gone
+
     def prune(self, days: int = KEEP_DAYS) -> int:
         """Drop calls older than `days`. Returns how many went."""
         cutoff = time.time() - days * 86400

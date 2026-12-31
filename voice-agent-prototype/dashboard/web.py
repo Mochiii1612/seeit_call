@@ -55,7 +55,7 @@ from markupsafe import Markup, escape
 
 from dashboard import whatsapp, whatsapp_api, whatsapp_brain, whatsapp_web
 from dashboard import task_runs
-from dashboard import task_view, actions, activity, ai_skip, business, knowledge_health, pipeline, pipeline_bell, pipeline_bookings, pipeline_calls, pipeline_live, pipeline_outcomes, pipeline_pilot as pilot_checklist, pipeline_reports, pipeline_sheet, pipeline_team_updates, pipeline_train, pipeline_upload, pipeline_wa_auto, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, instructions, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, runtime, schedule, test_calls, tools, wallets
+from dashboard import call_deletion, task_view, actions, activity, ai_skip, business, knowledge_health, pipeline, pipeline_bell, pipeline_bookings, pipeline_calls, pipeline_live, pipeline_outcomes, pipeline_pilot as pilot_checklist, pipeline_reports, pipeline_sheet, pipeline_team_updates, pipeline_train, pipeline_upload, pipeline_wa_auto, pipeline_whatsapp, auth, auto_release, avatars, calls_out, campaign_scripts, cartesia_api, campaign_tests, campaigns, catalogue, compose, credits, dialer, daily_summary, drafting, employees, gcal, google, grounding, instructions, knowledge, leads, number_buy, number_requests, numbers, onboarding, payments, performance, recording, rent_notices, runtime, schedule, test_calls, tools, wallets
 from dashboard.assistant import NotAvailable, make_assistant
 from dashboard.clips import Recorder, backend_of, make_cartesia_speaker, make_speaker
 from dashboard.config import DashboardSettings
@@ -796,8 +796,12 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
                                         name="recordings retention") if store else None)
         log.info("recordings: %s", f"this machine's, then Supabase's (bucket {store.bucket}); Supabase's deleted after "
                  f"{recording_store.KEEP_DAYS} days" if store else "this machine's only")
+        # CALL_DELETION=1: the cleanup of deleted calls' recordings in Supabase and this process's cache (dashboard/call_deletion.py)
+        removing = (asyncio.create_task(call_deletion.storage_forever(db, store, fetched), name="call deletion storage")
+                    if settings.call_deletion else None)
+        log.info("call deletion: %s", "cleanup on (CALL_DELETION=1)" if settings.call_deletion else "off")
         yield
-        for task in (expiring, alerts, syncing, watching, resuming, guarding, checking, noticing, releasing, dialing, chatting, sorting,
+        for task in (removing, expiring, alerts, syncing, watching, resuming, guarding, checking, noticing, releasing, dialing, chatting, sorting,
                      *buying):
             if task is not None:
                 task.cancel()

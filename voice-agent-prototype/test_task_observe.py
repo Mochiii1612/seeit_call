@@ -81,7 +81,7 @@ def coverage() -> None:
     check("the module and the registry agree (no unknown id, none left out)", to.registry_check() == [], to.registry_check())
     workers = {c.id for c in REGISTRY.values() if c.category == "worker_action"}
     watched = {s.worker_id for s in SPECS.values()}
-    check("all 19 registered workers: watched, or excluded", workers == watched | set(to.EXCLUDED) and len(workers) == 19, workers ^ (watched | set(to.EXCLUDED)))
+    check("all 21 registered workers: watched, or excluded", workers == watched | set(to.EXCLUDED) and len(workers) == 21, workers ^ (watched | set(to.EXCLUDED)))
     check("every exclusion has a reason, and the Phase 1 reporter is among them (no second heartbeat)",
           all(len(r) > 20 for r in to.EXCLUDED.values()) and "worker.agent_runtime_report" in to.EXCLUDED)
     check("the Pipeline's seven steps are each watched", {s.step for s in SPECS.values() if s.worker_id == "worker.pipeline"}

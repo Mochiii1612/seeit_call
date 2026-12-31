@@ -109,6 +109,8 @@ TENANT_VISIBLE = frozenset(s.worker_id for s in _SPECS if s.tenant)
 EXCLUDED = {
     "worker.agent_runtime_report": "its own heartbeat is the Phase 1 reporter (agent_instances); a second one would only repeat it",
     "worker.agent_serving_note": "not a loop: one write when a version is first served (agent_serving, Phase 1)",
+    "worker.call_deletion_storage": "its state is the cleanup outbox's own (call_cleanups: each step, its tries and its last error class), which says more than a pass count; a call deletion is reported complete only when the steps say so",
+    "worker.agent_call_cleanup": "the same: the outbox rows (call_cleanups) are its record, and a deletion whose agent step is not done is never reported complete",
     "worker.agent_call_records": "a queue worker with no passes: it writes each finished call as it arrives; its counts are CallWriter.track_stats()",
 }
 

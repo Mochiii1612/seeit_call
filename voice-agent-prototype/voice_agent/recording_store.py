@@ -54,6 +54,9 @@ RETRY_S = 600.0
 PRUNE_EVERY_S = 24 * 3600.0
 PAGE = 1000  # files listed, and deleted, at a time
 CACHED_CALLS = 8  # recordings the dashboard keeps at hand, so seeking does not fetch them again
+# Held by the uploader while it copies one recording and by call deletion (voice_agent/call_cleanup.py) while it removes one's files, so a
+# recording is never being copied at the moment it is deleted and an upload cannot put back what was just removed.
+UPLOAD_LOCK = threading.Lock()
 
 
 class StoreError(RuntimeError):
@@ -103,6 +106,26 @@ class RecordingStore:
                 self._ask(client, "POST", f"/object/{self.bucket}/{day}/{stem}{suffix}",
                           content=(root / f"{stem}{suffix}").read_bytes(),
                           headers={"content-type": kind, "x-upsert": "true"})
+
+    def delete(self, stem: str) -> None:
+        """Deletes a call's files from the bucket (call deletion); a file that is not there is not an error. Safe to repeat."""
+        day = day_of(stem)
+        if day is None:
+            raise StoreError("not a recording's name")
+        with self.client() as client:
+            self._ask(client, "DELETE", f"/object/{self.bucket}", json={"prefixes": [f"{day}/{stem}{suffix}" for suffix, _ in PARTS]})
+
+    def present(self, stem: str) -> list[str]:
+        """The names of a call's files that are in the bucket now (call deletion checks that this is empty afterwards)."""
+        day = day_of(stem)
+        if day is None:
+            raise StoreError("not a recording's name")
+        provider, _, name = stem.partition("/")
+        with self.client() as client:
+            listed = self._ask(client, "POST", f"/object/list/{self.bucket}",
+                               json={"prefix": f"{day}/{provider}", "limit": PAGE, "offset": 0, "search": name}).json()
+        wanted = {f"{name}{suffix}" for suffix, _ in PARTS}
+        return sorted(x["name"] for x in listed if x.get("name") in wanted)
 
     def download(self, stem: str, root: Path) -> bool:
         """Puts a call's files under `root`; False if Supabase does not have them."""
@@ -238,8 +261,11 @@ def copy_waiting(store: RecordingStore, root: Path) -> tuple[int, int]:
     done = failed = 0
     for stem in waiting(root):
         try:
-            store.upload(root, stem)
-            (root / f"{stem}{MARK}").write_text("{}")
+            with UPLOAD_LOCK:  # call deletion waits for this one, and what it removed is not here to copy
+                if not all((root / f"{stem}{suffix}").exists() for suffix, _ in PARTS):
+                    continue
+                store.upload(root, stem)
+                (root / f"{stem}{MARK}").write_text("{}")
             done += 1
             log.info("recording %s: copied to Supabase", stem)
         except (StoreError, OSError) as exc:
@@ -328,6 +354,17 @@ class Fetched:
                 for suffix, _ in PARTS:
                     (root / f"{old}{suffix}").unlink(missing_ok=True)
             return root
+
+    def forget(self, stem: str) -> bool:
+        """Drops a call's cached copy (call deletion), so a deleted recording is not played from here. True if there was one."""
+        with self._lock:
+            had = stem in self._kept
+            self._kept.pop(stem, None)
+            if self._folder is not None and day_of(stem) is not None:
+                root = Path(self._folder.name)
+                for suffix, _ in PARTS:
+                    (root / f"{stem}{suffix}").unlink(missing_ok=True)
+            return had
 
     def close(self) -> None:
         with self._lock:

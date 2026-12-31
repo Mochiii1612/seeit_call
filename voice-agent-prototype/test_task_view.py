@@ -400,7 +400,7 @@ def main() -> None:
     source = (ROOT / "dashboard" / "task_view.py").read_text(encoding="utf-8")
     check("the view only reads: no INSERT, UPDATE, DELETE, TRUNCATE, DROP, ALTER or CREATE", not any(w in source.upper().replace("SET LOCAL", "") for w in ("INSERT ", "UPDATE ", "DELETE ", "TRUNCATE", "DROP ", "ALTER ", "CREATE TABLE")))
     check("the attempts come from the one read model: no SQL on task_runs in the view", "FROM task_runs" not in source and "task_history.history" in source)
-    check("no migration was added: the newest is still 0085", sorted(p.name for p in (ROOT / "dashboard" / "migrations").glob("*.sql"))[-1].startswith("0085_"))
+    check("no migration was added by this phase: none between 0085 (task runs) and 0086 (call deletion, a later project)", [p.name for p in (ROOT / "dashboard" / "migrations").glob("*.sql") if p.name[:4] > "0085" and not p.name.startswith("0086_")] == [])
     web = (ROOT / "dashboard" / "web.py").read_text(encoding="utf-8")
     check("the route takes the workspace from the session alone", "task_view.overview(db, session.workspace_id, settings)" in web and "request.query_params" in web.split("async def tasks_page")[1].split("@app.get")[0]
           and "workspace_id" not in web.split("async def tasks_page")[1].split("@app.get")[0].replace("session.workspace_id", ""))

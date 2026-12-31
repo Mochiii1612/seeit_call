@@ -56,6 +56,10 @@ class OpsBus:
         for call in store.recent(self._max):
             self.calls.setdefault(call["id"], call)
 
+    def forget(self, call_id: str) -> bool:
+        """Drops a call from the live view (call deletion): it is not shown, and not written again. True if it was there."""
+        return self.calls.pop(call_id, None) is not None
+
     # ------------------------------------------------------------------ writing
 
     def call_started(self, call_id: str, *, source: str, caller: str = "", callee: str = "",

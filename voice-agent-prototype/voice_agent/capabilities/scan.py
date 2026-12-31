@@ -186,7 +186,7 @@ def sql_objects() -> tuple[set[str], set[str]]:
     return functions, triggers
 
 
-AREAS = {"ai_skip", "batch", "business", "calendar", "callout", "callouts", "campaign", "credits", "dnc", "document", "employee", "fact",
+AREAS = {"ai_skip", "batch", "business", "calendar", "call", "callout", "callouts", "campaign", "credits", "dnc", "document", "employee", "fact",
          "lead", "leads", "number", "offering", "pipeline", "reminders", "whatsapp", "workspace", "conversations"}
 NOT_ACTIONS_SUFFIX = (".html", ".js", ".csv", ".pdf", ".py", ".json", ".sql", ".css", ".png", ".jpg", ".wav", ".txt", ".md")
 # Names written through a variable or an f-string, which no literal scan can see, are listed here once. The test that keeps this list

@@ -22,6 +22,7 @@ ACTIONS = {
     "lead.edited": "Changed a lead",
     "fact.deleted": "Deleted a fact",
     "lead.deleted": "Deleted a lead",
+    "call.deleted": "Deleted a call",
     "lead.added": "Added a lead",
     "employee.imported": "Moved an employee into Callvilo",
     "employee.edited": "Edited an employee",
