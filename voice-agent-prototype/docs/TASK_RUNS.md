@@ -1,8 +1,8 @@
-# Task runs (Phase 2c-2, Stages A, B, C1 and C2, 30-31 Dec 2026)
+# Task runs (Phase 2c-2, Stages A, B, C1, C2 and C3, 30-31 Dec 2026)
 
 `task_runs` is a business's record of the **attempts** the background workers made for it: the dialer placing a call, the low-credit
 email going out, the Calendar adding an event. Stage A is the table and the recorder that fills it; **Stage B hooks the dialer**; **Stage C1
-hooks the low-credit email**; **C2 hooks the Calendar worker** (the 120-second loop); C3 will add the Calendar connect route. It only records: nothing about any worker changes.
+hooks the low-credit email**; **C2 hooks the Calendar worker** (the 120-second loop); **C3 adds the Calendar connect route's first sync and finishes Stage C**. It only records: nothing about any worker changes.
 
 | Part | Where | Switch |
 |---|---|---|
@@ -127,7 +127,43 @@ neither handed over nor written. Revoked access is `failed` / `token_revoked`; n
 `Unreachable` is a new subclass of `CalendarError`, raised for a network error with the **same message** as before, so every existing
 handler catches it as it did; it only lets the recorder tell "no answer" from "an error answer". Not recorded because nothing ran: a saved
 connection that cannot be read (marked broken, Google not asked), a connection that is not connected, leads a revoked pass never reached.
-Event keys: `event:{lead}:{the pass's time in microseconds}`. Capability `worker.google_calendar`. The connect route's own sync is C3.
+Event keys: `event:{lead}:{the pass's time in microseconds}`. Capability `worker.google_calendar`. The connect route's own sync is described below.
+
+## The Calendar connect route (Stage C3)
+
+`/settings/calendar/callback` runs `gcal.sync_one` once, right after `gcal.connect` has made the connection, so calls can offer free times at
+once. That is the same function the 120-second loop runs, so it is tracked by the same code: the route only **makes a collector**
+(`task_runs.collector()`, `None` with the flag off) **before** the sync, passes it as `attempts=`, and **submits it after** the sync's
+`try/except`, so what `sync_one` noted is handed over also when it raised (the route's own handling, a log line and a redirect to "connected",
+is unchanged). The route records nothing at its own level, and `connect()` is **not** an attempt (the OAuth exchange, the calendar made and the
+saved connection are in `activity_log`). A callback that fails before the sync (cancelled, wrong state, unticked boxes, `connect()` raising)
+never reaches it, so nothing is noted: no operation of the worker ran. Keys, outcomes and categories are those of Stage C2; with
+a lead dated after the connection the callback can note one event add, and with a failing read one read row.
+
+## Stage C at a glance
+
+| Hook | Capability | Subject | Key | Noted |
+|---|---|---|---|---|
+| low-credit email (SMTP only) | `worker.low_credit_emails` | `credit_alert` | `credit:{threshold in paise}:{India day}` | right after the mailer answered |
+| Calendar event add (loop and connect route) | `worker.google_calendar` | `lead` | `event:{lead}:{pass time in µs}` | right after Google answered or did not |
+| Calendar read failure (loop and connect route) | `worker.google_calendar` | `workspace` | `read:{step}:{kind}:{hour}` | on the failure, once an hour per step and kind |
+
+Outcomes: `succeeded`; `failed` / `refused` (the relay said no), `send_failed` (never reached), `provider_error` (an error answer),
+`token_revoked` (access refused), `no_recipient`, `internal_error` (class name only); `failed` / `unclear` (no answer: it may have gone through);
+`timed_out` / `timeout` (a Calendar read with no answer); `skipped` / `no_recipient`. Nothing a provider or an exception said is stored.
+
+## Duplicates and failure isolation
+
+- **The database decides.** `unique (workspace, capability, dedupe_key)` is the one protection that holds across instances and restarts: the
+  second copy of a row is counted as a duplicate, never an error. The same list handed over twice, by one instance or two, is one row.
+- **Every real attempt has its own key.** Event adds and dialer calls use the pass's time in microseconds, so two real attempts at the same
+  lead (a try that was uncertain, then found with HTTP 409; the loop and the connect route at the same moment) are two rows, both true.
+- **Reads are bounded twice**: a process-wide set stops a repeat of the same failure in the same hour being handed over at all, and the
+  key keeps the table to one row an hour per workspace, step and kind of failure (different failures never hide one another).
+- **A tracking failure is the recorder's, never the worker's.** A hook that raises is not possible to reach the worker (the list is only
+  appended to); the write happens after the pass in a short-lived task with its own timeout (1.5 s), a failed batch is dropped and counted, three
+  failures in a row stop recording for 60 s, the buffer holds 500. A locked, missing or slow table, or a hand-over made while the circuit is open,
+  leaves the sync, the email, the call and the redirect exactly as they were.
 
 ## Known gaps (accepted)
 
@@ -135,6 +171,9 @@ Event keys: `event:{lead}:{the pass's time in microseconds}`. Capability `worker
   result on `outbound_calls`, not a row here.
 - An attempt in flight when the dashboard is stopped is not recorded (a cancelled pass writes nothing).
 - A failed batch of rows is lost, not retried (a database that is down is down for the worker's own work too).
+- Every unclear Calendar or SMTP outcome is only "unclear": no stage tracking, so it is not known whether the event or the message got through.
+- The hourly read set is per process: two dashboard instances may each hand one over, and the table's key keeps one row.
+- Not tracked at all: rent reminders, the daily summary email, a Calendar connection that cannot be read (nothing ran), and the Phase 2c-3 history view (not built).
 
 ## Rollout (each step the owner's to approve)
 

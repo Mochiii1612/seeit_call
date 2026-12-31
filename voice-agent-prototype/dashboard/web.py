@@ -1369,10 +1369,12 @@ def create_app(settings: DashboardSettings, *, db: Database | None = None, sende
             await gcal.connect(db, settings, calendar_api, session, flow, params.get("code", ""), client_ip(request))
         except gcal.CalendarError as exc:
             return await failed(str(exc))
+        attempts = task_runs.collector()  # None with TASK_RUNS off; connect() above is not a worker attempt (activity_log has it)
         try:  # the busy times now, so calls can offer free times straight away
-            await gcal.sync_one(db, settings, calendar_api, session.workspace_id)
+            await gcal.sync_one(db, settings, calendar_api, session.workspace_id, attempts=attempts)
         except Exception as exc:  # noqa: BLE001 - the loop tries again
             log.warning("calendar: first sync failed: %s: %s", type(exc).__name__, str(exc)[:200])
+        task_runs.submit(attempts)  # what sync_one noted, also when it then raised; never waits, never raises
         response = RedirectResponse("/settings?calendar=connected#calendar", status_code=303)
         drop_cookie(response, CALENDAR)
         return response

@@ -154,7 +154,9 @@ _TASK_RUNS_NOTES = {
     "worker.google_calendar": (" With TASK_RUNS=1 each event add is also noted in task_runs: Google has the event (added now, or already there: HTTP 409 on its "
                                "fixed id), Google refused access, Google answered with an error, or Google gave no answer (uncertain: the event may exist, "
                                "and the next try finds it); and a READ that failed (refreshing access, reading busy times) once an hour for each stage and "
-                               "kind of failure. A good read is not recorded (synced_at is), nor is a claim, a lead not tried, or a connection already broken."),
+                               "kind of failure. The same notes are made by the first sync the connect route runs right after a connection is made (the same function, "
+                               "the same keys); connecting itself is not an attempt (activity_log has it). A good read is not recorded (synced_at is), "
+                               "nor is a claim, a lead not tried, or a connection already broken."),
 }
 ENTRIES = [replace(e, tracking=e.tracking + _TASK_RUNS_NOTES[e.id], records_in=(*e.records_in, "task_runs")) if e.id in _TASK_RUNS_NOTES else e
            for e in ENTRIES]
