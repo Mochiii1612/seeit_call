@@ -248,29 +248,61 @@ def call_by(task: dict, tz: ZoneInfo) -> datetime | None:
     return None
 
 
+# What makes a call to-do WAIT without ever getting a queue row, so that it must not take a place in queue_for's window of QUEUE_AT_ONCE
+# (31 Dec 2026): such a to-do stays open and would be chosen again, at the head, on every pass, hiding every later one behind it.
+#   - its rule is switched off (the workspace's pipeline_rules says false for its kind)
+#   - another call to its number is already waiting (one queued or ringing Pipeline call per number: outbound_calls_one_waiting, 0024)
+# Both are decided in the query, BEFORE the limit; the same conditions, as the same SQL, label the to-dos they hold. A to-do whose
+# workspace has no live AI employee with a number cannot be queued either, but then nothing in that workspace can, so there is nothing for
+# it to hide: that is asked once per pass, not once per to-do (see queue_for).
+_RULE_OFF = "coalesce((%(rules)s::jsonb -> t.kind) = 'false'::jsonb, false)"
+_NUMBER_WAITING = ("EXISTS (SELECT 1 FROM outbound_calls w WHERE w.workspace_id = %(ws)s AND w.to_number = p.phone"
+                   " AND w.purpose = 'pipeline' AND w.status IN ('queued', 'calling'))")
+_UNQUEUED_DUE = ("t.workspace_id = %(ws)s AND t.status = 'open' AND t.owner = 'ai' AND t.kind = ANY(%(k)s)"
+                 " AND coalesce(t.due_at, t.created_at) <= %(now)s"
+                 " AND NOT EXISTS (SELECT 1 FROM outbound_calls o WHERE o.workspace_id = %(ws)s AND o.pipeline_task_id = t.id)"
+                 # a paused run's calls wait (Live calling, dashboard/pipeline_live.py)
+                 " AND NOT EXISTS (SELECT 1 FROM pipeline_runs r WHERE r.workspace_id = %(ws)s AND r.id = t.run_id"
+                 " AND r.state = 'paused')")
+RULE_OFF_WHY = "Waiting: this rule is switched off"
+NUMBER_WAITING_WHY = "Waiting: another call to this number is waiting"
+NO_EMPLOYEE_WHY = "Waiting: no live AI employee with a phone number"
+
+
 async def queue_for(q, ws: dict, now: datetime) -> list[str]:
     """The AI's call to-dos that are due, queued for the dialer (in one workspace's transaction)."""
     tz = ZoneInfo(ws["timezone"] or "Asia/Kolkata")
     rules = ws["pipeline_rules"] or {}
+    as_json = json.dumps(rules)
+    # The to-dos held for a reason that never ends by itself in a pass are labelled for the team in one statement each, and kept OUT of
+    # the window below, so they cannot fill it: they are not queued, closed or changed in any other way.
+    if any(not rule_on(rules, k) for k in CALL_KINDS):
+        await q.execute("UPDATE pipeline_tasks t SET last_error = %(why)s FROM pipeline_people p"
+                        " WHERE p.id = t.person_id AND p.workspace_id = t.workspace_id AND " + _UNQUEUED_DUE
+                        + " AND " + _RULE_OFF + " AND t.last_error <> %(why)s", k=list(CALL_KINDS), now=now, rules=as_json,
+                        why=RULE_OFF_WHY)
+    await q.execute("UPDATE pipeline_tasks t SET last_error = %(why)s FROM pipeline_people p"
+                    " WHERE p.id = t.person_id AND p.workspace_id = t.workspace_id AND " + _UNQUEUED_DUE
+                    + " AND NOT " + _RULE_OFF + " AND " + _NUMBER_WAITING + " AND t.last_error <> %(why)s",
+                    k=list(CALL_KINDS), now=now, rules=as_json, why=NUMBER_WAITING_WHY)
     tasks = await q.all(
         "SELECT t.id, t.kind, t.person_id, t.due_at, t.title, t.ref, p.phone, p.no_contact, p.meeting_at, p.segment,"
         " b.starts_on"
         " FROM pipeline_tasks t JOIN pipeline_people p ON p.id = t.person_id AND p.workspace_id = t.workspace_id"
         " LEFT JOIN pipeline_batches b ON b.id = p.batch_id AND b.workspace_id = p.workspace_id"
-        " WHERE t.workspace_id = %(ws)s AND t.status = 'open' AND t.owner = 'ai' AND t.kind = ANY(%(k)s)"
-        " AND coalesce(t.due_at, t.created_at) <= %(now)s"
-        " AND NOT EXISTS (SELECT 1 FROM outbound_calls o WHERE o.workspace_id = %(ws)s AND o.pipeline_task_id = t.id)"
-        # a paused run's calls wait (Live calling, dashboard/pipeline_live.py)
-        " AND NOT EXISTS (SELECT 1 FROM pipeline_runs r WHERE r.workspace_id = %(ws)s AND r.id = t.run_id"
-        " AND r.state = 'paused')"
-        " ORDER BY coalesce(t.due_at, t.created_at) LIMIT %(n)s", k=list(CALL_KINDS), now=now, n=QUEUE_AT_ONCE)
+        " WHERE " + _UNQUEUED_DUE + " AND NOT " + _RULE_OFF + " AND NOT " + _NUMBER_WAITING
+        + " ORDER BY coalesce(t.due_at, t.created_at) LIMIT %(n)s", k=list(CALL_KINDS), now=now, n=QUEUE_AT_ONCE,
+        rules=as_json)
     if tasks:
         await q.execute("INSERT INTO callout_settings (workspace_id) VALUES (%(ws)s) ON CONFLICT DO NOTHING")
+        anyone = (await q.one("SELECT EXISTS (SELECT 1 FROM employees e WHERE e.workspace_id = %(ws)s AND e.status = 'live'"
+                              " AND EXISTS (SELECT 1 FROM phone_numbers n WHERE n.workspace_id = e.workspace_id"
+                              " AND n.employee_id = e.id AND n.status = 'active' AND n.rent_stopped_at IS NULL)) AS yes"))["yes"]
     lines = []
     for t in tasks:
         who = mask(t["phone"])
-        if not rule_on(rules, t["kind"]):
-            await _wait(q, t["id"], "Waiting: this rule is switched off")
+        if not rule_on(rules, t["kind"]):  # (kept as it was: the query leaves these out already)
+            await _wait(q, t["id"], RULE_OFF_WHY)
             continue
         if not t["ref"].startswith("team:") and not pipeline.step_fits(t["kind"], t["segment"]):
             # the trigger cancels these (a safety net); the team's own Call now is theirs to try on anyone
@@ -284,14 +316,14 @@ async def queue_for(q, ws: dict, now: datetime) -> list[str]:
         if last is not None and last <= now:
             await _drop(q, t, "Not called: too late, the day it was for has come")
             continue
-        employee = await _employee(q, t["phone"])
+        employee = await _employee(q, t["phone"]) if anyone else None
         if employee is None:
-            await _wait(q, t["id"], "Waiting: no live AI employee with a phone number")
+            await _wait(q, t["id"], NO_EMPLOYEE_WHY)
             continue
         made = (await q.one("SELECT pipeline_queue_call(%(ws)s, %(t)s, %(e)s, %(d)s, %(by)s) AS id", t=t["id"], e=employee,
                             d=t["due_at"] or now, by=last))["id"]
         if made is None:
-            await _wait(q, t["id"], "Waiting: another call to this number is waiting")
+            await _wait(q, t["id"], NUMBER_WAITING_WHY)
             continue
         await q.execute("UPDATE pipeline_tasks SET last_error = '' WHERE workspace_id = %(ws)s AND id = %(id)s",
                         id=t["id"])
