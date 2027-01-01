@@ -1,0 +1,28 @@
+# /etc/callvilo-backup.conf  (root:postgres, mode 640). A TEMPLATE: nothing here is a secret and nothing is installed yet.
+# The script reads it as shell. Values with spaces need quotes.
+
+BACKUP_DIR=/var/backups/callvilo          # postgres:postgres 0700; on the VPS's own disk (94 GB free; a backup is about 1 MB)
+DB_NAME=callvilo
+
+# The PUBLIC key backups are encrypted to. The matching private key must NOT be on this machine: whoever can read this server can then
+# write backups and never read one. Import the public key once, as postgres:   gpg --import callvilo-backup-public.asc
+GPG_RECIPIENT=REPLACE_WITH_THE_KEY_FINGERPRINT
+GNUPGHOME=/var/lib/postgresql/.gnupg      # postgres's own keyring (created 0700 by the first import)
+
+# Retention (a backup file is kept if ANY rule keeps it): the newest 14; the newest of each of the last 8 weeks; of each of the last 12 months.
+KEEP_DAILY=14
+KEEP_WEEKLY=8
+KEEP_MONTHLY=12
+
+# Sanity limits. A dump under this many bytes, or under SHRINK_PERCENT of the previous one, is a FAILURE (a half-empty database must not
+# quietly replace a good backup as the "latest").
+MIN_DUMP_BYTES=20000
+SHRINK_PERCENT=50
+LIVE_TOLERANCE=5                           # rows a table may be short of the live database after the dump (writes in the seconds since)
+
+MAX_AGE_HOURS=26                           # `status` and `watch` call a backup older than this stale
+
+# Optional: how a failure reaches a person, besides the journal (tag callvilo-backup) and the file $BACKUP_DIR/ALERT. The command gets
+# $ALERT_SUBJECT and $ALERT_BODY. Example (uses the dashboard's own admin-email path; needs EMAIL_SENDER=smtp and ALERT_EMAIL in dashboard.env):
+# ALERT_CMD="sudo -n /usr/local/lib/callvilo-backup/alert_email.sh"
+ALERT_CMD=""

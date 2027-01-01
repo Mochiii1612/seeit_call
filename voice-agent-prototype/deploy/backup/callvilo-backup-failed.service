@@ -1,0 +1,8 @@
+[Unit]
+Description=Callvilo backup service failed to run or to finish
+
+[Service]
+Type=oneshot
+User=postgres
+# If the script itself could not start (no config, no binary) it cannot raise its own alert: this does, from outside it.
+ExecStart=/bin/bash -c 'mkdir -p /var/backups/callvilo; printf "%%s\\nservice failed\\n" "$(date -u +%%FT%%TZ)" > /var/backups/callvilo/ALERT; logger -p user.crit -t callvilo-backup "the backup service failed: see journalctl -u callvilo-backup"'

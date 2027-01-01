@@ -1,0 +1,7 @@
+[Unit]
+Description=Is there a good Callvilo backup from the last 26 hours? (dead-man check)
+
+[Service]
+Type=oneshot
+User=postgres
+ExecStart=/usr/local/lib/callvilo-backup/callvilo-backup.sh watch

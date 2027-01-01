@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily check that a backup exists
+
+[Timer]
+# 09:00: six hours after the backup, so a backup that never ran (the machine was off, the timer was disabled) is noticed the same morning.
+OnCalendar=*-*-* 09:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
