@@ -269,7 +269,7 @@ def isolation(env) -> None:
         holder.rollback()
         holder.close()
     check("nothing in the application calls it yet (a search of the code for both names finds only this test, the registry and the S1 test's own list)",
-          s1.admin_cmd(f"cd {ROOT} && git grep -lE 'pipeline_automation_admits|pipeline_automation_for_kind' -- '*.py' '*.html' '*.sh' '*.js'"
+          s1.admin_cmd(f"cd {ROOT} && git grep --untracked -lE 'pipeline_automation_admits|pipeline_automation_for_kind' -- '*.py' '*.html' '*.sh' '*.js'"
                        " ':!test_automation_admits.py' ':!voice_agent/capabilities/coverage.py' | grep -q .") != 0)
 
 

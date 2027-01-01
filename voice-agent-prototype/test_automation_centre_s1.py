@@ -1107,7 +1107,7 @@ def nothing_is_wired(env) -> None:
           admin(urls, "SELECT count(*) FROM pg_proc WHERE proname IN ('pipeline_call_hold', 'pipeline_message_hold', 'claim_due_callbacks', 'queue_retry_or_give_up',"
                       " 'outbound_release_held', 'pipeline_due_messages') AND (prosrc ILIKE '%%automation%%' OR prosrc ILIKE '%%member_id%%')") == [(0,)])
     check("no code outside the migration, its tests, the registry and the docs mentions the new tables or functions",
-          admin_cmd(f"cd {ROOT} && git grep -lE 'pipeline_automation|pipeline_member_|automations_on' -- '*.py' '*.html' '*.sh' ':!test_automation_centre_s1.py' ':!test_automation_admits.py' ':!test_dashboard_db.py' ':!voice_agent/capabilities/coverage.py'"
+          admin_cmd(f"cd {ROOT} && git grep --untracked -lE 'pipeline_automation|pipeline_member_|automations_on' -- '*.py' '*.html' '*.sh' ':!test_automation_centre_s1.py' ':!test_automation_admits.py' ':!test_dashboard_db.py' ':!voice_agent/capabilities/coverage.py'"
                     " | grep -v '^$' | grep -q .") != 0)
 
 

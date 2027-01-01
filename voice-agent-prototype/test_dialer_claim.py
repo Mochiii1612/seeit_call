@@ -652,14 +652,17 @@ def migration_and_rollback() -> None:
         check("the migration applies again to the rolled-back database, and the result is the same as the first time", s1.snapshot(after.admin) == snap_a and fn_def(after)[0] != fb[0])
 
         print("  (with the other rollbacks)")
+        with s1.database_through_0088() as ref_url:
+            snap_088 = s1.snapshot(ref_url)
         for label, order in (("claim, then the S2 admission rollback, then the S1 rollback", (claim, admits, automation)),
                              ("S1, then S2, then the claim rollback", (automation, admits, claim)),
                              ("S2, then claim, then S1", (admits, claim, automation))):
             with s1.database_through("0092") as u:
                 errs = [code(lambda s=s: admin(u.admin, s)) for s in order]
-                check(f"{label}: all three run, the claim is the 0088 one, and S1's tables and S2's functions are gone", errs == [None, None, None] and fn_def(u)[0][:3] == fn_def(before)[0][:3]
-                      and admin(u, "SELECT count(*) FROM pg_class WHERE relname ~ '^pipeline_automation'")[0][0] == 0
-                      and admin(u, "SELECT count(*) FROM pg_proc WHERE proname IN ('pipeline_automation_admits', 'pipeline_automation_for_kind')")[0][0] == 0, errs)
+                # the whole schema equals the database as 0088 left it (snap_088): the claim is the 0088 one, and everything S1 and S2 added is gone (this used to
+                # count the S1/S2 names one by one; comparing the whole catalogue says the same and more, and keeps those names out of this file)
+                check(f"{label}: all three run, the claim is the 0088 one, and S1's tables and S2's functions are gone (the schema equals the one 0088 left)",
+                      errs == [None, None, None] and fn_def(u)[0][:3] == fn_def(before)[0][:3] and s1.snapshot(u.admin) == snap_088, errs)
         with s1.database_through("0092") as u, s1.database_through("0092") as alone:
             errs = [code(lambda s=s: admin(u.admin, s)) for s in (claim, safety_rb)]
             errs_alone = [code(lambda: admin(alone.admin, safety_rb))]
