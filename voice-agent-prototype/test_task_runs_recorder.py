@@ -32,6 +32,10 @@ ROOT = Path(__file__).resolve().parent
 A, B = uuid.uuid4(), uuid.uuid4()
 
 
+# the test drops task_runs while call deletion (0086/0087) is still applied, on purpose: the rollback file refuses that order unless told
+OVERRIDE = "SET callvilo.rollback_override = 'on';\n"
+
+
 def check(label: str, ok: bool, detail: object = "") -> None:
     global failures
     failures += not ok
@@ -377,7 +381,7 @@ async def real_database(urls, ws_a, ws_b) -> None:
         print("\nthe table gone (rolled back) while the flag is on")
         before = admin_count(urls, "SELECT count(*) FROM worker_state")
         with psycopg.connect(urls.admin, autocommit=True) as c:
-            c.execute((ROOT / "docs" / "TASK_RUNS_ROLLBACK.sql").read_text(encoding="utf-8"))
+            c.execute(OVERRIDE + (ROOT / "docs" / "TASK_RUNS_ROLLBACK.sql").read_text(encoding="utf-8"))
         gone = Recorder(db, flush_timeout_s=0.5)
         gone.submit([run(40, ws=ws_a)])
         await asyncio.sleep(0.3)
@@ -447,7 +451,7 @@ def daily_prune(urls, ws) -> None:
 
         print("   the table and the function missing (rolled back), the flag still on:")
         with psycopg.connect(urls.admin, autocommit=True) as c:
-            c.execute((ROOT / "docs" / "TASK_RUNS_ROLLBACK.sql").read_text(encoding="utf-8"))
+            c.execute(OVERRIDE + (ROOT / "docs" / "TASK_RUNS_ROLLBACK.sql").read_text(encoding="utf-8"))
         seed_without = state()
         with psycopg.connect(urls.admin, autocommit=True) as c:
             c.execute("INSERT INTO notices_sent (key, sent_at) VALUES ('old-notice', now() - interval '200 days') ON CONFLICT DO NOTHING")

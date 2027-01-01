@@ -34,6 +34,10 @@ ROOT = Path(__file__).resolve().parent
 NUMBERS = iter(range(900, 990))
 
 
+# the test drops task_runs while call deletion (0086/0087) is still applied, on purpose: the rollback file refuses that order unless told
+OVERRIDE = "SET callvilo.rollback_override = 'on';\n"
+
+
 def check(label: str, ok: bool, detail: object = "") -> None:
     global failures
     failures += not ok
@@ -326,7 +330,7 @@ async def isolation(urls, ws, emp) -> None:
         check("the write times out after the pass and is counted, the attempt dropped, nothing raised", rec.batches_failed == 1 and rec.dropped_failed == 1 and rec.written == 0, rec.stats())
         await asyncio.to_thread(lambda: (locker.rollback(), locker.close()))
         with psycopg.connect(urls.admin, autocommit=True) as c:
-            c.execute((ROOT / "docs" / "TASK_RUNS_ROLLBACK.sql").read_text(encoding="utf-8"))
+            c.execute(OVERRIDE + (ROOT / "docs" / "TASK_RUNS_ROLLBACK.sql").read_text(encoding="utf-8"))
         oid, _ = new_lead(urls, ws, emp)
         attempts, exc, out = await one_pass(urls, db, s, Live(), T.mon(18))
         rec = await write(db, attempts)

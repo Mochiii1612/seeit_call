@@ -4,10 +4,22 @@
 -- signature, SECURITY DEFINER and search_path are the same, and CREATE OR REPLACE keeps the grants) and forgets migration 0091. It changes no
 -- table, column, index or grant and deletes no data. Safe to run twice. The claim it restores asks pipeline_call_hold about every queued
 -- Pipeline call again, so a claim is slower (about 92 ms instead of about 40 ms for 1,800 queued calls) but is the one 0088 shipped.
--- ORDER: run this BEFORE docs/DIALER_SAFETY_ROLLBACK.sql when both are wanted (that one restores the 0052 claim, which does not call
+-- ORDER: run this BEFORE docs/DIALER_SAFETY_ROLLBACK.sql when both are wanted (run after it, this file now REFUSES, see the guard below; that one restores the 0052 claim, which does not call
 -- pipeline_call_hold, and drops the function; run after it, this file would put back a claim that needs the dropped function). It is
 -- independent of docs/AUTOMATION_ADMITS_ROLLBACK.sql and docs/AUTOMATION_CENTRE_ROLLBACK.sql, which touch other objects, in either order.
 BEGIN;
+-- ORDER GUARD (31 Dec 2026): the claim below is 0088's, which asks pipeline_call_hold about queued calls. If docs/DIALER_SAFETY_ROLLBACK.sql has already
+-- dropped that function, this file would put back a claim that fails on every call (42883) and so places no calls. It raises (55000) and changes
+-- NOTHING instead. (After the dialer-safety rollback there is nothing of 0091 left to undo: that file replaced the claim and forgot 0091.)
+-- Run with  psql -v ON_ERROR_STOP=1 -d callvilo -f <this file>.  Expert override: SET callvilo.rollback_override = 'on';  (tests only).
+DO $guard$
+BEGIN
+    IF coalesce(current_setting('callvilo.rollback_override', true), '') <> 'on'
+       AND to_regprocedure('public.pipeline_call_hold(uuid, uuid)') IS NULL THEN
+        RAISE EXCEPTION 'cannot roll back 0091: pipeline_call_hold (0088) is gone, so 0088''s claim cannot be put back; docs/DIALER_SAFETY_ROLLBACK.sql already replaced the claim and forgot 0091'
+              USING ERRCODE = 'object_not_in_prerequisite_state';
+    END IF;
+END $guard$;
 SET ROLE callvilo_owner;
 
 CREATE OR REPLACE FUNCTION claim_due_callbacks(p_now timestamptz, p_max_live integer, p_min_balance bigint,

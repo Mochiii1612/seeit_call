@@ -7,6 +7,6 @@
 -- what actions did: no call, transcript, lead, charge or setting depends on it (nothing references action_runs).
 BEGIN;
 DROP TABLE IF EXISTS action_runs;
--- schema_migrations still lists 0082: delete that row too if the migration is to be applied again later.
--- DELETE FROM schema_migrations WHERE name = '0082_action_runs.sql';
+-- Forget the migration, so the next deploy applies it again (31 Dec 2026: this used to be a manual step).
+DELETE FROM schema_migrations WHERE name = '0082_action_runs.sql';
 COMMIT;

@@ -671,11 +671,15 @@ def migration_and_rollback() -> None:
             check("the claim rollback and then the dialer-safety rollback (the documented order): both run, and the claim is the pre-0088 one the dialer-safety rollback alone gives",
                   errs == [None, None] and errs_alone == [None] and same_fn and no_hold, (errs, errs_alone, same_fn, no_hold))
         with s1.database_through("0092") as u:
-            errs = [code(lambda s=s: admin(u.admin, s)) for s in (safety_rb, claim)]
-            broken = code(lambda: admin(u.admin, "SELECT * FROM claim_due_callbacks(now(), 1, 0, false)"))
-            check("the wrong order (dialer-safety first) runs, but leaves a claim that needs the dropped functions: it fails when called (UndefinedFunction), as the file warns, and never acts",
-                  errs == [None, None] and broken == "42883" and "BEFORE docs/DIALER_SAFETY_ROLLBACK.sql" in claim, (errs, broken))
-
+            # (changed 31 Dec 2026: this used to assert that the wrong order RUNS and leaves a claim that fails when called; the claim rollback now
+            # refuses that order, so the claim is never left broken, and the dialer-safety rollback forgets 0091 so a deploy re-applies both)
+            first = code(lambda: admin(u.admin, safety_rb))
+            second = code(lambda: admin(u.admin, claim))
+            works = code(lambda: admin(u.admin, "SELECT * FROM claim_due_callbacks(now(), 1, 0, false)"))
+            rows = [r[0] for r in admin(u, "SELECT name FROM schema_migrations WHERE name IN ('0088_dialer_safety.sql', '0091_dialer_claim.sql')")]
+            check("the wrong order (dialer-safety first, then the claim rollback): the dialer-safety rollback runs, the claim rollback REFUSES (55000) and changes nothing, the claim still "
+                  "works (it is the pre-0088 one), and neither 0088 nor 0091 is recorded any more, so the next deploy applies both",
+                  first is None and second == "55000" and works is None and rows == [] and "BEFORE docs/DIALER_SAFETY_ROLLBACK.sql" in claim, (first, second, works, rows))
 
 def main() -> int:
     print("Dialer claim (migration 0091): the 0088 claim, asking the hold function only about the rows it reaches")

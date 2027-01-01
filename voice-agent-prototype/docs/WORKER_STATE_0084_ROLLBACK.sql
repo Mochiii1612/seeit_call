@@ -4,9 +4,21 @@
 -- database owner role. After it a worker with two reporting instances again reads as whichever passed last (the problem 0084 fixed),
 -- and a stop row without the instance's own last-pass age is again taken as stopped now. To remove worker_state altogether use
 -- docs/TASK_OBSERVE_ROLLBACK.sql, which drops the functions and the table.
--- schema_migrations still lists 0084: delete that row too if it is to be applied again later:
--- DELETE FROM schema_migrations WHERE name = '0084_worker_state_instances.sql';
+-- It forgets migration 0084 itself (31 Dec 2026: this used to be a manual step). Run it BEFORE docs/TASK_OBSERVE_ROLLBACK.sql: that one
+-- removes the table, and this file would then re-create two functions with nothing under them. It refuses when the table is gone.
 BEGIN;
+-- ORDER GUARD (31 Dec 2026): the functions below are 0083's, which need the worker_state table 0083 made.
+-- It raises (55000) and changes NOTHING when the order is wrong. Run with  psql -v ON_ERROR_STOP=1 -d callvilo -f <this file>.
+-- An expert who really means to break the order can say so first:  SET callvilo.rollback_override = 'on';  (the tests use it to
+-- simulate a missing table; do not use it on production).
+DO $guard$
+BEGIN
+    IF coalesce(current_setting('callvilo.rollback_override', true), '') <> 'on'
+       AND to_regclass('public.worker_state') IS NULL THEN
+        RAISE EXCEPTION 'cannot roll back 0084: worker_state (0083) is already gone, so 0083''s functions would be left with no table under them. Nothing of 0084 is left either (docs/TASK_OBSERVE_ROLLBACK.sql removed it)'
+              USING ERRCODE = 'object_not_in_prerequisite_state';
+    END IF;
+END $guard$;
 
 CREATE OR REPLACE FUNCTION worker_health(p_every integer, p_pass timestamptz, p_ok timestamptz, p_fail timestamptz, p_fails integer,
                               p_stopped timestamptz, p_seen timestamptz, p_now timestamptz)
@@ -100,5 +112,7 @@ BEGIN
     END LOOP;
     RETURN taken;
 END $$;
+
+DELETE FROM schema_migrations WHERE name = '0084_worker_state_instances.sql';
 
 COMMIT;

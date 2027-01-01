@@ -1,8 +1,13 @@
 -- Puts back what migrations/0088_dialer_safety.sql replaced: the claim (0052), the retry (0036) and the due WhatsApps
 -- (0059), word for word, and drops its functions. Run it AFTER the dashboard code is back to the version before 0088
 -- (which calls none of them), as a superuser: psql -d callvilo -f docs/DIALER_SAFETY_ROLLBACK.sql
--- pipeline_tasks.from_run_id stays (nothing reads it without the new code; dropping it would lose which run a message
--- came from). With these back, a paused or stopped run's ringing call is retried and a switched-off rule still calls.
+-- pipeline_tasks.from_run_id (with its index and foreign key) is DROPPED (31 Dec 2026; it used to stay, which made the next deploy stop at
+-- 0088 with "column already exists"). What is lost: which run a WhatsApp to-do came from. Only the new code reads it (the run's live page,
+-- the WhatsApp hold), and the next deploy's migration 0088 fills it again for every open to-do of a running or paused run, which is the only
+-- place it is used for a decision. With these back, a paused or stopped run's ringing call is retried and a switched-off rule still calls.
+-- It also forgets migration 0091: the claim 0091 made is replaced below (by the pre-0088 one), so the next deploy must apply 0088 AND 0091.
+-- Run docs/DIALER_CLAIM_ROLLBACK.sql BEFORE this file. That one now refuses to run after this one (it would put back a claim that needs
+-- the functions dropped here); this file is safe whichever comes first, and safe to run twice.
 BEGIN;
 SET ROLE callvilo_owner;
 
@@ -151,10 +156,19 @@ AS $$
     LIMIT greatest(1, least(coalesce(p_limit, 10), 100))
 $$;
 
-DROP FUNCTION outbound_release_held(uuid);
-DROP FUNCTION pipeline_message_hold(uuid, uuid);
-DROP FUNCTION pipeline_call_hold(uuid, uuid);
-DROP FUNCTION pipeline_control_lock();
-DELETE FROM schema_migrations WHERE name = '0088_dialer_safety.sql';
+DROP FUNCTION IF EXISTS outbound_release_held(uuid);
+DROP FUNCTION IF EXISTS pipeline_message_hold(uuid, uuid);
+DROP FUNCTION IF EXISTS pipeline_call_hold(uuid, uuid);
+DROP FUNCTION IF EXISTS pipeline_control_lock();
+DO $notice$
+DECLARE n bigint;
+BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'pipeline_tasks' AND column_name = 'from_run_id') THEN
+        EXECUTE 'SELECT count(*) FROM public.pipeline_tasks WHERE from_run_id IS NOT NULL' INTO n;
+        RAISE NOTICE 'dropping pipeline_tasks.from_run_id: % to-dos name the run they came from (they are found again for open ones by migration 0088)', n;
+    END IF;
+END $notice$;
+ALTER TABLE pipeline_tasks DROP COLUMN IF EXISTS from_run_id;
+DELETE FROM schema_migrations WHERE name IN ('0088_dialer_safety.sql', '0091_dialer_claim.sql');
 RESET ROLE;
 COMMIT;

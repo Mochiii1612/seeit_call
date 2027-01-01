@@ -16,6 +16,6 @@ DROP TABLE IF EXISTS agent_serving;
 DROP TABLE IF EXISTS agent_instances;
 DROP FUNCTION IF EXISTS runtime_config_ok(jsonb);
 ALTER TABLE employee_versions DROP CONSTRAINT IF EXISTS employee_versions_owner_key;
--- schema_migrations still lists 0080: delete that row too if the migration is to be applied again later.
--- DELETE FROM schema_migrations WHERE name = '0080_runtime_visibility.sql';
+-- Forget both migrations, so the next deploy applies them again (31 Dec 2026: this used to be a manual step).
+DELETE FROM schema_migrations WHERE name IN ('0080_runtime_visibility.sql', '0081_runtime_hardening.sql');
 COMMIT;

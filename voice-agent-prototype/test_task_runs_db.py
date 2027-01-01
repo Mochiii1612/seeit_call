@@ -25,6 +25,10 @@ ROOT = Path(__file__).resolve().parent
 COUNTER = [0]
 
 
+# the test drops task_runs while call deletion (0086/0087) is still applied, on purpose: the rollback file refuses that order unless told
+OVERRIDE = "SET callvilo.rollback_override = 'on';\n"
+
+
 def check(label: str, ok: bool, detail: object = "") -> None:
     global failures
     failures += not ok
@@ -265,10 +269,10 @@ def rollback(urls, a) -> None:
                     c.execute("SELECT count(*) FROM pg_policies WHERE tablename IN ('worker_state', 'agent_instances', 'agent_serving', 'action_runs')").fetchone()[0])
         before = snapshot()
         put(urls.dashboard, a)
-        c.execute((ROOT / "docs" / "TASK_RUNS_ROLLBACK.sql").read_text(encoding="utf-8"))
+        c.execute(OVERRIDE + (ROOT / "docs" / "TASK_RUNS_ROLLBACK.sql").read_text(encoding="utf-8"))
         gone = c.execute("SELECT to_regclass('task_runs'), (SELECT count(*) FROM pg_proc WHERE proname = 'prune_task_runs')").fetchone()
         after = snapshot()
-        c.execute((ROOT / "docs" / "TASK_RUNS_ROLLBACK.sql").read_text(encoding="utf-8"))   # IF EXISTS: twice is harmless
+        c.execute(OVERRIDE + (ROOT / "docs" / "TASK_RUNS_ROLLBACK.sql").read_text(encoding="utf-8"))   # IF EXISTS: twice is harmless
     check("the table and the function are gone", gone == (None, 0), gone)
     check("every function of 0083, 0084 and Phase 1 is byte for byte as it was", after[0] == before[0] and len(before[0]) == 8, (before[0].keys() ^ after[0].keys()))
     check("worker_state, agent_instances, agent_serving and action_runs keep their rows, their forced RLS and their policies", after[1:] == before[1:] and before[1]["worker_state"] == 1, (before[1:], after[1:]))

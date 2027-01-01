@@ -33,6 +33,10 @@ ROOT = Path(__file__).resolve().parent
 _TOUCHES = re.compile(r"(ALTER\s+TABLE|DROP\s+TABLE|TRUNCATE|CREATE\s+POLICY\s+\w+\s+ON|DROP\s+POLICY\s+(IF\s+EXISTS\s+)?\w+\s+ON|CREATE\s+TRIGGER\s+\w+\s+\w+(\s+\w+)*\s+ON|DROP\s+TRIGGER\s+(IF\s+EXISTS\s+)?\w+\s+ON|GRANT\s[^;]*\sON|REVOKE\s[^;]*\sON)\s+(public\.)?task_runs\b", re.I)
 
 
+# the test drops task_runs while call deletion (0086/0087) is still applied, on purpose: the rollback file refuses that order unless told
+OVERRIDE = "SET callvilo.rollback_override = 'on';\n"
+
+
 def later_migrations_changing_task_runs(folder) -> list[str]:
     """Migrations after 0086 that change task_runs' structure, policies, triggers or privileges (comments ignored). A later migration that only
     reads or updates its rows inside a function (0087's call deletion anonymises a deleted call's rows, under the owner right 0086 gave it) does not."""
@@ -267,7 +271,7 @@ async def missing_and_failures(db, urls, ws) -> None:
     check("get and counts say the same", not got.ok and got.reason == "unavailable" and not cnt.ok and cnt.reason == "unavailable")
     check("and once the lock is gone the history is readable again (nothing stuck)", (await th.history(db, ws)).ok and len((await th.history(db, ws)).items) == 3)
     with psycopg.connect(urls.admin, autocommit=True) as c:
-        c.execute((ROOT / "docs" / "TASK_RUNS_ROLLBACK.sql").read_text(encoding="utf-8"))
+        c.execute(OVERRIDE + (ROOT / "docs" / "TASK_RUNS_ROLLBACK.sql").read_text(encoding="utf-8"))
     gone = await th.history(db, ws)
     check("the table missing (TASK_RUNS never migrated or rolled back): 'unavailable', not an error", not gone.ok and gone.reason == "unavailable" and gone.items == ())
     with psycopg.connect(urls.admin, autocommit=True) as c:

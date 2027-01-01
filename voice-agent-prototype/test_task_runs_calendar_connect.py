@@ -42,6 +42,10 @@ CAPABILITY = "worker.google_calendar"
 FUTURE = timedelta(days=1)  # a lead is only added if it was made after the connection: this one is dated just after the connect
 
 
+# the test drops task_runs while call deletion (0086/0087) is still applied, on purpose: the rollback file refuses that order unless told
+OVERRIDE = "SET callvilo.rollback_override = 'on';\n"
+
+
 def check(label: str, ok: bool, detail: object = "") -> None:
     global failures
     failures += not ok
@@ -325,7 +329,7 @@ def main() -> None:
             check("table locked: the route answers as ever, quickly, and the event was added", r.status_code == 303 and lead_state(urls, lid) == ("added", 1) and took < 4, (r.status_code, took))
             check("the batch was dropped and counted, nothing written, nothing raised", recorder.dropped_failed >= 1 and rows(urls, ws) == [], recorder.stats())
             with psycopg.connect(urls.admin, autocommit=True) as c:
-                c.execute((ROOT / "docs" / "TASK_RUNS_ROLLBACK.sql").read_text(encoding="utf-8"))
+                c.execute(OVERRIDE + (ROOT / "docs" / "TASK_RUNS_ROLLBACK.sql").read_text(encoding="utf-8"))
             reset_ok = True
             try:
                 with psycopg.connect(urls.admin, autocommit=True) as c:

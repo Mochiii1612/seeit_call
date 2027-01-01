@@ -38,6 +38,10 @@ PASSWORD = "s3cret-relay-password"
 DAYS = iter(range(10, 120))
 
 
+# the test drops task_runs while call deletion (0086/0087) is still applied, on purpose: the rollback file refuses that order unless told
+OVERRIDE = "SET callvilo.rollback_override = 'on';\n"
+
+
 def check(label: str, ok: bool, detail: object = "") -> None:
     global failures
     failures += not ok
@@ -272,7 +276,7 @@ async def isolation(urls, db, ws) -> None:
     await asyncio.to_thread(lambda: (locker.rollback(), locker.close()))
     from pathlib import Path
     with psycopg.connect(urls.admin, autocommit=True) as c:
-        c.execute((Path(__file__).resolve().parent / "docs" / "TASK_RUNS_ROLLBACK.sql").read_text(encoding="utf-8"))
+        c.execute(OVERRIDE + (Path(__file__).resolve().parent / "docs" / "TASK_RUNS_ROLLBACK.sql").read_text(encoding="utf-8"))
     Relay.sent.clear()
     attempts = []
     count = await alert(db, smtp(), attempts, day())

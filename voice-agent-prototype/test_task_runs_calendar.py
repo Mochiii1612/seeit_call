@@ -41,6 +41,10 @@ CALENDAR = "cal1@group.calendar.google.com"
 NAMES = iter(range(1, 999))
 
 
+# the test drops task_runs while call deletion (0086/0087) is still applied, on purpose: the rollback file refuses that order unless told
+OVERRIDE = "SET callvilo.rollback_override = 'on';\n"
+
+
 def check(label: str, ok: bool, detail: object = "") -> None:
     global failures
     failures += not ok
@@ -432,7 +436,7 @@ async def equivalence_and_isolation(world, urls) -> None:
     check("the write times out after the sync, counted and dropped; nothing raised", rec.batches_failed == 1 and rec.dropped_failed == 1 and rec.written == 0, rec.stats())
     await asyncio.to_thread(lambda: (locker.rollback(), locker.close()))
     with psycopg.connect(urls.admin, autocommit=True) as c:
-        c.execute((ROOT / "docs" / "TASK_RUNS_ROLLBACK.sql").read_text(encoding="utf-8"))
+        c.execute(OVERRIDE + (ROOT / "docs" / "TASK_RUNS_ROLLBACK.sql").read_text(encoding="utf-8"))
     ws, emp = business(urls)
     lid = lead(urls, ws, emp)
     attempts = []

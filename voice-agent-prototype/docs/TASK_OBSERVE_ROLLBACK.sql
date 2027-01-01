@@ -10,6 +10,7 @@ DROP FUNCTION IF EXISTS worker_status();
 DROP FUNCTION IF EXISTS worker_beat(jsonb);
 DROP FUNCTION IF EXISTS worker_health(integer, timestamptz, timestamptz, timestamptz, integer, timestamptz, timestamptz, timestamptz);
 DROP TABLE IF EXISTS worker_state;
--- schema_migrations still lists 0083: delete that row too if the migration is to be applied again later.
--- DELETE FROM schema_migrations WHERE name = '0083_worker_state.sql';
+-- Forget 0083, and 0084 with it: 0084 only replaced two of the functions dropped above, so after this file there is nothing of 0084 left, and
+-- the next deploy must apply both (31 Dec 2026: these used to be manual steps; docs/WORKER_STATE_0084_ROLLBACK.sql now refuses to run after this one).
+DELETE FROM schema_migrations WHERE name IN ('0083_worker_state.sql', '0084_worker_state_instances.sql');
 COMMIT;
