@@ -2,9 +2,9 @@
 
 What it proves, with the REAL migrator (dashboard/migrate.py) and the REAL rollback files in docs/:
 
-  1  the full cycle: a database at 0079 (the schema production has) filled with production-sized synthetic data is migrated to 0091; the ten rollback
+  1  the full cycle: a database at 0079 (the schema production has) filled with production-sized synthetic data is migrated to 0092; the eleven rollback
      files run in the documented order; the result equals the 0079 schema EXACTLY (no leftover column, index, constraint, function or
-     migration row) and every old table holds the same rows; the real migrator then applies all twelve again and the schema equals a database
+     migration row) and every old table holds the same rows; the real migrator then applies all thirteen again and the schema equals a database
      migrated straight through; a second cycle gives the same. Nothing is done by hand between the steps.
   2  repeatability: every rollback file run a second time (nothing left to undo) changes nothing and raises nothing
   3  wrong orders are REFUSED (sqlstate 55000), change nothing, and leave the dialer able to place calls; the override exists and works
@@ -27,9 +27,9 @@ from dashboard import migrate as migrator
 
 ROOT = Path(__file__).resolve().parent
 failures = 0
-NEW = ["0080", "0081", "0082", "0083", "0084", "0085", "0086", "0087", "0088", "0089", "0090", "0091"]
+NEW = ["0080", "0081", "0082", "0083", "0084", "0085", "0086", "0087", "0088", "0089", "0090", "0091", "0092"]
 # the rollback files in the order they must be run (the reverse of the migrations they undo)
-ROLLBACKS = [("0091", "DIALER_CLAIM_ROLLBACK.sql"), ("0090", "AUTOMATION_ADMITS_ROLLBACK.sql"), ("0089", "AUTOMATION_CENTRE_ROLLBACK.sql"),
+ROLLBACKS = [("0092", "PUBLIC_FUNCTION_REMEDIATION_ROLLBACK.sql"), ("0091", "DIALER_CLAIM_ROLLBACK.sql"), ("0090", "AUTOMATION_ADMITS_ROLLBACK.sql"), ("0089", "AUTOMATION_CENTRE_ROLLBACK.sql"),
              ("0088", "DIALER_SAFETY_ROLLBACK.sql"), ("0086-0087", "CALL_DELETION_ROLLBACK.sql"), ("0085", "TASK_RUNS_ROLLBACK.sql"),
              ("0084", "WORKER_STATE_0084_ROLLBACK.sql"), ("0083", "TASK_OBSERVE_ROLLBACK.sql"), ("0082", "ACTION_RUNS_ROLLBACK.sql"),
              ("0080-0081", "RUNTIME_ROLLBACK.sql")]
@@ -176,7 +176,7 @@ def main() -> int:
     print("Rollback and redeployment of migrations 0080-0091 (disposable databases only)")
     t_all = time.perf_counter()
 
-    with s1.database_through("0092") as straight:
+    with s1.database_through("0093") as straight:
         straight_snapshot = s1.snapshot(straight.admin)
         straight_rows = migration_rows(straight)
 
@@ -194,7 +194,7 @@ def main() -> int:
         print("\n1. the full cycle, twice, with nothing done by hand")
         for cycle in (1, 2):
             applied = migrator.migrate(db.admin, log=lambda *_: None)
-            check(f"cycle {cycle}: the real migrator applies exactly 0080..0091, in order", [n[:4] for n in applied] == NEW, applied)
+            check(f"cycle {cycle}: the real migrator applies exactly 0080..0092, in order", [n[:4] for n in applied] == NEW, applied)
             check(f"cycle {cycle}: the schema equals a database migrated straight through, and the migration rows are the same",
                   s1.snapshot(db.admin) == straight_snapshot and migration_rows(db) == straight_rows)
             check(f"cycle {cycle}: no row of any 0079 table changed (hashes of the old columns are identical) and none was added or lost",
@@ -206,7 +206,7 @@ def main() -> int:
             check(f"cycle {cycle}: the application works on the migrated data (claim, agent call and lead, onboarding)", works is None, works)
             mid_hash, mid_counts = row_hashes(db, base_cols), old_counts(db, base_counts)
             errs = [(label, run_rollback(db, name)) for label, name in ROLLBACKS]
-            check(f"cycle {cycle}: all ten rollback files run, in the documented order, without error", all(e is None for _, e in errs), [x for x in errs if x[1]])
+            check(f"cycle {cycle}: all eleven rollback files run, in the documented order, without error", all(e is None for _, e in errs), [x for x in errs if x[1]])
             final = s1.snapshot(db.admin)
             check(f"cycle {cycle}: afterwards the schema is EXACTLY the 0079 schema (nothing lost, nothing left behind, not even from_run_id)",
                   final == base_snapshot, {"lost": s1.lost_of(final, base_snapshot), "extra": s1.extra_of(final, base_snapshot)})
@@ -232,14 +232,14 @@ def main() -> int:
         third = [(label, run_rollback(db, name)) for label, name in ROLLBACKS]
         expect = [(label, "55000" if label in REFUSE_ON_REPEAT else None) for label, _ in ROLLBACKS]
         check("the first full rollback ran without error", all(e is None for _, e in errs), [x for x in errs if x[1]])
-        check("the ten files run again on the rolled-back database: eight do nothing quietly, two (0091, 0084) refuse with 55000; nothing at all changes",
+        check("the eleven files run again on the rolled-back database: nine do nothing quietly, two (0091, 0084) refuse with 55000; nothing at all changes",
               again == expect and state(db) == before_again, again)
         check("... and a third time, the same", third == expect and state(db) == before_again, third)
         migrator.migrate(db.admin, log=lambda *_: None)
         check("a deploy after the repeated rollbacks still ends on the straight-through schema", s1.snapshot(db.admin) == straight_snapshot)
 
     print("\n3. wrong orders are refused and change nothing")
-    with s1.database_through("0092") as u:
+    with s1.database_through("0093") as u:
         ok = run_rollback(u, "DIALER_SAFETY_ROLLBACK.sql")
         after_first = state(u)
         refused = run_rollback(u, "DIALER_CLAIM_ROLLBACK.sql")
@@ -251,15 +251,15 @@ def main() -> int:
         check("  a deploy applies 0088 and 0091 again and ends on the straight-through schema", s1.snapshot(u.admin) == straight_snapshot)
         check("  the same refusal with the override set runs (the override is the only way; the tests use it)", run_rollback(u, "DIALER_SAFETY_ROLLBACK.sql") is None
               and run_rollback(u, "DIALER_CLAIM_ROLLBACK.sql", override=True) is None)
-    with s1.database_through("0092") as u:
+    with s1.database_through("0093") as u:
         before = state(u)
         refused = run_rollback(u, "TASK_RUNS_ROLLBACK.sql")
         check("task_runs rollback (0085) while call deletion (0086/0087) is applied: REFUSED (55000), nothing changes", refused == "55000" and state(u) == before, refused)
         check("  after the call-deletion rollback it is accepted (the documented order)", run_rollback(u, "CALL_DELETION_ROLLBACK.sql") is None and run_rollback(u, "TASK_RUNS_ROLLBACK.sql") is None)
-    with s1.database_through("0092") as u:
+    with s1.database_through("0093") as u:
         check("  with the override it runs even in the wrong order (for tests that need the table gone)", run_rollback(u, "TASK_RUNS_ROLLBACK.sql", override=True) is None
               and admin(u, "SELECT to_regclass('task_runs')") == [(None,)])
-    with s1.database_through("0092") as u:
+    with s1.database_through("0093") as u:
         first = run_rollback(u, "TASK_OBSERVE_ROLLBACK.sql")
         gone = [n[:4] for n in migration_rows(u) if n[:4] in ("0083", "0084")]
         second = run_rollback(u, "WORKER_STATE_0084_ROLLBACK.sql")
@@ -268,12 +268,12 @@ def main() -> int:
               and admin(u, "SELECT count(*) FROM pg_proc WHERE proname IN ('worker_beat', 'worker_health', 'worker_status')") == [(0,)], (first, gone, second))
         migrator.migrate(u.admin, log=lambda *_: None)
         check("  a deploy applies 0083 and 0084 again and ends on the straight-through schema", s1.snapshot(u.admin) == straight_snapshot)
-    with s1.database_through("0092") as u:
+    with s1.database_through("0093") as u:
         errs = [run_rollback(u, n) for n in ("AUTOMATION_CENTRE_ROLLBACK.sql", "AUTOMATION_ADMITS_ROLLBACK.sql")]
         migrator.migrate(u.admin, log=lambda *_: None)
         check("S1 rollback before S2's (0089 before 0090): both run (either order is documented), and a deploy ends on the straight-through schema",
               errs == [None, None] and s1.snapshot(u.admin) == straight_snapshot, errs)
-    with s1.database_through("0092") as u:
+    with s1.database_through("0093") as u:
         r = [run_rollback(u, "AUTOMATION_ADMITS_ROLLBACK.sql"), run_rollback(u, "AUTOMATION_CENTRE_ROLLBACK.sql")]
         check("S2 rollback then S1's (the documented order) both run", r == [None, None], r)
 
@@ -285,14 +285,14 @@ def main() -> int:
         for k, (label, name) in enumerate(ROLLBACKS, 1):
             err = run_rollback(db, name)
             works = app_works(db, ws0)
-            check(f"after rollback {k} of 10 ({label}): the file ran, and the claim, the agent's inserts and onboarding work", err is None and works is None, (err, works))
+            check(f"after rollback {k} of 11 ({label}): the file ran, and the claim, the agent's inserts and onboarding work", err is None and works is None, (err, works))
         migrator.migrate(db.admin, log=lambda *_: None)
         check("a deploy from the fully rolled-back stage ends on the straight-through schema", s1.snapshot(db.admin) == straight_snapshot)
 
     print("\n5. each rollback file on its own, then a deploy")
     alone = {}
     for label, name in ROLLBACKS:
-        with s1.database_through("0092") as u:
+        with s1.database_through("0093") as u:
             err = run_rollback(u, name)
             works = app_works(u, admin(u, "SELECT id FROM workspaces LIMIT 1")[0][0]) if admin(u, "SELECT count(*) FROM workspaces") != [(0,)] else None
             migrator.migrate(u.admin, log=lambda *_: None)
