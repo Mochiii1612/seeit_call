@@ -555,9 +555,10 @@ case "${1:-status}" in
          "Caddy reload $([ "$caddy_changed" = 1 ] && echo yes || echo no)"
 
     # The dashboard: migrate first (a migration only adds, so the running agent is unaffected),
-    # then restart it if its files changed. It holds no call, so it does not wait.
+    # then restart it if its files changed. It holds no call, so it does not wait. lock_timeout 5 s (1 Jan 2027): a migration that cannot get its
+    # lock in 5 s stops with 55P03 and nothing half-applied (each migration is its own transaction), instead of waiting and queueing every query behind it.
     if dashboard_ready; then
-      ssh "$HOST" "cd $APP && sudo -u postgres env PYTHONDONTWRITEBYTECODE=1 MIGRATE_DATABASE_URL=postgresql:///callvilo \
+      ssh "$HOST" "cd $APP && sudo -u postgres env PYTHONDONTWRITEBYTECODE=1 PGOPTIONS='-c lock_timeout=5s' MIGRATE_DATABASE_URL=postgresql:///callvilo \
         venv/bin/python -m dashboard.migrate" || { echo "  Migration failed: nothing was restarted." >&2; exit 1; }
       if [ -n "$restart_dashboard" ]; then
         ssh "$HOST" "systemctl restart callvilo-dashboard" && record_fingerprint dashboard "$restart_dashboard"
